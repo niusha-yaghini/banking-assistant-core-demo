@@ -1,0 +1,87 @@
+# AGENTS.md
+
+## Project Context
+
+This repository contains the research, architecture design,
+and Proof of Concept of a Persian task-oriented banking
+assistant.
+
+Read README.md for project objectives and scope.
+
+## Development Environment
+
+- Python 3.12
+- Windows development environment
+- Use the existing .venv virtual environment.
+- CPU-first development and evaluation.
+
+## Architecture Principles
+
+- Maintain a model-agnostic architecture.
+- Evaluate both LLM and non-LLM approaches.
+- Keep components modular, testable, and replaceable.
+- Separate business logic from model-specific logic.
+- Support FastAPI and MCP integration.
+- Do not finalize architecture decisions without approval.
+
+## Development Workflow
+
+- Work on one approved Jira task at a time.
+- Respect the current task scope.
+- Explain significant changes before implementation.
+- Ask before adding dependencies or changing architecture.
+- Avoid unnecessary complexity and premature optimization.
+- Do not implement future tasks without approval.
+
+## Coding Standards
+
+- Follow PEP 8.
+- Use meaningful names and Python type hints.
+- Prefer small, focused functions and modules.
+- Validate inputs and handle errors explicitly.
+- Write maintainable and testable code.
+- Use English for code and technical documentation.
+- Preserve Persian-language conversation support.
+
+## Security and Privacy
+
+- Use synthetic data and mock banking services only.
+- Never access real customer data or production services.
+- Never execute real financial transactions.
+- Never expose credentials, tokens, or secrets.
+- Do not access confidential files or external services
+  without explicit authorization.
+- Follow company security and AI usage policies.
+
+## Banking Safety
+
+- Treat model-generated outputs as untrusted inputs.
+- Validate banking operations independently of models.
+- Require mock authentication and confirmation for
+  simulated money transfers.
+- Preserve session isolation.
+
+## Testing and Evaluation
+
+- Add tests for implemented functionality.
+- Evaluate accuracy, latency, throughput, and reliability.
+- Record actual benchmark results.
+- Do not claim production scalability based solely
+  on local PoC results.
+
+## Git Workflow
+
+- Work on poc/architecture.
+- Keep main stable.
+- Do not commit, push, merge, or switch branches
+  without explicit approval.
+- Do not commit generated datasets, model weights,
+  virtual environments, or secrets.
+
+## Current Phase
+
+Project initialization and development environment setup.
+
+Do not begin architecture implementation until the
+requirements, research, and architecture design phases
+have been reviewed and approved.
