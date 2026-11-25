@@ -1,6 +1,6 @@
 # AI Approach Comparison and Implementation Direction
 
-- Version: 0.1.1
+- Version: 0.1.3
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -38,7 +38,7 @@ Verify exact revisions, licenses, commercial rights, compatibility and deploymen
 
 ## Evaluation and scale
 
-Preserve the baseline and its independent gates: at least 95% intent accuracy, overall terminal scenario success and positive banking task success. The defined acceptance tests retain zero observed critical safety violations, unauthorized operations, session leakage and prohibited sensitive telemetry, duplicate execution and financial effects, and financial state inconsistencies. Preserve mandatory functional and integration checks. SC-065 and SC-066 scoring and FR-024 remain unchanged.
+Preserve three independent baseline gates: Intent Accuracy (MET-001) ≥ 95%, Overall End-to-End Task Success Rate (MET-007) ≥ 95%, and Positive Banking Task Success Rate (MET-026) ≥ 95%. Scenario Pass Rate (MET-006) measures behavioral scenario observations, which may end with expected clarification. MET-007 measures predefined terminal scenarios, and MET-026 measures initiated logical banking tasks expected to succeed. The defined acceptance tests retain zero observed critical safety violations, unauthorized operations, session leakage and prohibited sensitive telemetry, duplicate execution and financial effects, and financial state inconsistencies. Preserve mandatory functional and integration checks. SC-065 and SC-066 scoring and FR-024 remain unchanged.
 
 Proposed diagnostic measurements, with no new MET identifiers or thresholds: per-tier intent accuracy, macro F1, entity and slot F1, compound exact match, task-grouping and association errors, latency and throughput, escalation and early-exit rates, LLM invocation, clarification, unsupported/OOD performance, calibration error and risk–coverage, model memory footprint, CPU/GPU usage and calls per NLU request. Report accepted predictions separately from clarification, unsupported, timeout and rejection. Early exit is not task success.
 
@@ -48,13 +48,15 @@ The 70,000 synthetic users are fixture population. Sustained 70,000 in-flight re
 
 ## Open decision register
 
+Subtask 01 established the common NLU interfaces and logical task and dependency contracts. See [system architecture](../architecture/system_architecture.md), [NLU engine design](../architecture/nlu_engine_design.md), and [dialogue engine design](../architecture/dialogue_engine_design.md). The register tracks remaining implementation details.
+
 | Resolving phase | Decisions |
 |---|---|
 | AI research and dependency review | Exact compact and advanced checkpoint revisions, Tier 3 model and runtime, licensing and commercial use, compatibility, distillation need, quantization and ONNX suitability. |
-| Task 04 architecture and Project Foundation | Common interface and task/dependency representation, cascade budgets, Redis session and PostgreSQL financial schemas, synchronization, bounded worker configuration and serving boundaries. |
+| Task 04, Subtask 02 and Project Foundation | Detailed backend and integration contracts, Redis and PostgreSQL persistence schemas, synchronization, cascade budgets, bounded worker runtime and serving configuration. |
 | Task 05 Synthetic Dataset Development | Dataset size, labels, grouping annotation, class balance and independent splits. |
 | Training, calibration and Testing & Performance Evaluation | Calibration method, confidence thresholds, OOD checks, final comparison configurations and measured resources. |
-| Backend and scalability research, deployment and production validation | Serving infrastructure, topology, concurrency strategies, workload and SLA/SLO. |
+| Subtask 02 backend design, deployment and production validation | Serving infrastructure, topology, concurrency strategies, workload and SLA/SLO. |
 | Existing System Analysis and authorized banking review | MVP evidence and actual banking API contracts. |
 
 ## Traceability and evidence

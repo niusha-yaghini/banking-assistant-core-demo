@@ -1,6 +1,6 @@
 # Persian Neural NLU Approach
 
-- Version: 0.1.2
+- Version: 0.1.4
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -24,9 +24,9 @@ All three tiers are planned with [bounded, replaceable inference workers](model_
 
 ## Joint model and extraction
 
-Tier 1 and 2 share a Transformer encoder with a sequence-level multi-label intent head and token-level BIO entity head. Candidate losses are binary cross-entropy for intents and token cross-entropy for BIO. Use `L_total = alpha * L_intent + beta * L_slot`, weights TBD. Document subword alignment, for example labeling the first subword and masking continuations, padding and special tokens for loss. Reconstruct valid spans from source offsets and apply deterministic normalization. Retain conflicts, missing values and span confidence as evidence instead of filling them by guesswork.
+Tier 1 and Tier 2 each use their own shared Transformer encoder with a sequence-level multi-label intent head and token-level BIO entity head. The approved losses are BCEWithLogitsLoss for intent and token CrossEntropyLoss for BIO, both on raw logits. See [NLU Engine Design](../architecture/nlu_engine_design.md) for Integer IRR, alignment, NLUResult per model and CascadeResult per cascade. Use `L_total = alpha * L_intent + beta * L_slot`, weights TBD. Document subword alignment, for example labeling the first subword and masking continuations, padding and special tokens for loss. Reconstruct valid spans from source offsets and apply deterministic normalization. Retain conflicts, missing values and span confidence as evidence instead of filling them by guesswork.
 
-Example BIO tokens for «از کارت الف به کارت ب ۲۰۰ هزار تومان بفرست» are `از/O کارت/O الف/B-SOURCE به/O کارت/O ب/B-DEST ۲۰۰/B-AMOUNT هزار/I-AMOUNT تومان/B-UNIT بفرست/O`. For «لغوش کن», both words can be `O` with a cancellation intent. Entity extraction finds textual evidence, while dialogue slot filling combines verified values and context across turns.
+Example BIO tokens for «از کارت الف به کارت ب ۲۰۰ هزار تومان بفرست» are `از/O کارت/O الف/B-SOURCE_CARD به/O کارت/O ب/B-DESTINATION_CARD ۲۰۰/B-AMOUNT هزار/I-AMOUNT تومان/B-CURRENCY بفرست/O`. For «لغوش کن», both words can be `O` with a cancellation intent. Entity extraction finds textual evidence, while dialogue slot filling combines verified values and context across turns. These labels follow the [provisional entity taxonomy](../architecture/nlu_engine_design.md), which Task 05 will finalize.
 
 Neural semantics combine with regex recognition of structured identifiers and deterministic number/unit parsing. Check account and card references independently against trusted context. Resolve «همون حساب» from authorized dialogue state and authorized recipient history under policy. Never infer missing identifiers, recipients, values or units without adequate evidence.
 
@@ -34,7 +34,7 @@ For compound requests, represent separate task candidates, repeated instances of
 
 ## Common model-independent contract
 
-The conceptual output includes intent candidates and scores, typed entity spans, raw and normalized candidate values, task candidates and per-task associations, transfer method, ordering/dependencies, contextual references, ambiguity indicators, OOD and consistency assessments, tier, version, calibration metadata and routing outcome. Raw values are scoped to processing. Candidates remain distinct from trusted identity, verified task state and authoritative results. Exact Pydantic schemas and interfaces belong to architecture and Project Foundation.
+The conceptual output includes intent candidates and scores, typed entity spans, raw and normalized candidate values, task candidates and per-task associations, transfer method, ordering/dependencies, contextual references, ambiguity indicators, OOD and consistency assessments, tier, version, calibration metadata and routing outcome. Raw values are scoped to processing. Candidates remain distinct from trusted identity, verified task state and authoritative results. Core Pydantic and async Protocol boundaries are defined in the NLU design. Final wire schemas and implementation configuration remain for later phases.
 
 ## Calibration and bounded routing
 

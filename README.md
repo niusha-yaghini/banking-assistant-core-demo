@@ -2,9 +2,9 @@
 
 ## Document Information
 
-- Version: 0.1.4
+- Version: 0.1.6
 - Status: Draft
-- Phase: Research & Technical Investigation
+- Phase: System Architecture Design
 - Target Customer: Bank Sepah
 
 ## 1. Product Overview
@@ -126,7 +126,7 @@ The synthetic PoC covers balance inquiry, card-to-card and account-to-account tr
 
 ## 8. Research & Architecture
 
-Current phase: Research & Technical Investigation — Backend Architecture & Scalability Research Documentation Review. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
+Current phase: System Architecture Design — Core Architecture & Component Design Complete; Backend, Data & Integration Design Next. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
 
 The selected logical direction is the **Optimized Neural Hybrid Pipeline with Deterministic Dialogue Management**. The planned NLU cascade starts with a compact Transformer, escalates eligible uncertainty to an advanced encoder, and uses constrained LLM interpretation as a bounded fallback. MiniLM and ParsBERT are research-stage candidates. Deterministic policy manages dialogue. Independent execution and mock banking controls enforce permissions, transaction gates and financial consistency.
 
@@ -142,8 +142,18 @@ Detailed architecture and foundation approvals precede incremental implementatio
 
 The **NLP-First Modular Monolith** prioritizes Persian NLP, three-tier neural NLU and deterministic dialogue. The approved approach uses FastAPI and AsyncIO with bounded replaceable inference workers, Redis with atomic session versioning, PostgreSQL ACID transactions for authoritative mock balances and outcomes, and a simple MCP client and mock server. Essential banking safeguards, structured logging and basic metrics apply throughout.
 
-Start with local development and optional Docker Compose. Microservices, Kubernetes, WAF, SIEM and advanced distributed infrastructure are deferred. This is a logical research direction. Task 04 — System Architecture Design is next, subject to final research review and approval. Implementation also requires Project Foundation approval.
+Start with local development and optional Docker Compose. Microservices, Kubernetes, WAF, SIEM and advanced distributed infrastructure are deferred. This is a logical research direction. Task 04 — System Architecture Design is in progress. Implementation also requires Project Foundation approval.
 
 - [Backend architecture](docs/research/backend_architecture.md)
 - [Model serving and scalability](docs/research/model_serving_and_scalability.md)
 - [Security and reliability](docs/research/security_and_reliability.md)
+
+## 9. System Architecture Design
+
+The approved NLP-First Modular Monolith uses five logical responsibility layers: Interface, Language Intelligence, Conversation Management, Banking Integration, and Response Generation. A lightweight ConversationOrchestrator coordinates the full three-tier NLU, independent joint Intent and Entity Heads for the two encoders, model-independent Pydantic contracts and Protocol interfaces, and per-task FSMs with deterministic policy and typed actions. Dynamic Persian NLG renders validated results. The banking executor and mock service remain independent of NLU.
+
+- [System architecture](docs/architecture/system_architecture.md)
+- [NLU engine design](docs/architecture/nlu_engine_design.md)
+- [Dialogue engine design](docs/architecture/dialogue_engine_design.md)
+
+Backend, Data & Integration Design is next, subject to final review and approval. Application implementation requires completion of the remaining architecture and Project Foundation approvals.

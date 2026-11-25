@@ -1,6 +1,6 @@
 # NLP-First Backend Architecture
 
-- Version: 0.1.0
+- Version: 0.1.1
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 02 — Backend Architecture & Scalability Research
 
@@ -53,7 +53,7 @@ Block execution when Redis is unavailable or required state is missing. Recover 
 
 ## PostgreSQL mock financial truth
 
-PostgreSQL is approved as the authoritative store for synthetic users, accounts, cards, authorized recipient history, balances, transfer records, durable outcomes, persistent operation identities and applicable safe confirmation or authorization references. Use ACID transactions, primary and foreign keys, uniqueness and applicable check constraints, and exact monetary values such as integer base units or exact decimals. Avoid floating-point money. Final schema and base unit remain open. SQLAlchemy, an async PostgreSQL driver and Alembic are proposals pending foundation review.
+PostgreSQL is approved as the authoritative store for synthetic users, accounts, cards, authorized recipient history, balances, transfer records, durable outcomes, persistent operation identities and applicable safe confirmation or authorization references. Use ACID transactions, primary and foreign keys, uniqueness and applicable check constraints, and exact monetary values such as integer base units or exact decimals. Avoid floating-point money. The [core design](../architecture/system_architecture.md) uses Integer IRR at the application boundary. Final database schema, exact column encoding, and bounds remain open for Subtask 02. SQLAlchemy, an async PostgreSQL driver and Alembic are proposals pending foundation review.
 
 Inside the mock service, independently revalidate funds and use row-level locking or equivalent transactional concurrency control with consistent ordering where applicable. Commit atomic debit and credit with the logical identity and durable outcome within the appropriate transaction boundary. Keep transactions short, outside user interaction, inference, OTP collection and remote calls. SC-066 illustrates shared funds across independently authorized sessions: at most one competing transfer can succeed when funds permit only one. Preserve equal debit and credit, no partial or duplicate effects, and no unauthorized negative balance.
 

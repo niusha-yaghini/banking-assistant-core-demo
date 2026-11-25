@@ -79,7 +79,7 @@ Read README.md for project objectives and scope.
 
 ## Current Phase
 
-Research & Technical Investigation — Backend Architecture & Scalability Research Documentation Review.
+System Architecture Design — Core Architecture & Component Design Complete; Backend, Data & Integration Design Next.
 
 Use docs/requirements/requirements.md as the canonical requirements source. Follow the approved scope and evaluation specifications.
 
@@ -87,7 +87,9 @@ The selected logical direction is the [Optimized Neural Hybrid Pipeline](docs/re
 
 Prioritize Persian NLP, joint NLU, calibrated routing, and deterministic dialogue. The approved [NLP-First Modular Monolith](docs/research/backend_architecture.md) retains the full three-tier cascade with replaceable bounded inference workers, Redis session state, PostgreSQL authoritative mock financial storage, and simple MCP. Keep essential banking safeguards independent of models and defer unnecessary enterprise infrastructure.
 
-Obtain Task 04 — System Architecture Design and Project Foundation approvals before application implementation.
+Follow the approved [core architecture](docs/architecture/system_architecture.md), [NLU design](docs/architecture/nlu_engine_design.md) and [dialogue design](docs/architecture/dialogue_engine_design.md). The NLP-first Modular Monolith has five logical layers and a lightweight ConversationOrchestrator. Use model-independent Pydantic contracts and Protocol interfaces at meaningful boundaries. Preserve the full three-tier cascade, separate joint intent/entity models, deterministic state and policy, and independent banking validation. Keep the implementation minimal.
+
+Obtain approval for the remaining Task 04 architecture work, including Backend, Data & Integration Design, and Project Foundation before application implementation.
 
 Do not begin architecture implementation until the
 requirements, research, and architecture design phases

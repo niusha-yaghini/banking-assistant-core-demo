@@ -1,6 +1,6 @@
 # Task-Oriented Dialogue Architecture
 
-- Version: 0.1.2
+- Version: 0.1.3
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -59,7 +59,7 @@ flowchart TD
 
 FastAPI validates requests and supplies trusted session context to both layers. NLU receives only minimal authorized context and returns untrusted structured candidates. State and policy exchange versioned state and permitted actions. Clarification, collection and cancellation can be handled without unnecessary banking calls. Banking actions pass through the executor, independent validation and applicable MCP capabilities. The mock service enforces financial invariants using its own authoritative records. Validated results, including explicit unknown outcomes, feed back into state and policy before NLG. Conversational state can reference a result but cannot establish financial truth. New turns and outcome feedback support multi-turn, sequential compound tasks and recovery.
 
-Cross-cutting concerns include authentication, authorization, session isolation, concurrency control, error handling, financial consistency, privacy-safe observability, performance monitoring and model independence. This is a logical architecture. The approved [NLP-first modular backend](backend_architecture.md) uses Redis for versioned sessions, PostgreSQL for authoritative mock financial state, bounded inference workers and simple MCP. Detailed synchronization, serving configuration and topology remain open.
+Cross-cutting concerns include authentication, authorization, session isolation, concurrency control, error handling, financial consistency, privacy-safe observability, performance monitoring and model independence. This is a logical architecture. The [core design](../architecture/system_architecture.md) specifies five layers and a lightweight ConversationOrchestrator with feedback into state and policy. The approved [NLP-first modular backend](backend_architecture.md) uses Redis for versioned sessions, PostgreSQL for authoritative mock financial state, bounded inference workers and simple MCP. Detailed synchronization, serving configuration and topology remain open.
 
 ## Draw.io consistency review
 
