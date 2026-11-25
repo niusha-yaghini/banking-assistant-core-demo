@@ -1,6 +1,6 @@
 # Persian Neural NLU Approach
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -20,7 +20,7 @@ Use a custom normalizer with Python standard-library Unicode handling and regex 
 | 2 | Advanced Transformer, deeper semantic analysis for recoverable linguistic uncertainty, same joint output | ParsBERT `HooshvareLab/bert-fa-base-uncased` is the primary candidate. Verify revision, license, tokenizer, resources and task performance. It may serve as a distillation teacher. |
 | 3 | Constrained LLM interpretation for difficult requests, including compound candidates and unresolved ambiguity | Model, provider, runtime and deployment TBD. External API access needs explicit permission and data-handling review. |
 
-All three tiers are planned. Runtime activation of fallback paths depends on evaluation, licensing, resources and approval. No tier can execute actions or call banking tools directly. The LLM cannot access the banking database, mutate authoritative state, approve or authorize transfers, select ambiguous recipients without evidence, invent missing details, or override gates.
+All three tiers are planned with [bounded, replaceable inference workers](model_serving_and_scalability.md) off the FastAPI event loop. Dedicated distributed serving and simultaneous residency are optional design choices. Runtime activation of fallback paths depends on evaluation, licensing, resources and approval. No tier can execute actions or call banking tools directly. The LLM cannot access the banking database, mutate authoritative state, approve or authorize transfers, select ambiguous recipients without evidence, invent missing details, or override gates.
 
 ## Joint model and extraction
 

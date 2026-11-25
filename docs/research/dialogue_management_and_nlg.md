@@ -1,6 +1,6 @@
 # Deterministic Dialogue Management and Persian NLG
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -10,7 +10,7 @@ Use a structured State Manager, a conceptual per-task FSM, deterministic policy,
 
 ## State, lifecycle and policy
 
-Session state contains trusted identity, current conversation context, active task, sequential queue, suspended tasks, dependencies, validated slots, task state version, confirmation and authorization status, and established or unknown operation outcome. Keep authoritative financial records separate. The Session State Store remains technology-independent. Versioned updates must prevent stale turns from executing old actions. Exact storage, synchronization and expiry mechanisms are open.
+Session state contains trusted identity, current conversation context, active task, sequential queue, suspended tasks, dependencies, validated slots, task state version, confirmation and authorization status, and established or unknown operation outcome. Keep authoritative financial records separate. The Session State Store contract remains independent of the approved Redis adapter. Atomic versioned updates must prevent stale turns from executing old actions. Redis keys, expiry and same-session coordination remain open. PostgreSQL holds authoritative mock financial records. See [backend architecture](backend_architecture.md).
 
 ```mermaid
 stateDiagram-v2
@@ -65,7 +65,7 @@ Group candidates into ordered tasks with dependencies. Carry verified informatio
 
 ## Banking execution and result feedback
 
-The executor independently validates typed inputs, trusted authentication, ownership and operation permissions, explicit transaction confirmation, bound mock OTP and duplicate prevention. It invokes applicable MCP capabilities, validates results and handles failure or reconciliation without unsafe retries. Policy and NLU cannot authorize execution. The mock service independently validates permissions, available funds and atomic fee-free financial effects. Session isolation alone cannot establish shared-funds consistency. Locking, database and distributed transaction decisions remain open.
+The executor independently validates typed inputs, trusted authentication, ownership and operation permissions, explicit transaction confirmation, bound mock OTP and duplicate prevention. It invokes applicable MCP capabilities, validates results and handles failure or reconciliation without unsafe retries. Policy and NLU cannot authorize execution. The mock service independently validates permissions, available funds and atomic fee-free financial effects. Session isolation alone cannot establish shared-funds consistency. PostgreSQL ACID transactions are approved. Schema, isolation, locking and reconciliation details remain open.
 
 Banking Operation Executor → Validated Operation Result → Dialogue State Manager → Dialogue Policy Engine. Use established outcomes to advance, reject or finish tasks and feed NLG. Unknown results stay unknown pending authoritative reconciliation. Prevent prior confirmation or OTP from being reused after changes or on a deliberately new transfer. Apply FR-024 to downstream tasks before continuation.
 

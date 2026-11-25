@@ -1,6 +1,6 @@
 # AI Approach Comparison and Implementation Direction
 
-- Version: 0.1.0
+- Version: 0.1.1
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -22,6 +22,8 @@ Record the stakeholder decision and a qualitative comparison. No project benchma
 Proceed directly with the selected architecture. Use Persian preprocessing, compact joint Transformer Tier 1, advanced joint Transformer Tier 2 with ParsBERT as candidate, and constrained LLM Tier 3. A common model-independent contract carries intent, entities and task associations. Calibrated uncertainty governs bounded routing. Deterministic state, per-task FSM, sequential orchestration and policy govern permitted actions. The executor independently validates banking actions through MCP and a stateful mock service. Dynamic Persian templates use trusted fields and established results, with controlled knowledge for optional Q&A. Task 04 owns detailed architecture and runtime design.
 
 No initial separate implementations for TF-IDF plus Logistic Regression, CNN, BiLSTM, unrelated Transformer stacks or alternative complete dialogue systems. During Testing & Performance Evaluation, compare encoder-only configurations, LLM NLU through the same contract and the integrated three-tier cascade. Use equivalent held-out data, criteria and safeguards. Match hardware and runtime when feasible and document differences. Final experiment configuration remains open. Preserve authorized and comparable MVP evaluation when evidence becomes available. Existing System Analysis is blocked on authorized MVP evidence and the LLM has no verified causal attribution for reported scaling limits.
+
+The approved [NLP-first modular backend](backend_architecture.md) uses FastAPI and AsyncIO, bounded workers, Redis sessions, PostgreSQL financial records, and simple MCP. [Essential banking safety](security_and_reliability.md) is mandatory. Distributed serving and enterprise security platforms are deferred.
 
 ## Technology status
 
@@ -49,7 +51,7 @@ The 70,000 synthetic users are fixture population. Sustained 70,000 in-flight re
 | Resolving phase | Decisions |
 |---|---|
 | AI research and dependency review | Exact compact and advanced checkpoint revisions, Tier 3 model and runtime, licensing and commercial use, compatibility, distillation need, quantization and ONNX suitability. |
-| Task 04 architecture and Project Foundation | Common interface and task/dependency representation, cascade budgets, session and financial state stores, concurrency control, serving boundaries. |
+| Task 04 architecture and Project Foundation | Common interface and task/dependency representation, cascade budgets, Redis session and PostgreSQL financial schemas, synchronization, bounded worker configuration and serving boundaries. |
 | Task 05 Synthetic Dataset Development | Dataset size, labels, grouping annotation, class balance and independent splits. |
 | Training, calibration and Testing & Performance Evaluation | Calibration method, confidence thresholds, OOD checks, final comparison configurations and measured resources. |
 | Backend and scalability research, deployment and production validation | Serving infrastructure, topology, concurrency strategies, workload and SLA/SLO. |

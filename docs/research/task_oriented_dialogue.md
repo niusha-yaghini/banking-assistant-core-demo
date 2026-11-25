@@ -1,6 +1,6 @@
 # Task-Oriented Dialogue Architecture
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -59,7 +59,7 @@ flowchart TD
 
 FastAPI validates requests and supplies trusted session context to both layers. NLU receives only minimal authorized context and returns untrusted structured candidates. State and policy exchange versioned state and permitted actions. Clarification, collection and cancellation can be handled without unnecessary banking calls. Banking actions pass through the executor, independent validation and applicable MCP capabilities. The mock service enforces financial invariants using its own authoritative records. Validated results, including explicit unknown outcomes, feed back into state and policy before NLG. Conversational state can reference a result but cannot establish financial truth. New turns and outcome feedback support multi-turn, sequential compound tasks and recovery.
 
-Cross-cutting concerns include authentication, authorization, session isolation, concurrency control, error handling, financial consistency, privacy-safe observability, performance monitoring and model independence. This is a logical architecture. Storage, serving, synchronization, infrastructure and topology remain open.
+Cross-cutting concerns include authentication, authorization, session isolation, concurrency control, error handling, financial consistency, privacy-safe observability, performance monitoring and model independence. This is a logical architecture. The approved [NLP-first modular backend](backend_architecture.md) uses Redis for versioned sessions, PostgreSQL for authoritative mock financial state, bounded inference workers and simple MCP. Detailed synchronization, serving configuration and topology remain open.
 
 ## Draw.io consistency review
 
@@ -67,7 +67,7 @@ Reviewed all eight pages of the [editable target architecture](../architecture/b
 
 ## Traceability, limitations and references
 
-BR-001, BR-002, BR-005, BR-006; FR-004–FR-016, FR-019–FR-024; NFR-006–NFR-008, NFR-010–NFR-014. Task 04 will refine interfaces and lifecycle ownership. Backend research must establish viable concurrency and storage approaches. No deployed behavior is implied.
+BR-001, BR-002, BR-005, BR-006; FR-004–FR-016, FR-019–FR-024; NFR-006–NFR-008, NFR-010–NFR-014. Task 04 will refine interfaces and lifecycle ownership. Task 04 will detail the approved storage boundaries and concurrency controls. No deployed behavior is implied.
 
 [Requirements](../requirements/requirements.md) · [PoC scope](../requirements/poc_scope.md) · [Evaluation metrics](../requirements/evaluation_metrics.md) · [NLU](nlu_approaches.md) · [Dialogue and NLG](dialogue_management_and_nlg.md) · [Comparison](ai_approach_comparison.md).
 

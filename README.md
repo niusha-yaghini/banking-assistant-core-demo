@@ -2,7 +2,7 @@
 
 ## Document Information
 
-- Version: 0.1.3
+- Version: 0.1.4
 - Status: Draft
 - Phase: Research & Technical Investigation
 - Target Customer: Bank Sepah
@@ -126,7 +126,7 @@ The synthetic PoC covers balance inquiry, card-to-card and account-to-account tr
 
 ## 8. Research & Architecture
 
-Current phase: Research & Technical Investigation — AI Research Complete; Backend Architecture & Scalability Research Next. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
+Current phase: Research & Technical Investigation — Backend Architecture & Scalability Research Documentation Review. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
 
 The selected logical direction is the **Optimized Neural Hybrid Pipeline with Deterministic Dialogue Management**. The planned NLU cascade starts with a compact Transformer, escalates eligible uncertainty to an advanced encoder, and uses constrained LLM interpretation as a bounded fallback. MiniLM and ParsBERT are research-stage candidates. Deterministic policy manages dialogue. Independent execution and mock banking controls enforce permissions, transaction gates and financial consistency.
 
@@ -137,3 +137,13 @@ Detailed architecture and foundation approvals precede incremental implementatio
 - [Dialogue management and Persian NLG](docs/research/dialogue_management_and_nlg.md)
 - [AI approach comparison and evaluation strategy](docs/research/ai_approach_comparison.md)
 - [Editable Draw.io target architecture](docs/architecture/banking_assistant_optimized_architecture.drawio)
+
+### Approved backend research direction
+
+The **NLP-First Modular Monolith** prioritizes Persian NLP, three-tier neural NLU and deterministic dialogue. The approved approach uses FastAPI and AsyncIO with bounded replaceable inference workers, Redis with atomic session versioning, PostgreSQL ACID transactions for authoritative mock balances and outcomes, and a simple MCP client and mock server. Essential banking safeguards, structured logging and basic metrics apply throughout.
+
+Start with local development and optional Docker Compose. Microservices, Kubernetes, WAF, SIEM and advanced distributed infrastructure are deferred. This is a logical research direction. Task 04 — System Architecture Design is next, subject to final research review and approval. Implementation also requires Project Foundation approval.
+
+- [Backend architecture](docs/research/backend_architecture.md)
+- [Model serving and scalability](docs/research/model_serving_and_scalability.md)
+- [Security and reliability](docs/research/security_and_reliability.md)

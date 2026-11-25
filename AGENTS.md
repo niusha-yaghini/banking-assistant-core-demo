@@ -79,13 +79,15 @@ Read README.md for project objectives and scope.
 
 ## Current Phase
 
-Research & Technical Investigation — AI Research Complete; Backend Architecture & Scalability Research Next.
+Research & Technical Investigation — Backend Architecture & Scalability Research Documentation Review.
 
 Use docs/requirements/requirements.md as the canonical requirements source. Follow the approved scope and evaluation specifications.
 
 The selected logical direction is the [Optimized Neural Hybrid Pipeline](docs/research/task_oriented_dialogue.md) with deterministic dialogue management and independent banking safeguards.
 
-Obtain the required Project Foundation approvals before application implementation.
+Prioritize Persian NLP, joint NLU, calibrated routing, and deterministic dialogue. The approved [NLP-First Modular Monolith](docs/research/backend_architecture.md) retains the full three-tier cascade with replaceable bounded inference workers, Redis session state, PostgreSQL authoritative mock financial storage, and simple MCP. Keep essential banking safeguards independent of models and defer unnecessary enterprise infrastructure.
+
+Obtain Task 04 — System Architecture Design and Project Foundation approvals before application implementation.
 
 Do not begin architecture implementation until the
 requirements, research, and architecture design phases
