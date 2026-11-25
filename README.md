@@ -1,10 +1,10 @@
-# Banking Assistant Core - Requirements Specification
+# Banking Assistant Core
 
 ## Document Information
 
-- Version: 0.1.1
+- Version: 0.1.3
 - Status: Draft
-- Phase: Requirements Analysis
+- Phase: Research & Technical Investigation
 - Target Customer: Bank Sepah
 
 ## 1. Product Overview
@@ -122,4 +122,18 @@ and refinement.
 - [Reference conversation scenarios](docs/requirements/conversation_scenarios.md)
 - [Evaluation metrics](docs/requirements/evaluation_metrics.md)
 
-Current phase: Requirements Analysis — Final Requirements Baseline Review. The synthetic PoC covers balance inquiry, card-to-card and account-to-account transfers, limited Banking Q&A (Should), stateful fee-free mock banking, FastAPI, MCP, Swagger UI and Simple Chat UI. Compare non-LLM and LLM candidates. Independent quality targets are 95% intent accuracy, 95% overall end-to-end task success and 95% positive banking task success. Safety, privacy, financial and mandatory integration gates remain independent. Local benchmarks do not certify production capacity.
+The synthetic PoC covers balance inquiry, card-to-card and account-to-account transfers, limited Banking Q&A (Should), stateful fee-free mock banking, FastAPI, MCP, Swagger UI and Simple Chat UI. Compare non-LLM and LLM candidates. Independent quality targets are 95% intent accuracy, 95% overall end-to-end task success and 95% positive banking task success. Safety, privacy, financial and mandatory integration gates remain independent. Local benchmarks do not certify production capacity.
+
+## 8. Research & Architecture
+
+Current phase: Research & Technical Investigation — AI Research Complete; Backend Architecture & Scalability Research Next. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
+
+The selected logical direction is the **Optimized Neural Hybrid Pipeline with Deterministic Dialogue Management**. The planned NLU cascade starts with a compact Transformer, escalates eligible uncertainty to an advanced encoder, and uses constrained LLM interpretation as a bounded fallback. MiniLM and ParsBERT are research-stage candidates. Deterministic policy manages dialogue. Independent execution and mock banking controls enforce permissions, transaction gates and financial consistency.
+
+Detailed architecture and foundation approvals precede incremental implementation. The research documents describe design decisions and planned verification.
+
+- [Task-oriented dialogue and logical architecture](docs/research/task_oriented_dialogue.md)
+- [Persian NLU and three-tier routing](docs/research/nlu_approaches.md)
+- [Dialogue management and Persian NLG](docs/research/dialogue_management_and_nlg.md)
+- [AI approach comparison and evaluation strategy](docs/research/ai_approach_comparison.md)
+- [Editable Draw.io target architecture](docs/architecture/banking_assistant_optimized_architecture.drawio)

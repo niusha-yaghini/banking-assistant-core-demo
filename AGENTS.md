@@ -79,9 +79,13 @@ Read README.md for project objectives and scope.
 
 ## Current Phase
 
-Requirements Analysis — Final Requirements Baseline Review.
+Research & Technical Investigation — AI Research Complete; Backend Architecture & Scalability Research Next.
 
 Use docs/requirements/requirements.md as the canonical requirements source. Follow the approved scope and evaluation specifications.
+
+The selected logical direction is the [Optimized Neural Hybrid Pipeline](docs/research/task_oriented_dialogue.md) with deterministic dialogue management and independent banking safeguards.
+
+Obtain the required Project Foundation approvals before application implementation.
 
 Do not begin architecture implementation until the
 requirements, research, and architecture design phases
