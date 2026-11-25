@@ -1,110 +1,125 @@
-# Banking Assistant Core
+# Banking Assistant Core - Requirements Specification
 
-## Project Overview
+## Document Information
 
-A model-agnostic, task-oriented conversational AI core
-for Persian-language banking services.
+- Version: 0.1.1
+- Status: Draft
+- Phase: Requirements Analysis
+- Target Customer: Bank Sepah
 
-The project focuses on architecture research, design,
-implementation, and evaluation of a scalable banking
-assistant through a Proof of Concept (PoC).
+## 1. Product Overview
 
-## Project Objectives
+The product is a Persian-language, task-oriented
+banking assistant integrated into a mobile banking
+application.
 
-- Design a modular and maintainable architecture.
-- Evaluate LLM-based and non-LLM-based approaches.
-- Support structured multi-turn banking conversations.
-- Integrate banking capabilities through MCP.
-- Evaluate accuracy, latency, throughput, and scalability.
-- Compare the proposed architecture with the existing MVP.
+The assistant is intended to support both banking
+information inquiries and banking operations through
+natural language conversations.
 
-## PoC Scope
+The system must be extensible to support additional
+banking services in the future.
 
-- Persian text-based conversations
-- Intent detection
-- Entity and slot extraction
-- Dialogue state management
-- Missing information handling
-- Ambiguity resolution
-- User confirmation
-- Balance inquiry
-- Money transfer simulation
-- Recipient history
-- Mock authentication and OTP
-- Mock banking APIs
-- Unsupported intent handling
+## 2. Business Context
 
-## Technical Requirements
+- Target channel: Mobile banking application.
+- Primary language: Persian.
+- Approved production requirement: sustain 70,000 concurrent in-flight requests for the banking assistant and design for sudden spikes. Duration and spike parameters remain TBD.
+- Estimated total production user population: approximately 5–10 million, unverified and not a confirmed requirement.
+- Initial PoC fixture population: 70,000 synthetic banking users. Fixture size does not establish production data capacity.
+- Production peak request arrival rate, sustained throughput, response latency targets, SLA, availability targets, infrastructure and deployment topology: TBD.
+- User authentication: Existing mobile banking session.
+- Interaction types: Information inquiries and banking
+  operations.
+- Existing solution: LLM-based MVP, reportedly insufficient for target concurrency; independent evidence and cause remain TBD.
+- Production deployment environment: TBD.
 
-- Python 3.12
-- FastAPI
-- Model Context Protocol (MCP)
-- Model-agnostic architecture
-- Synthetic datasets
-- Automated testing
-- Performance and load testing
+The reported in-flight request count is distinct from RPS, concurrent sessions, and registered users. See the [evaluation specification](docs/requirements/evaluation_metrics.md) for measurement boundaries.
 
-## Scalability Evaluation
+## 3. Business Requirements
 
-The target system is intended to serve approximately
-70,000 users.
+This is a non-canonical summary. The [requirements specification](docs/requirements/requirements.md) is the canonical BR, FR and NFR source.
 
-The PoC will evaluate:
+### BR-001 - Natural Language Banking
 
-- Concurrent requests
-- Response latency
-- Request throughput
-- Resource utilization
-- Error rate
-- Task completion rate
-- Session isolation
+Enable users to interact with banking services through
+natural Persian-language conversations.
 
-Production concurrency requirements and infrastructure
-capacity will be determined separately.
+### BR-002 - Banking Task Completion
 
-## Development Environment
+Enable accurate and reliable completion of supported
+banking operations.
 
-- OS: Windows
-- Python: 3.12.10
-- CPU: Intel Core i7-11700 (8 cores, 16 threads)
-- RAM: 32 GB
-- GPU: NVIDIA GeForce (2 GB VRAM)
-- Development strategy: CPU-first
+### BR-003 - Banking Information Assistance
 
-## Repository Strategy
+Provide relevant and reliable answers to supported
+banking-related questions.
 
-- main: Stable branch
-- poc/architecture: Architecture research and PoC development
+### BR-004 - Scalability
 
-## Security and Privacy
+Measure performance and scalability under defined workloads. The reported production concurrency requires future validation under confirmed workload and deployment conditions.
 
-- No real banking transactions.
+### BR-005 - Security and Reliability
+
+Ensure secure user context handling, operation
+validation, authorization, and session isolation.
+
+### BR-006 - Extensibility
+
+Enable integration of additional banking services
+without extensive redesign of the assistant core.
+
+### BR-007 - Operational Efficiency
+
+Balance response latency, accuracy, infrastructure
+cost, and computational resource utilization.
+
+### BR-008 - Architecture Evaluation
+
+Evaluate and compare the proposed architecture
+against the existing LLM-based MVP using measurable
+technical criteria.
+
+## 4. Initial Constraints
+
+- Persian-language support.
+- FastAPI and MCP integration requirements.
+- Model-agnostic architecture.
+- Synthetic data for PoC development.
+- Mock banking APIs.
+- No real financial transactions.
 - No real customer data.
-- No credentials or secrets in version control.
-- Synthetic data and mock banking services only.
-- AI-assisted development must comply with company policies.
+- Text-based PoC.
+- CPU-first local development environment.
 
-## Local Setup
+## 5. Open Questions
 
-Create a virtual environment:
+- Production deployment environment.
+- Sustained validation duration, spike parameters, and workload characteristics.
+- Peak request rate and traffic patterns.
+- Required response latency and availability targets.
+- Production authentication and authorization contracts.
+- Transaction confirmation and OTP policies.
+- Available production infrastructure.
+- Existing MVP architecture and performance metrics.
+- Banking API contracts.
+- Banking knowledge sources.
+- Regulatory and security requirements.
 
-    py -3.12 -m venv .venv
+## 6. Requirements Status
 
-Activate the virtual environment:
+The requirements in this document represent the
+current project understanding.
 
-    .\.venv\Scripts\Activate.ps1
+They are subject to stakeholder review, validation,
+and refinement.
 
-Upgrade pip:
+## 7. Requirements baseline documents
 
-    python -m pip install --upgrade pip
+- [Requirements](docs/requirements/requirements.md)
+- [PoC scope](docs/requirements/poc_scope.md)
+- [Use cases](docs/requirements/use_cases.md)
+- [Reference conversation scenarios](docs/requirements/conversation_scenarios.md)
+- [Evaluation metrics](docs/requirements/evaluation_metrics.md)
 
-## Project Status
-
-Project initialization and development environment setup.
-
-Architecture and implementation decisions are subject
-to further research and evaluation.
-
-## Access
-
-Private internal company repository.
+Current phase: Requirements Analysis — Final Requirements Baseline Review. The synthetic PoC covers balance inquiry, card-to-card and account-to-account transfers, limited Banking Q&A (Should), stateful fee-free mock banking, FastAPI, MCP, Swagger UI and Simple Chat UI. Compare non-LLM and LLM candidates. Independent quality targets are 95% intent accuracy, 95% overall end-to-end task success and 95% positive banking task success. Safety, privacy, financial and mandatory integration gates remain independent. Local benchmarks do not certify production capacity.

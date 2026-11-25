@@ -57,8 +57,7 @@ Read README.md for project objectives and scope.
 
 - Treat model-generated outputs as untrusted inputs.
 - Validate banking operations independently of models.
-- Require mock authentication and confirmation for
-  simulated money transfers.
+- Require mock authentication, explicit confirmation and transaction-bound mock OTP for simulated money transfers. Preserve approved financial invariants and duplicate prevention.
 - Preserve session isolation.
 
 ## Testing and Evaluation
@@ -80,7 +79,9 @@ Read README.md for project objectives and scope.
 
 ## Current Phase
 
-Project initialization and development environment setup.
+Requirements Analysis — Final Requirements Baseline Review.
+
+Use docs/requirements/requirements.md as the canonical requirements source. Follow the approved scope and evaluation specifications.
 
 Do not begin architecture implementation until the
 requirements, research, and architecture design phases
