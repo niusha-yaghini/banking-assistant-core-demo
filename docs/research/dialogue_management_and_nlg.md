@@ -1,6 +1,6 @@
 # Deterministic Dialogue Management and Persian NLG
 
-- Version: 0.1.2
+- Version: 0.1.4
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -10,7 +10,7 @@ Use a structured State Manager, a conceptual per-task FSM, deterministic policy,
 
 ## State, lifecycle and policy
 
-Session state contains trusted identity, current conversation context, active task, sequential queue, suspended tasks, dependencies, validated slots, task state version, confirmation and authorization status, and established or unknown operation outcome. Keep authoritative financial records separate. The Session State Store contract remains independent of the approved Redis adapter. Atomic versioned updates must prevent stale turns from executing old actions. Redis keys, expiry and same-session coordination remain open. PostgreSQL holds authoritative mock financial records. See [backend architecture](backend_architecture.md).
+Session state contains trusted identity, current conversation context, active task, sequential queue, suspended tasks, dependencies, validated slots, task state version, confirmation and authorization status, and established or unknown operation outcome. Keep authoritative financial records separate. The Session State Store contract remains independent of the approved Redis adapter. Atomic versioned updates must prevent stale turns from executing old actions. The [data specification](../architecture/data_storage_design.md) defines Redis JSON, versioned updates and session coordination. PostgreSQL holds authoritative mock financial records. See [backend architecture](backend_architecture.md).
 
 ```mermaid
 stateDiagram-v2
@@ -23,18 +23,21 @@ stateDiagram-v2
   AWAITING_AUTHORIZATION --> AWAITING_CONFIRMATION: confirmation invalid
   AWAITING_AUTHORIZATION --> AWAITING_AUTHORIZATION: OTP absent invalid or expired
   AWAITING_AUTHORIZATION --> EXECUTING: fresh bound OTP and independent checks
-  AWAITING_CONFIRMATION --> VALIDATING: correction invalidates gates
-  AWAITING_AUTHORIZATION --> VALIDATING: correction invalidates gates
+  AWAITING_CONFIRMATION --> CORRECTION_PENDING: authoritative correction-begin invalidates gates
+  AWAITING_AUTHORIZATION --> CORRECTION_PENDING: authoritative correction-begin invalidates gates
+  CORRECTION_PENDING --> CORRECTION_PENDING: collect revised details; old snapshot cannot execute
+  CORRECTION_PENDING --> AWAITING_CONFIRMATION: complete revised details independently validated
   COLLECTING_SLOTS --> SUSPENDED
   AWAITING_CONFIRMATION --> SUSPENDED
   AWAITING_AUTHORIZATION --> SUSPENDED
   SUSPENDED --> VALIDATING: resume and revalidate
-  CREATED --> CANCELLED
-  COLLECTING_SLOTS --> CANCELLED
-  VALIDATING --> CANCELLED
-  AWAITING_CONFIRMATION --> CANCELLED
-  AWAITING_AUTHORIZATION --> CANCELLED
-  SUSPENDED --> CANCELLED
+  CREATED --> CANCELLED: local before operation exists; otherwise cancel_transfer
+  COLLECTING_SLOTS --> CANCELLED: local before operation exists; otherwise cancel_transfer
+  VALIDATING --> CANCELLED: local before operation exists; otherwise cancel_transfer
+  AWAITING_CONFIRMATION --> CANCELLED: cancel_transfer established cancellation
+  AWAITING_AUTHORIZATION --> CANCELLED: cancel_transfer established cancellation
+  SUSPENDED --> CANCELLED: local before operation exists; otherwise cancel_transfer
+  CORRECTION_PENDING --> CANCELLED: authoritative cancel_transfer
   EXECUTING --> COMPLETED: established success
   EXECUTING --> REJECTED: definitive rejection
   EXECUTING --> FAILED: established failure
@@ -42,6 +45,7 @@ stateDiagram-v2
   UNKNOWN_OUTCOME --> COMPLETED: reconciled success
   UNKNOWN_OUTCOME --> REJECTED: reconciled rejection
   UNKNOWN_OUTCOME --> FAILED: reconciled failure
+  UNKNOWN_OUTCOME --> CANCELLED: cancellation committed and no effects authoritatively established
 ```
 
 ```mermaid
@@ -55,7 +59,7 @@ stateDiagram-v2
   AuthorizedRead --> SafeUnavailable
 ```
 
-These diagrams describe representative transfer and balance paths. A balance read has no transfer OTP. Reject invalid transitions and stale actions. A correction revalidates changed details, invalidates both transfer gates and requires a full revised summary, explicit confirmation and fresh bound mock OTP. Cancellation is allowed before execution. Resume revalidates state and gates. UNKNOWN_OUTCOME is nondefinitive and may be reconciled later.
+These diagrams describe representative transfer and balance paths. A balance read has no transfer OTP. Reject invalid transitions and stale actions. Material correction first calls validate_transfer in correction-begin mode to lock the authoritative row, verify ownership/revision/pending state, advance its revision and invalidate confirmation, authorization and challenges before collecting new fields. CORRECTION_PENDING is non-executable even though the old details remain stored. Correction-completion independently validates the full revised details and requires a fresh complete summary, confirmation and bound mock OTP. Before a financial operation exists, cancellation is local; after persistence it uses cancel_transfer. If an outcome is uncertain, reconcile through authoritative status. UNKNOWN_OUTCOME may become CANCELLED only on evidence of committed cancellation and no financial effects; a missing row, timeout or disconnect is not evidence. Committed transfers cannot be cancelled retroactively. Resume revalidates state and gates.
 
 Policy selects the next permitted typed action independently of any model. Representative actions: CLARIFY_INTENT, CLARIFY_METHOD, REQUEST_SLOT, RESOLVE_AMBIGUITY, REQUEST_CORRECTION, REQUEST_CONFIRMATION, REQUEST_AUTHORIZATION, EXECUTE_BANKING_OPERATION, CANCEL_TASK, SUSPEND_TASK, RESUME_TASK, HANDLE_UNKNOWN_OUTCOME, HANDLE_SERVICE_FAILURE, UNSUPPORTED_REQUEST and PROVIDE_RESPONSE. Dialogue actions can collect details or respond without bank calls. Transaction decisions are deterministic, independent of LLM-driven or reinforcement-learning action selection.
 
@@ -65,7 +69,7 @@ Group candidates into ordered tasks with dependencies. Carry verified informatio
 
 ## Banking execution and result feedback
 
-The executor independently validates typed inputs, trusted authentication, ownership and operation permissions, explicit transaction confirmation, bound mock OTP and duplicate prevention. It invokes applicable MCP capabilities, validates results and handles failure or reconciliation without unsafe retries. Policy and NLU cannot authorize execution. The mock service independently validates permissions, available funds and atomic fee-free financial effects. Session isolation alone cannot establish shared-funds consistency. PostgreSQL ACID transactions are approved. Schema, isolation, locking and reconciliation details remain open.
+The executor independently validates typed inputs, trusted authentication, ownership and operation permissions, explicit transaction confirmation, bound mock OTP and duplicate prevention. Confirmation, OTP, correction and cancellation mutate authoritative metadata through applicable controlled MCP capabilities; Redis synchronizes only after established authoritative changes. It invokes applicable MCP capabilities, validates results and handles failure or reconciliation without unsafe retries. Policy and NLU cannot authorize execution. The mock service independently validates permissions, same-underlying-account rejection, available funds and atomic fee-free financial effects. Session isolation alone cannot establish shared-funds consistency. PostgreSQL ACID transactions are approved. The [banking specification](../architecture/banking_integration_design.md) defines row locking and request-driven reconciliation.
 
 Banking Operation Executor → Validated Operation Result → Dialogue State Manager → Dialogue Policy Engine. Use established outcomes to advance, reject or finish tasks and feed NLG. Unknown results stay unknown pending authoritative reconciliation. Prevent prior confirmation or OTP from being reused after changes or on a deliberately new transfer. Apply FR-024 to downstream tasks before continuation.
 
@@ -93,7 +97,7 @@ Complete revised confirmation repeats method, source, destination, value and uni
 
 ## Traceability and limitations
 
-FR-004–FR-024, particularly FR-010, FR-013, FR-014, FR-021, FR-022 and FR-024; NFR-005–NFR-008, NFR-012–NFR-014. SC-031, SC-032, SC-038, SC-039, SC-065 and SC-066 provide reference behaviors. Policy transition details, session expiry, state versioning, knowledge coverage and recovery interfaces await detailed design. No executed verification.
+FR-004–FR-024, particularly FR-010, FR-013, FR-014, FR-021, FR-022 and FR-024; NFR-005–NFR-008, NFR-012–NFR-014. SC-031, SC-032, SC-038, SC-039, SC-065 and SC-066 provide reference behaviors. Task 04 selected the state and recovery architecture; concrete implementation details and verification remain for their designated phases. No executed verification.
 
 [Requirements](../requirements/requirements.md) · [Reference scenarios](../requirements/conversation_scenarios.md) · [Logical architecture](task_oriented_dialogue.md).
 

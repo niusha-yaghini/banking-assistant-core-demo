@@ -1,6 +1,6 @@
 # NLU Engine Design
 
-- Version: 0.1.0
+- Version: 0.1.1
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 01 — Core Architecture & Component Design
 
@@ -18,7 +18,7 @@ Example `كي ۲۵۰` → `کی 250`. Digits map original [3,6) to normalized [3
 
 ## Exact money
 
-Use Integer IRR for validated operations. Synthetic PoC convention: **1 Toman = 10 IRR**. The exact database column type and bounds belong to Subtask 02. Preserve original exact amount and stated unit for confirmation. Use Decimal or exact rational computation before strict integer conversion. Reject bool/coercion as authoritative integers, invalid or nonfinite values, zero or negative transfer amounts, and out-of-range or nonrepresentable results. Do not infer a unit from magnitude.
+Use Integer IRR for validated operations. Synthetic PoC convention: **1 Toman = 10 IRR**. The [data design](data_storage_design.md) specifies BIGINT Integer IRR and exact overflow checks. Preserve original exact amount and stated unit for confirmation. Use Decimal or exact rational computation before strict integer conversion. Reject bool/coercion as authoritative integers, invalid or nonfinite values, zero or negative transfer amounts, and out-of-range or nonrepresentable results. Do not infer a unit from magnitude.
 
 | Input | Candidate treatment |
 |---|---|
@@ -153,4 +153,4 @@ Use one invocation per enabled tier, per-tier timeout and an overall deadline. E
 
 ## Traceability, boundaries and open decisions
 
-BR-001, BR-002; FR-001–FR-003, FR-005, FR-008–FR-011, FR-018, FR-024; NFR-003–NFR-005, NFR-012. Preserve domain-specific fine-tuning, synthetic Persian examples (including compound, contextual, ambiguous, OOD and adversarial), independent training/validation/test splits and approved comparison configurations and MET-026. The 66 scenarios specify behavior and the 70,000 synthetic banking-user fixtures are separate from language training. No dataset, training or benchmark delivered. See [requirements](../requirements/requirements.md), [eval](../requirements/evaluation_metrics.md), [NLU research](../research/nlu_approaches.md) and [system open decisions](system_architecture.md). Task 05 owns labels and data. Worker runtime belongs to Subtask 02. Checkpoints, tokenizer, hyperparameters, loss weights, thresholds and optimization require later evidence.
+BR-001, BR-002; FR-001–FR-003, FR-005, FR-008–FR-011, FR-018, FR-024; NFR-003–NFR-005, NFR-012. Preserve domain-specific fine-tuning, synthetic Persian examples (including compound, contextual, ambiguous, OOD and adversarial), independent training/validation/test splits and approved comparison configurations and MET-026. The 66 scenarios specify behavior and the 70,000 synthetic banking-user fixtures are separate from language training. No dataset, training or benchmark delivered. See [requirements](../requirements/requirements.md), [eval](../requirements/evaluation_metrics.md), [NLU research](../research/nlu_approaches.md) and [system open decisions](system_architecture.md). Task 05 owns labels and data. The [runtime design](api_and_runtime_design.md) selects the initial bounded Thread Executor and its replaceable worker contract. Checkpoints, tokenizer, hyperparameters, loss weights, thresholds and optimization require later evidence.

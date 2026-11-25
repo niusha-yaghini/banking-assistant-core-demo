@@ -1,6 +1,6 @@
 # System Architecture
 
-- Version: 0.1.0
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 01 — Core Architecture & Component Design
 
@@ -117,7 +117,7 @@ banking-assistant-core/
   AGENTS.md
 ```
 
-Package boundaries are approved. Individual filenames may be consolidated during Foundation. Backend package internals are Subtask 02. Generated datasets, weights, venv, local artifacts and secrets stay outside Git.
+Package boundaries are approved. Individual filenames may be consolidated during Foundation. The backend layout below completes the intended package boundaries. Generated datasets, weights, venv, local artifacts and secrets stay outside Git.
 
 ## Responsibilities, interfaces and permitted dependencies
 
@@ -136,7 +136,7 @@ Package boundaries are approved. Individual filenames may be consolidated during
 
 Shared contracts do not import concrete models, databases or FastAPI objects. Policy depends on dialogue/action contracts, executor on banking/integration contracts, and NLG on permitted response data. Adapters implement ports. Wire concrete dependencies at application composition, avoiding circular imports and DI frameworks. Budget synchronous pure work separately from asynchronous I/O and bounded model execution.
 
-Illustrative contracts use Pydantic for validated data and Protocol at interchangeable boundaries. Domain definitions are in [NLU design](nlu_engine_design.md) and [dialogue design](dialogue_engine_design.md). TrustedSession is a validated identity/permission reference created at ingress, TurnEvent is a validated text or structured event discriminator, and UpdateResult distinguishes applied, stale and unavailable. Session loading, execution coordination and final wire details belong to Subtask 02.
+Illustrative contracts use Pydantic for validated data and Protocol at interchangeable boundaries. Domain definitions are in [NLU design](nlu_engine_design.md) and [dialogue design](dialogue_engine_design.md). TrustedSession is a validated identity/permission reference created at ingress, TurnEvent is a validated text or structured event discriminator, and UpdateResult distinguishes applied, stale and unavailable. The [API](api_and_runtime_design.md), [data](data_storage_design.md) and [banking](banking_integration_design.md) specifications define the wire, ownership and coordination semantics.
 
 ```python
 class TextNormalizer(Protocol):
@@ -223,9 +223,9 @@ sequenceDiagram
     O->>N: Render stale or unavailable response
   else Coordinated action
     S-->>O: Current action reference
-    O->>E: Validated details and trusted gate references
+  O->>E: Validated details and trusted gate references
     E->>E: Check permissions, versions, confirmation, OTP, duplicate safety
-    E->>M: Scoped invocation with logical identity if eligible
+    E->>M: Prepare, confirm, verify, correct, cancel or execute via approved capability
     M-->>E: Authoritative result or uncertain return
     E-->>O: Validated BankingResult
     O->>D: Guarded result application and policy re-evaluation
@@ -233,7 +233,7 @@ sequenceDiagram
   end
 ```
 
-If result application conflicts after execution may have occurred, reconcile the same authoritative logical operation, reload current state, and do not re-execute. Coordination denotes a Subtask 02 boundary, not an additional deployment component. Redis version checks alone cannot guarantee safe banking effects.
+After authoritative preparation, expose a safe operation reference before execution for confirmation and later owner-verified status recovery. If result application conflicts after execution may have occurred, reconcile the same authoritative logical operation, reload current state, and do not re-execute. Confirmation, OTP verification, material correction and persisted-operation cancellation mutate authoritative operation/gate metadata through controlled MCP capabilities; Redis reflects an established authoritative change and is never the sole mutation boundary. Local cancellation applies only before a financial operation exists. Committed transfers cannot be cancelled retroactively. Coordination uses Redis CAS, single-process sequencing, and authoritative PostgreSQL operation locking as defined in the backend specifications. Redis version checks alone cannot guarantee safe banking effects.
 
 ### Structured mock OTP
 
@@ -241,11 +241,14 @@ If result application conflicts after execution may have occurred, reconcile the
 sequenceDiagram
   participant A as API
   participant O as Orchestrator
+  participant M as Controlled MCP mock service
   participant V as Mock verifier
   participant D as State and Policy
   A->>O: Validated structured OTP event and trusted session
-  O->>V: OTP and exact permitted operation binding
-  V-->>O: Safe reference or rejection
+  O->>M: OTP and exact permitted operation binding via verify_mock_otp
+  M->>V: Validate authoritative challenge, revision and operation scope
+  V-->>M: Safe authorization reference or rejection
+  M-->>O: Established verifier result
   O->>D: Apply safe status on current task/version
   D-->>O: Permit guarded execution or request fresh authorization
 ```
@@ -260,10 +263,95 @@ BR-001–BR-008, FR-001–FR-024 and NFR-001–NFR-015 remain governed by the [r
 
 | Phase | Remaining decisions |
 |---|---|
-| Subtask 02 | FastAPI endpoints and HTTP/event schemas, mock auth/session ownership, Redis keys/expiry/atomic updates, same-session and cancellation coordination, session/task version mechanics, PostgreSQL schema/exact storage/isolation/locking, durable operation identity/idempotency/reconciliation, confirmation binding/OTP/authorization refs, banking contracts, MCP transport/capabilities, bounded worker architecture, local topology, safe logging/metrics and final Draw.io alignment. |
+| Project Foundation and implementation | Resolve exact dependency versions and compatibility, package/configuration, local startup, UI details, test fixtures and implementation contracts within the approved architecture. |
 | Task 05 | Intent/entity taxonomy freeze, BIO/subword annotation, compound/task association and context representation, sizes/distribution/generation, independent splits and ambiguous/OOD/adversarial coverage. |
 | Task 06 | Dependency versions and compatibility, local startup, package initialization, configuration, test setup, authorized source/license verification. |
 | Model implementation/evaluation | Encoder checkpoints, LLM/runtime, tokenizer/pooling, training hyperparameters and loss weights, calibration/thresholds/OOD, worker tuning and fallback activation, distillation/ONNX/quantization/batching and comparative configurations. |
 | External/production | Authorized MVP evidence, real banking APIs and identity contracts, security policies, confirmed infrastructure and workload, SLA/SLO and production capacity validation. |
 
-The [Draw.io diagram](banking_assistant_optimized_architecture.drawio) remains the earlier conceptual artifact. Its pages 01 and 04–06 cover the major flow but omit explicit Orchestrator/layer ownership, validated UI events, state/task/detail-version coordination and the OTP bypass. Pages 07–08 still depict earlier storage/serving choices. Align in Subtask 02 without treating conceptual worker boxes as dedicated production services. Core design is not deployment, training, implementation or benchmark evidence. See [backend research](../research/backend_architecture.md).
+The [editable Draw.io architecture](banking_assistant_optimized_architecture.drawio) aligns eight retained pages and adds the data ERD and transaction safety flows.
+
+## Final backend layout and decision register
+
+```text
+src/
+  banking_assistant/
+    api/
+      routes/
+        chat.py
+        sessions.py
+        events.py
+        health.py
+      schemas.py
+      dependencies.py
+    runtime/
+      inference_workers.py
+      model_registry.py
+    storage/
+      interfaces.py
+      redis_store.py
+    security/
+      mock_auth.py
+    banking/
+      executor.py
+      validators.py
+    integration/
+      mcp_client.py
+  mock_banking/
+    server.py
+    tools.py
+    service.py
+    database.py
+    models.py
+    repositories.py
+    authorization.py
+    transactions.py
+```
+
+Foundation may consolidate filenames while preserving boundaries. The 31 core decisions above and the 39 below form the 70 approved architecture decisions.
+
+| Backend ID | Approved decision | Specification |
+|---|---|---|
+| 1 | Versioned REST | [API](api_and_runtime_design.md) |
+| 2 | Single chat endpoint | [API](api_and_runtime_design.md) |
+| 3 | Typed event endpoint | [API](api_and_runtime_design.md) |
+| 4 | Swagger and Simple Chat | [API](api_and_runtime_design.md) |
+| 5 | Separate HTTP/business outcomes | [API](api_and_runtime_design.md) |
+| 6 | Single FastAPI and AsyncIO | [API](api_and_runtime_design.md) |
+| 7 | Bounded replaceable Thread Executor | [API](api_and_runtime_design.md) |
+| 8 | Controlled initialization and reuse | [API](api_and_runtime_design.md) |
+| 9 | One Redis JSON session document | [Data](data_storage_design.md) |
+| 10 | WATCH / MULTI / EXEC | [Data](data_storage_design.md) |
+| 11 | In-process session coordination | [Data](data_storage_design.md) |
+| 12 | Configurable expiry | [Data](data_storage_design.md) |
+| 13 | Session/task/detail versions | [Data](data_storage_design.md) |
+| 14 | PostgreSQL owned by mock banking | [Data](data_storage_design.md) |
+| 15 | Eight tables | [Data](data_storage_design.md) |
+| 16 | BIGINT Integer IRR | [Data](data_storage_design.md) |
+| 17 | Cards link to account balances | [Data](data_storage_design.md) |
+| 18 | READ COMMITTED and row locking | [Data](data_storage_design.md) |
+| 19 | Separate NLP and banking datasets | [Data](data_storage_design.md) |
+| 20 | STDIO initially | [Banking](banking_integration_design.md) |
+| 21 | Persistent child and reusable client | [Banking](banking_integration_design.md) |
+| 22 | Ten typed tools | [Banking](banking_integration_design.md) |
+| 23 | Unified transfer | [Banking](banking_integration_design.md) |
+| 24 | Typed results and inputs | [Banking](banking_integration_design.md) |
+| 25 | Opaque auth and Redis context | [Banking](banking_integration_design.md) |
+| 26 | Independent authorization checks | [Banking](banking_integration_design.md) |
+| 27 | Persist before confirmation | [Banking](banking_integration_design.md) |
+| 28 | Bind confirmation to revision | [Banking](banking_integration_design.md) |
+| 29 | Structured OTP challenge | [Banking](banking_integration_design.md) |
+| 30 | Same pending ID on correction | [Banking](banking_integration_design.md) |
+| 31 | Cancel/execute lock operation | [Banking](banking_integration_design.md) |
+| 32 | Unique durable idempotency | [Banking](banking_integration_design.md) |
+| 33 | Atomic effects and outcome | [Banking](banking_integration_design.md) |
+| 34 | Request-driven lookup | [Banking](banking_integration_design.md) |
+| 35 | Explicit eight-table constraints and indexes | [Data](data_storage_design.md) |
+| 36 | Simple local topology | [API](api_and_runtime_design.md) |
+| 37 | Structured logging and basic metrics | [API](api_and_runtime_design.md) |
+| 38 | Ten-page Draw.io architecture alignment | [Draw.io](banking_assistant_optimized_architecture.drawio) |
+| 39 | No additional enterprise services | [Banking](banking_integration_design.md) |
+
+### Remaining work after architecture review
+
+Task 05 owns taxonomy, annotation, splits, near-duplicate controls and synthetic accounting, distribution, shared-funds and failure fixtures. Task 06 owns exact approved dependencies, MCP SDK, Windows/Redis/PostgreSQL setup, optional Compose, package/config/test setup and source/license verification. Task 07 and model evaluation own checkpoints, tokenizer/pooling, training/loss weights, calibration/OOD/thresholds, resource tuning, queue/deadline/worker sizes, fallback activation, distillation, ONNX, quantization and batching. Banking and workflow implementation owns verified transaction, locking, OTP, configuration, error and recovery behavior. Task 11 owns independent functional, NLU/overall/positive, safety, financial and integration tests plus Locust workloads and measured comparisons. Future production validation requires authorized MVP and bank policies/APIs/auth evidence, actual workloads, infrastructure, SLA/SLO and security review, then sustained in-flight and spike validation.

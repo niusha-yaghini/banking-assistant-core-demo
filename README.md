@@ -2,9 +2,9 @@
 
 ## Document Information
 
-- Version: 0.1.6
+- Version: 0.1.8
 - Status: Draft
-- Phase: System Architecture Design
+- Phase: System Architecture Design — Complete; Synthetic Dataset Development Next.
 - Target Customer: Bank Sepah
 
 ## 1. Product Overview
@@ -126,7 +126,7 @@ The synthetic PoC covers balance inquiry, card-to-card and account-to-account tr
 
 ## 8. Research & Architecture
 
-Current phase: System Architecture Design — Core Architecture & Component Design Complete; Backend, Data & Integration Design Next. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
+Current phase: System Architecture Design — Complete; Synthetic Dataset Development Next. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
 
 The selected logical direction is the **Optimized Neural Hybrid Pipeline with Deterministic Dialogue Management**. The planned NLU cascade starts with a compact Transformer, escalates eligible uncertainty to an advanced encoder, and uses constrained LLM interpretation as a bounded fallback. MiniLM and ParsBERT are research-stage candidates. Deterministic policy manages dialogue. Independent execution and mock banking controls enforce permissions, transaction gates and financial consistency.
 
@@ -142,7 +142,7 @@ Detailed architecture and foundation approvals precede incremental implementatio
 
 The **NLP-First Modular Monolith** prioritizes Persian NLP, three-tier neural NLU and deterministic dialogue. The approved approach uses FastAPI and AsyncIO with bounded replaceable inference workers, Redis with atomic session versioning, PostgreSQL ACID transactions for authoritative mock balances and outcomes, and a simple MCP client and mock server. Essential banking safeguards, structured logging and basic metrics apply throughout.
 
-Start with local development and optional Docker Compose. Microservices, Kubernetes, WAF, SIEM and advanced distributed infrastructure are deferred. This is a logical research direction. Task 04 — System Architecture Design is in progress. Implementation also requires Project Foundation approval.
+Start with local development and optional Docker Compose. Microservices, Kubernetes, WAF, SIEM and advanced distributed infrastructure are deferred. This is the approved logical research direction. Task 04 architecture design and corrections are complete; formal Jira closure remains subject to final correction review and the authorized Git commit/push. Task 05 — Synthetic Dataset Development requires its own approved scope. Application implementation requires Project Foundation approval.
 
 - [Backend architecture](docs/research/backend_architecture.md)
 - [Model serving and scalability](docs/research/model_serving_and_scalability.md)
@@ -156,4 +156,13 @@ The approved NLP-First Modular Monolith uses five logical responsibility layers:
 - [NLU engine design](docs/architecture/nlu_engine_design.md)
 - [Dialogue engine design](docs/architecture/dialogue_engine_design.md)
 
-Backend, Data & Integration Design is next, subject to final review and approval. Application implementation requires completion of the remaining architecture and Project Foundation approvals.
+Task 05 — Synthetic Dataset Development is next and requires its own approved scope. Application implementation remains subject to Project Foundation approval.
+
+### Final backend, data and integration design
+
+The five-layer NLP-first Modular Monolith retains the lightweight ConversationOrchestrator, three-tier NLU, joint intent/entity models and deterministic dialogue. The local design uses a versioned REST API and typed UI events, a single FastAPI/AsyncIO process with bounded replaceable inference threads, Redis JSON with WATCH / MULTI / EXEC atomic conditional updates, and an authoritative eight-table PostgreSQL mock financial store. The controlled persistent STDIO MCP child uses durable logical operation identity, independent safety gates, atomic effects and request-driven reconciliation. Local services remain simple. Enterprise infrastructure is deferred.
+
+- [API and runtime](docs/architecture/api_and_runtime_design.md)
+- [Data and storage](docs/architecture/data_storage_design.md)
+- [Banking integration](docs/architecture/banking_integration_design.md)
+- [Final ten-page editable Draw.io architecture](docs/architecture/banking_assistant_optimized_architecture.drawio)

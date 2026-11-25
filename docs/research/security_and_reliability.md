@@ -1,6 +1,6 @@
 # Essential Banking Safety and Reliability
 
-- Version: 0.1.0
+- Version: 0.1.1
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 02 — Backend Architecture & Scalability Research
 
@@ -42,6 +42,6 @@ Pytest is proposed for invalid input, mock authentication, account/card ownershi
 
 Defer enterprise identity/OAuth/OIDC, production TLS and service authentication, network segmentation, WAF, secret vaults, SIEM, intrusion detection, centralized audit, advanced DevSecOps, production penetration testing, recovery/high availability and formal compliance review. Any later exposure needs actual company and banking policy review. No production compliance claim is made.
 
-BR-002, BR-005; FR-010, FR-012–FR-016, FR-019–FR-024; NFR-005–NFR-008, NFR-013–NFR-014; SC-066. Task 04 owns mock auth, confirmation representation, OTP, operation identity, safe correlation and recovery contracts. Foundation owns approved tools and config. Testing owns fault fixtures and verification evidence. Production review owns actual policies and security requirements.
+BR-002, BR-005; FR-010, FR-012–FR-016, FR-019–FR-024; NFR-005–NFR-008, NFR-013–NFR-014; SC-066. The [banking integration design](../architecture/banking_integration_design.md) defines mock auth, confirmation, OTP, operation identity and recovery. Foundation owns approved tools and config. Testing owns fault fixtures and verification evidence. Production review owns actual policies and security requirements.
 
 [Requirements](../requirements/requirements.md) · [Acceptance gates](../requirements/evaluation_metrics.md) · [Dialogue research](dialogue_management_and_nlg.md) · [Backend](backend_architecture.md). External references pending verification: [OWASP API Security](https://owasp.org/projects/api-security/), [OWASP GenAI Security](https://genai.owasp.org/llm-top-10/), [Python logging](https://docs.python.org/3/library/logging.html), [MCP](https://modelcontextprotocol.io/specification).

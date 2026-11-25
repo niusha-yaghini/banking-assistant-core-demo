@@ -1,6 +1,6 @@
 # Model Serving and Scalability
 
-- Version: 0.1.0
+- Version: 0.1.1
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 02 — Backend Architecture & Scalability Research
 
@@ -34,6 +34,6 @@ Preserve Read Heavy, Balanced and Transaction Heavy task profiles, steady/progre
 
 Proposed diagnostics include per-tier latency and invocation counts, P50/P95/P99 response latency, throughput, in-flight count, queue occupancy, CPU/RAM and applicable GPU/VRAM, early exit, escalation and LLM invocation rates, errors/timeouts, and resource use per successful task. Neither metrics nor thresholds are added to the approved baseline. No benchmark was performed.
 
-BR-004, BR-007, BR-008; FR-001–FR-003, FR-019, FR-021, FR-024; NFR-001–NFR-005, NFR-008, NFR-012–NFR-015. Task 04 owns worker topology, timeout/queue boundaries and resource allocation. Foundation owns dependency compatibility and startup. Model research and evaluation own checkpoints, license review, calibration, confidence/OOD and experimental configurations. Company resources, actual workloads, and production topology and SLOs require authorized evidence.
+BR-004, BR-007, BR-008; FR-001–FR-003, FR-019, FR-021, FR-024; NFR-001–NFR-005, NFR-008, NFR-012–NFR-015. The [API and runtime design](../architecture/api_and_runtime_design.md) selects one FastAPI process and a bounded replaceable Thread Executor. Concrete timeout, queue and resource settings require measurement. Foundation owns dependency compatibility and startup. Model research and evaluation own checkpoints, license review, calibration, confidence/OOD and experimental configurations. Company resources, actual workloads, and production topology and SLOs require authorized evidence.
 
 [Evaluation baseline](../requirements/evaluation_metrics.md) · [NLU research](nlu_approaches.md) · [Backend](backend_architecture.md). External references pending verification: [ONNX Runtime](https://onnxruntime.ai/docs/), [Locust](https://docs.locust.io/), [AsyncIO](https://docs.python.org/3/library/asyncio.html).

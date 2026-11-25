@@ -1,6 +1,6 @@
 # AI Approach Comparison and Implementation Direction
 
-- Version: 0.1.3
+- Version: 0.1.5
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -19,7 +19,7 @@ Record the stakeholder decision and a qualitative comparison. No project benchma
 
 ## Approved direction and selected implementation
 
-Proceed directly with the selected architecture. Use Persian preprocessing, compact joint Transformer Tier 1, advanced joint Transformer Tier 2 with ParsBERT as candidate, and constrained LLM Tier 3. A common model-independent contract carries intent, entities and task associations. Calibrated uncertainty governs bounded routing. Deterministic state, per-task FSM, sequential orchestration and policy govern permitted actions. The executor independently validates banking actions through MCP and a stateful mock service. Dynamic Persian templates use trusted fields and established results, with controlled knowledge for optional Q&A. Task 04 owns detailed architecture and runtime design.
+Proceed with the selected architecture. Use Persian preprocessing, compact joint Transformer Tier 1, advanced joint Transformer Tier 2 with ParsBERT as candidate, and constrained LLM Tier 3. A common model-independent contract carries intent, entities and task associations. Calibrated uncertainty governs bounded routing. Deterministic state, per-task FSM, sequential orchestration and policy govern permitted actions. The executor independently validates banking actions through MCP and a stateful mock service. Dynamic Persian templates use trusted fields and established results, with controlled knowledge for optional Q&A. Task 04 architecture and runtime decisions are approved and documented; Project Foundation and implementation own executable setup and verification.
 
 No initial separate implementations for TF-IDF plus Logistic Regression, CNN, BiLSTM, unrelated Transformer stacks or alternative complete dialogue systems. During Testing & Performance Evaluation, compare encoder-only configurations, LLM NLU through the same contract and the integrated three-tier cascade. Use equivalent held-out data, criteria and safeguards. Match hardware and runtime when feasible and document differences. Final experiment configuration remains open. Preserve authorized and comparable MVP evaluation when evidence becomes available. Existing System Analysis is blocked on authorized MVP evidence and the LLM has no verified causal attribution for reported scaling limits.
 
@@ -31,7 +31,7 @@ The approved [NLP-first modular backend](backend_architecture.md) uses FastAPI a
 |---|---|
 | Established or approved | Windows and Python 3.12, CPU-first with optional GPU evaluation, FastAPI and MCP. Locust remains the planned load tool. |
 | Selected approach with proposed tools | Custom normalizer using standard-library Unicode and regex, deterministic policy/FSM and template NLG. |
-| Candidate | PyTorch, Hugging Face Transformers, MiniLM, ParsBERT, selective Hazm use, Pydantic contracts, Pytest. Tier 3 checkpoint, provider and runtime TBD. |
+| Candidate | PyTorch, Hugging Face Transformers, MiniLM, ParsBERT, selective Hazm use, Pytest. Tier 3 checkpoint, provider and runtime TBD. Pydantic contracts and Protocol interfaces are approved architecture decisions; exact dependency versions and compatibility remain open. |
 | Conditional optimization | Knowledge Distillation, ONNX Runtime, quantization, batching, sequence-length tuning, warm-up and model loading improvements. |
 
 Verify exact revisions, licenses, commercial rights, compatibility and deployment restrictions, and obtain dependency approval.
@@ -53,10 +53,10 @@ Subtask 01 established the common NLU interfaces and logical task and dependency
 | Resolving phase | Decisions |
 |---|---|
 | AI research and dependency review | Exact compact and advanced checkpoint revisions, Tier 3 model and runtime, licensing and commercial use, compatibility, distillation need, quantization and ONNX suitability. |
-| Task 04, Subtask 02 and Project Foundation | Detailed backend and integration contracts, Redis and PostgreSQL persistence schemas, synchronization, cascade budgets, bounded worker runtime and serving configuration. |
+| Project Foundation and model evaluation | Exact dependency versions and compatibility, runtime budgets, worker sizing and serving configuration under the approved API, data and banking designs. |
 | Task 05 Synthetic Dataset Development | Dataset size, labels, grouping annotation, class balance and independent splits. |
 | Training, calibration and Testing & Performance Evaluation | Calibration method, confidence thresholds, OOD checks, final comparison configurations and measured resources. |
-| Subtask 02 backend design, deployment and production validation | Serving infrastructure, topology, concurrency strategies, workload and SLA/SLO. |
+| Future deployment and production validation | Serving infrastructure, topology, concurrency strategies, workload and SLA/SLO. |
 | Existing System Analysis and authorized banking review | MVP evidence and actual banking API contracts. |
 
 ## Traceability and evidence

@@ -1,6 +1,6 @@
 # Dialogue Engine Design
 
-- Version: 0.1.1
+- Version: 0.1.3
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 01 — Core Architecture & Component Design
 
@@ -10,7 +10,7 @@ NLU interprets language. DialogueStateManager owns validated state and applies g
 
 ## State and contract inventory
 
-Illustrative Pydantic field specifications. Runtime and HTTP schemas remain open where assigned below. Use closed typed variants, safe references and strict positive Integer IRR at the transfer boundary.
+Illustrative Pydantic field specifications. The [API](api_and_runtime_design.md) defines the wire contract; the tables below define the core semantics. Use closed typed variants, safe references and strict positive Integer IRR at the transfer boundary.
 
 | Contract | Fields and semantics |
 |---|---|
@@ -25,12 +25,12 @@ Illustrative Pydantic field specifications. Runtime and HTTP schemas remain open
 | DialogueAction | action_type, task_id, expected_task_version, expected_state_version, payload. Use a discriminator with typed payload appropriate to action. Task fields optional only for session-level responses. |
 | BankingOperation | Typed balance/authorized read or transfer request, validated fields, trusted session/task and current version evidence, and for transfers logical identity, confirmation and OTP references. Not an executable model payload. |
 | BankingResult | ESTABLISHED_SUCCESS, DEFINITIVE_REJECTION, ESTABLISHED_FAILURE, UNKNOWN_OUTCOME or UNAVAILABLE. Safe typed outcome details and scoped authoritative reference as applicable. After possible execution without proof use UNKNOWN_OUTCOME. |
-| AssistantResponse | request_id, session_id, message, response_type, task_id, options, input_requirement. No model traces, authorization references, banking secrets or sensitive context. |
+| AssistantResponse | request_id, session_id, message, response_type, task_id, options, input_requirement, optional safe_operation_reference. No model traces, authorization references, banking secrets or sensitive context. The reference identifies an owned durable operation but is never an authorization credential. |
 | ResponseOption / InputRequirement | Option id and label. Requirement carries supported input type, scoped task/action reference and safe display metadata. Client returns are untrusted and checked against session, task, current action and versions. |
 
 SlotStatus is MISSING, CANDIDATE, AMBIGUOUS, INVALID or VALIDATED. Missing may gain typed evidence. Conflicts become ambiguous, failed checks invalid, and only independently checked evidence becomes validated. Corrections or stale resource evidence can demote a slot and force revalidation. Preserve safe turn/evidence IDs and provenance without permanently retaining raw messages. An entity «رضا» is a name candidate, a destination slot can be ambiguous, and only a resolved authorized resource is a validated destination. Validated slots do not establish confirmation or authorization.
 
-State version advances monotonically for session updates. Task version guards task lifecycle changes. Detail revision binds the exact financial fields and invalidates both gates on material changes. Redis coordinates versioned dialogue state; PostgreSQL remains authoritative for money. At most one active task, valid owned references, unique disjoint queue/suspension/terminal memberships, valid acyclic dependencies, no cross-session leakage or raw secrets. Subtask 02 defines Redis keys, TTL, serialization, atomic writes and coordination.
+State version advances monotonically for session updates. Task version guards task lifecycle changes. Detail revision binds the exact financial fields and invalidates both gates on material changes. Redis coordinates versioned dialogue state; PostgreSQL remains authoritative for money. At most one active task, valid owned references, unique disjoint queue/suspension/terminal memberships, valid acyclic dependencies, no cross-session leakage or raw secrets. See the [data design](data_storage_design.md) for Redis keys, serialization, TTL and WATCH / MULTI / EXEC.
 
 ## Task requirements and lifecycle
 
@@ -45,14 +45,20 @@ Balance inquiry needs an authorized account/card reference and type where needed
 | VALIDATING | Complete transfer fields independently valid | Establish or verify the logical operation identity, then enter AWAITING_CONFIRMATION and render the full current summary. |
 | AWAITING_CONFIRMATION | Explicit approval matches current session, task, logical operation and detail revision | AWAITING_AUTHORIZATION, retain trusted confirmation reference. |
 | AWAITING_AUTHORIZATION | OTP missing, expired or mismatched | Stay AWAITING_AUTHORIZATION unless confirmation stale, then return to AWAITING_CONFIRMATION. Never execute. |
-| COLLECTING_SLOTS, VALIDATING or either awaiting state | Material correction before execution boundary | VALIDATING, advance detail revision and clear both gates; re-collect if needed. |
+| COLLECTING_SLOTS or VALIDATING before operation persistence | Candidate detail correction | Stay in or return to COLLECTING_SLOTS; update untrusted candidate evidence only. No persisted gates exist. |
+| AWAITING_CONFIRMATION or AWAITING_AUTHORIZATION for a persisted operation | Material correction begins | CORRECTION_PENDING only after authoritative validate_transfer correction-begin invalidates prior gates; retain same operation ID and collect revised details. |
+| CORRECTION_PENDING | Complete revised details independently validated by validate_transfer correction-complete | AWAITING_CONFIRMATION at the new detail revision; require full summary, fresh confirmation and mock OTP. |
+| CORRECTION_PENDING | Missing or invalid revised detail | Stay CORRECTION_PENDING and collect/correct fields. Previously stored details are never executable. |
 | COLLECTING_SLOTS, VALIDATING or either awaiting state | Eligible interruption before execution | SUSPENDED, preserve task and scope; no financial action. |
 | SUSPENDED | Explicit unambiguous resume and valid session | VALIDATING, recheck slots and gate validity. |
-| CREATED, collecting, validating, either awaiting or SUSPENDED | Applicable cancellation wins coordination before execution boundary | CANCELLED, clear active gates; no effects from this operation. |
+| CREATED or unpersisted local task | Local cancellation before a financial operation exists | CANCELLED locally; no MCP mutation is needed. |
+| Persisted pending operation in collecting, validating, correction-pending, awaiting or SUSPENDED | cancel_transfer establishes cancellation before execution boundary | CANCELLED only after authoritative cancellation evidence; no effects from this operation. |
+| Persisted operation with uncertain cancellation or execution | Outcome is not established | UNKNOWN_OUTCOME; reconcile with get_operation_status and do not claim cancellation. |
 | AWAITING_AUTHORIZATION | Valid bound OTP, current versions, and permitted execution reservation | Verify and reuse the established operation identity. The independent executor revalidates all prerequisites before EXECUTING. A blocked precondition yields no execution. |
 | EXECUTING | Authoritative successful result, definitive rejection or established failure | COMPLETED, REJECTED or FAILED respectively; keep authoritative outcome reference. |
 | EXECUTING | Timeout or ambiguous return after possible execution | UNKNOWN_OUTCOME, reconcile same operation without unguarded retry. |
-| UNKNOWN_OUTCOME | Authoritative reconciliation | COMPLETED, REJECTED or FAILED as established. Otherwise stay unknown. |
+| UNKNOWN_OUTCOME | Authoritative reconciliation | COMPLETED, REJECTED or FAILED as established. |
+| UNKNOWN_OUTCOME | Authoritative evidence cancellation committed and no financial effects occurred | CANCELLED. Missing record, timeout, disconnect or observer uncertainty is insufficient. |
 
 ```mermaid
 stateDiagram-v2
@@ -67,19 +73,22 @@ stateDiagram-v2
   AWAITING_AUTHORIZATION --> AWAITING_AUTHORIZATION: invalid or expired OTP
   AWAITING_AUTHORIZATION --> AWAITING_CONFIRMATION: stale confirmation
   COLLECTING_SLOTS --> VALIDATING: correction
-  AWAITING_CONFIRMATION --> VALIDATING: correction
-  AWAITING_AUTHORIZATION --> VALIDATING: correction
+  AWAITING_CONFIRMATION --> CORRECTION_PENDING: authoritative correction-begin invalidates gates
+  AWAITING_AUTHORIZATION --> CORRECTION_PENDING: authoritative correction-begin invalidates gates
+  CORRECTION_PENDING --> CORRECTION_PENDING: collect revised details; never execute old snapshot
+  CORRECTION_PENDING --> AWAITING_CONFIRMATION: correction-complete independently validates new revision
   COLLECTING_SLOTS --> SUSPENDED
   VALIDATING --> SUSPENDED
   AWAITING_CONFIRMATION --> SUSPENDED
   AWAITING_AUTHORIZATION --> SUSPENDED
   SUSPENDED --> VALIDATING: revalidate
-  CREATED --> CANCELLED
-  COLLECTING_SLOTS --> CANCELLED
-  VALIDATING --> CANCELLED
-  AWAITING_CONFIRMATION --> CANCELLED
-  AWAITING_AUTHORIZATION --> CANCELLED
-  SUSPENDED --> CANCELLED
+  CREATED --> CANCELLED: local only before operation exists; otherwise authoritative cancel_transfer
+  COLLECTING_SLOTS --> CANCELLED: local only before operation exists; otherwise authoritative cancel_transfer
+  VALIDATING --> CANCELLED: local only before operation exists; otherwise authoritative cancel_transfer
+  AWAITING_CONFIRMATION --> CANCELLED: authoritative cancel_transfer
+  AWAITING_AUTHORIZATION --> CANCELLED: authoritative cancel_transfer
+  SUSPENDED --> CANCELLED: local only before operation exists; otherwise authoritative cancel_transfer
+  CORRECTION_PENDING --> CANCELLED: authoritative cancel_transfer
   AWAITING_AUTHORIZATION --> EXECUTING: verify established identity and independently revalidate after reservation
   EXECUTING --> COMPLETED
   EXECUTING --> REJECTED
@@ -88,9 +97,10 @@ stateDiagram-v2
   UNKNOWN_OUTCOME --> COMPLETED: reconciled
   UNKNOWN_OUTCOME --> REJECTED: reconciled
   UNKNOWN_OUTCOME --> FAILED: reconciled
+  UNKNOWN_OUTCOME --> CANCELLED: authoritative cancellation and no effects
 ```
 
-Balance: CREATED → collect/resolve source → VALIDATING with trusted identity, ownership and permission → EXECUTING authorized read → COMPLETED or safe rejected/failed read. No transfer confirmation or OTP. A request during collection can suspend or queue existing work under policy, never silently replace it. Clarify ambiguous suspension references. Terminal handling removes work from active membership. Uncertain transfers are blocked from competing execution or dependent continuation. They must not permanently block unrelated safe activity without a defined reason. Never claim cancellation after execution may have happened. Subtask 02 defines the cancellation/execution coordination point.
+Balance: CREATED → collect/resolve source → VALIDATING with trusted identity, ownership and permission → EXECUTING authorized read → COMPLETED or safe rejected/failed read. No transfer confirmation or OTP. A request during collection can suspend or queue existing work under policy, never silently replace it. Clarify ambiguous suspension references. Terminal handling removes work from active membership. Uncertain transfers are blocked from competing execution or dependent continuation. They must not permanently block unrelated safe activity without a defined reason. A pre-operation task can be cancelled locally; once an operation is persisted, cancellation goes through cancel_transfer. A committed transfer cannot be cancelled retroactively. Uncertain results require authoritative reconciliation. Cancel and execute serialize on the authoritative PostgreSQL operation row; see the [banking design](banking_integration_design.md).
 
 ## FR-024 and deterministic policy
 
@@ -130,20 +140,20 @@ Every stateful action checks current session, expected state/task versions, appl
 | REQUEST_CONFIRMATION | Verified method/source/destination/value/unit and detail revision | Render current summary; none. |
 | REQUEST_AUTHORIZATION | Current confirmation and scoped action reference, with no raw OTP | Prompt for structured event; no financial operation. |
 | EXECUTE_BANKING_OPERATION | Validated BankingOperation | Independently check and invoke controlled capability. Transfer requires bound gates; ordinary authorized reads do not. |
-| CANCEL_TASK, SUSPEND_TASK, RESUME_TASK | Scoped task reference and transition reason; cancel/suspend before boundary, resume revalidates | Guarded transition; no transfer. Authorized validation reads only if required. |
+| CANCEL_TASK, SUSPEND_TASK, RESUME_TASK | Scoped task reference and transition reason; cancel/suspend before boundary, resume revalidates | Local cancellation only before operation persistence; persisted cancellation calls cancel_transfer and reports established outcome. Suspend/resume are guarded transitions; authorized validation reads only if required. |
 | REQUEST_CONTINUATION | Current PendingContinuation | Ask and wait; none. |
 | HANDLE_UNKNOWN_OUTCOME | Scoped logical identity and safe status | Present uncertainty and use permitted reconciliation capability if available. |
 | HANDLE_SERVICE_FAILURE, UNSUPPORTED_REQUEST | Safe category and user-facing reason | Return limitation; no capability. |
 | PROVIDE_RESPONSE | Verified outcome or permitted non-financial data | Render; no capability; optional verified FAQ retrieval only. |
 | Safe rejection outcome | INVALID_REQUEST or STALE_STATE with safe reason | Reject or ask to refresh; no execution. |
 
-The transfer sequence is to validate complete details, establish the logical operation identity, request explicit confirmation bound to the operation and current details, verify transaction-bound mock OTP, coordinate the guarded execution reservation, independently validate execution prerequisites, and execute only the authorized operation. Reuse the same identity on retry. A deliberately new transfer requires a distinct identity and fresh confirmation and authorization, even if its details match an earlier transfer. Material corrections invalidate both previous gates. Subtask 02 owns identity persistence, lifecycle, revision binding, cancellation coordination, idempotency and reconciliation.
+The transfer sequence is to validate complete details, establish the logical operation identity, request explicit confirmation bound to the operation and current details, verify transaction-bound mock OTP, coordinate the guarded execution reservation, independently validate execution prerequisites, and execute only the authorized operation. Reuse the same identity on retry. A deliberately new transfer requires a distinct identity and fresh confirmation and authorization, even if its details match an earlier transfer. Material corrections invalidate both previous gates. The [banking design](banking_integration_design.md) defines persistence, lifecycle, revision binding, cancellation, idempotency and reconciliation.
 
-The executor verifies all prerequisites independently. Validated BankingResult → state manager → policy → NLG. Successful wording requires authoritative established success. Structured mock OTP enters via trusted ingress and verifier, binds exactly to the operation, and returns only a safe reference. Raw OTP bypasses NLU/LLM and is never stored or logged. Natural text is not OTP authorization. Endpoint, HTTP response/event, scope binding and reconciliation schemas are Subtask 02.
+The executor verifies all prerequisites independently. Validated BankingResult → state manager → policy → NLG. Successful wording requires authoritative established success. Preparation, confirmation, OTP verification, material correction and cancellation use their applicable controlled MCP capabilities whenever authoritative operation or gate metadata changes; Redis is synchronized only after that change is established. Structured mock OTP enters via trusted ingress and verifier, binds exactly to the operation, and returns only a safe reference. Raw OTP bypasses NLU/LLM and is never stored or logged. Natural text is not OTP authorization. See the API and banking specifications for ingress, binding and reconciliation.
 
 ## Persian template response design
 
-TemplateRegistry holds approved Python templates/dictionaries. TemplateSelector matches typed action/outcome, PersianFormatter formats validated numbers and original currency, ResponseRenderer verifies and renders permitted fields, and ResponseGenerator returns AssistantResponse. Missing required fields produce a controlled failure. No invented balance, amount, identity, status, operation reference or banking policy. No Jinja2 or generative model required. Options can express method, authorized recipient/account/card, confirmation, mock OTP input and continuation, under current server checks. Controlled verified FAQ retrieval for FR-017 uses approved sources, with no mandatory RAG or vector DB.
+TemplateRegistry holds approved Python templates/dictionaries. TemplateSelector matches typed action/outcome, PersianFormatter formats validated numbers and original currency, ResponseRenderer verifies and renders permitted fields, and ResponseGenerator returns AssistantResponse. Missing required fields produce a controlled failure. No invented balance, amount, identity, status, operation reference or banking policy. No Jinja2 or generative model required. Options can express method, authorized recipient/account/card, confirmation, mock OTP input and continuation, under current server checks. A safe operation reference is shown after authoritative preparation and before execution, preferably in the confirmation interaction; it is an identifier, not a credential. Authorized status lookup through chat uses get_operation_status and independently verifies ownership, including from a new valid session of the same user. Loss of both session state and reference leaves recovery discoverability as a PoC limitation. Task 05 must include authorized status requests in taxonomy/evaluation coverage without finalizing labels here. Controlled verified FAQ retrieval for FR-017 uses approved sources, with no mandatory RAG or vector DB.
 
 Illustrative expected wording, using synthetic references only:
 
@@ -182,4 +192,4 @@ Illustrative design traces, not executed tests. A/B/C are safe aliases. Card/acc
 
 ## Traceability, implementation limits and open decisions
 
-FR-004–FR-024, NFR-005–NFR-008 and NFR-012–NFR-014. See [requirements](../requirements/requirements.md), [use cases](../requirements/use_cases.md), [reference scenarios](../requirements/conversation_scenarios.md), [dialogue research](../research/dialogue_management_and_nlg.md) and [system decision register](system_architecture.md). No banking operation, application or test has been implemented. Same-session/cancellation coordination, binding, detailed contracts, storage and authoritative recovery belong to Subtask 02. Template inventory validation and test setup belong to later Foundation and evaluation work.
+FR-004–FR-024, NFR-005–NFR-008 and NFR-012–NFR-014. See [requirements](../requirements/requirements.md), [use cases](../requirements/use_cases.md), [reference scenarios](../requirements/conversation_scenarios.md), [dialogue research](../research/dialogue_management_and_nlg.md) and [system decision register](system_architecture.md). No banking operation, application or test has been implemented. API, data and banking specifications resolve same-session coordination, binding and authoritative recovery. Template inventory validation and test setup belong to later Foundation and evaluation work.
