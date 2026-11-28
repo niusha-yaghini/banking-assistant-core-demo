@@ -1,6 +1,6 @@
 # Data and Storage Design
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 02 — Backend, Data & Integration Design
 
@@ -91,6 +91,12 @@ erDiagram
   CARDS o|--o{ TRANSFERS : optional_source
   CARDS o|--o{ TRANSFERS : optional_destination
 ```
+
+## PoC audit and reconciliation traceability
+
+The eight tables support current outcome reconciliation and committed-effect traceability by operation ID. The operation row captures current revision and outcome, authorization rows retain revision-bound gate states and lifecycle timestamps, challenges retain bounded safe attempt receipts, and the unique transfer row records the committed effect. Verify these joins in duplicate, correction, cancellation and lost-response tests. Use privacy-safe structured telemetry for request and race diagnosis.
+
+The schema does not retain an immutable history of every intermediate operation state or every prior detail snapshot. Confirm any future full-history audit or retention requirement before proposing a schema change. The current PoC reconciliation contract uses the existing tables.
 
 ## Fixtures, verification and open work
 

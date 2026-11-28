@@ -1,12 +1,16 @@
 # NLU Engine Design
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 01 — Core Architecture & Component Design
 
+## Initial MVP neural outputs
+
+Use the [five ordered capability outputs](../dataset/intent_taxonomy.md) for both joint encoders. Dialogue control and unsupported handling remain deterministic routing and policy evidence. An ambiguous rail requires clarification. Both distinct rail outputs enter the unified banking transfer task with a typed method. Account/card inquiry uses scoped resource listing independent of balance. Keep the shared encoder, two heads and five routing decisions. Tier 3 is provisional and can be removed after comparative evaluation.
+
 ## Scope and architecture
 
-Preserve the full three-tier neural NLU cascade and common async model interface in the modular monolith. Compact Transformer candidate: `microsoft/Multilingual-MiniLM-L12-H384`. Advanced Transformer candidate: `HooshvareLab/bert-fa-base-uncased`. Tier 3 is constrained LLM interpretation, exact model/runtime TBD. Revision, availability, licensing, resource and quality assessment govern selection and runtime activation. Models produce untrusted candidates. They cannot invoke tools, authorize banking actions, access PostgreSQL or mutate dialogue state.
+Preserve the full three-tier neural NLU cascade and common async model interface in the modular monolith. Tier 1 uses Multilingual MiniLM as the compact encoder. Tier 2 uses ParsBERT for recoverable uncertainty. Tier 3 uses bounded constrained LLM interpretation through a validated structured schema. During implementation, verify and pin exact encoder checkpoint revisions, tokenizer and dependency compatibility, and verify license and usage terms. Tier 3 model, runtime/provider, operating approval and fallback budget remain open. Models produce untrusted candidates. They cannot invoke tools, authorize banking actions, access PostgreSQL or mutate dialogue state.
 
 ## Persian NLP and alignment
 
@@ -52,9 +56,9 @@ Multi-label intents train with `BCEWithLogitsLoss` against multi-hot targets on 
 
 Example «از کارت الف به کارت ب ۲۰۰ هزار تومان بفرست»: `از/O کارت/O الف/B-SOURCE_CARD به/O کارت/O ب/B-DESTINATION_CARD ۲۰۰/B-AMOUNT هزار/I-AMOUNT تومان/B-CURRENCY بفرست/O`. Token labels identify evidence, while dialogue fills and validates slots across turns.
 
-## Provisional taxonomies and hybrid extraction
+## Earlier pilot taxonomy and hybrid extraction
 
-Banking labels (3): BALANCE_INQUIRY, MONEY_TRANSFER, BANKING_QUESTION (FR-017 Should). Dialogue/other labels (8): PROVIDE_INFORMATION, AFFIRM, DENY, CORRECT_INFORMATION, CANCEL_TASK, RESUME_TASK, GREETING, UNSUPPORTED. Transfer method is separate: CARD_TO_CARD, ACCOUNT_TO_ACCOUNT, UNSPECIFIED. AFFIRM is linguistic evidence, not authorization. Scope denial, cancellation and changes to a current valid task. OOD is a separate assessment. Task 05 freezes the 11-label taxonomy; check dedicated interruption/suspension and continuation coverage via contextual interpretations without silently adding mandatory labels.
+Historical pilot banking labels (3): BALANCE_INQUIRY, MONEY_TRANSFER, BANKING_QUESTION (FR-017 Should). Dialogue/other labels (8): PROVIDE_INFORMATION, AFFIRM, DENY, CORRECT_INFORMATION, CANCEL_TASK, RESUME_TASK, GREETING, UNSUPPORTED. Transfer method is separate: CARD_TO_CARD, ACCOUNT_TO_ACCOUNT, UNSPECIFIED. AFFIRM is linguistic evidence, not authorization. Scope denial, cancellation and changes to a current valid task. OOD is a separate assessment. The earlier pilot used this 11-label taxonomy; check dedicated interruption/suspension and continuation coverage via contextual interpretations without silently adding mandatory labels.
 
 | Entity types | Persian examples and evidence |
 |---|---|
@@ -67,7 +71,7 @@ Keep neural and deterministic provenance. Preserve conflicts and incomplete refe
 
 ## Compound Task Parser
 
-A dedicated parser, without an initial third neural head, combines multi-label predictions, segmentation, spans, association rules, ordering markers, typed dependency and condition evidence, and scoped semantics. Preserve repeated intents as separate candidates, each with separate identifiers and entity associations. Escalate recoverable grouping uncertainty within budget; clarify unresolved user intent.
+A dedicated deterministic Task Parser combines multi-label predictions, segmentation, spans, association rules, ordering markers, typed dependency and condition evidence, and scoped semantics. Preserve repeated intents as separate candidates, each with separate identifiers and entity associations. Escalate recoverable grouping uncertainty within budget; clarify unresolved user intent.
 
 - «صد هزار تومن به علی بده، دویست هزار هم به رضا بفرست و بعد موجودیمو بگو.» gives transfer T1 (Ali, 100000 Toman), transfer T2 (Reza, 200000, unit unresolved), then balance T3. T2 is not authorized and currency carryover requires supported evidence and annotation policy. Ordering alone does not create a success dependency.
 - «اول موجودی حسابم رو بگو، اگه کافی بود سیصد هزار تومن برای رضا بفرست.» gives balance B1, then transfer T1 with an explicit success dependency on B1 and a typed sufficient-balance condition referencing B1 and the proposed transfer amount. Confirm the relevant account and currency. Independent funds validation still occurs at execution. No executable model expressions or unrestricted predicates.
@@ -153,4 +157,12 @@ Use one invocation per enabled tier, per-tier timeout and an overall deadline. E
 
 ## Traceability, boundaries and open decisions
 
-BR-001, BR-002; FR-001–FR-003, FR-005, FR-008–FR-011, FR-018, FR-024; NFR-003–NFR-005, NFR-012. Preserve domain-specific fine-tuning, synthetic Persian examples (including compound, contextual, ambiguous, OOD and adversarial), independent training/validation/test splits and approved comparison configurations and MET-026. The 66 scenarios specify behavior and the 70,000 synthetic banking-user fixtures are separate from language training. No dataset, training or benchmark delivered. See [requirements](../requirements/requirements.md), [eval](../requirements/evaluation_metrics.md), [NLU research](../research/nlu_approaches.md) and [system open decisions](system_architecture.md). Task 05 owns labels and data. The [runtime design](api_and_runtime_design.md) selects the initial bounded Thread Executor and its replaceable worker contract. Checkpoints, tokenizer, hyperparameters, loss weights, thresholds and optimization require later evidence.
+BR-001, BR-002; FR-001–FR-003, FR-005, FR-008–FR-011, FR-018, FR-024; NFR-003–NFR-005, NFR-012. Preserve domain-specific fine-tuning, synthetic Persian examples (including compound, contextual, ambiguous, OOD and adversarial), separate training, validation and test splits with near-duplicate leakage controls, a human-written held-out evaluation set kept apart from training and augmentation, and approved comparison configurations and MET-026. The 66 scenarios specify behavior and the 70,000 synthetic banking-user fixtures are separate from language training. No dataset, training or benchmark delivered. See [requirements](../requirements/requirements.md), [eval](../requirements/evaluation_metrics.md), [NLU research](../research/nlu_approaches.md) and [system open decisions](system_architecture.md). Task 05 owns labels and data. The [runtime design](api_and_runtime_design.md) selects the initial bounded `ThreadPoolExecutor` and its replaceable worker contract. Verify the selected implementation and preserve the approved evaluation comparisons. FaBERT, alternative encoders, LoRA and knowledge distillation are future research. See the [external review record](external_architecture_review.md).
+
+## Long turns and task extraction
+
+Keep five capability logits and the BIO head. A long turn may contain preamble, quoted examples, negation, gratitude and multiple banking requests. The deterministic Task Parser grounds each actionable span, attaches only its local entity evidence, and emits distinct ordered candidates even when several share one capability bit. Retain required slots, a typed expected operation, context references and explicit dependencies. Resolve repeated labels into distinct tasks. A sufficient span and scoped intent are required before dispatch. Quotes, hypothetical statements and negated commands cannot authorize an operation. Transaction history and balance use different capabilities and read contracts.
+
+## Implemented read-flow slice
+
+The v0.2 checkpoint is loaded once by the local FastAPI lifespan. A bounded executor reuses both heads and returns scores and original/normalized entity spans. The supported deterministic parser grounds latest-transaction and balance requests in ordered clauses and requires model evidence for each. It ignores surplus ungrounded predictions and prompts for clarification when evidence is insufficient. The experiment cutoff is provisional. The remaining parser vocabulary, cascade and calibration are future work.

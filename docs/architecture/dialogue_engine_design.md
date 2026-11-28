@@ -1,8 +1,12 @@
 # Dialogue Engine Design
 
-- Version: 0.1.3
+- Version: 0.1.4
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 01 — Core Architecture & Component Design
+
+## Initial MVP dialogue alignment
+
+The [five neural capabilities](../dataset/intent_taxonomy.md) are routed to deterministic tasks. Card-to-card and account-to-account both use the existing transfer FSM with their method. Owned account/card listing and recent transaction inquiry use distinct authorized read contracts independent of balance. Dialogue controls bind to the active task, pending prompt or explicitly scoped suspended task. Standalone greetings are conversational. Resume, correction, denial and cancellation use existing state guards; transfer gates and FR-024 remain in effect. The training pilot annotates these controls. Runtime control parsing and integration verification remain application implementation work.
 
 ## Scope and ownership
 
@@ -153,7 +157,7 @@ The executor verifies all prerequisites independently. Validated BankingResult �
 
 ## Persian template response design
 
-TemplateRegistry holds approved Python templates/dictionaries. TemplateSelector matches typed action/outcome, PersianFormatter formats validated numbers and original currency, ResponseRenderer verifies and renders permitted fields, and ResponseGenerator returns AssistantResponse. Missing required fields produce a controlled failure. No invented balance, amount, identity, status, operation reference or banking policy. No Jinja2 or generative model required. Options can express method, authorized recipient/account/card, confirmation, mock OTP input and continuation, under current server checks. A safe operation reference is shown after authoritative preparation and before execution, preferably in the confirmation interaction; it is an identifier, not a credential. Authorized status lookup through chat uses get_operation_status and independently verifies ownership, including from a new valid session of the same user. Loss of both session state and reference leaves recovery discoverability as a PoC limitation. Task 05 must include authorized status requests in taxonomy/evaluation coverage without finalizing labels here. Controlled verified FAQ retrieval for FR-017 uses approved sources, with no mandatory RAG or vector DB.
+TemplateRegistry holds approved Python templates/dictionaries. TemplateSelector matches typed action/outcome, PersianFormatter formats validated numbers and original currency, ResponseRenderer verifies and renders permitted fields, and ResponseGenerator returns AssistantResponse. Missing required fields produce a controlled failure. No invented balance, amount, identity, status, operation reference or banking policy. No Jinja2 or generative model required. Options can express method, authorized recipient/account/card, confirmation, mock OTP input and continuation, under current server checks. A safe operation reference is shown after authoritative preparation and before execution, preferably in the confirmation interaction; it is an identifier, not a credential. Authorized status lookup through chat uses get_operation_status and independently verifies ownership, including from a new valid session of the same user. Loss of both session state and reference leaves recovery discoverability as a PoC limitation. Task 05 must include authorized status requests in taxonomy/evaluation coverage without finalizing labels here. For optional FR-017, retrieve verified, versioned static knowledge with a designated content owner. Prefer lexical and dense retrieval together where useful. Return approved snippets or deterministic Persian templates, and express uncertainty when support is insufficient. Generative synthesis is optional. Balances and transaction history come only from authorized authoritative banking capabilities and remain subject to approved capability scope. A dedicated vector database requires demonstrated need.
 
 Illustrative expected wording, using synthetic references only:
 
@@ -193,3 +197,11 @@ Illustrative design traces, not executed tests. A/B/C are safe aliases. Card/acc
 ## Traceability, implementation limits and open decisions
 
 FR-004–FR-024, NFR-005–NFR-008 and NFR-012–NFR-014. See [requirements](../requirements/requirements.md), [use cases](../requirements/use_cases.md), [reference scenarios](../requirements/conversation_scenarios.md), [dialogue research](../research/dialogue_management_and_nlg.md) and [system decision register](system_architecture.md). No banking operation, application or test has been implemented. API, data and banking specifications resolve same-session coordination, binding and authoritative recovery. Template inventory validation and test setup belong to later Foundation and evaluation work.
+
+## Social turns and sequential reads
+
+Recognize gratitude, greeting and closure as deterministic dialogue controls. A thank-you can be acknowledged in Persian alongside a new banking request and is a social-only turn when no request is present. Keep a single active task, pending and suspended queues, and the existing per-task FSM. Combine independent authorized read results in a single Persian response when available. Clarification retains queued tasks and scoped references. A comparison after listing depends on the established resource selection. Preserve FR-024 failure, cancellation and continuation rules for financial tasks.
+
+## Implemented read-flow slice
+
+The local orchestrator registers ordered read candidates and advances one active task at a time. It retains later tasks while clarifying owned resource selection, records authoritative tool results and renders successful and failed reads distinctly. The current FSM slice covers pending, active, awaiting selection, completed, failed and cancelled. Transfer dependencies and the full FR-024 mutation workflow remain separate implementation work.

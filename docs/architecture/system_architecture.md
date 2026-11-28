@@ -1,8 +1,12 @@
 # System Architecture
 
-- Version: 0.1.2
+- Version: 0.1.3
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 01 — Core Architecture & Component Design
+
+## Initial MVP capability alignment
+
+The [five capability contract](../dataset/intent_taxonomy.md) separates neural transfer rails and owned resource listing from balance inquiry. Both rails use the unified MCP transfer capability and existing safeguards. Keep the modular monolith, two neural heads, deterministic task/dialogue control and approved three-tier cascade. Tier 3 is provisional pending comparative evaluation.
 
 ## Scope and approved decisions
 
@@ -255,6 +259,19 @@ sequenceDiagram
 
 The verifier consumes raw OTP transiently. NLU, logs, responses and state never receive it. The transfer still follows independent execution checks.
 
+## Selected implementation and review
+
+Task 04 architecture decisions are complete. Implement the approved [hybrid neural NLU](nlu_engine_design.md) with Multilingual MiniLM, ParsBERT and bounded constrained LLM interpretation, and the [single-process async runtime](api_and_runtime_design.md) with bounded threaded inference. The [external review record](external_architecture_review.md) documents advisory input and dispositions. Broad model or runtime comparisons are outside the implementation roadmap. Approved PoC evaluation comparisons remain in scope.
+
+| Final revision | Approved decision |
+|---|---|
+| REV-001 | Align dialogue actions with authoritative MCP mutations. |
+| REV-002 | Represent reconciled cancellation in the task FSM. |
+| REV-003 | Invalidate prior gates when material correction begins. |
+| REV-004 | Expose a safe operation reference before execution. |
+| REV-005 | Reject transfers resolving to the same underlying account in the synthetic PoC. |
+| REV-006 | Align outdated research decision statuses. |
+
 ## Decision coverage, traceability and next work
 
 Approved decision register: 1–3 five layers, src layout and Orchestrator are above. 4–16 normalization, integer IRR, joint encoder heads/losses, taxonomies, hybrid extraction, Task Parser, routing, async interface, scoped context and Pydantic/span contracts are in [NLU design](nlu_engine_design.md). 17–20 context, separate results, typed candidates, integer IRR are defined there. 21–31 typed slots, versioned state, FSM, single active queue/suspensions, policy, versioned actions, FR-024, structured OTP, Python NLG, typed response options and lightweight modules are in [dialogue design](dialogue_engine_design.md).
@@ -318,7 +335,7 @@ Foundation may consolidate filenames while preserving boundaries. The 31 core de
 | 4 | Swagger and Simple Chat | [API](api_and_runtime_design.md) |
 | 5 | Separate HTTP/business outcomes | [API](api_and_runtime_design.md) |
 | 6 | Single FastAPI and AsyncIO | [API](api_and_runtime_design.md) |
-| 7 | Bounded replaceable Thread Executor | [API](api_and_runtime_design.md) |
+| 7 | Bounded replaceable `ThreadPoolExecutor` | [API](api_and_runtime_design.md) |
 | 8 | Controlled initialization and reuse | [API](api_and_runtime_design.md) |
 | 9 | One Redis JSON session document | [Data](data_storage_design.md) |
 | 10 | WATCH / MULTI / EXEC | [Data](data_storage_design.md) |
@@ -333,7 +350,7 @@ Foundation may consolidate filenames while preserving boundaries. The 31 core de
 | 19 | Separate NLP and banking datasets | [Data](data_storage_design.md) |
 | 20 | STDIO initially | [Banking](banking_integration_design.md) |
 | 21 | Persistent child and reusable client | [Banking](banking_integration_design.md) |
-| 22 | Ten typed tools | [Banking](banking_integration_design.md) |
+| 22 | Eleven typed tools, including authorized recent transaction reads | [Banking](banking_integration_design.md) |
 | 23 | Unified transfer | [Banking](banking_integration_design.md) |
 | 24 | Typed results and inputs | [Banking](banking_integration_design.md) |
 | 25 | Opaque auth and Redis context | [Banking](banking_integration_design.md) |
@@ -354,4 +371,8 @@ Foundation may consolidate filenames while preserving boundaries. The 31 core de
 
 ### Remaining work after architecture review
 
-Task 05 owns taxonomy, annotation, splits, near-duplicate controls and synthetic accounting, distribution, shared-funds and failure fixtures. Task 06 owns exact approved dependencies, MCP SDK, Windows/Redis/PostgreSQL setup, optional Compose, package/config/test setup and source/license verification. Task 07 and model evaluation own checkpoints, tokenizer/pooling, training/loss weights, calibration/OOD/thresholds, resource tuning, queue/deadline/worker sizes, fallback activation, distillation, ONNX, quantization and batching. Banking and workflow implementation owns verified transaction, locking, OTP, configuration, error and recovery behavior. Task 11 owns independent functional, NLU/overall/positive, safety, financial and integration tests plus Locust workloads and measured comparisons. Future production validation requires authorized MVP and bank policies/APIs/auth evidence, actual workloads, infrastructure, SLA/SLO and security review, then sustained in-flight and spike validation.
+Task 05 is next, subject to its own scope approval. It owns taxonomy, annotation, independent splits, human-written held-out evaluation, near-duplicate controls and synthetic accounting, distribution, shared-funds and failure fixtures. Application implementation remains subject to Project Foundation approval. Task 06 owns exact approved dependencies, MCP SDK, Windows/Redis/PostgreSQL setup, optional Compose, package/config/test setup and source/license verification. Task 07 and model evaluation own checkpoints, tokenizer/pooling, training/loss weights, calibration/OOD/thresholds, resource tuning, queue/deadline/worker sizes, and bounded fallback activation. Distillation and runtime optimizations are future evaluation topics. Banking and workflow implementation owns verified transaction, locking, OTP, configuration, error and recovery behavior. Task 11 owns independent functional, NLU/overall/positive, safety, financial and integration tests plus Locust workloads and measured comparisons. Future production validation requires authorized MVP and bank policies/APIs/auth evidence, actual workloads, infrastructure, SLA/SLO and security review, then sustained in-flight and spike validation.
+
+## History and Mock SMS boundaries
+
+Authorized recent transaction reads belong to ACCOUNT_CARD_INQUIRY and use the typed read-only MCP contract. Long or compound turns remain sequential through the Task Parser and dialogue FSM. The replaceable MockSmsProvider feeds trusted structured ingress after confirmation and bypasses language processing. The demonstration sidebar is a display of transient provider delivery. Only established commit triggers re-reads of authoritative balance and history.

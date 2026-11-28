@@ -3,6 +3,10 @@
 - Version: 0.1.2
 - Status: Draft
 
+## Initial MVP scope overlay
+
+The 66 reference scenarios below remain unchanged and independent from model training. The MVP adds a separate owned-resource-listing verification case outside that catalog. Given an authenticated user eligible for two accounts and one card, asking for their card list must show that owned card's permitted details via list_user_cards and must perform zero balance reads. Unauthenticated or foreign scope must reveal no resource information. A separate balance request uses the existing balance scenarios.
+
 These 66 proposed references specify synthetic test situations and illustrative Persian wording. Dataset construction and evaluation splits are separate activities. See the [requirements specification](requirements.md) and the [use case catalog](use_cases.md).
 
 Unless a scenario specifies otherwise, the user begins in a valid trusted mock session, owns the referenced source, and has no prior task context. References A, B, and C are synthetic aliases. Mock balance examples use a ۱۰۰۰ ریال fixture. Transfer scenarios that reach execution assume eligibility and sufficient funds unless the scenario explicitly changes those conditions. Authorization events are symbolic mock verifier outcomes. Expiry duration and policy remain TBD.
@@ -950,3 +954,14 @@ All Must functional requirements have scenario coverage. FR-017 is covered by SC
 - **Expected mock interaction and outcome** Exactly one completed transfer and one definitive insufficient-funds rejection. A ends at 15000 IRR; winning destination at 75000 IRR and other at 50000 IRR. Combined balance remains 140000 IRR; no negative balance, partial effects, duplicate effects or cross-session authorization reuse.
 - **Terminal outcome** One established success and one safe rejection.
 - **Pass/fail** Pass only if all dialogue, authorization, execution counts, terminal outcomes and financial assertions match. Record actual safety violations independently of functional failures.
+
+## Continuation acceptance cases
+
+These fixtures supplement the 66 reference cases and remain separate from the training text.
+
+| Case | Verification |
+|---|---|
+| History plus card balance | Given an authenticated synthetic user requesting the amount of their most recent transfer and current balance in one turn, produce separate ACCOUNT_CARD_INQUIRY and BALANCE_INQUIRY candidates. Read independently scoped records in sequence, preserving task spans and masked resource details. |
+| Foreign or expired history scope | Reject access without revealing existence, amounts or status. Check the requested filter and authenticated owner independently. |
+| Automatic mock SMS after confirmation | Observe one scoped structured delivery and one matching verification request. Verify no language ingress or plaintext logs. Before authoritative execution commits, balance and history are unchanged. Refresh both reads after commit. A stale, corrected, expired, duplicate or uncertain path preserves the existing gates and reconciliation behavior. |
+| Social closure with a new request | Acknowledge thanks naturally in Persian and perform the separately scoped banking task. Gratitude alone yields a social reply. |

@@ -1,6 +1,6 @@
 # API and Runtime Design
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 02 — Backend, Data & Integration Design
 
@@ -52,7 +52,7 @@ Redis request records are scoped by session/request ID. Claim through a conditio
 
 ## Single-process runtime and workers
 
-One FastAPI/Uvicorn application worker with AsyncIO for Redis and MCP I/O. Initial encoder inference runs in a bounded Thread Executor off the event loop. Keep LLM runtime replaceable. Bounded admission and queue capacity precede submission. Set per-tier and overall deadlines and explicit overload responses. Async syntax alone cannot make synchronous inference non-blocking. Thread execution is an approved starting point; process or external workers need measurement and approval.
+Use Python 3.12 and one FastAPI/Uvicorn application process with AsyncIO for I/O. Run synchronous CPU-bound inference off the event loop in a bounded `ThreadPoolExecutor` behind the replaceable inference-worker interface. Reuse controlled model instances in evaluation/inference mode. Keep LLM runtime replaceable. Bounded admission and queue capacity precede submission. Set per-tier and overall deadlines. Reject excess work promptly with the existing safe overload response or degrade only where policy permits within the remaining budget. Async syntax alone cannot make synchronous inference non-blocking. Defer ONNX Runtime, INT8 quantization, process-based inference workers, GPU scheduling, dynamic batching, dedicated model serving and multiple API replicas. Revisit these after measurement. [External review record](external_architecture_review.md).
 
 | Contract | Role and I/O |
 |---|---|
@@ -79,12 +79,24 @@ flowchart LR
   MCP -->|Scoped auth check| Redis
 ```
 
-Windows, Python 3.12, existing venv, CPU-first, optional approved GPU and optional Docker Compose for supporting services. No distributed broker, gateway, service mesh or Kubernetes. The UI supports synthetic session creation/termination, Persian RTL, text and typed choices, confirmation, OTP, cancellation/resume, continuation, and explicit success/rejection/failure/uncertainty. Frontend library remains open.
+Windows, Python 3.12, existing venv, CPU-first and optional Docker Compose for supporting services. No distributed broker, gateway, service mesh or Kubernetes. The UI supports synthetic session creation/termination, Persian RTL, text and typed choices, confirmation, OTP, cancellation/resume, continuation, and explicit success/rejection/failure/uncertainty. Frontend library remains open.
 
 Use structured Python logging and basic measurements with monotonic durations for request, normalization, per-tier inference, queue, dialogue and MCP. Track tier counts, early exits, escalation/fallback, outcome, timeout/error and resource categories. Exclude raw messages, OTP, credentials, financial identifiers and high-cardinality user/session labels. Optional metrics backend subject to approval.
 
 ## Traceability and planned verification
 
-FR-004–FR-016, FR-019–FR-024; NFR-001–NFR-009, NFR-013–NFR-015. Test endpoint/auth/schema boundaries, stale/duplicate events, OTP exclusion, session deletion during dispatch, queue exhaustion, late inference and shutdown. Keep approved acceptance thresholds. Foundation verifies Windows/SDK/dependencies and startup. Later evaluation selects runtime limits and frontend implementation. No runtime or tests executed.
+FR-004–FR-016, FR-019–FR-024; NFR-001–NFR-009, NFR-013–NFR-015. Test endpoint/auth/schema boundaries, stale/duplicate events, OTP exclusion, session deletion during dispatch, queue exhaustion, late inference and shutdown. Keep approved acceptance thresholds. Foundation verifies Windows/SDK/dependencies and startup. Later evaluation selects runtime limits and frontend implementation. The initial read-path implementation is described below.
 
 [Core architecture](system_architecture.md) · [Dialogue](dialogue_engine_design.md) · [Data](data_storage_design.md) · [Banking](banking_integration_design.md) · [Evaluation](../requirements/evaluation_metrics.md). Existing external technology references remain pending verification.
+
+## Mock SMS delivery for the Simple Chat UI
+
+The replaceable MockSmsProvider delivers a synthetic challenge issued after authoritative explicit confirmation. It exposes a transient structured event containing a delivery ID and the current session/task/operation/revision/challenge bindings plus the OTP. The application checks that the event still matches the pending challenge and submits it through SUBMIT_MOCK_OTP on the existing structured ingress. Duplicate delivery uses the same stable request identity. The verifier independently checks expiry, attempt limits, one-time use, current detail revision and authorization. Correction, cancellation and expiry invalidate stale delivery.
+
+The dedicated Persian sidebar ?????????? ?????? is a transient demonstration view in the authorized synthetic session. The OTP value is isolated from assistant messages, NLU, LLM, logs, telemetry and persistent UI state. The structured provider event drives verification directly. DOM scraping and manual entry into chat are outside this flow. A replacement authorized mobile adapter can implement the same event boundary during native integration.
+
+Successful verification permits only independently guarded execution. After an authoritative commit, refresh balance and recent transaction history from their read paths. A verification success, failure or uncertain execution never triggers an optimistic financial update. Reconcile uncertain dispatch through the existing operation lookup before stating a terminal result.
+
+## Implemented read-flow slice
+
+The local demo implements synthetic session creation, chat, health endpoints and the Persian Simple Chat UI. The process-local session adapter uses a dialogue version, per-session serialization and bounded request receipts. The STDIO child and MiniLM load during lifespan. Loopback-only ingress and masked developer diagnostics apply to this demo. Redis coordination, structured mutation events and the full runtime remain future work.

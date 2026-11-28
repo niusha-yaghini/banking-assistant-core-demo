@@ -1,6 +1,6 @@
 # Banking Integration and Execution Design
 
-- Version: 0.1.1
+- Version: 0.1.2
 - Status: Draft
 - Jira: Task 04 — System Architecture Design, Subtask 02 — Backend, Data & Integration Design
 
@@ -20,6 +20,7 @@ Each capability takes typed arguments and BankingContext. Outputs are discrimina
 |---|---|---|
 | list_user_accounts | No extra fields | Accounts with safe aliases and scoped references only. Active owned resources. Read-only, safe repeat. |
 | list_user_cards | No extra fields | Cards with safe aliases and scoped references only. Verify linked account ownership/status. Read-only, safe repeat. |
+| get_recent_transactions | Optional owned account/card reference; strict limit 1?20, default 5 | Authorize scope before reading. Return recent permitted synthetic records, newest first with a stable tie-break, including integer IRR amount, timestamp, type and authoritative status. Return only masked identifiers and permitted safe references. No mutations. |
 | get_balance | typed resource reference | Canonical balance_irr and currency IRR from linked account, after ownership and eligibility. Read-only, fresh observation on repeat. |
 | resolve_recipient | normalized alias, optional method filter | No match, one match or multiple scoped authorized options. No silent selection. Read-only. |
 | validate_transfer | operation_id, task_ref, typed mode (INITIAL_PREPARATION, CORRECTION_BEGIN, CORRECTION_COMPLETION), TransferDetails as available, expected_detail_revision for correction | INITIAL_PREPARATION persists PREPARED before confirmation. CORRECTION_BEGIN requires a persisted current pending operation and complete ownership/revision/state checks under operation-row lock; atomically advances authoritative detail revision and invalidates prior confirmation, authorization and challenges before asking for changed fields. Retain the same logical operation ID and enter non-executable CORRECTION_PENDING. CORRECTION_COMPLETION independently validates the complete revised details and makes the revision eligible for fresh confirmation. Conflicting or terminal/unresolved state fails. No balance effects. |
@@ -90,6 +91,19 @@ No distributed transaction coordinator or background scheduler. All mutations re
 
 ## Planned verification and remaining work
 
-FR-010, FR-012–FR-016, FR-019–FR-024; NFR-005–NFR-008, NFR-013. Verify ownership, cross-session isolation, hostile/malformed candidates, tool allowlisting, missing/stale/mismatched gates, expiry and replay, correction-begin with incomplete details and blocked old snapshot, correction revision race, cancel/execute contention, UNKNOWN_OUTCOME reconciliation to CANCELLED only with authoritative no-effect evidence, duplicate prepare/execute, explicitly new identical transfers, same-account and same-underlying-card-account rejection with zero effects, rollback and lost commit, Redis state loss and MCP disconnect, no sensitive telemetry, overload, FR-024 and SC-065/066. Check official SDK/runtime compatibility during Foundation and transaction/recovery behavior during implementation and evaluation. These are planned tests only.
+FR-010, FR-012–FR-016, FR-019–FR-024; NFR-005–NFR-008, NFR-013. Verify ownership, cross-session isolation, hostile/malformed candidates, tool allowlisting, missing/stale/mismatched gates, expiry and replay, correction-begin with incomplete details and blocked old snapshot, correction revision race, concurrent confirmation/cancellation and cancellation/execution contention, UNKNOWN_OUTCOME reconciliation to CANCELLED only with authoritative no-effect evidence, duplicate prepare/execute, explicitly new identical transfers, same-account and same-underlying-card-account rejection with zero effects, rollback and lost commit, Redis state loss and MCP disconnect, operation-to-gate/challenge/committed-effect traceability, no sensitive telemetry, overload, FR-024 and SC-065/066. Check official SDK/runtime compatibility during Foundation and transaction/recovery behavior during implementation and evaluation. The mutation tests are planned. The implemented read slice is described below.
 
 [Core](system_architecture.md) · [Dialogue](dialogue_engine_design.md) · [Data](data_storage_design.md) · [Requirements](../requirements/requirements.md) · [Scenarios](../requirements/conversation_scenarios.md). The prior MCP technical reference remains pending authorized verification.
+
+## Recent transaction read contract
+
+This is the eleventh tool. It serves the existing ACCOUNT_CARD_INQUIRY output. Validate a live BankingContext and resolve filters within the caller's eligible owned resources before querying. Bind the query to the authorized user in PostgreSQL and apply the count after filtering. When both account and card references are absent, return only that user's permitted records. Foreign or invalid scope fails without revealing resource existence. Order by descending authoritative timestamp and stable operation ID. Use durable operation/transfer records and expose only sanctioned status variants. Observer uncertainty does not establish either success or failure. Use get_operation_status for reconciliation of one scoped logical operation. The transfer mutation and accounting contract are unchanged.
+
+## Implemented read-flow slice
+
+The persistent STDIO child exposes get_recent_transactions and get_balance. The PostgreSQL adapter reads the approved users, accounts, cards and financial_operations tables in read-only transactions. The synthetic demo uses a short-lived HMAC-scoped context from authenticated local sessions, and the child rechecks ownership before returning any data. The local fixture adapter and PostgreSQL path share the typed read contracts. Transactions are limited to the authorized owner's terminal outgoing fixture operations and display masked references. Remaining tools and Redis-backed evidence are future work.
+
+
+## Synthetic transfer implementation
+
+The local STDIO child serves previous-recipient lookup and the unified transfer methods. PostgreSQL owns the prepared operation, detail revision, keyed challenge verifier, attempt receipts, authorization consumption and one transfer row per logical operation. The execution function locks the operation, then accounts and cards in stable order. Operational recovery reads by owner and operation reference. An authorized pending operation can be retried through the same guarded execution function. The separate, process-local synthetic session and SMS delivery are demo boundaries.

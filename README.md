@@ -2,9 +2,9 @@
 
 ## Document Information
 
-- Version: 0.1.8
+- Version: 0.1.9
 - Status: Draft
-- Phase: System Architecture Design — Complete; Synthetic Dataset Development Next.
+- Phase: Read-only banking and synthetic transfer flow implemented.
 - Target Customer: Bank Sepah
 
 ## 1. Product Overview
@@ -122,15 +122,15 @@ and refinement.
 - [Reference conversation scenarios](docs/requirements/conversation_scenarios.md)
 - [Evaluation metrics](docs/requirements/evaluation_metrics.md)
 
-The synthetic PoC covers balance inquiry, card-to-card and account-to-account transfers, limited Banking Q&A (Should), stateful fee-free mock banking, FastAPI, MCP, Swagger UI and Simple Chat UI. Compare non-LLM and LLM candidates. Independent quality targets are 95% intent accuracy, 95% overall end-to-end task success and 95% positive banking task success. Safety, privacy, financial and mandatory integration gates remain independent. Local benchmarks do not certify production capacity.
+The initial MVP covers balance inquiry, card-to-card and account-to-account mock transfers, limited Banking Q&A (Should), and owned account/card listing, identification and recent transaction inquiry. See the [active capability taxonomy](docs/dataset/intent_taxonomy.md). The synthetic PoC retains stateful fee-free mock banking, FastAPI, MCP, Swagger UI and Simple Chat UI. Compare non-LLM and LLM candidates. Independent quality targets are 95% intent accuracy, 95% overall end-to-end task success and 95% positive banking task success. Safety, privacy, financial and mandatory integration gates remain independent. Local benchmarks do not certify production capacity.
 
 ## 8. Research & Architecture
 
-Current phase: System Architecture Design — Complete; Synthetic Dataset Development Next. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
+Current phase: Read-only banking and synthetic transfers with the trained MiniLM checkpoint. Existing System & Architecture Analysis awaits authorized evidence about the existing MVP.
 
-The selected logical direction is the **Optimized Neural Hybrid Pipeline with Deterministic Dialogue Management**. The planned NLU cascade starts with a compact Transformer, escalates eligible uncertainty to an advanced encoder, and uses constrained LLM interpretation as a bounded fallback. MiniLM and ParsBERT are research-stage candidates. Deterministic policy manages dialogue. Independent execution and mock banking controls enforce permissions, transaction gates and financial consistency.
+The selected logical direction is the **Optimized Neural Hybrid Pipeline with Deterministic Dialogue Management**. The planned NLU cascade starts with a compact Transformer, escalates eligible uncertainty to an advanced encoder, and uses constrained LLM interpretation as a bounded fallback. Multilingual MiniLM and ParsBERT are selected for Tier 1 and Tier 2 respectively. Exact revisions, licenses and compatibility are implementation checks. Deterministic policy manages dialogue. Independent execution and mock banking controls enforce permissions, transaction gates and financial consistency.
 
-Detailed architecture and foundation approvals precede incremental implementation. The research documents describe design decisions and planned verification.
+Architecture decisions are complete. Task 05 dataset development requires its own approved scope, and application implementation requires Project Foundation approval. Delivery proceeds with the selected NLP and runtime approaches without another broad technology comparison. The research documents describe design decisions and planned verification.
 
 - [Task-oriented dialogue and logical architecture](docs/research/task_oriented_dialogue.md)
 - [Persian NLU and three-tier routing](docs/research/nlu_approaches.md)
@@ -154,15 +154,97 @@ The approved NLP-First Modular Monolith uses five logical responsibility layers:
 
 - [System architecture](docs/architecture/system_architecture.md)
 - [NLU engine design](docs/architecture/nlu_engine_design.md)
+- [External architecture review](docs/architecture/external_architecture_review.md)
 - [Dialogue engine design](docs/architecture/dialogue_engine_design.md)
 
-Task 05 — Synthetic Dataset Development is next and requires its own approved scope. Application implementation remains subject to Project Foundation approval.
+Task 05 produced the v0.2 MiniLM checkpoint used by the initial read-only runtime. Application implementation remains subject to Project Foundation approval.
 
 ### Final backend, data and integration design
 
-The five-layer NLP-first Modular Monolith retains the lightweight ConversationOrchestrator, three-tier NLU, joint intent/entity models and deterministic dialogue. The local design uses a versioned REST API and typed UI events, a single FastAPI/AsyncIO process with bounded replaceable inference threads, Redis JSON with WATCH / MULTI / EXEC atomic conditional updates, and an authoritative eight-table PostgreSQL mock financial store. The controlled persistent STDIO MCP child uses durable logical operation identity, independent safety gates, atomic effects and request-driven reconciliation. Local services remain simple. Enterprise infrastructure is deferred.
+The five-layer NLP-first Modular Monolith retains the lightweight ConversationOrchestrator, three-tier NLU, joint intent/entity models and deterministic dialogue. The local design uses a versioned REST API and typed UI events, a single FastAPI/AsyncIO process with a bounded `ThreadPoolExecutor` behind the replaceable inference-worker interface, Redis JSON with WATCH / MULTI / EXEC atomic conditional updates, and an authoritative eight-table PostgreSQL mock financial store. The controlled persistent STDIO MCP child uses durable logical operation identity, independent safety gates, atomic effects and request-driven reconciliation. Local services remain simple. Enterprise infrastructure is deferred.
 
 - [API and runtime](docs/architecture/api_and_runtime_design.md)
 - [Data and storage](docs/architecture/data_storage_design.md)
 - [Banking integration](docs/architecture/banking_integration_design.md)
 - [Final ten-page editable Draw.io architecture](docs/architecture/banking_assistant_optimized_architecture.drawio)
+
+
+## First executable read-only flow
+
+The local FastAPI demo uses the trained v0.2 MiniLM checkpoint, deterministic source-grounded candidates, a versioned read-only dialogue queue, a persistent STDIO MCP child, and a Persian chat page. It supports the compound latest-transaction and balance flow, single reads given sufficient model evidence, owned resource clarification, and partial results. Startup loads the checkpoint once. The experiment's 0.5 label cutoff is provisional. Conflicting or insufficient evidence yields clarification.
+
+Session state and request receipts are process-local for this demo. The child independently verifies short-lived signed synthetic session evidence and ownership. Set `NIUSHA_PG_CONTAINER` or `NIUSHA_PSQL` for the PostgreSQL read adapter. With neither set, the child uses the explicit in-memory synthetic fixture adapter. Redis, broader parser coverage, and the remaining banking MCP tools are later work.
+
+From the repository root, use an environment with the existing FastAPI, Uvicorn, PyTorch and Transformers. The trained v0.2 checkpoint must be present under `models/weights/niusha_mvp/v0.2/stage_b/`.
+
+```powershell
+$env:USE_TF = '0'
+$env:PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION = 'python'
+$env:HF_HUB_OFFLINE = '1'
+$env:NIUSHA_DEBUG = '1'
+python -B -m uvicorn niusha.api:app --host 127.0.0.1 --port 8765 --no-access-log
+```
+
+Open the local chat at `http://127.0.0.1:8765/`. Omit `NIUSHA_DEBUG` for ordinary user-facing responses. Use the single-card fixture for the compound scenario. The multiple-card fixture exercises selection by masked identifier or ordinal. Tokens remain in page memory.
+
+### PostgreSQL fixture and tests
+
+The tested PostgreSQL 16 container was created from the locally available `pgvector/pgvector:pg16` image. The demo uses PostgreSQL only and requires no vector extension. Provision the isolated container once. The SQL file adds synthetic data to the approved read subset of the schema.
+
+```powershell
+docker run --name niusha-read-pg --detach --network none -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=niusha_demo pgvector/pgvector:pg16
+Get-Content -Raw tests/read_fixtures.sql | docker exec -i niusha-read-pg psql -U postgres -d niusha_demo -v ON_ERROR_STOP=1
+$env:NIUSHA_PG_CONTAINER = 'niusha-read-pg'
+$env:NIUSHA_RUN_SMOKE = '1'
+python -B -m pytest -q tests
+```
+
+Apply the model environment variables above for the smoke test. Without `NIUSHA_RUN_SMOKE=1`, tests run without loading the checkpoint. The smoke test writes local execution evidence to `artifacts/niusha_read_flow.json`. Tests verify the supported read path and scope denials. Use an isolated synthetic database only.
+
+
+### Persian banking dashboard
+
+The RTL dashboard opens to the banking overview. It shows recent activity and the balance of the selected card's linked account using the same authenticated read APIs as Cards and Transactions. Use the right sidebar on desktop or the bottom tabs on mobile. The profile control switches between the existing one-card and multi-card synthetic fixtures. Shabnam v5.0.1 is bundled in the dashboard stylesheet as upstream WOFF2 faces for weights 400, 500 and 700. See the upstream project at https://github.com/rastikerdar/shabnam-font and its license in the fonts directory.
+
+- **Chat** uses the existing session and chat APIs, supports the working compound read, and keeps recent conversations in page memory. The developer panel is collapsed and appears only when diagnostics are enabled on the server. It separates uncalibrated intent scores, extracted spans, ordered tasks, and authoritative banking resolution. Its expandable technical view includes timings and the redacted structured payload.
+- **Transactions** uses the authenticated `GET /api/v1/banking/transactions` endpoint. It displays the latest 20 terminal outgoing records at most, with local search, filters and details. The outgoing total covers successful records in that result window. Incoming totals are unavailable from the current read model.
+- **Bank Cards** lists owned cards through `GET /api/v1/banking/cards` and saved destinations through `GET /api/v1/banking/recipients`. An eligible destination appears once after a successful card transfer, with a mask, synthetic provider cardholder name, last successful transfer date, and bank name if supplied. The successful PostgreSQL ledger provides persistence across restarts. Saved destinations stay separate from source-card selection.
+- **SMS** shows server-issued synthetic transfer challenges after explicit confirmation. The separate simulation button creates a visual-only demo message. The inbox, unread count and sidebar preview share in-page state. Reloading or switching synthetic profiles clears it. Verification of a bound transfer challenge runs on the server.
+
+Both banking endpoints require the current session bearer token and use the existing signed MCP read channel. Set `NIUSHA_PG_CONTAINER` before starting Uvicorn to show PostgreSQL data. The development fixture adapter is available when PostgreSQL is unconfigured.
+
+With the PostgreSQL demo running at `http://127.0.0.1:8765/`, run:
+
+```powershell
+node --check niusha/dashboard.js
+node tests/dashboard_interactions.mjs
+```
+
+The Node interaction check uses live API responses in a lightweight DOM harness. Browser layout and accessibility still need a visual pass.
+
+
+### Synthetic transfer demo
+
+The PostgreSQL demo can now prepare and execute a synthetic transfer. The persistent STDIO MCP child owns recipient lookup, revision-bound confirmation, keyed mock OTP verification, and atomic execution. The Transactions page derives previous recipients from durable outgoing history. Use the single-card fixture to send `۵۰ هزار تومن برای علی بزن`, review the summary, and enter `آره تأیید می‌کنم`. Open the dedicated SMS inbox and enter the delivered code in that message's verification form. The standalone simulator's manual generation button remains a visual demo and creates no authorization.
+
+Prepare or reuse the isolated local Docker instance described above, then apply these scripts in order:
+
+```powershell
+docker start niusha-read-pg
+foreach ($file in @('tests/read_fixtures.sql','niusha/sql/transfers.sql','tests/transfer_fixtures.sql')) {
+  Get-Content -Raw $file | docker exec -i niusha-read-pg psql -U postgres -d niusha_demo -v ON_ERROR_STOP=1
+  if ($LASTEXITCODE -ne 0) { throw "Failed to apply $file" }
+}
+$env:USE_TF = '0'
+$env:PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION = 'python'
+$env:HF_HUB_OFFLINE = '1'
+$env:NIUSHA_PG_CONTAINER = 'niusha-read-pg'
+$env:NIUSHA_DEBUG = '1'
+python -B -m uvicorn niusha.api:app --host 127.0.0.1 --port 8765 --no-access-log
+```
+
+The owner-scoped status endpoint uses the operation reference returned by preparation or completion. In the current dialogue, asking for the status reconciles an uncertain result. Keep the full synthetic workflow tests on a separate PostgreSQL container named `niusha-transfer-e2e` (same image, network isolation and setup scripts). Set `NIUSHA_PG_CONTAINER=niusha-transfer-e2e` and `NIUSHA_RUN_TRANSFER_SMOKE=1`, then run `python -B -m pytest -q tests/test_transfer_workflow.py`. The test commits synthetic transfers in that separate database.
+
+Session and SMS delivery state are process-local. Restarting the application invalidates the synthetic UI session and prevents reusing a pending challenge. The operation record and its terminal outcome remain in PostgreSQL. Write operations require the migrated PostgreSQL adapter. A follow-up can refer to the last completed destination in the same authenticated session. The dialogue rechecks the destination and starts a fresh operation with its own confirmation and mock OTP.
+
+The dialogue distinguishes transfer commands from fee and general transfer-status questions. It can resolve an explicit pair of owned account ordinals against the banking resource list. For balance queries with a valid MiniLM result, the parser supports additional Persian word orders and owned card or account ordinals. Collective balance requests ask the user to specify a resource.

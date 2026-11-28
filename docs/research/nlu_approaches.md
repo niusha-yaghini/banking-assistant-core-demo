@@ -1,6 +1,6 @@
 # Persian Neural NLU Approach
 
-- Version: 0.1.4
+- Version: 0.1.5
 - Status: Draft
 - Jira: Task 03 — Research & Technical Investigation, Subtask 01 — AI & Conversational Intelligence Research
 
@@ -14,10 +14,10 @@ Use a custom normalizer with Python standard-library Unicode handling and regex 
 
 ## Tiers and model status
 
-| Tier | Selected responsibility | Candidate or open decision |
+| Tier | Selected responsibility | Selected implementation or open detail |
 |---|---|---|
-| 1 | Compact Transformer, common requests, joint intent and entity interpretation, structured candidates | `microsoft/Multilingual-MiniLM-L12-H384` is an initial candidate only. Verify repository availability, Persian suitability, tokenizer, licensing and commercial terms, fine-tuning support, size and CPU/memory/latency empirically. |
-| 2 | Advanced Transformer, deeper semantic analysis for recoverable linguistic uncertainty, same joint output | ParsBERT `HooshvareLab/bert-fa-base-uncased` is the primary candidate. Verify revision, license, tokenizer, resources and task performance. It may serve as a distillation teacher. |
+| 1 | Compact Transformer, common requests, joint intent and entity interpretation, structured candidates | Multilingual MiniLM is selected. `microsoft/Multilingual-MiniLM-L12-H384` is a checkpoint reference to verify and pin. Verify repository availability, Persian suitability, tokenizer, licensing and commercial terms, fine-tuning support, size and CPU/memory/latency empirically. |
+| 2 | Advanced Transformer, deeper semantic analysis for recoverable linguistic uncertainty, same joint output | ParsBERT is selected. `HooshvareLab/bert-fa-base-uncased` is a checkpoint reference to verify and pin. Verify revision, license, tokenizer, resources and task performance. A distillation teacher is a future research option. |
 | 3 | Constrained LLM interpretation for difficult requests, including compound candidates and unresolved ambiguity | Model, provider, runtime and deployment TBD. External API access needs explicit permission and data-handling review. |
 
 All three tiers are planned with [bounded, replaceable inference workers](model_serving_and_scalability.md) off the FastAPI event loop. Dedicated distributed serving and simultaneous residency are optional design choices. Runtime activation of fallback paths depends on evaluation, licensing, resources and approval. No tier can execute actions or call banking tools directly. The LLM cannot access the banking database, mutate authoritative state, approve or authorize transfers, select ambiguous recipients without evidence, invent missing details, or override gates.
@@ -63,7 +63,7 @@ Validate schema, evidence and consistency at every tier. Exit early when reliabl
 
 Fine-tune pretrained encoders on synthetic Persian banking data. Include intent/BIO labels, compound grouping, contextual turns, ambiguous, OOD and adversarial cases. Separate training, calibration/validation and independent test by source family, checking exact and near duplicates. Pin tokenizer and model revisions and record training configurations. The 66 scenarios are behavioral specifications. The 70,000 synthetic banking users are fixtures, separate from language datasets. The 10,000/2,000/2,000 utterance counts are preliminary planning estimates. Task 05 owns dataset design, sizes, balance, annotation and splitting.
 
-Implementation order after approvals: common contract, normalizer, advanced joint encoder, compact joint encoder, LLM adapter, confidence calibration, OOD and uncertainty, cascade routing, integrated evaluation and optimization. Advanced-first training may support distillation. Runtime always begins with compact NLU for requests admitted to the cascade. Distillation, ONNX Runtime, quantization, dynamic batching, sequence-length optimization, warm-up and efficient model loading/inference are conditional candidates. Validate accuracy, safety, memory and tail latency before adopting them.
+Implementation order after approvals: common contract, normalizer, advanced joint encoder, compact joint encoder, LLM adapter, confidence calibration, OOD and uncertainty, cascade routing, and integrated evaluation. Advanced-first training may support distillation. Runtime always begins with compact NLU for requests admitted to the cascade. Distillation, ONNX Runtime, quantization, dynamic batching, sequence-length optimization, warm-up and efficient model loading/inference are conditional candidates. Validate accuracy, safety, memory and tail latency before adopting them.
 
 ## Traceability and references
 

@@ -9,6 +9,10 @@ Approved PoC decision: use fee-free synthetic financial fixtures. Each establish
 
 The approved fee-free mock invariants require equal debit and credit exactly once on established success, conservation of relevant combined balances accounting for other authorized concurrent effects, no partial effects, no duplicate completed executions or financial mutations, no overspending or unauthorized negative balances, no effects attributable to definitive rejection or pre-execution cancellation, and subsequent authorized reads reflecting committed state. Deliberately new identical transfers require independent confirmation and mock OTP. Unknown outcomes remain uncertain until authoritative evidence establishes them; unguarded retries and unsupported success or definitive failure claims are prohibited. Verify authoritative pre/post balances, debit/credit effects, logical transfer records, completed execution counts, retries, concurrent outcomes and reconciliation evidence; assistant text alone is insufficient. These are synthetic PoC rules, not actual bank policies.
 
+## Initial MVP owned resource inquiry
+
+The MVP includes read-only listing and identification of the authenticated user's eligible accounts and cards through the existing typed list tools. Return permitted safe details in Persian. Reject stale or foreign scope and refrain from requesting a balance unless balance was separately requested. This flow extends the owned-resource selection already used by UC-001 and UC-004/005. It traces to FR-012, FR-019 and FR-021. Existing use-case IDs and acceptance criteria are preserved.
+
 ## Primary Banking Operations
 
 ### UC-001 — Balance Inquiry
@@ -325,3 +329,6 @@ Preserve separation across users and sessions during overlapping activity.
 - **Assumptions and unresolved decisions** Concurrency mechanics and session lifecycle TBD.
 - **Approved mock consistency requirement** Isolated sessions may share authorized financial resources; verify shared-funds consistency independently of session isolation.
 
+### Owned recent transaction inquiry extension
+
+The owned-resource inquiry may return recent permitted transaction amounts, times, types and statuses for the user or one authorized account/card. Reject foreign scope and apply a bounded result count. A compound recent-transaction and balance request collects two independent authoritative read results. Traceability is FR-012, FR-015, FR-019, FR-021 and FR-024. Mock SMS delivery invokes the existing UC-014 verifier flow through structured ingress after explicit confirmation.

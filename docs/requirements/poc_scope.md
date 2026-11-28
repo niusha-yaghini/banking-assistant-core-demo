@@ -7,6 +7,22 @@
 - Target customer: Bank Sepah
 - Work item: Task 02 — Requirements & Existing System Analysis, Subtask 01 — Requirements Analysis & PoC Scope Definition
 
+## Initial MVP capability contract
+
+The initial MVP has exactly five ordered neural capability outputs:
+
+| Output | Boundary | Traceability |
+|---|---|---|
+| BALANCE_INQUIRY | Retrieve the authoritative balance of an owned eligible account or card. | FR-015, UC-001 |
+| CARD_TO_CARD_TRANSFER | Prepare a mock transfer using card references. | FR-016, UC-002.1 |
+| ACCOUNT_TO_ACCOUNT_TRANSFER | Prepare a mock transfer using account references. | FR-016, UC-002.2 |
+| BANKING_QUESTION | Answer from verified approved information, or return a safe unavailable response. | FR-017, UC-003 |
+| ACCOUNT_CARD_INQUIRY | List or identify owned resources, present permitted details and retrieve recent transaction records with amounts and statuses. Balance is a separate task. | FR-012, FR-019, FR-021 |
+
+Use multi-label BCE supervision for the five outputs and BIO token cross entropy for the second head. Unspecified or conflicting transfer rails require clarification. Both rails map to the existing unified transfer task and MCP capability with a typed method. Dialogue controls, task candidates, routing outcomes and authoritative banking outcomes remain separate. Retain AFFIRM, DENY, PROVIDE_INFORMATION, CORRECT_INFORMATION, CANCEL_TASK, RESUME_TASK, GREETING and unsupported handling in context-aware deterministic dialogue/routing. These annotations cannot grant authorization. Standalone owned operation-status recovery is part of transfer lifecycle, with no additional neural output.
+
+Cash deposits, withdrawals, bill payments, loan applications, card blocking, delivery tracking, additional payment rails and other unapproved operations are deferred. Account/card listing is read-only through the existing list tools. Authentication and ownership remain independent. Transfers retain the per-task FSM, explicit confirmation, bound mock OTP, independent authorization, idempotency, reconciliation and FR-024.
+
 ## 2. Purpose and PoC Objectives
 
 Evaluate whether a task-oriented Persian banking assistant can complete supported mock banking tasks safely, whether the architecture is feasible and extensible, and how non-LLM and LLM approaches compare under controlled conditions. Findings apply to the tested PoC conditions. Production readiness requires separate evidence.
