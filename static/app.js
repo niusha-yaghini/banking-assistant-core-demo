@@ -60,6 +60,9 @@ function validateSession(response) {
       || !Array.isArray(context.tools_catalog) || !Array.isArray(context.tools_history)) {
     throw new Error("Invalid Planner Input. Expected all six context fields.");
   }
+  if (!context.tools_history.every((record) => isObject(record) && Array.isArray(record.tool_calls))) {
+    throw new Error("Incompatible Tools History. Expected a tool_calls array for each request.");
+  }
 }
 
 function render(response) {
@@ -81,12 +84,13 @@ function render(response) {
   }
   const total = response.messages.filter(({ role }) => role === "user").length;
   const taskCount = context.state.tasks.length;
-  const selectionCount = context.tools_history.length;
+  const requestCount = context.tools_history.length;
+  const callCount = context.tools_history.reduce((total, record) => total + record.tool_calls.length, 0);
   const counters = {
     chat_history: `${context.chat_history.length} / 3`,
     state: `${taskCount} ${taskCount === 1 ? "task" : "tasks"}`,
     tools_catalog: context.tools_catalog.length,
-    tools_history: `${selectionCount} ${selectionCount === 1 ? "selection" : "selections"}`,
+    tools_history: `Requests: ${requestCount} · Tool Calls: ${callCount}`,
   };
   for (const section of sections) {
     const field = section.dataset.field;

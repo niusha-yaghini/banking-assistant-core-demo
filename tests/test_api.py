@@ -35,6 +35,7 @@ def test_session_lifecycle_and_response_contracts(client):
     expected_messages = []
     past_tasks = []
     past_selections = []
+    call_ids = set()
     examples = [
         ("موجودی کارت اصلی", "balance", {"source": "اصلی"}),
         ("پرداخت قسط ازدواج", "installment_payment", {"destination": "ازدواج"}),
@@ -42,7 +43,7 @@ def test_session_lifecycle_and_response_contracts(client):
         ("  سلام\t\n", None, {"status": "failed"}),
         ("کارت", "balance", {"source": None}),
     ]
-    for index, (message, tool, slots) in enumerate(examples, start=1):
+    for index, (message, tool, task_fields) in enumerate(examples, start=1):
         response = client.post(f"{url}/messages", json={"message": message})
         assert response.status_code == 200
         updated = SessionResponse.model_validate(response.json())
@@ -58,16 +59,25 @@ def test_session_lifecycle_and_response_contracts(client):
         assert task_id.startswith("TASK_")
         assert task.model_dump() == {
             "task_id": task_id, "request_id": context.user_request.request_id,
-            "tool": tool, **slots,
+            "tool": tool, **task_fields,
         }
         past_tasks.append(task)
         assert len(context.state.tasks) == index
         assert context.state.tasks == past_tasks
         assert context.tools_catalog == initial.planner_input.tools_catalog
         selection = context.tools_history[-1]
-        assert selection.model_dump() == {
-            "request_id": task.request_id, "text": message, "selected_tool": tool,
-        }
+        assert selection.request_id == task.request_id
+        assert selection.text == message
+        if tool is None:
+            assert selection.tool_calls == []
+        else:
+            call, = selection.tool_calls
+            assert call.call_id.startswith("CALL_")
+            call_ids.add(call.call_id)
+            assert call.model_dump() == {
+                "call_id": call.call_id, "step": 1, "tool": tool,
+                "arguments": task_fields, "status": "selected", "result": None,
+            }
         past_selections.append(selection)
         assert context.tools_history == past_selections
         fetched = client.get(f"{url}/context")
@@ -77,6 +87,7 @@ def test_session_lifecycle_and_response_contracts(client):
         assert client.get(url).json() == response.json()
 
     assert len(request_ids) == len(examples)
+    assert len(call_ids) == sum(tool is not None for _, tool, _ in examples)
     assert len({task.task_id for task in past_tasks}) == len(examples)
     other_url = f"/api/sessions/{other.session_id}"
     other_update = client.post(f"{other_url}/messages", json={"message": "سلام"})

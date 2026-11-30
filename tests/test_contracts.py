@@ -1,7 +1,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from app.contracts import ChatMessage, MessageSubmission, State, Task, ToolSelection, UserRequest
+from app.contracts import ChatMessage, MessageSubmission, State, Task, ToolCallRecord, UserRequest
 
 
 @pytest.mark.parametrize("model, fields", [(MessageSubmission, {}), (UserRequest, {"request_id": "REQ_001"})])
@@ -42,14 +42,24 @@ def test_task_discriminator_rejects_invalid_fields(tool, fields):
 
 
 @pytest.mark.parametrize("fields", [
-    {"selected_tool": "عملکرد ناموفق"},
-    {"task_id": "TASK_001"},
-    {"status": "failed"},
+    {"tool": "unknown"},
+    {"tool": None},
+    {"status": "complete"},
+    {"step": 0},
+    {"step": "1"},
+    {"arguments": {"destination": "علی"}},
+    {"arguments": {"source": "اصلی", "amount": None}},
+    {"arguments": {}},
+    {"tool": "money_transfer", "arguments": {"amount": 50000, "destination": "علی"}},
+    {"result": []},
 ])
-def test_selection_record_rejects_invalid_fields(fields):
-    record = {"request_id": "REQ_001", "text": "سلام", "selected_tool": None}
+def test_tool_call_rejects_invalid_fields(fields):
+    record = {
+        "call_id": "CALL_001", "step": 1, "tool": "balance",
+        "arguments": {"source": None}, "status": "selected", "result": None,
+    }
     with pytest.raises(ValidationError):
-        ToolSelection.model_validate({**record, **fields})
+        ToolCallRecord.model_validate({**record, **fields})
 
 
 def test_state_rejects_runtime_metadata():

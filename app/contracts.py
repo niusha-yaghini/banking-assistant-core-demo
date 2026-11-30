@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationInfo, field_validator
 
 
 def require_nonblank(value: str) -> str:
@@ -27,6 +27,32 @@ class ChatMessage(BaseModel):
 
 
 ToolName = Literal["balance", "installment_payment", "money_transfer"]
+
+
+class BalanceArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str | None
+
+
+class InstallmentPaymentArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    destination: str | None
+
+
+class MoneyTransferArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: str | None
+    destination: str | None
+
+
+ToolArguments = BalanceArguments | InstallmentPaymentArguments | MoneyTransferArguments
+TOOL_ARGUMENT_MODELS = {
+    "balance": BalanceArguments,
+    "installment_payment": InstallmentPaymentArguments,
+    "money_transfer": MoneyTransferArguments,
+}
+
+
 class TaskRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -72,12 +98,31 @@ class ToolDefinition(BaseModel):
     description: str
 
 
-class ToolSelection(BaseModel):
+class ToolCallRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    call_id: str
+    step: int = Field(gt=0, strict=True)
+    tool: ToolName
+    arguments: ToolArguments
+    status: Literal["selected", "running", "success", "failed", "skipped"]
+    result: dict[str, JsonValue] | None
+
+    @field_validator("arguments", mode="before")
+    @classmethod
+    def validate_arguments(cls, value: object, info: ValidationInfo) -> object:
+        tool = info.data.get("tool")
+        if tool is None:
+            return value  # The tool field already has a validation error.
+        return TOOL_ARGUMENT_MODELS[tool].model_validate(value)
+
+
+class RequestToolHistory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     request_id: str
     text: MessageText
-    selected_tool: ToolName | None
+    tool_calls: list[ToolCallRecord] = Field(default_factory=list)
 
 
 class PlannerInput(BaseModel):
@@ -87,7 +132,7 @@ class PlannerInput(BaseModel):
     chat_history: list[ChatMessage] = Field(max_length=3)
     state: State
     tools_catalog: list[ToolDefinition]
-    tools_history: list[ToolSelection]
+    tools_history: list[RequestToolHistory]
     experiment: JsonValue
 
 

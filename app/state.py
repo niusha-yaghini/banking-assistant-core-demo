@@ -1,10 +1,13 @@
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from threading import Lock
 from uuid import uuid4
 
 from pydantic import JsonValue
 
-from .contracts import ChatMessage, MessageSubmission, State, ToolSelection, UserRequest
+from .contracts import (
+    ChatMessage, MessageSubmission, RequestToolHistory, State, ToolCallRecord, ToolName, UserRequest,
+)
 from .rule_based_processor import FAILED_REPLY, process_request
 
 
@@ -15,12 +18,26 @@ class SessionState:
     messages: list[ChatMessage] = field(default_factory=list)
     latest_request: UserRequest | None = None
     latest_request_index: int = 0
-    tools_history: list[ToolSelection] = field(default_factory=list)
+    tools_history: list[RequestToolHistory] = field(default_factory=list)
     experiment: JsonValue = None
 
 
 class SessionNotFound(Exception):
     pass
+
+
+def append_call(
+    history: RequestToolHistory, tool: ToolName, arguments: dict[str, JsonValue]
+) -> RequestToolHistory:
+    call = ToolCallRecord.model_validate({
+        "call_id": f"CALL_{uuid4().hex}",
+        "step": len(history.tool_calls) + 1,
+        "tool": tool,
+        "arguments": arguments,
+        "status": "selected",
+        "result": None,
+    })
+    return history.model_copy(update={"tool_calls": [*history.tool_calls, call]})
 
 
 class SessionStore:
@@ -39,6 +56,32 @@ class SessionStore:
         with self._lock:
             return self._get_session(session_id)
 
+    def get_tools_history(self, session_id: str) -> list[RequestToolHistory]:
+        return deepcopy(self.get(session_id).tools_history)
+
+    def get_tool_calls(self, session_id: str, request_id: str) -> list[ToolCallRecord]:
+        session = self.get(session_id)
+        index = self._history_index(session, request_id)
+        return deepcopy(session.tools_history[index].tool_calls)
+
+    def append_tool_call(
+        self, session_id: str, request_id: str, tool: ToolName, arguments: dict[str, JsonValue]
+    ) -> ToolCallRecord:
+        with self._lock:
+            current = self._get_session(session_id)
+            index = self._history_index(current, request_id)
+            history = current.tools_history.copy()
+            history[index] = append_call(history[index], tool, arguments)
+            self._sessions[session_id] = replace(current, tools_history=history)
+            return history[index].tool_calls[-1].model_copy(deep=True)
+
+    @staticmethod
+    def _history_index(session: SessionState, request_id: str) -> int:
+        for index, entry in enumerate(session.tools_history):
+            if entry.request_id == request_id:
+                return index
+        raise KeyError(request_id)
+
     def _get_session(self, session_id: str) -> SessionState:
         try:
             return self._sessions[session_id]
@@ -52,9 +95,10 @@ class SessionStore:
             messages = [*current.messages, ChatMessage(role="user", content=request.message)]
             request_index = len(current.messages)
             task = process_request(request, task_id=f"TASK_{uuid4().hex}")
-            selection = ToolSelection(
-                request_id=request.request_id, text=request.message, selected_tool=task.tool
-            )
+            history = RequestToolHistory(request_id=request.request_id, text=request.message)
+            if task.tool is not None:
+                arguments = task.model_dump(exclude={"task_id", "request_id", "tool"})
+                history = append_call(history, task.tool, arguments)
             messages.append(ChatMessage(role="assistant", content=task.tool or FAILED_REPLY))
             # Publish the whole turn together so readers see a consistent snapshot.
             state = SessionState(
@@ -63,7 +107,7 @@ class SessionStore:
                 messages=messages,
                 latest_request=request,
                 latest_request_index=request_index,
-                tools_history=[*current.tools_history, selection],
+                tools_history=[*current.tools_history, history],
                 experiment=current.experiment,
             )
             self._sessions[session_id] = state

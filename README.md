@@ -1,8 +1,8 @@
 # Niusha Planner Playground
 
-Phase 02 — Structured Task State and Rule-Based Tool Selection
+Phase 03 — Multi-Step Tools History
 
-The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one tool selection record per accepted user message. The AI Planner is a future integration. Extracted tokens are unverified development data.
+The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
 ## Run locally on Windows PowerShell
 
@@ -44,7 +44,7 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `chat_history` | Up to three individual user and assistant messages before the latest request, in chronological order |
 | `state` | Cumulative typed tasks in chronological order, initially `{"tasks": []}` |
 | `tools_catalog` | Three backend-managed tool descriptions |
-| `tools_history` | Chronological selection decisions, each with `request_id`, original `text`, and `selected_tool` |
+| `tools_history` | Chronological request records, each with `request_id`, original `text`, and an ordered `tool_calls` array |
 | `experiment` | Reserved JSON value, initialized to null |
 
 ## Selection and task schemas
@@ -57,7 +57,13 @@ The first matching substring wins, in the priority shown below. Task fields use 
 | 2 | قسط | `installment_payment` | `{"destination": null}` with destination from word 3 |
 | 3 | منتقل | `money_transfer` | `{"amount": null, "destination": null}` with amount from word 1 and destination from word 3 |
 
-Every task has a `task_id`, `request_id`, and `tool`. A match populates the tool-specific fields directly on the task and returns the tool name as the assistant reply. An unmatched request yields a task with `tool: null` and `status: "failed"`, a history entry with `selected_tool: null`, and the reply «عملکرد ناموفق». Validation rejects extra fields on every task type.
+Every task has a `task_id`, `request_id`, and `tool`. A match populates the tool-specific fields directly on the task and returns the tool name as the assistant reply. An unmatched request yields a task with `tool: null` and `status: "failed"`, a history entry with `tool_calls: []`, and the reply «عملکرد ناموفق». Validation rejects extra fields on every task type.
+
+### Tools History contract
+
+`RequestToolHistory` stores the request ID, unchanged user text, and a list of `ToolCallRecord` objects. Each call has a UUID-based `call_id`, a positive integer `step`, a supported `tool`, typed `arguments` matching that tool, a `status` of `selected`, `running`, `success`, `failed`, or `skipped`, and a `result` object or null. Argument values are strings or null and use the same fields as the task schemas above. The temporary processor records at most one call per request, with `status: "selected"` and `result: null`.
+
+The session store assigns steps starting at 1 independently for every request. Its internal history methods append a call to an existing request and retrieve either that request's calls or the full session history. The inspector counts request records and recorded calls separately.
 
 ## API and message flow
 
@@ -72,7 +78,7 @@ Every task has a `task_id`, `request_id`, and `tool`. A match populates the tool
 
 1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
 2. Under a lock, the session store loads the session, generates a request ID, and stages the original user message. It records where the current request begins in the transcript.
-3. The temporary processor applies the keyword and positional rules. The store stages the new task, the selection entry with the complete original text, and the assistant reply. It publishes these changes together in the same request.
+3. The temporary processor applies the keyword and positional rules. The store stages the task and the request history record. If a tool matches, it builds step 1 using the task's extracted fields. The store publishes the task, history, and assistant reply together.
 4. The read-only Context Builder uses the recorded boundary to take at most three preceding messages. The current user message and its assistant reply stay outside `chat_history`. The snapshot contains the current task and tool selection and stays consistent on repeated reads.
 5. The browser immediately renders the entire transcript, State, and Tools History from the response while preserving the open accordion sections. Reset clears the selected session's transcript, tasks, and selection history while retaining its ID and catalog.
 
@@ -152,24 +158,47 @@ IDs are shortened for readability. After the four messages «موجودی کار
     {
       "request_id": "REQ_001",
       "text": "موجودی کارت اصلی",
-      "selected_tool": "balance"
+      "tool_calls": [
+        {"call_id": "CALL_001", "step": 1, "tool": "balance", "arguments": {"source": "اصلی"}, "status": "selected", "result": null}
+      ]
     },
     {
       "request_id": "REQ_002",
       "text": "پرداخت قسط ازدواج",
-      "selected_tool": "installment_payment"
+      "tool_calls": [
+        {"call_id": "CALL_002", "step": 1, "tool": "installment_payment", "arguments": {"destination": "ازدواج"}, "status": "selected", "result": null}
+      ]
     },
     {
       "request_id": "REQ_003",
       "text": "۵۰۰۰۰ منتقل علی",
-      "selected_tool": "money_transfer"
+      "tool_calls": [
+        {"call_id": "CALL_003", "step": 1, "tool": "money_transfer", "arguments": {"amount": "۵۰۰۰۰", "destination": "علی"}, "status": "selected", "result": null}
+      ]
     },
     {
       "request_id": "REQ_004",
       "text": "سلام",
-      "selected_tool": null
+      "tool_calls": []
     }
   ],
   "experiment": null
 }
+```
+
+### Multiple calls for one request
+
+This grouping is exercised by the internal history tests.
+
+```json
+[
+  {
+    "request_id": "REQ_001",
+    "text": "۵۰۰۰۰ منتقل علی",
+    "tool_calls": [
+      {"call_id": "CALL_001", "step": 1, "tool": "money_transfer", "arguments": {"amount": "۵۰۰۰۰", "destination": "علی"}, "status": "selected", "result": null},
+      {"call_id": "CALL_002", "step": 2, "tool": "balance", "arguments": {"source": "اصلی"}, "status": "selected", "result": null}
+    ]
+  }
+]
 ```
