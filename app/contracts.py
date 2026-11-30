@@ -49,12 +49,61 @@ class EmptySlots(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-ToolArguments = BalanceSlots | InstallmentPaymentSlots | MoneyTransferSlots
+class BalanceArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str | None = Field(
+        description="The account or card referred to by the user. Use null when unspecified."
+    )
+
+
+class InstallmentPaymentArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    destination: str | None = Field(
+        description="The loan or installment referred to by the user. Use null when unspecified."
+    )
+
+
+class MoneyTransferArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount: str | None = Field(
+        description="The raw monetary amount expressed by the user, including its unit when provided."
+    )
+    destination: str | None = Field(description="The intended recipient or destination.")
+
+
+ToolArguments = BalanceArguments | InstallmentPaymentArguments | MoneyTransferArguments
 TOOL_ARGUMENT_MODELS = {
-    "balance": BalanceSlots,
-    "installment_payment": InstallmentPaymentSlots,
-    "money_transfer": MoneyTransferSlots,
+    "balance": BalanceArguments,
+    "installment_payment": InstallmentPaymentArguments,
+    "money_transfer": MoneyTransferArguments,
 }
+
+
+def validate_tool_arguments(value: object, info: ValidationInfo) -> object:
+    tool = info.data.get("tool")
+    if tool is None:
+        return value  # The tool field already has a validation error.
+    return TOOL_ARGUMENT_MODELS[tool].model_validate(value)
+
+
+class FinalAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["FINAL_ANSWER"]
+    message: MessageText
+
+
+class ToolRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["TOOL_REQUEST"]
+    tool: ToolName
+    arguments: ToolArguments
+
+    _validate_arguments = field_validator("arguments", mode="before")(validate_tool_arguments)
+
+
+PlannerOutput = Annotated[FinalAnswer | ToolRequest, Field(discriminator="type")]
 
 
 class TaskRecord(BaseModel):
@@ -103,6 +152,7 @@ class State(BaseModel):
 class ToolDefinition(BaseModel):
     name: ToolName
     description: str
+    parameters: dict[str, JsonValue]
 
 
 class ToolCallRecord(BaseModel):
@@ -115,13 +165,7 @@ class ToolCallRecord(BaseModel):
     status: Literal["selected", "running", "success", "failed", "skipped"]
     result: dict[str, JsonValue] | None
 
-    @field_validator("arguments", mode="before")
-    @classmethod
-    def validate_arguments(cls, value: object, info: ValidationInfo) -> object:
-        tool = info.data.get("tool")
-        if tool is None:
-            return value  # The tool field already has a validation error.
-        return TOOL_ARGUMENT_MODELS[tool].model_validate(value)
+    _validate_arguments = field_validator("arguments", mode="before")(validate_tool_arguments)
 
 
 class RequestToolHistory(BaseModel):

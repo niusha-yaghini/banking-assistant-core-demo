@@ -3,12 +3,16 @@ from dataclasses import dataclass, field, replace
 from threading import Lock
 from uuid import uuid4
 
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from .contracts import (
-    ChatMessage, MessageSubmission, RequestToolHistory, State, ToolCallRecord, ToolName, UserRequest,
+    ChatMessage, MessageSubmission, RequestToolHistory, State, Task, ToolCallRecord, ToolName,
+    ToolRequest, UserRequest,
 )
-from .rule_based_processor import FAILED_REPLY, process_request
+from .rule_based_processor import process_request
+
+
+TASK_ADAPTER = TypeAdapter(Task)
 
 
 @dataclass
@@ -105,12 +109,23 @@ class SessionStore:
             current = self._get_session(session_id)
             request = UserRequest(request_id=f"REQ_{uuid4().hex}", message=submission.message)
             staged = current.stage_request(request)
-            task = process_request(request, task_id=f"TASK_{uuid4().hex}")
-            if task.tool is not None:
+            decision = process_request(request)
+            task_ids = {"task_id": f"TASK_{uuid4().hex}", "request_id": request.request_id}
+            if isinstance(decision, ToolRequest):
+                arguments = decision.arguments.model_dump()
+                task = TASK_ADAPTER.validate_python({
+                    **task_ids, "tool": decision.tool, "status": "selected", "slots": arguments,
+                })
                 staged.tools_history[-1] = append_call(
-                    staged.tools_history[-1], task.tool, task.slots.model_dump()
+                    staged.tools_history[-1], decision.tool, arguments
                 )
-            staged.messages.append(ChatMessage(role="assistant", content=task.tool or FAILED_REPLY))
+                reply = decision.tool
+            else:
+                task = TASK_ADAPTER.validate_python({
+                    **task_ids, "tool": None, "status": "failed", "slots": {},
+                })
+                reply = decision.message
+            staged.messages.append(ChatMessage(role="assistant", content=reply))
             # Publish the whole turn together so readers see a consistent snapshot.
             state = replace(
                 staged,

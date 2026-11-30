@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 04 — State and Tools History
+Phase 05.1 — Native Tool Calling Contracts
 
 The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
@@ -31,7 +31,7 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `app/state.py` | In-memory sessions and atomic turn updates |
 | `app/rule_based_processor.py` | Temporary keyword rules and positional field extraction |
 | `app/context_builder.py` | Read-only inspection snapshots and bounded history |
-| `app/tools_catalog.py` | Three static tool descriptions |
+| `app/tools_catalog.py` | Three provider-independent tool descriptions and generated JSON Schemas |
 | `static/index.html`, `styles.css`, `app.js` | Conversation and JSON inspector |
 | `static/fonts/` | Locally served [Shabnam v5.0.1 Without Latin](https://github.com/rastikerdar/shabnam-font/tree/v5.0.1/dist/Without-Latin) and its upstream license |
 | `tests/` | Contract, rule, session, context, and API tests |
@@ -41,14 +41,14 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 
 ```mermaid
 flowchart LR
-    UI[Frontend inspector] --> API[FastAPI request handler]
-    API --> Store[In-memory session store]
-    Store --> Rules[Temporary rule-based processor]
-    Rules -->|Typed task| Store
-    Store -->|Transcript, State, and stored history| Builder[Read-only Context Builder]
-    Catalog[Tools Catalog] --> Builder
+    UI[Frontend inspector] --> API[FastAPI handler]
+    API --> Store[Session store]
+    Store -->|Staged user request| Rules[Temporary rule-based processor]
+    Rules -->|Validated PlannerOutput| Store
+    Store -->|Committed session snapshot| Builder[Read-only Context Builder]
+    Catalog[Provider-independent tool schemas] --> Builder
     Builder -->|Six-field PlannerInput| API
-    Store -->|Full history inspection metadata| API
+    Store -->|Full Tools History| API
     API --> UI
 ```
 
@@ -59,7 +59,7 @@ flowchart LR
 | `user_request` | Latest request with request ID, original text, and locale, or null |
 | `chat_history` | Up to three individual user and assistant messages before the latest request, in chronological order |
 | `state` | Cumulative typed tasks in chronological order, initially `{"tasks": []}` |
-| `tools_catalog` | Three backend-managed tool descriptions |
+| `tools_catalog` | Three backend-managed definitions with `name`, `description`, and JSON Schema `parameters` |
 | `tools_history` | History for the current request ID, including all of its calls in order. Empty before the first request |
 | `experiment` | Reserved JSON value, initialized to null |
 
@@ -83,6 +83,24 @@ The session store assigns steps starting at 1 independently for every request an
 
 Session responses carry complete stored history in `full_tools_history`, alongside `planner_input`. The Tools History accordion independently expands **Current Request History** and **Full Session History**, shows scoped counters, and identifies stored history as inspection metadata. **Copy JSON** copies the six-field PlannerInput only.
 
+### PlannerOutput contract
+
+`PlannerOutput` is an internal Pydantic union discriminated by `type`. A `FINAL_ANSWER` contains only that tag and a non-blank string `message`. It ends the current turn and can later carry a clarification. A `TOOL_REQUEST` contains the tag, one supported `tool`, and its validated `arguments` object. Arguments use required keys with nullable string values. Unknown tools, unexpected keys, and fields mixed between decision types are rejected.
+
+Valid decisions:
+
+```json
+{"type":"FINAL_ANSWER","message":"سلام، چطور می‌توانم کمکتان کنم؟"}
+```
+
+```json
+{"type":"TOOL_REQUEST","tool":"money_transfer","arguments":{"amount":"۵۰ هزار تومان","destination":"علی"}}
+```
+
+Invalid decisions include a blank final message, a final answer with a `tool` field, an unsupported tool, and balance arguments containing `destination` in place of `source`.
+
+Argument models define the catalog's provider-independent JSON Schemas and validate both tool requests and history arguments. State slots describe known task information and use separate Pydantic models, allowing their schemas to evolve independently. The store currently copies the validated argument values into State slots.
+
 ## API and message flow
 
 | Method | Path | Response |
@@ -96,7 +114,7 @@ Session responses carry complete stored history in `full_tools_history`, alongsi
 
 1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
 2. Under a lock, the session store stages the new user request and an empty request history record. At this point, the Context Builder can read the new request, earlier State, and the empty call list. This staged context is available for future pre-inference use.
-3. The temporary processor applies the keyword and positional rules. The store stages the task and the request history record. If a tool matches, it builds step 1 using the task's extracted fields. The store publishes the task, history, and assistant reply together.
+3. The temporary processor receives the staged user request and returns a validated `ToolRequest` or `FinalAnswer`. The store maps it to the existing task and assistant reply. For tool requests, it also records step 1 using the decision arguments. The store publishes the task, history, and reply together.
 4. After processing, the read-only Context Builder takes at most three prior messages, includes all State tasks, and matches Tools History by current request ID. The current message and its reply stay outside `chat_history`. The updated snapshot contains the new task and any selected call.
 5. The browser immediately renders the entire transcript, State, and Tools History from the response while preserving the open accordion sections. Reset clears the selected session's transcript, tasks, and selection history while retaining its ID and catalog.
 
@@ -104,7 +122,7 @@ If a submission response cannot be rendered, **Reload Session** reads the latest
 
 A browser reload starts a new session. State is process-local and disappears on server restart. Run with a single worker so requests reach the same in-memory store. Locale defaults to `fa-IR`. Session, request, and task IDs use UUID-based suffixes.
 
-The playground uses positional rules and synthetic data. Future auxiliary operations could support account or card selection, recipient resolution, loan selection, validation, authentication, authorization, and confirmation. Those operations require separate design. The current catalog advertises the three primary tool descriptions only.
+The playground uses positional rules and synthetic data. Its schemas describe planning inputs. The next step is to select and integrate an LLM that supports native tool calling and can use the already available pre-inference context. The current inspector shows post-processing context and displays the full parameter schemas in Tools Catalog.
 
 ## Example PlannerInput
 
@@ -173,15 +191,71 @@ IDs are shortened for readability. After the four messages «موجودی کار
   "tools_catalog": [
     {
       "name": "balance",
-      "description": "Retrieve account balance"
+      "description": "Retrieve the user's account or card balance.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "description": "The account or card referred to by the user. Use null when unspecified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "installment_payment",
-      "description": "Pay a loan installment"
+      "description": "Handle a user's request to pay a loan installment.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "description": "The loan or installment referred to by the user. Use null when unspecified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "destination"
+        ],
+        "type": "object"
+      }
     },
     {
       "name": "money_transfer",
-      "description": "Transfer money between accounts or cards"
+      "description": "Handle a user's request to transfer money.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "The raw monetary amount expressed by the user, including its unit when provided.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destination": {
+            "description": "The intended recipient or destination.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "amount",
+          "destination"
+        ],
+        "type": "object"
+      }
     }
   ],
   "tools_history": [
@@ -271,6 +345,81 @@ This grouping is exercised by the internal history tests.
       {"call_id": "CALL_001", "step": 1, "tool": "money_transfer", "arguments": {"amount": "۵۰۰۰۰", "destination": "علی"}, "status": "selected", "result": null},
       {"call_id": "CALL_002", "step": 2, "tool": "balance", "arguments": {"source": "اصلی"}, "status": "selected", "result": null}
     ]
+  }
+]
+```
+
+## Complete Tools Catalog JSON
+
+```json
+[
+  {
+    "name": "balance",
+    "description": "Retrieve the user's account or card balance.",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "description": "The account or card referred to by the user. Use null when unspecified.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "installment_payment",
+    "description": "Handle a user's request to pay a loan installment.",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "description": "The loan or installment referred to by the user. Use null when unspecified.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "destination"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "money_transfer",
+    "description": "Handle a user's request to transfer money.",
+    "parameters": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "description": "The raw monetary amount expressed by the user, including its unit when provided.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "destination": {
+          "description": "The intended recipient or destination.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "amount",
+        "destination"
+      ],
+      "type": "object"
+    }
   }
 ]
 ```

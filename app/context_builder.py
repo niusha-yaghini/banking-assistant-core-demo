@@ -12,7 +12,7 @@ class ContextBuilder:
             user_request=deepcopy(session.latest_request),
             chat_history=deepcopy(self._select_history(session)),
             state=session.state.model_copy(deep=True),
-            tools_catalog=[tool.model_copy() for tool in TOOLS_CATALOG],
+            tools_catalog=[tool.model_copy(deep=True) for tool in TOOLS_CATALOG],
             tools_history=deepcopy(self._select_tools_history(session)),
             experiment=deepcopy(session.experiment),
         )

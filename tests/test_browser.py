@@ -48,6 +48,9 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
     initial = created.value.json()
     assert_snapshot(page, initial["planner_input"])
     assert len(initial["planner_input"]["tools_catalog"]) == 3
+    catalog = json.loads(page.locator('[data-field="tools_catalog"] pre').text_content())
+    assert catalog[0]["parameters"]["properties"]["source"]["type"] == ["string", "null"]
+    assert catalog[2]["parameters"]["required"] == ["amount", "destination"]
     tools_count = page.locator("#stored-count")
     current_count = page.locator("#current-calls")
     expect(tools_count).to_have_text("Requests: 0 · Tool Calls: 0")

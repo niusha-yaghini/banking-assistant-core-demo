@@ -3,6 +3,7 @@ from copy import deepcopy
 from app.context_builder import ContextBuilder
 from app.contracts import MessageSubmission, PlannerInput, UserRequest
 from app.state import SessionStore
+from app.tools_catalog import TOOLS_CATALOG
 
 
 def test_exactly_six_fields_are_present_at_initialization():
@@ -12,11 +13,7 @@ def test_exactly_six_fields_are_present_at_initialization():
         "user_request": None,
         "chat_history": [],
         "state": {"tasks": []},
-        "tools_catalog": [
-            {"name": "balance", "description": "Retrieve account balance"},
-            {"name": "installment_payment", "description": "Pay a loan installment"},
-            {"name": "money_transfer", "description": "Transfer money between accounts or cards"},
-        ],
+        "tools_catalog": [tool.model_dump() for tool in TOOLS_CATALOG],
         "tools_history": [],
         "experiment": None,
     }
@@ -48,6 +45,7 @@ def test_context_excludes_current_turn_and_does_not_mutate_state():
     context.chat_history[0].content = "changed"
     context.user_request.message = "changed"
     context.tools_catalog[0].description = "changed"
+    context.tools_catalog[0].parameters["properties"].clear()
     assert session == before
     assert builder.build(session).tools_catalog == catalog
 
@@ -66,9 +64,13 @@ def test_staged_request_exposes_prior_state_and_empty_calls():
     assert context.chat_history == previous.messages
     assert [record.request_id for record in context.tools_history] == [request.request_id]
     assert context.tools_history[0].tool_calls == []
+    assert all(tool.parameters["type"] == "object" for tool in context.tools_catalog)
+    assert all(task.request_id != request.request_id for task in context.state.tasks)
     assert store.get(session_id) is previous
 
     processed = store.submit(session_id, MessageSubmission(message=request.message))
     updated = ContextBuilder().build(processed)
     assert len(updated.state.tasks) == 2
-    assert updated.tools_history[0].tool_calls[0].arguments == updated.state.tasks[-1].slots
+    assert updated.tools_history[0].tool_calls[0].arguments.model_dump() == (
+        updated.state.tasks[-1].slots.model_dump()
+    )
