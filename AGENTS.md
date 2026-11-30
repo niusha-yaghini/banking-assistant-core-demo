@@ -99,6 +99,10 @@ Use the variables documented in `.env.example`. Process environment values take 
 
 Use only explicit `:free` OpenRouter model IDs with verified zero pricing and compatible endpoint parameters. Keep strict parameter and privacy routing, zero pricing caps, and disabled model fallback, provider fallback, and SDK retries. Stop when those conditions cannot be met. Pass the canonical schemas as native function definitions and validate a single call or direct answer through PlannerOutput. Keep all provider inputs synthetic. The OpenRouter setup is a development PoC.
 
+Require native tools, automatic tool choice, temperature, and max-token support. Pin the request to the endpoint checked by preflight. Send `parallel_tool_calls: false` only when that endpoint advertises support and report omission otherwise. Enforce the single-call limit in the system prompt and reject multiple calls during output validation.
+
+Phase 05.2.1 verified that the Gemma free endpoint passes preflight with the optional parameter omitted. The single live balance attempt returned HTTP 429, so successful native tool output remains unverified.
+
 ## Financial Safety
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.

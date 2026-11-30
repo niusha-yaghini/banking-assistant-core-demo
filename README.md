@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.2 — Isolated OpenRouter Smoke Test
+Phase 05.2.1 — OpenRouter Parameter Compatibility
 
 The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
@@ -150,7 +150,11 @@ Enter the key in `.env` through the editor. Explicit environment values take pre
 .\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --message "پول بزن به کارت رضا"
 ```
 
-Every inference requires a fresh public endpoint check for the exact model, zero pricing, and advertised support for the request parameters. Routing restricts eligible providers, denies provider data collection, applies zero pricing caps, and disables provider fallback. The SDK makes one attempt per case and does not stream. As observed for this phase, the listed Gemma endpoint advertises `tools` and `tool_choice` but omits `parallel_tool_calls`, so the strict preflight blocks inference. [Model endpoint catalog](https://openrouter.ai/api/v1/models/google/gemma-4-26b-a4b-it:free/endpoints) · [Provider routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection)
+Every inference requires a fresh public endpoint check for the exact model, zero pricing, native `tools`, automatic `tool_choice`, `temperature`, and `max_tokens`. The request is pinned to the selected endpoint. It includes `parallel_tool_calls: false` only when that endpoint advertises support. Otherwise the parameter is omitted and the CLI reports the omission. The system prompt and output validator enforce a single tool call per Planner decision independently of that parameter.
+
+Routing still requires support for all sent parameters, denies provider data collection, applies zero pricing caps, and disables provider fallback. The SDK makes one attempt per case with streaming disabled. The listed Gemma endpoint advertises the mandatory parameters and omits `parallel_tool_calls`. Privacy filtering still applies to the live route. [Model endpoint catalog](https://openrouter.ai/api/v1/models/google/gemma-4-26b-a4b-it:free/endpoints) · [Provider routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` and sent one synthetic balance request with the optional parameter omitted. OpenRouter returned HTTP 429 after 875 ms. The attempt produced no completion, tool call, PlannerOutput, token counts, or reported cost. No retry was made. Native tool output for this model remains unverified.
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
@@ -184,7 +188,6 @@ A request excerpt showing the routing controls. The CLI includes the constructed
     }
   }],
   "tool_choice": "auto",
-  "parallel_tool_calls": false,
   "stream": false,
   "temperature": 0,
   "max_tokens": 1024,

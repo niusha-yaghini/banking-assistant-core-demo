@@ -5,8 +5,8 @@ import pytest
 
 from app.contracts import ChatMessage, RequestToolHistory
 from app.openrouter_smoke import (
-    DEFAULT_MODEL, OpenRouterConfig, SmokeError, build_request, eligible_providers,
-    load_config, parse_decision, run_smoke,
+    DEFAULT_MODEL, OpenRouterConfig, SmokeError, build_request,
+    load_config, parse_decision, run_smoke, select_endpoint,
 )
 from scripts.smoke_test_openrouter import CASES, main, synthetic_context
 
@@ -85,13 +85,13 @@ def test_invalid_configuration_is_rejected(values, error):
     ({"pricing": {"prompt": "0", "completion": "0.01"}}, "zero inference"),
     ({"pricing": {"prompt": "0"}}, "zero inference"),
     ({"pricing": {"prompt": "0", "completion": "0", "request": "1"}}, "zero inference"),
-    ({"supported_parameters": ["tools", "tool_choice", "temperature", "max_tokens"]}, "parallel_tool_calls"),
+    ({"supported_parameters": ["tool_choice", "temperature", "max_tokens"]}, "tools"),
     ({"supports_tool_choice": {"auto": False}}, "required tool-calling"),
     ({"max_completion_tokens": 1}, "required tool-calling"),
 ])
 def test_catalog_preflight_fails_closed(config, changes, error):
     with pytest.raises(SmokeError, match=error):
-        eligible_providers(catalog(**changes), config)
+        select_endpoint(catalog(**changes), config)
 
 
 def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, config):
@@ -101,7 +101,7 @@ def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, c
     )]
     context.experiment = {"key": "untrusted context"}
     before = context.model_dump()
-    request = build_request(context, config, ["test-provider"])
+    request = build_request(context, config, select_endpoint(catalog(), config))
     assert len(before) == 6 and context.model_dump() == before
     messages = request["messages"]
     assert messages[0]["role"] == "system"
@@ -149,16 +149,22 @@ def test_rejects_invalid_completions(context, reply, error):
         parse_decision(reply, context)
 
 
-def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, monkeypatch):
+@pytest.mark.parametrize("supports_parallel", [True, False])
+def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, monkeypatch, supports_parallel):
     monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Unrelated: mock-header\nHost: example.invalid")
     requests = []
     before = context.model_dump()
+    payload_catalog = catalog()
+    endpoints = payload_catalog["data"]["endpoints"]
+    if not supports_parallel:
+        endpoints[0]["supported_parameters"].remove("parallel_tool_calls")
+        endpoints.extend(catalog(tag="other-provider")["data"]["endpoints"])
 
     def handle(request):
         requests.append(request)
         if request.method == "GET":
             assert "Authorization" not in request.headers
-            return httpx.Response(200, json=catalog())
+            return httpx.Response(200, json=payload_catalog)
         assert request.url.path == "/api/v1/chat/completions"
         assert request.headers["Host"] == "openrouter.ai"
         assert "X-Unrelated" not in request.headers
@@ -166,14 +172,18 @@ def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, mo
         assert body["model"] == DEFAULT_MODEL
         assert "models" not in body and "route" not in body
         assert body["tool_choice"] == "auto"
-        assert body["stream"] is body["parallel_tool_calls"] is False
+        assert body["stream"] is False
+        if supports_parallel:
+            assert body["parallel_tool_calls"] is False
+        else:
+            assert "parallel_tool_calls" not in body
         assert body["provider"] == {
             "only": ["test-provider"], "require_parameters": True, "allow_fallbacks": False,
             "data_collection": "deny", "max_price": {"prompt": 0, "completion": 0, "request": 0},
         }
         payload = completion(calls=[native_call()])
         payload["choices"][0]["message"]["reasoning"] = "hidden reasoning"
-        payload.update(model=DEFAULT_MODEL, provider="test-provider", usage={"prompt_tokens": 3})
+        payload.update(model=DEFAULT_MODEL, provider="test-provider", usage={"prompt_tokens": 3, "cost": 0})
         return httpx.Response(200, json=payload)
 
     diagnostics = {}
@@ -182,6 +192,8 @@ def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, mo
     assert context.model_dump() == before
     assert [request.method for request in requests] == ["GET", "POST"]
     assert diagnostics["schema_validation"] == "passed"
+    assert diagnostics["parallel_tool_calls"] == ("included as false" if supports_parallel else "omitted")
+    assert diagnostics["native_response"]["cost_usd"] == 0
     assert diagnostics["latency_ms"] >= 0
     assert diagnostics["native_response"]["usage"]["completion_tokens"] is None
     assert "hidden reasoning" not in repr(diagnostics)
@@ -209,9 +221,9 @@ def test_sdk_errors_never_leak_provider_body_or_retry(context, config, status, e
 def test_incompatible_endpoint_never_sends_inference(context, config):
     def handle(request):
         assert request.method == "GET"
-        return httpx.Response(200, json=catalog(supported_parameters=["tools", "tool_choice"]))
+        return httpx.Response(200, json=catalog(supported_parameters=["tool_choice", "temperature", "max_tokens"]))
 
-    with pytest.raises(SmokeError, match="parallel_tool_calls"):
+    with pytest.raises(SmokeError, match="Missing advertised parameters: tools"):
         run_smoke(context, config, {}, transport=httpx.MockTransport(handle))
 
 
