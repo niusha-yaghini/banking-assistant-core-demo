@@ -19,18 +19,21 @@ Niusha is an agentic banking assistant under incremental development. This repos
 - The Context Builder reads session data and the stable Tools Catalog and returns a detached six-field PlannerInput.
 - The rule-based processor returns a validated PlannerOutput using deterministic keywords and word positions. The store applies the decision to the task, history, and transcript. The processor has no dependency on the store, API, or frontend.
 - The frontend inspector renders backend values and exposes full stored history separately from the Planner context.
+- The isolated smoke CLI accepts synthetic PlannerInput and uses OpenRouter as an external inference provider. It converts catalog entries into native functions and validates one native call or direct answer as PlannerOutput. FastAPI continues to run the rule-based path.
 
 ```mermaid
 flowchart LR
-    UI[Frontend inspector] --> API[FastAPI handler]
-    API --> Store[Session store]
-    Store -->|Staged user request| Rules[Temporary rule-based processor]
-    Rules -->|Validated PlannerOutput| Store
-    Store -->|Committed session snapshot| Builder[Read-only Context Builder]
-    Catalog[Provider-independent tool schemas] --> Builder
-    Builder -->|Six-field PlannerInput| API
-    Store -->|Full Tools History| API
-    API --> UI
+    UI[Playground UI] --> API[FastAPI]
+    API --> Store[Session store and rule-based processor]
+    Store --> Builder[Context Builder]
+    Builder --> UI
+    CLI[Standalone smoke CLI] --> Adapter[OpenRouter adapters]
+    Adapter -->|Verified free route and native tools| OR[OpenRouter]
+    OR -->|One native call or direct answer| Adapter
+    Adapter -->|Validated decision and diagnostics| CLI
+    Shared[Canonical PlannerInput, PlannerOutput, and Tools Catalog] --> Store
+    Shared --> Builder
+    Shared --> Adapter
 ```
 
 ## Data Contracts
@@ -59,6 +62,7 @@ flowchart LR
 | `app/context_builder.py` | Read-only Planner context construction |
 | `app/rule_based_processor.py` | Temporary selection and extraction |
 | `app/tools_catalog.py` | Three provider-independent tool definitions and generated parameter schemas |
+| `app/openrouter_smoke.py`, `scripts/smoke_test_openrouter.py` | Isolated OpenRouter adapters, transport, and synthetic smoke CLI |
 | `static/` | HTML, CSS, browser JavaScript, and local Shabnam assets |
 | `tests/` | Contract, processor, store, context, API, and Chrome regression tests |
 | `requirements.txt`, `README.md` | Dependencies, setup, and usage examples |
@@ -87,6 +91,14 @@ For browser regressions, use installed Chrome and install Playwright in the same
 
 Execute applicable tests after changes. Report actual results and identify skipped checks, limitations, and unverified assumptions.
 
+Keep normal tests offline with mocked HTTP transport and synthetic keys. A live smoke run is explicit and defaults to a single inference.
+
+## External Provider Configuration
+
+Use the variables documented in `.env.example`. Process environment values take precedence over untracked local `.env`. Keep credentials out of source, logs, frontend payloads, test fixtures, and diagnostics. Preserve Git exclusions and never display authorization headers or provider reasoning.
+
+Use only explicit `:free` OpenRouter model IDs with verified zero pricing and compatible endpoint parameters. Keep strict parameter and privacy routing, zero pricing caps, and disabled model fallback, provider fallback, and SDK retries. Stop when those conditions cannot be met. Pass the canonical schemas as native function definitions and validate a single call or direct answer through PlannerOutput. Keep all provider inputs synthetic. The OpenRouter setup is a development PoC.
+
 ## Financial Safety
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
@@ -97,7 +109,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phases 01–04 established context inspection, structured tasks, temporary selection, multi-step request history, typed slots, and current-request history scoping. Phase 05.1 adds provider-independent catalog schemas and validated Planner decisions. Sessions use one in-memory server process, rules select at most one call per turn, and the inspector shows post-processing context. Next, select and integrate an LLM that supports native tool calling and maps its decisions to PlannerOutput.
+Phases 01–04 established context inspection, structured tasks, temporary selection, multi-step request history, typed slots, and current-request history scoping. Phase 05.1 added provider-independent schemas and validated Planner decisions. Phase 05.2 adds the isolated OpenRouter smoke CLI. Sessions use one in-memory server process, and the inspector shows post-processing context. The next phase will integrate a verified native-tool Planner into the application.
 
 ## Documentation Maintenance
 

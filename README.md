@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.1 — Native Tool Calling Contracts
+Phase 05.2 — Isolated OpenRouter Smoke Test
 
 The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
@@ -32,6 +32,8 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `app/rule_based_processor.py` | Temporary keyword rules and positional field extraction |
 | `app/context_builder.py` | Read-only inspection snapshots and bounded history |
 | `app/tools_catalog.py` | Three provider-independent tool descriptions and generated JSON Schemas |
+| `app/openrouter_smoke.py` | Configuration, catalog preflight, SDK transport, and native tool adapters |
+| `scripts/smoke_test_openrouter.py` | Standalone synthetic request cases and diagnostics |
 | `static/index.html`, `styles.css`, `app.js` | Conversation and JSON inspector |
 | `static/fonts/` | Locally served [Shabnam v5.0.1 Without Latin](https://github.com/rastikerdar/shabnam-font/tree/v5.0.1/dist/Without-Latin) and its upstream license |
 | `tests/` | Contract, rule, session, context, and API tests |
@@ -41,15 +43,17 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 
 ```mermaid
 flowchart LR
-    UI[Frontend inspector] --> API[FastAPI handler]
-    API --> Store[Session store]
-    Store -->|Staged user request| Rules[Temporary rule-based processor]
-    Rules -->|Validated PlannerOutput| Store
-    Store -->|Committed session snapshot| Builder[Read-only Context Builder]
-    Catalog[Provider-independent tool schemas] --> Builder
-    Builder -->|Six-field PlannerInput| API
-    Store -->|Full Tools History| API
-    API --> UI
+    UI[Playground UI] --> API[FastAPI]
+    API --> Store[Session store and rule-based processor]
+    Store --> Builder[Context Builder]
+    Builder --> UI
+    CLI[Standalone smoke CLI] --> Adapter[OpenRouter adapters]
+    Adapter -->|Verified free route and native tools| OR[OpenRouter]
+    OR -->|One native call or direct answer| Adapter
+    Adapter -->|Validated decision and diagnostics| CLI
+    Shared[Canonical PlannerInput, PlannerOutput, and Tools Catalog] --> Store
+    Shared --> Builder
+    Shared --> Adapter
 ```
 
 ## PlannerInput contract
@@ -122,7 +126,109 @@ If a submission response cannot be rendered, **Reload Session** reads the latest
 
 A browser reload starts a new session. State is process-local and disappears on server restart. Run with a single worker so requests reach the same in-memory store. Locale defaults to `fa-IR`. Session, request, and task IDs use UUID-based suffixes.
 
-The playground uses positional rules and synthetic data. Its schemas describe planning inputs. The next step is to select and integrate an LLM that supports native tool calling and can use the already available pre-inference context. The current inspector shows post-processing context and displays the full parameter schemas in Tools Catalog.
+The playground uses positional rules and synthetic data. Its schemas describe planning inputs. The inspector shows post-processing context and displays the full parameter schemas in Tools Catalog. Live inference is isolated in the standalone smoke command.
+
+## OpenRouter smoke test
+
+OpenRouter is an external inference provider for this synthetic development PoC. Use synthetic messages, history, slots, and recipients. Keep the API key in a local environment variable or untracked `.env` and leave the example key blank.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter
+```
+
+Enter the key in `.env` through the editor. Explicit environment values take precedence. `LLM_MODEL` accepts an exact OpenRouter model ID ending in `:free`. `LLM_BASE_URL` must point to the official HTTPS API. The SDK timeout applies per HTTP operation. The default runs the balance case once. Other modes are:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case balance
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case installment
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case transfer
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case no-tool
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --all
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --message "پول بزن به کارت رضا"
+```
+
+Every inference requires a fresh public endpoint check for the exact model, zero pricing, and advertised support for the request parameters. Routing restricts eligible providers, denies provider data collection, applies zero pricing caps, and disables provider fallback. The SDK makes one attempt per case and does not stream. As observed for this phase, the listed Gemma endpoint advertises `tools` and `tool_choice` but omits `parallel_tool_calls`, so the strict preflight blocks inference. [Model endpoint catalog](https://openrouter.ai/api/v1/models/google/gemma-4-26b-a4b-it:free/endpoints) · [Provider routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
+
+### Illustrative native exchange
+
+A request excerpt showing the routing controls. The CLI includes the constructed messages and all three native tool definitions.
+
+```json
+{
+  "model": "google/gemma-4-26b-a4b-it:free",
+  "tools": [{
+    "type": "function",
+    "function": {
+      "name": "money_transfer",
+      "description": "Handle a user's request to transfer money.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": ["string", "null"],
+            "description": "The raw monetary amount expressed by the user, including its unit when provided."
+          },
+          "destination": {
+            "type": ["string", "null"],
+            "description": "The intended recipient or destination."
+          }
+        },
+        "required": ["amount", "destination"],
+        "additionalProperties": false
+      }
+    }
+  }],
+  "tool_choice": "auto",
+  "parallel_tool_calls": false,
+  "stream": false,
+  "temperature": 0,
+  "max_tokens": 1024,
+  "provider": {
+    "only": ["verified-provider-slug"],
+    "require_parameters": true,
+    "allow_fallbacks": false,
+    "data_collection": "deny",
+    "max_price": {"prompt": 0, "completion": 0, "request": 0}
+  }
+}
+```
+
+Illustrative response fragment:
+
+```json
+{
+  "choices": [{
+    "finish_reason": "tool_calls",
+    "message": {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [{
+        "id": "call_example",
+        "type": "function",
+        "function": {
+          "name": "money_transfer",
+          "arguments": "{\"amount\":\"پنجاه هزار تومان\",\"destination\":\"علی\"}"
+        }
+      }]
+    }
+  }]
+}
+```
+
+Validated PlannerOutput:
+
+```json
+{"type":"TOOL_REQUEST","tool":"money_transfer","arguments":{"amount":"پنجاه هزار تومان","destination":"علی"}}
+```
+
+The CLI reports schema validity, expected decision and tool selection, exact argument comparison, and latency and token counts when available. Semantic wording differences require manual review. Diagnostics omit headers, provider error bodies, and reasoning fields. Authentication and access failures use HTTP 401 or 403, quota failures use HTTP 429, and strict routing can fail when no compatible provider is available. Errors stop the command. Offline tests use a mocked HTTP transport and consume no inference quota.
+
+The next phase will connect a verified native-tool Planner to the application flow. This standalone command performs decision inspection only.
 
 ## Example PlannerInput
 

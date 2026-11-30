@@ -1,0 +1,258 @@
+import json
+
+import httpx
+import pytest
+
+from app.contracts import ChatMessage, RequestToolHistory
+from app.openrouter_smoke import (
+    DEFAULT_MODEL, OpenRouterConfig, SmokeError, build_request, eligible_providers,
+    load_config, parse_decision, run_smoke,
+)
+from scripts.smoke_test_openrouter import CASES, main, synthetic_context
+
+
+TEST_KEY = "mock-test-credential"
+
+
+def catalog(**endpoint_changes):
+    endpoint = {
+        "model_id": DEFAULT_MODEL, "tag": "test-provider",
+        "pricing": {"prompt": "0", "completion": "0", "request": "0"},
+        "supported_parameters": ["tools", "tool_choice", "parallel_tool_calls", "temperature", "max_tokens"],
+        "supports_tool_choice": {"auto": True},
+    }
+    return {"data": {"id": DEFAULT_MODEL, "endpoints": [{**endpoint, **endpoint_changes}]}}
+
+
+def native_call(tool="balance", arguments='{"source": null}'):
+    return {
+        "id": "call_mock", "type": "function",
+        "function": {"name": tool, "arguments": arguments},
+    }
+
+
+def completion(*, content=None, calls=None, finish="tool_calls"):
+    message = {"role": "assistant", "content": content, "tool_calls": calls}
+    return {"choices": [{"message": message, "finish_reason": finish}]}
+
+
+@pytest.fixture
+def config():
+    return OpenRouterConfig(api_key=TEST_KEY)
+
+
+@pytest.fixture
+def context():
+    return synthetic_context(CASES["balance"][0])
+
+
+def test_environment_loading_preserves_process_overrides(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_TEMPERATURE", "LLM_MAX_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / ".env"
+    path.write_text(f"OPENROUTER_API_KEY={TEST_KEY}\nLLM_TIMEOUT_SECONDS=5\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "12")
+    config = load_config(path)
+    assert config.timeout == 12
+    assert config.model == DEFAULT_MODEL
+    assert config.api_key == TEST_KEY
+    assert TEST_KEY not in repr(config)
+
+
+def test_missing_key_is_reported(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(SmokeError, match="OPENROUTER_API_KEY"):
+        load_config(tmp_path / ".env")
+
+
+@pytest.mark.parametrize("values, error", [
+    ({"model": "google/paid"}, ":free"),
+    ({"model": "openrouter/free"}, ":free"),
+    ({"model": "google/model:free?x=1"}, ":free"),
+    ({"base_url": "https://example.invalid"}, "official"),
+    ({"temperature": float("nan")}, "TEMPERATURE"),
+    ({"timeout": 0}, "TIMEOUT"),
+    ({"timeout": float("inf")}, "TIMEOUT"),
+    ({"max_tokens": 0}, "MAX_TOKENS"),
+])
+def test_invalid_configuration_is_rejected(values, error):
+    with pytest.raises(SmokeError, match=error):
+        OpenRouterConfig(api_key=TEST_KEY, **values)
+
+
+@pytest.mark.parametrize("changes, error", [
+    ({"pricing": {"prompt": "0", "completion": "0.01"}}, "zero inference"),
+    ({"pricing": {"prompt": "0"}}, "zero inference"),
+    ({"pricing": {"prompt": "0", "completion": "0", "request": "1"}}, "zero inference"),
+    ({"supported_parameters": ["tools", "tool_choice", "temperature", "max_tokens"]}, "parallel_tool_calls"),
+    ({"supports_tool_choice": {"auto": False}}, "required tool-calling"),
+    ({"max_completion_tokens": 1}, "required tool-calling"),
+])
+def test_catalog_preflight_fails_closed(config, changes, error):
+    with pytest.raises(SmokeError, match=error):
+        eligible_providers(catalog(**changes), config)
+
+
+def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, config):
+    context.chat_history = [ChatMessage(role="assistant", content="prior reply")]
+    context.tools_history = [RequestToolHistory(
+        request_id=context.user_request.request_id, text=context.user_request.message,
+    )]
+    context.experiment = {"key": "untrusted context"}
+    before = context.model_dump()
+    request = build_request(context, config, ["test-provider"])
+    assert len(before) == 6 and context.model_dump() == before
+    messages = request["messages"]
+    assert messages[0]["role"] == "system"
+    assert "untrusted context" not in messages[0]["content"]
+    assert messages[1]["role"] == "user"
+    data = json.loads(messages[1]["content"].split(": ", 1)[1])
+    assert data["state"] == before["state"]
+    assert data["experiment"] == before["experiment"]
+    assert data["tools_history"] == [{"request_id": context.user_request.request_id, "tool_calls": []}]
+    assert messages[-2] == {"role": "assistant", "content": "prior reply"}
+    assert messages[-1] == {"role": "user", "content": context.user_request.message}
+    assert sum(context.user_request.message in entry["content"] for entry in messages) == 1
+    assert request["tools"] == [{"type": "function", "function": tool} for tool in before["tools_catalog"]]
+    assert TEST_KEY not in json.dumps(request)
+
+
+@pytest.mark.parametrize("case", ["balance", "installment", "transfer"])
+def test_valid_native_tool_calls(context, case):
+    _, expected = CASES[case]
+    reply = completion(calls=[native_call(expected["tool"], json.dumps(expected["arguments"]))])
+    assert parse_decision(reply, context).model_dump() == expected
+
+
+def test_direct_answer_and_explicit_null(context):
+    assert parse_decision(completion(content="سلام", finish="stop"), context).model_dump() == {
+        "type": "FINAL_ANSWER", "message": "سلام",
+    }
+    assert parse_decision(completion(calls=[native_call()]), context).arguments.source is None
+
+
+@pytest.mark.parametrize("reply, error", [
+    (completion(calls=[native_call("unknown")]), "unknown tool"),
+    (completion(calls=[native_call(arguments="{")]), "malformed"),
+    (completion(calls=[native_call(arguments='{"source": null, "source": "x"}')]), "malformed"),
+    (completion(calls=[native_call(arguments="{}")]), "schema"),
+    (completion(calls=[native_call(arguments='{"source":null,"unexpected":0}')]), "schema"),
+    (completion(calls=[native_call(), native_call()]), "Multiple"),
+    (completion(content="hello", calls=[native_call()]), "Conflicting"),
+    (completion(content=" ", finish="stop"), "schema"),
+    (completion(content="incomplete", finish="length"), "truncated"),
+    ({"choices": []}, "exactly one"),
+])
+def test_rejects_invalid_completions(context, reply, error):
+    with pytest.raises(SmokeError, match=error):
+        parse_decision(reply, context)
+
+
+def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, monkeypatch):
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Unrelated: mock-header\nHost: example.invalid")
+    requests = []
+    before = context.model_dump()
+
+    def handle(request):
+        requests.append(request)
+        if request.method == "GET":
+            assert "Authorization" not in request.headers
+            return httpx.Response(200, json=catalog())
+        assert request.url.path == "/api/v1/chat/completions"
+        assert request.headers["Host"] == "openrouter.ai"
+        assert "X-Unrelated" not in request.headers
+        body = json.loads(request.content)
+        assert body["model"] == DEFAULT_MODEL
+        assert "models" not in body and "route" not in body
+        assert body["tool_choice"] == "auto"
+        assert body["stream"] is body["parallel_tool_calls"] is False
+        assert body["provider"] == {
+            "only": ["test-provider"], "require_parameters": True, "allow_fallbacks": False,
+            "data_collection": "deny", "max_price": {"prompt": 0, "completion": 0, "request": 0},
+        }
+        payload = completion(calls=[native_call()])
+        payload["choices"][0]["message"]["reasoning"] = "hidden reasoning"
+        payload.update(model=DEFAULT_MODEL, provider="test-provider", usage={"prompt_tokens": 3})
+        return httpx.Response(200, json=payload)
+
+    diagnostics = {}
+    result = run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    assert result.type == "TOOL_REQUEST"
+    assert context.model_dump() == before
+    assert [request.method for request in requests] == ["GET", "POST"]
+    assert diagnostics["schema_validation"] == "passed"
+    assert diagnostics["latency_ms"] >= 0
+    assert diagnostics["native_response"]["usage"]["completion_tokens"] is None
+    assert "hidden reasoning" not in repr(diagnostics)
+    assert TEST_KEY not in repr(diagnostics)
+
+
+@pytest.mark.parametrize("status,error", [(401, "authentication"), (429, "rate limited"), (404, "incompatible")])
+def test_sdk_errors_never_leak_provider_body_or_retry(context, config, status, error):
+    methods = []
+
+    def handle(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        return httpx.Response(status, json={"error": {"message": TEST_KEY}})
+
+    diagnostics = {}
+    with pytest.raises(SmokeError, match=error) as captured:
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    assert methods == ["GET", "POST"]
+    assert TEST_KEY not in str(captured.value)
+    assert TEST_KEY not in repr(diagnostics)
+
+
+def test_incompatible_endpoint_never_sends_inference(context, config):
+    def handle(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json=catalog(supported_parameters=["tools", "tool_choice"]))
+
+    with pytest.raises(SmokeError, match="parallel_tool_calls"):
+        run_smoke(context, config, {}, transport=httpx.MockTransport(handle))
+
+
+def test_timeout_is_sanitized_and_never_retried(context, config):
+    methods = []
+
+    def handle(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        raise httpx.ReadTimeout(TEST_KEY, request=request)
+
+    with pytest.raises(SmokeError, match="inference timed out") as captured:
+        run_smoke(context, config, {}, transport=httpx.MockTransport(handle))
+    assert TEST_KEY not in str(captured.value)
+    assert methods == ["GET", "POST"]
+
+
+def test_echoed_credential_is_redacted_from_diagnostics(context, config):
+    def handle(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        return httpx.Response(200, json=completion(content=TEST_KEY, finish="stop"))
+
+    diagnostics = {}
+    with pytest.raises(SmokeError, match="credential-like"):
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    assert TEST_KEY not in repr(diagnostics)
+    assert diagnostics["schema_validation"] == "failed"
+
+
+def test_cli_defaults_to_one_case(monkeypatch, config, capsys):
+    calls = []
+
+    def fake_smoke(context, config, diagnostics):
+        calls.append(context.user_request.message)
+        return parse_decision(completion(calls=[native_call()]), context)
+
+    monkeypatch.setattr("sys.argv", ["smoke_test_openrouter"])
+    monkeypatch.setattr("scripts.smoke_test_openrouter.load_config", lambda: config)
+    monkeypatch.setattr("scripts.smoke_test_openrouter.run_smoke", fake_smoke)
+    assert main() == 0
+    assert calls == [CASES["balance"][0]]
+    assert json.loads(capsys.readouterr().out)["case"] == "balance"
