@@ -16,11 +16,10 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Niusha Planner Playground")
     store = SessionStore()
     builder = ContextBuilder()
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     def session_response(state: SessionState) -> SessionResponse:
         return SessionResponse(
-            session_id=state.working_state.session_id,
+            session_id=state.session_id,
             messages=state.messages,
             planner_input=builder.build(state),
         )
@@ -31,11 +30,21 @@ def create_app() -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html")
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/static/app.js", include_in_schema=False)
+    def script() -> FileResponse:
+        return FileResponse(STATIC / "app.js", headers={"Cache-Control": "no-cache"})
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.post("/api/sessions", status_code=201)
     def create_session() -> SessionResponse:
         return session_response(store.create())
+
+    @app.get("/api/sessions/{session_id}")
+    def get_session(session_id: str) -> SessionResponse:
+        return session_response(store.get(session_id))
 
     @app.get("/api/sessions/{session_id}/context")
     def get_context(session_id: str) -> PlannerInput:

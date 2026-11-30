@@ -4,13 +4,14 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
-from .contracts import ChatMessage, MessageSubmission, ToolSelection, UserRequest, WorkingState
+from .contracts import ChatMessage, MessageSubmission, State, ToolSelection, UserRequest
 from .rule_based_processor import FAILED_REPLY, process_request
 
 
 @dataclass
 class SessionState:
-    working_state: WorkingState
+    session_id: str
+    state: State = field(default_factory=State)
     messages: list[ChatMessage] = field(default_factory=list)
     latest_request: UserRequest | None = None
     latest_request_index: int = 0
@@ -29,7 +30,7 @@ class SessionStore:
 
     def create(self) -> SessionState:
         session_id = f"SESSION_{uuid4().hex}"
-        state = SessionState(WorkingState(session_id=session_id))
+        state = SessionState(session_id=session_id)
         with self._lock:
             self._sessions[session_id] = state
         return state
@@ -52,19 +53,13 @@ class SessionStore:
             request_index = len(current.messages)
             task = process_request(request, task_id=f"TASK_{uuid4().hex}")
             selection = ToolSelection(
-                request_id=request.request_id, task_id=task.task_id,
-                selected_tool=task.tool, status=task.status,
-            )
-            working_state = WorkingState(
-                session_id=session_id,
-                state_version=current.working_state.state_version + 1,
-                active_task_id=task.task_id,
-                tasks={**current.working_state.tasks, task.task_id: task},
+                request_id=request.request_id, text=request.message, selected_tool=task.tool
             )
             messages.append(ChatMessage(role="assistant", content=task.tool or FAILED_REPLY))
             # Publish the whole turn together so readers see a consistent snapshot.
             state = SessionState(
-                working_state=working_state,
+                session_id=session_id,
+                state=State(tasks=[*current.state.tasks, task]),
                 messages=messages,
                 latest_request=request,
                 latest_request_index=request_index,
@@ -76,7 +71,7 @@ class SessionStore:
 
     def reset(self, session_id: str) -> SessionState:
         with self._lock:
-            current = self._get_session(session_id)
-            state = SessionState(WorkingState(session_id=current.working_state.session_id))
+            self._get_session(session_id)
+            state = SessionState(session_id=session_id)
             self._sessions[session_id] = state
             return state

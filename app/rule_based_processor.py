@@ -1,12 +1,9 @@
 """Temporary development rules for selecting a tool and populating a task."""
 
 from .contracts import (
-    BalanceSlots,
     BalanceTask,
     FailedTask,
-    InstallmentPaymentSlots,
     InstallmentPaymentTask,
-    MoneyTransferSlots,
     MoneyTransferTask,
     Task,
     UserRequest,
@@ -22,17 +19,13 @@ def process_request(request: UserRequest, task_id: str) -> Task:
     task_ids = {"task_id": task_id, "request_id": request.request_id}
 
     if "کارت" in request.message:
-        return BalanceTask(
-            **task_ids, tool="balance", status="selected", slots=BalanceSlots(source=third_word)
-        )
+        return BalanceTask(**task_ids, tool="balance", source=third_word)
     if "قسط" in request.message:
         return InstallmentPaymentTask(
-            **task_ids, tool="installment_payment", status="selected",
-            slots=InstallmentPaymentSlots(destination=third_word),
+            **task_ids, tool="installment_payment", destination=third_word
         )
     if "منتقل" in request.message:
         return MoneyTransferTask(
-            **task_ids, tool="money_transfer", status="selected",
-            slots=MoneyTransferSlots(amount=words[0], destination=third_word),
+            **task_ids, tool="money_transfer", amount=words[0], destination=third_word
         )
-    return FailedTask(**task_ids, tool=None, status="failed", slots={})
+    return FailedTask(**task_ids, tool=None, status="failed")

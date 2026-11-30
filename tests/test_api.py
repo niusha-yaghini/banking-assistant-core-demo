@@ -15,7 +15,10 @@ def test_serves_playground_and_assets(client):
     response = client.get("/")
     assert response.status_code == 200
     assert "Niusha Planner Playground" in response.text
-    for asset in ["app.js", "styles.css"]:
+    assert response.headers["cache-control"] == "no-cache"
+    assert '/static/app.js?v=' in response.text
+    assert client.get("/static/app.js").headers["cache-control"] == "no-cache"
+    for asset in ["app.js", "styles.css", "fonts/Shabnam.woff2", "fonts/OFL.txt"]:
         assert client.get(f"/static/{asset}").status_code == 200
 
 
@@ -29,33 +32,59 @@ def test_session_lifecycle_and_response_contracts(client):
     assert initial.planner_input.user_request is None
 
     request_ids = set()
-    examples = ["سلام", "موجودی حسابم چقدره؟", "۵۰ هزار تومن بزن به کارت علی"]
-    for index, message in enumerate(examples, start=1):
+    expected_messages = []
+    past_tasks = []
+    past_selections = []
+    examples = [
+        ("موجودی کارت اصلی", "balance", {"source": "اصلی"}),
+        ("پرداخت قسط ازدواج", "installment_payment", {"destination": "ازدواج"}),
+        ("۵۰۰۰۰ منتقل علی", "money_transfer", {"amount": "۵۰۰۰۰", "destination": "علی"}),
+        ("  سلام\t\n", None, {"status": "failed"}),
+        ("کارت", "balance", {"source": None}),
+    ]
+    for index, (message, tool, slots) in enumerate(examples, start=1):
         response = client.post(f"{url}/messages", json={"message": message})
         assert response.status_code == 200
         updated = SessionResponse.model_validate(response.json())
         context = updated.planner_input
-        assert updated.session_id == initial.session_id == context.working_state.session_id
-        assert [item.content for item in updated.messages] == examples[:index]
-        assert [item.content for item in context.chat_history] == examples[:index - 1]
+        assert updated.session_id == initial.session_id
+        assert [(item.role, item.content) for item in context.chat_history] == expected_messages[-3:]
+        expected_messages.extend([("user", message), ("assistant", tool or "عملکرد ناموفق")])
+        assert [(item.role, item.content) for item in updated.messages] == expected_messages
         assert context.user_request.message == message
         request_ids.add(context.user_request.request_id)
-        assert context.working_state.state_version == index
-        assert context.working_state.active_task_id is context.working_state.expected_input is None
-        assert context.working_state.tasks == {}
+        task = context.state.tasks[-1]
+        task_id = task.task_id
+        assert task_id.startswith("TASK_")
+        assert task.model_dump() == {
+            "task_id": task_id, "request_id": context.user_request.request_id,
+            "tool": tool, **slots,
+        }
+        past_tasks.append(task)
+        assert len(context.state.tasks) == index
+        assert context.state.tasks == past_tasks
         assert context.tools_catalog == initial.planner_input.tools_catalog
-        assert context.tools_history == context.pending_tool_requests == []
+        selection = context.tools_history[-1]
+        assert selection.model_dump() == {
+            "request_id": task.request_id, "text": message, "selected_tool": tool,
+        }
+        past_selections.append(selection)
+        assert context.tools_history == past_selections
         fetched = client.get(f"{url}/context")
         assert fetched.status_code == 200
         assert PlannerInput.model_validate(fetched.json()) == context
+        assert client.get(f"{url}/context").json() == fetched.json() == response.json()["planner_input"]
+        assert client.get(url).json() == response.json()
 
     assert len(request_ids) == len(examples)
+    assert len({task.task_id for task in past_tasks}) == len(examples)
     other_url = f"/api/sessions/{other.session_id}"
     other_update = client.post(f"{other_url}/messages", json={"message": "سلام"})
     assert other_update.status_code == 200
     reset = client.post(f"{url}/reset")
     assert reset.status_code == 200
     assert SessionResponse.model_validate(reset.json()) == initial
+    assert client.get(url).json() == reset.json()
     assert client.get(f"{other_url}/context").json() == other_update.json()["planner_input"]
 
 

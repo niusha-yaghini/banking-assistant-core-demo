@@ -1,8 +1,8 @@
 # Niusha Planner Playground
 
-Phase 01 — Planner Context Inspection
+Phase 02 — Structured Task State and Rule-Based Tool Selection
 
-This local development app displays the context a future Planner will receive. It stores conversation messages in memory and shows the API response beside the conversation. The Planner is disconnected and the three catalog entries are descriptive metadata.
+The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one tool selection record per accepted user message. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
 ## Run locally on Windows PowerShell
 
@@ -20,111 +20,119 @@ Open `http://127.0.0.1:8000`. To run the tests:
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
+The browser regression tests use Playwright and an installed Chrome browser. Install Playwright into the virtual environment with `python -m pip install playwright` to include those tests in the same run.
+
 ## Project structure
 
-```text
-app/
-    __init__.py            Python package marker
-    main.py                FastAPI routes, response assembly, and static serving
-    contracts.py           Pydantic models and message validation
-    state.py               In-memory sessions, message storage, and reset
-    context_builder.py     Planner input construction and history selection
-    tools_catalog.py       Three tool descriptions
-static/
-    index.html             Conversation layout and seven accordion sections
-    styles.css             Responsive layout, message bubbles, and JSON formatting
-    app.js                 API calls, backend response rendering, and UI controls
-tests/
-    test_contracts.py      Model validation and Unicode preservation
-    test_state.py          Versioning, request IDs, isolation, and reset
-    test_context_builder.py  Context selection, catalog stability, and snapshot isolation
-    test_api.py            Endpoint responses, lifecycle, and errors
-requirements.txt           Runtime and test dependencies
-.gitignore                 Existing exclusions for environments and generated files
-README.md                  Local setup, API flow, and examples
-```
+| Path | Responsibility |
+| --- | --- |
+| `app/main.py` | FastAPI routes, response assembly, and static files |
+| `app/contracts.py` | Pydantic request, State, task, selection, and context schemas |
+| `app/state.py` | In-memory sessions and atomic turn updates |
+| `app/rule_based_processor.py` | Temporary keyword rules and positional field extraction |
+| `app/context_builder.py` | Read-only inspection snapshots and bounded history |
+| `app/tools_catalog.py` | Three static tool descriptions |
+| `static/index.html`, `styles.css`, `app.js` | Conversation and JSON inspector |
+| `static/fonts/` | Locally served [Shabnam v5.0.1 Without Latin](https://github.com/rastikerdar/shabnam-font/tree/v5.0.1/dist/Without-Latin) and its upstream license |
+| `tests/` | Contract, rule, session, context, and API tests |
+
+## PlannerInput contract
+
+| Field | Type and purpose |
+| --- | --- |
+| `user_request` | Latest request with request ID, original text, and locale, or null |
+| `chat_history` | Up to three individual user and assistant messages before the latest request, in chronological order |
+| `state` | Cumulative typed tasks in chronological order, initially `{"tasks": []}` |
+| `tools_catalog` | Three backend-managed tool descriptions |
+| `tools_history` | Chronological selection decisions, each with `request_id`, original `text`, and `selected_tool` |
+| `experiment` | Reserved JSON value, initialized to null |
+
+## Selection and task schemas
+
+The first matching substring wins, in the priority shown below. Task fields use positions from Python's `message.split()`. Missing positions become `null`, the original message stays intact, and transfer amounts retain their original string form.
+
+| Priority | Keyword | Tool | Task-specific fields and word positions |
+| --- | --- | --- | --- |
+| 1 | کارت | `balance` | `{"source": null}` with source from word 3 |
+| 2 | قسط | `installment_payment` | `{"destination": null}` with destination from word 3 |
+| 3 | منتقل | `money_transfer` | `{"amount": null, "destination": null}` with amount from word 1 and destination from word 3 |
+
+Every task has a `task_id`, `request_id`, and `tool`. A match populates the tool-specific fields directly on the task and returns the tool name as the assistant reply. An unmatched request yields a task with `tool: null` and `status: "failed"`, a history entry with `selected_tool: null`, and the reply «عملکرد ناموفق». Validation rejects extra fields on every task type.
 
 ## API and message flow
 
 | Method | Path | Response |
 | --- | --- | --- |
 | GET | `/` | Playground UI |
-| POST | `/api/sessions` | New session, empty messages, and initial Planner input (201) |
-| GET | `/api/sessions/{session_id}/context` | Current Planner input |
-| POST | `/api/sessions/{session_id}/messages` | Session ID, conversation messages, and updated Planner input |
-| POST | `/api/sessions/{session_id}/reset` | Session ID, cleared messages, and restored initial Planner input |
+| POST | `/api/sessions` | Session ID, empty transcript, and initial snapshot (201) |
+| GET | `/api/sessions/{session_id}` | Session ID, full transcript, and current snapshot for read-only recovery |
+| GET | `/api/sessions/{session_id}/context` | Current inspection snapshot |
+| POST | `/api/sessions/{session_id}/messages` | Session ID, full transcript, and updated snapshot |
+| POST | `/api/sessions/{session_id}/reset` | Same session ID, cleared transcript, and initial snapshot |
 
-1. The browser creates a session and renders its response, including the tool catalog.
-2. On submit, FastAPI validates the JSON body and rejects blank or invalid messages with HTTP 422. Valid operations on unknown sessions return HTTP 404.
-3. The store loads the session, generates a unique request ID, adds a user message, and increments the state version in one locked update.
-4. The Context Builder takes the latest request and selects all earlier messages in order. It combines them with the working state, catalog, and reserved fields into a validated `PlannerInput`.
-5. The API returns the full conversation alongside that context. The browser refreshes the message log and each section's JSON while preserving the open sections.
-6. Reset restores version zero and clears the selected conversation under the same session ID.
+1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
+2. Under a lock, the session store loads the session, generates a request ID, and stages the original user message. It records where the current request begins in the transcript.
+3. The temporary processor applies the keyword and positional rules. The store stages the new task, the selection entry with the complete original text, and the assistant reply. It publishes these changes together in the same request.
+4. The read-only Context Builder uses the recorded boundary to take at most three preceding messages. The current user message and its assistant reply stay outside `chat_history`. The snapshot contains the current task and tool selection and stays consistent on repeated reads.
+5. The browser immediately renders the entire transcript, State, and Tools History from the response while preserving the open accordion sections. Reset clears the selected session's transcript, tasks, and selection history while retaining its ID and catalog.
 
-A page reload creates a new session. Session data is process-local and disappears when the server restarts. Run with a single worker so requests reach the same in-memory store. The locale defaults to `fa-IR`. Session and request IDs use UUID-based suffixes.
+If a submission response cannot be rendered, **Reload Session** reads the latest transcript and context without resending the message.
 
-## Example Planner inputs
+A browser reload starts a new session. State is process-local and disappears on server restart. Run with a single worker so requests reach the same in-memory store. Locale defaults to `fa-IR`. Session, request, and task IDs use UUID-based suffixes.
 
-IDs are shortened for readability. These examples use synthetic messages.
+## Example PlannerInput
 
-### Initial session
-
-```json
-{
-  "user_request": null,
-  "chat_history": [],
-  "working_state": {
-    "session_id": "SESSION_001",
-    "state_version": 0,
-    "active_task_id": null,
-    "tasks": {},
-    "expected_input": null
-  },
-  "tools_catalog": [
-    {
-      "name": "balance",
-      "description": "Retrieve account balance"
-    },
-    {
-      "name": "installment_payment",
-      "description": "Pay a loan installment"
-    },
-    {
-      "name": "money_transfer",
-      "description": "Transfer money between accounts or cards"
-    }
-  ],
-  "tools_history": [],
-  "pending_tool_requests": [],
-  "experiment": null
-}
-```
-
-### After three messages
+IDs are shortened for readability. After the four messages «موجودی کارت اصلی», «پرداخت قسط ازدواج», «۵۰۰۰۰ منتقل علی», and «سلام», the snapshot is:
 
 ```json
 {
   "user_request": {
-    "request_id": "REQ_003",
-    "message": "۵۰ هزار تومن بزن به کارت علی",
+    "request_id": "REQ_004",
+    "message": "سلام",
     "locale": "fa-IR"
   },
   "chat_history": [
     {
-      "role": "user",
-      "content": "سلام"
+      "role": "assistant",
+      "content": "installment_payment"
     },
     {
       "role": "user",
-      "content": "موجودی حسابم چقدره؟"
+      "content": "۵۰۰۰۰ منتقل علی"
+    },
+    {
+      "role": "assistant",
+      "content": "money_transfer"
     }
   ],
-  "working_state": {
-    "session_id": "SESSION_001",
-    "state_version": 3,
-    "active_task_id": null,
-    "tasks": {},
-    "expected_input": null
+  "state": {
+    "tasks": [
+      {
+        "task_id": "TASK_001",
+        "request_id": "REQ_001",
+        "tool": "balance",
+        "source": "اصلی"
+      },
+      {
+        "task_id": "TASK_002",
+        "request_id": "REQ_002",
+        "tool": "installment_payment",
+        "destination": "ازدواج"
+      },
+      {
+        "task_id": "TASK_003",
+        "request_id": "REQ_003",
+        "tool": "money_transfer",
+        "amount": "۵۰۰۰۰",
+        "destination": "علی"
+      },
+      {
+        "task_id": "TASK_004",
+        "request_id": "REQ_004",
+        "tool": null,
+        "status": "failed"
+      }
+    ]
   },
   "tools_catalog": [
     {
@@ -140,8 +148,28 @@ IDs are shortened for readability. These examples use synthetic messages.
       "description": "Transfer money between accounts or cards"
     }
   ],
-  "tools_history": [],
-  "pending_tool_requests": [],
+  "tools_history": [
+    {
+      "request_id": "REQ_001",
+      "text": "موجودی کارت اصلی",
+      "selected_tool": "balance"
+    },
+    {
+      "request_id": "REQ_002",
+      "text": "پرداخت قسط ازدواج",
+      "selected_tool": "installment_payment"
+    },
+    {
+      "request_id": "REQ_003",
+      "text": "۵۰۰۰۰ منتقل علی",
+      "selected_tool": "money_transfer"
+    },
+    {
+      "request_id": "REQ_004",
+      "text": "سلام",
+      "selected_tool": null
+    }
+  ],
   "experiment": null
 }
 ```

@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr
 
 
 def require_nonblank(value: str) -> str:
@@ -27,55 +27,32 @@ class ChatMessage(BaseModel):
 
 
 ToolName = Literal["balance", "installment_payment", "money_transfer"]
-SelectionStatus = Literal["selected", "failed"]
-
-
-class BalanceSlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    source: str | None = None
-
-
-class InstallmentPaymentSlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    destination: str | None = None
-
-
-class MoneyTransferSlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    amount: str | None = None
-    destination: str | None = None
-
-
 class TaskRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     task_id: str
     request_id: str
 
 
 class BalanceTask(TaskRecord):
     tool: Literal["balance"]
-    status: Literal["selected"]
-    slots: BalanceSlots
+    source: str | None = None
 
 
 class InstallmentPaymentTask(TaskRecord):
     tool: Literal["installment_payment"]
-    status: Literal["selected"]
-    slots: InstallmentPaymentSlots
+    destination: str | None = None
 
 
 class MoneyTransferTask(TaskRecord):
     tool: Literal["money_transfer"]
-    status: Literal["selected"]
-    slots: MoneyTransferSlots
+    amount: str | None = None
+    destination: str | None = None
 
 
 class FailedTask(TaskRecord):
     tool: Literal[None]
     status: Literal["failed"]
-    slots: dict[str, JsonValue] = Field(max_length=0)
 
 
 Task = Annotated[
@@ -84,11 +61,10 @@ Task = Annotated[
 ]
 
 
-class WorkingState(BaseModel):
-    session_id: str
-    state_version: int = Field(default=0, ge=0)
-    active_task_id: str | None = None
-    tasks: dict[str, Task] = Field(default_factory=dict)
+class State(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tasks: list[Task] = Field(default_factory=list)
 
 
 class ToolDefinition(BaseModel):
@@ -97,22 +73,19 @@ class ToolDefinition(BaseModel):
 
 
 class ToolSelection(BaseModel):
-    request_id: str
-    task_id: str
-    selected_tool: ToolName | None
-    status: SelectionStatus
+    model_config = ConfigDict(extra="forbid")
 
-    @model_validator(mode="after")
-    def validate_status(self) -> "ToolSelection":
-        if (self.selected_tool is None) != (self.status == "failed"):
-            raise ValueError("Tool and selection status must agree")
-        return self
+    request_id: str
+    text: MessageText
+    selected_tool: ToolName | None
 
 
 class PlannerInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     user_request: UserRequest | None
     chat_history: list[ChatMessage] = Field(max_length=3)
-    working_state: WorkingState
+    state: State
     tools_catalog: list[ToolDefinition]
     tools_history: list[ToolSelection]
     experiment: JsonValue

@@ -48,7 +48,15 @@ h2 { margin: 0; font-size: 1.1rem; }
 }
 .planner-status { color: #453988; font-weight: 650; padding: .35rem .75rem; }
 
-.panels { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 1.25rem; align-items: start; }
+.panels {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+  grid-template-areas: "inspector conversation";
+  gap: 1.25rem;
+  align-items: start;
+}
+.conversation { grid-area: conversation; }
+.inspector { grid-area: inspector; }
 .panel {
   border: 1px solid var(--line);
   border-radius: 1rem;
@@ -103,7 +111,8 @@ textarea {
   border-radius: .5rem;
   resize: vertical;
 }
-textarea::placeholder { direction: rtl; text-align: right; color: var(--muted); }
+textarea:placeholder-shown { direction: rtl; }
+textarea::placeholder { color: var(--muted); }
 button {
   font: inherit;
   font-size: .875rem;
@@ -149,4 +158,11 @@ pre {
   background: #f8f8fc;
   font: .875rem/1.65 Consolas, "Courier New", Shabnam, Tahoma, monospace;
 }
-@media (max-width: 54rem) { .panels { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 54rem) {
+  .panels {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "conversation"
+      "inspector";
+  }
+}

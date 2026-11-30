@@ -11,7 +11,7 @@ class ContextBuilder:
         return PlannerInput(
             user_request=deepcopy(session.latest_request),
             chat_history=deepcopy(self._select_history(session)),
-            working_state=session.working_state.model_copy(deep=True),
+            state=session.state.model_copy(deep=True),
             tools_catalog=[tool.model_copy() for tool in TOOLS_CATALOG],
             tools_history=deepcopy(session.tools_history),
             experiment=deepcopy(session.experiment),

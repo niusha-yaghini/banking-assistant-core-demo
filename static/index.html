@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js" defer></script>
+  <script src="/static/app.js?v=state-contract" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -41,7 +41,7 @@
         </form>
       </section>
 
-      <section class="panel" aria-labelledby="context-title">
+      <section class="panel inspector" aria-labelledby="context-title">
         <header class="panel-header context-header">
           <h2 id="context-title">Planner Inputs</h2>
           <div class="actions">
@@ -59,8 +59,8 @@
             <summary>Chat History<span class="count" hidden></span></summary>
             <pre tabindex="0">Waiting for session…</pre>
           </details>
-          <details data-field="working_state">
-            <summary>Working State<span class="count" hidden></span></summary>
+          <details data-field="state">
+            <summary>State<span class="count" hidden></span></summary>
             <pre tabindex="0">Waiting for session…</pre>
           </details>
           <details data-field="tools_catalog" open>

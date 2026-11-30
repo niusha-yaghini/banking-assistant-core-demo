@@ -12,14 +12,15 @@ const sections = [...document.querySelectorAll("#context details")];
 let sessionId;
 let plannerInput;
 let busy = false;
+let pendingRecovery;
 
 function setStatus(text, error = false) {
   statusLine.textContent = text;
   statusLine.dataset.error = error;
 }
 
-async function request(path, body) {
-  const options = { method: "POST" };
+async function request(path, method, body) {
+  const options = { method, cache: "no-store" };
   if (body !== undefined) {
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(body);
@@ -28,14 +29,42 @@ async function request(path, body) {
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     const detail = Array.isArray(error.detail) ? error.detail[0]?.msg : error.detail;
-    throw new Error(detail || `Request failed (HTTP ${response.status}).`);
+    const failure = new Error(detail || `Request failed (HTTP ${response.status}).`);
+    failure.status = response.status;
+    throw failure;
   }
-  return response.json();
+  try {
+    return await response.json();
+  } catch {
+    throw new Error("The server returned invalid JSON.");
+  }
+}
+
+function validateSession(response) {
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const isMessage = (value) => isObject(value) && ["user", "assistant"].includes(value.role)
+    && typeof value.content === "string";
+
+  if (!isObject(response) || typeof response.session_id !== "string" || !response.session_id
+      || (sessionId && response.session_id !== sessionId)
+      || !Array.isArray(response.messages) || !response.messages.every(isMessage)) {
+    throw new Error("Invalid session response. Expected a session ID and conversation messages.");
+  }
+  const context = response.planner_input;
+  if (!isObject(context) || !isObject(context.state) || !Array.isArray(context.state.tasks)) {
+    throw new Error("Incompatible Planner Input. Expected planner_input.state.tasks to be an array. Reload the page if the server was updated.");
+  }
+  if (Object.keys(context).length !== sections.length
+      || sections.some((section) => !Object.hasOwn(context, section.dataset.field))
+      || !Array.isArray(context.chat_history) || !context.chat_history.every(isMessage)
+      || !Array.isArray(context.tools_catalog) || !Array.isArray(context.tools_history)) {
+    throw new Error("Invalid Planner Input. Expected all six context fields.");
+  }
 }
 
 function render(response) {
-  sessionId = response.session_id;
-  plannerInput = response.planner_input;
+  validateSession(response);
+  const context = response.planner_input;
   const messages = response.messages.map(({ role, content }) => {
     const bubble = document.createElement("p");
     bubble.className = "message";
@@ -50,34 +79,36 @@ function render(response) {
     empty.textContent = "Send a message to inspect a tool selection.";
     messages.push(empty);
   }
-  log.replaceChildren(...messages);
-  log.scrollTop = log.scrollHeight;
-
   const total = response.messages.filter(({ role }) => role === "user").length;
-  count.textContent = `${total} ${total === 1 ? "message" : "messages"}`;
-
-  const taskCount = Object.keys(plannerInput.working_state.tasks).length;
+  const taskCount = context.state.tasks.length;
+  const selectionCount = context.tools_history.length;
   const counters = {
-    chat_history: `${plannerInput.chat_history.length} / 3`,
-    working_state: `${taskCount} ${taskCount === 1 ? "task" : "tasks"}`,
-    tools_catalog: plannerInput.tools_catalog.length,
-    tools_history: `${plannerInput.tools_history.length} ${plannerInput.tools_history.length === 1 ? "selection" : "selections"}`,
+    chat_history: `${context.chat_history.length} / 3`,
+    state: `${taskCount} ${taskCount === 1 ? "task" : "tasks"}`,
+    tools_catalog: context.tools_catalog.length,
+    tools_history: `${selectionCount} ${selectionCount === 1 ? "selection" : "selections"}`,
   };
   for (const section of sections) {
     const field = section.dataset.field;
-    const value = plannerInput[field];
+    const value = context[field];
     section.querySelector("pre").textContent = JSON.stringify(value, null, 2);
     const badge = section.querySelector(".count");
     badge.hidden = !Object.hasOwn(counters, field);
     badge.textContent = counters[field] ?? "";
   }
-  copy.disabled = false;
+  log.replaceChildren(...messages);
+  log.scrollTop = log.scrollHeight;
+  count.textContent = `${total} ${total === 1 ? "message" : "messages"}`;
+  sessionId = response.session_id;
+  plannerInput = context;
 }
 
 function setBusy(value) {
   busy = value;
-  message.disabled = send.disabled = reset.disabled = busy || !sessionId;
-  retry.hidden = busy || Boolean(sessionId);
+  message.disabled = send.disabled = reset.disabled = busy || !sessionId || Boolean(pendingRecovery);
+  copy.disabled = busy || !sessionId || Boolean(pendingRecovery);
+  retry.hidden = busy || (Boolean(sessionId) && !pendingRecovery);
+  retry.textContent = pendingRecovery ? "Reload Session" : "Retry Connection";
 }
 
 async function update(path, pendingText, body) {
@@ -85,14 +116,47 @@ async function update(path, pendingText, body) {
   setBusy(true);
   setStatus(pendingText);
   try {
-    render(await request(path, body));
+    render(await request(path, "POST", body));
     message.value = "";
     setStatus("");
   } catch (error) {
-    setStatus(error.message, true);
+    if (sessionId && error.status !== 422) {
+      pendingRecovery = { requestId: plannerInput.user_request?.request_id, body };
+      setStatus(`${error.message} Reload the session before sending again.`, true);
+    } else {
+      setStatus(error.message, true);
+    }
   } finally {
     setBusy(false);
     if (sessionId) message.focus();
+  }
+}
+
+async function reloadSession() {
+  if (busy || !pendingRecovery) return;
+  setBusy(true);
+  setStatus("Reloading session…");
+  try {
+    const response = await request(`/api/sessions/${sessionId}`, "GET");
+    render(response);
+    const latest = plannerInput.user_request;
+    const submitted = pendingRecovery.body;
+    if ((!submitted && !latest) || (submitted && latest
+        && latest.request_id !== pendingRecovery.requestId && latest.message === submitted.message)) {
+      message.value = "";
+    }
+    pendingRecovery = undefined;
+    setStatus("Session reloaded.");
+  } catch (error) {
+    if (error.status === 404) {
+      sessionId = undefined;
+      pendingRecovery = undefined;
+      setStatus("This session has expired. Retry Connection to start a new conversation.", true);
+    } else {
+      setStatus(error.message, true);
+    }
+  } finally {
+    setBusy(false);
   }
 }
 
@@ -102,7 +166,7 @@ function initialize() {
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!sessionId || busy) return;
+  if (!sessionId || busy || pendingRecovery) return;
   if (!message.value.trim()) {
     setStatus("Enter a message before sending.", true);
     return;
@@ -111,9 +175,9 @@ form.addEventListener("submit", (event) => {
 });
 
 reset.addEventListener("click", () => {
-  if (sessionId) update(`/api/sessions/${sessionId}/reset`, "Resetting conversation…");
+  if (sessionId && !pendingRecovery) update(`/api/sessions/${sessionId}/reset`, "Resetting conversation…");
 });
-retry.addEventListener("click", initialize);
+retry.addEventListener("click", () => pendingRecovery ? reloadSession() : initialize());
 
 document.querySelector("#expand").addEventListener("click", () => {
   for (const section of sections) section.open = true;
