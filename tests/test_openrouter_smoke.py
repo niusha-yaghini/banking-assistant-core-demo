@@ -218,6 +218,86 @@ def test_sdk_errors_never_leak_provider_body_or_retry(context, config, status, e
     assert TEST_KEY not in repr(diagnostics)
 
 
+@pytest.mark.parametrize("source, provider", [
+    ("openrouter_free_tier_per_minute", None),
+    ("upstream_provider_shared_pool", "Example Provider"),
+])
+def test_rate_limit_diagnostics_use_only_allowlisted_fields(context, config, source, provider):
+    def handle(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        return httpx.Response(429, headers={
+            "Retry-After": "20", "X-RateLimit-Remaining": "0", "X-Request-ID": "req_example",
+            "Authorization": TEST_KEY, "Set-Cookie": "private-cookie",
+        }, json={"error": {
+            "message": f"Rate limit exceeded. See https://example.invalid/path?secret={TEST_KEY}",
+            "code": 429,
+            "metadata": {
+                "limit_source": source, "provider_name": provider,
+                "headers": {"X-RateLimit-Limit": 20, "X-RateLimit-Reset": "1792448640000",
+                            "x-ratelimit-remaining": "9", "Authorization": TEST_KEY},
+                "raw": "private upstream body", "reasoning": "private reasoning",
+            },
+        }, "user_id": "private user"})
+
+    diagnostics = {}
+    with pytest.raises(SmokeError, match="rate limited"):
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    expected = {
+        "http_status": 429, "error_code": 429, "limit_source": source, "request_id": "req_example",
+        "provider_message": "Rate limit exceeded. See [URL REDACTED]",
+        "rate_limit_headers": {
+            "Retry-After": "20", "X-RateLimit-Remaining": "0",
+            "X-RateLimit-Limit": "20", "X-RateLimit-Reset": "1792448640000",
+        },
+    }
+    if provider:
+        expected["provider"] = provider
+    assert diagnostics["provider_error"] == expected
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+def test_errors_ignore_raw_or_sensitive_content(context, config, embedded):
+    def handle(request):
+        if request.method == "GET" and embedded:
+            return httpx.Response(200, json=catalog())
+        if embedded:
+            return httpx.Response(200, json={"error": {
+                "message": "Request body: private prompt",
+                "code": "upstream_error",
+                "metadata": {"provider_name": TEST_KEY},
+            }})
+        return httpx.Response(503, text="private non-JSON payload", headers={"Retry-After": "5"})
+
+    diagnostics = {}
+    with pytest.raises(SmokeError):
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    expected = (
+        {"http_status": 200, "error_code": "upstream_error", "provider_message": "[REDACTED]"}
+        if embedded else {"http_status": 503, "rate_limit_headers": {"Retry-After": "5"}}
+    )
+    assert diagnostics["provider_error"] == expected
+
+
+def test_another_explicit_free_model_can_be_loaded_from_dotenv(context, tmp_path, monkeypatch):
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", TEST_KEY)
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLM_MODEL=example/other:free\n", encoding="utf-8")
+    config = load_config(env_file)
+
+    def handle(request):
+        if request.method == "GET":
+            assert request.url.path.endswith("/models/example/other:free/endpoints")
+            payload = catalog(model_id=config.model)
+            payload["data"]["id"] = config.model
+            return httpx.Response(200, json=payload)
+        assert json.loads(request.content)["model"] == "example/other:free"
+        return httpx.Response(200, json=completion(calls=[native_call()]))
+
+    assert run_smoke(context, config, {}, transport=httpx.MockTransport(handle)).tool == "balance"
+
+
 def test_incompatible_endpoint_never_sends_inference(context, config):
     def handle(request):
         assert request.method == "GET"

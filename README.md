@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.2.1 — OpenRouter Parameter Compatibility
+Phase 05.2.2 — OpenRouter Error Diagnostics
 
 The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
@@ -229,7 +229,11 @@ Validated PlannerOutput:
 {"type":"TOOL_REQUEST","tool":"money_transfer","arguments":{"amount":"پنجاه هزار تومان","destination":"علی"}}
 ```
 
-The CLI reports schema validity, expected decision and tool selection, exact argument comparison, and latency and token counts when available. Semantic wording differences require manual review. Diagnostics omit headers, provider error bodies, and reasoning fields. Authentication and access failures use HTTP 401 or 403, quota failures use HTTP 429, and strict routing can fail when no compatible provider is available. Errors stop the command. Offline tests use a mocked HTTP transport and consume no inference quota.
+The CLI reports schema validity, expected decision and tool selection, exact argument comparison, and latency and token counts when available. Semantic wording differences require manual review.
+
+For HTTP errors, look for `provider_error` in the JSON report. It includes the HTTP status and, when supplied and safe to display, the OpenRouter error code, sanitized message, `limit_source`, provider name, request ID, and the four allowlisted rate-limit headers. HTTP header values take precedence over copies in error metadata. Use the reported `limit_source` to distinguish OpenRouter free-tier limits from upstream shared capacity. If that field is absent, the HTTP status alone cannot identify the source. Provider error bodies, arbitrary headers, credentials, and reasoning are excluded. [OpenRouter rate-limit diagnostics](https://openrouter.ai/blog/tutorials/llm-api-rate-limits/)
+
+To test another compatible free model manually, set `LLM_MODEL` in `.env` to its exact `:free` ID. Clear any conflicting process-level override first. The same price, capabilities, privacy, and strict routing checks apply. Errors stop the command. Offline tests mock HTTP responses and use no inference quota.
 
 The next phase will connect a verified native-tool Planner to the application flow. This standalone command performs decision inspection only.
 

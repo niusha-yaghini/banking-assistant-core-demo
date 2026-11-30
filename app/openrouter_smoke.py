@@ -6,6 +6,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from time import monotonic
 
@@ -22,6 +23,13 @@ DEFAULT_MODEL = "google/gemma-4-26b-a4b-it:free"
 _REQUIRED_PARAMETERS = {"tools", "tool_choice", "temperature", "max_tokens"}
 _OUTPUT = TypeAdapter(PlannerOutput)
 _SECRET_PATTERN = re.compile(r"(?i)\bBearer +[a-z0-9._~-]+|\bsk-or-v1-[a-z0-9_-]+")
+_RATE_HEADERS = ("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
+_UNSAFE_ERROR_TEXT = re.compile(
+    r"[{}<>\r\n]|\b(?:authorization|cookie|password|credentials?|secret|"
+    r"api[ _-]?key|access[ _-]?token|reasoning|chain[ _-]of[ _-]thought|"
+    r"request[ _-](?:body|data|payload)|raw[ _-](?:request|response)|prompt|messages)\b\s*[:=]",
+    re.IGNORECASE,
+)
 SYSTEM_PROMPT = (
     "You are a banking request planner. Understand Persian, including colloquial requests. "
     "Select by meaning and use native tool calling for a matching banking request, with at most "
@@ -259,6 +267,77 @@ def _status_failure(status: int) -> SmokeError:
     return SmokeError(f"OpenRouter request failed (HTTP {status}).")
 
 
+def _error_details(response: httpx.Response, api_key: str, payload: object = None) -> dict:
+    if payload is None:
+        try:
+            payload = response.json()
+        except (ValueError, RecursionError):
+            pass
+    body = payload if isinstance(payload, dict) else {}
+    error = body.get("error")
+    error = error if isinstance(error, dict) else {}
+    metadata = error.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    embedded_headers = metadata.get("headers")
+    embedded_headers = {
+        key.lower(): value for key, value in embedded_headers.items()
+        if isinstance(key, str)
+    } if isinstance(embedded_headers, dict) else {}
+    details = {"http_status": response.status_code}
+
+    def safe_identifier(value: object, pattern: str) -> str | None:
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            if redact_diagnostic(value, api_key) == value:
+                return value
+        return None
+
+    code = error.get("code")
+    if type(code) is int and 0 <= code <= 999999:
+        details["error_code"] = code
+    elif code := safe_identifier(code, r"[A-Za-z0-9_.-]{1,80}"):
+        details["error_code"] = code
+    if source := safe_identifier(metadata.get("limit_source"), r"[A-Za-z0-9_.-]{1,100}"):
+        details["limit_source"] = source
+    for value in (metadata.get("provider_name"), metadata.get("provider"), error.get("provider"), body.get("provider")):
+        if provider := safe_identifier(value, r"[A-Za-z0-9][A-Za-z0-9 ._()/-]{0,79}"):
+            details["provider"] = provider
+            break
+    for value in (
+        response.headers.get("x-request-id"), response.headers.get("x-openrouter-request-id"),
+        response.headers.get("request-id"), metadata.get("request_id"), error.get("request_id"),
+        body.get("request_id"),
+    ):
+        if request_id := safe_identifier(value, r"[A-Za-z0-9_.:-]{1,160}"):
+            details["request_id"] = request_id
+            break
+
+    headers = {}
+    for name in _RATE_HEADERS:
+        value = response.headers.get(name, embedded_headers.get(name.lower()))
+        if type(value) is int and 0 <= value < 10**20:
+            value = str(value)
+        if number := safe_identifier(value, r"[0-9]{1,20}"):
+            headers[name] = number
+        elif name == "Retry-After" and isinstance(value, str) and len(value) <= 40:
+            try:
+                date = parsedate_to_datetime(value)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if date.tzinfo is not None and redact_diagnostic(value, api_key) == value:
+                headers[name] = date.isoformat()
+    if headers:
+        details["rate_limit_headers"] = headers
+
+    message = error.get("message")
+    if isinstance(message, str) and message.strip():
+        message = re.sub(r"https?://\S+", "[URL REDACTED]", message, flags=re.IGNORECASE)
+        message = redact_diagnostic(message, api_key)
+        if _UNSAFE_ERROR_TEXT.search(message) or any(not char.isprintable() for char in message):
+            message = "[REDACTED]"
+        details["provider_message"] = message.strip()[:500]
+    return details
+
+
 def _response_fragment(response: dict) -> dict:
     choices = []
     raw_choices = response.get("choices")
@@ -330,6 +409,7 @@ def run_smoke(
             response.raise_for_status()
             endpoint = select_endpoint(response.json(), config)
         except httpx.HTTPStatusError as error:
+            diagnostics["provider_error"] = _error_details(error.response, config.api_key)
             raise _status_failure(error.response.status_code) from None
         except httpx.TimeoutException:
             raise SmokeError("OpenRouter catalog verification timed out.") from None
@@ -359,12 +439,16 @@ def run_smoke(
         except APIConnectionError:
             raise SmokeError("OpenRouter inference failed because of a network error.") from None
         except APIStatusError as error:
+            diagnostics["provider_error"] = _error_details(error.response, config.api_key)
             raise _status_failure(error.status_code) from None
         except (APIError, ValueError):
             raise SmokeError("OpenRouter returned a malformed completion.") from None
         finally:
             diagnostics["latency_ms"] = round((monotonic() - started) * 1000, 2)
-    if not isinstance(payload, dict) or payload.get("error"):
+    if isinstance(payload, dict) and payload.get("error"):
+        diagnostics["provider_error"] = _error_details(raw.http_response, config.api_key, payload)
+        raise SmokeError("OpenRouter returned an embedded provider error.")
+    if not isinstance(payload, dict):
         raise SmokeError("OpenRouter returned an invalid completion or an embedded provider error.")
     diagnostics["native_response"] = redact_diagnostic(_response_fragment(payload), config.api_key)
     try:

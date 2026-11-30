@@ -103,6 +103,8 @@ Require native tools, automatic tool choice, temperature, and max-token support.
 
 Phase 05.2.1 verified that the Gemma free endpoint passes preflight with the optional parameter omitted. The single live balance attempt returned HTTP 429, so successful native tool output remains unverified.
 
+Allowlist provider error diagnostics. Record HTTP status, sanitized message, error code, reported limit source, provider name, request ID, and the documented rate-limit headers when available. Exclude raw bodies, arbitrary headers, credentials, and reasoning. Use the reported source for diagnosis and leave missing fields unspecified. Model changes go through the explicit `LLM_MODEL` configuration and the same free-route checks.
+
 ## Financial Safety
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
