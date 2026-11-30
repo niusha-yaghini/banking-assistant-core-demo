@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Niusha Planner Playground</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main class="workspace">
+    <header class="page-header">
+      <div>
+        <h1>Niusha Planner Playground</h1>
+        <p>Phase 02 — Task State and Tool Selection</p>
+      </div>
+      <div class="processing-status">
+        <span class="planner-status">Rule-based processing</span>
+        <small>AI Planner integration pending</small>
+      </div>
+    </header>
+
+    <div class="panels">
+      <section class="panel conversation" aria-labelledby="conversation-title">
+        <header class="panel-header">
+          <h2 id="conversation-title">Conversation</h2>
+          <span id="message-count" class="count">0 messages</span>
+        </header>
+        <div id="conversation-log" role="log" aria-label="Conversation messages">
+          <p class="empty">Send a message to inspect a tool selection.</p>
+        </div>
+        <form id="message-form">
+          <label for="message">User message</label>
+          <textarea id="message" lang="fa" dir="auto" rows="3" placeholder="پیام خود را بنویسید…" required disabled></textarea>
+          <div class="actions">
+            <button type="submit" id="send" class="primary" disabled>Send Message</button>
+            <button type="button" id="reset" disabled>Reset Conversation</button>
+            <button type="button" id="retry" hidden>Retry Connection</button>
+          </div>
+          <p id="status" role="status">Creating session…</p>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="context-title">
+        <header class="panel-header context-header">
+          <h2 id="context-title">Planner Inputs</h2>
+          <div class="actions">
+            <button type="button" id="expand">Expand All</button>
+            <button type="button" id="collapse">Collapse All</button>
+            <button type="button" id="copy" disabled>Copy JSON</button>
+          </div>
+        </header>
+        <div id="context">
+          <details data-field="user_request" open>
+            <summary>User Request<span class="count" hidden></span></summary>
+            <pre tabindex="0">Waiting for session…</pre>
+          </details>
+          <details data-field="chat_history">
+            <summary>Chat History<span class="count" hidden></span></summary>
+            <pre tabindex="0">Waiting for session…</pre>
+          </details>
+          <details data-field="working_state">
+            <summary>Working State<span class="count" hidden></span></summary>
+            <pre tabindex="0">Waiting for session…</pre>
+          </details>
+          <details data-field="tools_catalog" open>
+            <summary>Tools Catalog<span class="count" hidden></span></summary>
+            <pre tabindex="0">Waiting for session…</pre>
+          </details>
+          <details data-field="tools_history">
+            <summary>Tools History<span class="count" hidden></span></summary>
+            <pre tabindex="0">Waiting for session…</pre>
+          </details>
+          <details data-field="experiment">
+            <summary>Experiment<span class="count" hidden></span></summary>
+            <pre tabindex="0">Waiting for session…</pre>
+          </details>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
