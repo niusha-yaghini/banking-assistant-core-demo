@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.2.2 — OpenRouter Error Diagnostics
+Phase 05.2.3 — Configurable OpenRouter Data Collection
 
 The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
@@ -152,7 +152,17 @@ Enter the key in `.env` through the editor. Explicit environment values take pre
 
 Every inference requires a fresh public endpoint check for the exact model, zero pricing, native `tools`, automatic `tool_choice`, `temperature`, and `max_tokens`. The request is pinned to the selected endpoint. It includes `parallel_tool_calls: false` only when that endpoint advertises support. Otherwise the parameter is omitted and the CLI reports the omission. The system prompt and output validator enforce a single tool call per Planner decision independently of that parameter.
 
-Routing still requires support for all sent parameters, denies provider data collection, applies zero pricing caps, and disables provider fallback. The SDK makes one attempt per case with streaming disabled. The listed Gemma endpoint advertises the mandatory parameters and omits `parallel_tool_calls`. Privacy filtering still applies to the live route. [Model endpoint catalog](https://openrouter.ai/api/v1/models/google/gemma-4-26b-a4b-it:free/endpoints) · [Provider routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection)
+Routing requires support for all sent parameters, applies zero pricing caps, and disables provider fallback. The SDK makes one attempt per case with streaming disabled. The public catalog verifies price and capabilities. The selected endpoint carries the configured policy into the inference request, where OpenRouter enforces it alongside account and workspace restrictions. [Provider routing documentation](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+`LLM_DATA_COLLECTION=deny` is the default and requests strict privacy routing. Set `LLM_DATA_COLLECTION=allow` explicitly for the standalone CLI's built-in synthetic cases. The CLI warns before sending a request in that mode because the provider may retain or train on the input. Use synthetic, non-confidential data only. Custom `--message` input is available in `deny` mode. There is no automatic privacy downgrade.
+
+The reported Gemma HTTP 429 had `limit_source=upstream_provider_shared_pool`, indicating upstream capacity. The reported Nemotron 3.5 Lightning HTTP 404 said no endpoints matched the data policy for free model training. The former can still occur under either policy. The latter can still occur if account or workspace policy excludes the endpoint.
+
+For the next manual check, keep the desired exact free model ID in `LLM_MODEL` and set `LLM_DATA_COLLECTION=allow` in your local `.env`, then run one built-in case.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case balance
+```
 
 Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` and sent one synthetic balance request with the optional parameter omitted. OpenRouter returned HTTP 429 after 875 ms. The attempt produced no completion, tool call, PlannerOutput, token counts, or reported cost. No retry was made. Native tool output for this model remains unverified.
 

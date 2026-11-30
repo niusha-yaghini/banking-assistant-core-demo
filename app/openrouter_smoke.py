@@ -66,8 +66,11 @@ class OpenRouterConfig:
     temperature: float = 0
     timeout: float = 30
     max_tokens: int = 1024
+    data_collection: str = "deny"
 
     def __post_init__(self):
+        if self.data_collection not in ("deny", "allow"):
+            raise SmokeError("LLM_DATA_COLLECTION must be deny or allow.")
         if not self.api_key or not self.api_key.isascii() or any(
             not character.isprintable() or character.isspace() for character in self.api_key
         ):
@@ -88,6 +91,7 @@ class OpenRouterConfig:
 class EligibleEndpoint:
     tag: str
     supported_parameters: frozenset[str]
+    data_collection: str
 
 
 def load_config(env_file: Path | None = None) -> OpenRouterConfig:
@@ -109,12 +113,15 @@ def load_config(env_file: Path | None = None) -> OpenRouterConfig:
             temperature=float(get("LLM_TEMPERATURE", "0")),
             timeout=float(get("LLM_TIMEOUT_SECONDS", "30")),
             max_tokens=int(get("LLM_MAX_TOKENS", "1024")),
+            data_collection=get("LLM_DATA_COLLECTION", "deny"),
         )
     except ValueError:
         raise SmokeError("LLM temperature, timeout, and max token settings must be numeric.") from None
 
 
 def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: EligibleEndpoint) -> dict:
+    if endpoint.data_collection != config.data_collection:
+        raise SmokeError("The request data policy must match the preflight policy.")
     if context.user_request is None:
         raise SmokeError("A current synthetic user request is required.")
     history = context.model_dump(mode="json")
@@ -149,7 +156,7 @@ def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: Eli
             "only": [endpoint.tag],
             "require_parameters": True,
             "allow_fallbacks": False,
-            "data_collection": "deny",
+            "data_collection": endpoint.data_collection,
             "max_price": {"prompt": 0, "completion": 0, "request": 0},
         },
     }
@@ -200,7 +207,9 @@ def select_endpoint(payload: object, config: OpenRouterConfig) -> EligibleEndpoi
             and isinstance(tag, str) and re.fullmatch(r"[a-zA-Z0-9._/-]+", tag)
             and (limit is None or type(limit) is int and limit >= config.max_tokens)
         ):
-            return EligibleEndpoint(tag, frozenset(supported))
+            # The public catalog verifies capabilities and pricing. OpenRouter
+            # applies the bound data policy and account restrictions at routing.
+            return EligibleEndpoint(tag, frozenset(supported), config.data_collection)
     detail = ", ".join(sorted(missing))
     suffix = f" Missing advertised parameters: {detail}." if detail else ""
     raise SmokeError("No verified free endpoint meets the required tool-calling settings." + suffix)
@@ -384,6 +393,7 @@ def run_smoke(
 ) -> PlannerOutput:
     diagnostics.update(
         configured_model=config.model,
+        data_collection=config.data_collection,
         planner_input=redact_diagnostic(context.model_dump(mode="json"), config.api_key),
         schema_validation="not run",
     )

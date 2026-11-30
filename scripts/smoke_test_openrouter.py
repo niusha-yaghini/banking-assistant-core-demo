@@ -59,6 +59,16 @@ def main() -> int:
         print(str(error), file=sys.stderr)
         return 1
 
+    if config.data_collection == "allow":
+        if args.message is not None:
+            parser.error("LLM_DATA_COLLECTION=allow requires a built-in synthetic smoke case.")
+        print(
+            "Development mode: the selected provider may retain or train on request data. "
+            "Synthetic, non-confidential data only.",
+            file=sys.stderr,
+            flush=True,
+        )
+
     cases = (
         CASES.items() if args.all else
         [("custom", (args.message, None))] if args.message is not None else

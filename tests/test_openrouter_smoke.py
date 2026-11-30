@@ -46,14 +46,24 @@ def context():
     return synthetic_context(CASES["balance"][0])
 
 
-def test_environment_loading_preserves_process_overrides(tmp_path, monkeypatch):
+@pytest.mark.parametrize("policy", [None, "deny", "allow", "invalid", ""])
+def test_environment_loading_preserves_process_overrides(tmp_path, monkeypatch, policy):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_DATA_COLLECTION", raising=False)
     for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_TEMPERATURE", "LLM_MAX_TOKENS"):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / ".env"
-    path.write_text(f"OPENROUTER_API_KEY={TEST_KEY}\nLLM_TIMEOUT_SECONDS=5\n", encoding="utf-8")
+    settings = f"OPENROUTER_API_KEY={TEST_KEY}\nLLM_TIMEOUT_SECONDS=5\n"
+    if policy is not None:
+        settings += f"LLM_DATA_COLLECTION={policy}\n"
+    path.write_text(settings, encoding="utf-8")
     monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "12")
+    if policy in ("invalid", ""):
+        with pytest.raises(SmokeError, match="LLM_DATA_COLLECTION must be deny or allow"):
+            load_config(path)
+        return
     config = load_config(path)
+    assert config.data_collection == (policy or "deny")
     assert config.timeout == 12
     assert config.model == DEFAULT_MODEL
     assert config.api_key == TEST_KEY
@@ -150,7 +160,9 @@ def test_rejects_invalid_completions(context, reply, error):
 
 
 @pytest.mark.parametrize("supports_parallel", [True, False])
-def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, monkeypatch, supports_parallel):
+@pytest.mark.parametrize("policy", ["deny", "allow"])
+def test_sdk_integration_uses_verified_model_and_no_fallback(context, monkeypatch, supports_parallel, policy):
+    config = OpenRouterConfig(api_key=TEST_KEY, data_collection=policy)
     monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Unrelated: mock-header\nHost: example.invalid")
     requests = []
     before = context.model_dump()
@@ -179,7 +191,7 @@ def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, mo
             assert "parallel_tool_calls" not in body
         assert body["provider"] == {
             "only": ["test-provider"], "require_parameters": True, "allow_fallbacks": False,
-            "data_collection": "deny", "max_price": {"prompt": 0, "completion": 0, "request": 0},
+            "data_collection": policy, "max_price": {"prompt": 0, "completion": 0, "request": 0},
         }
         payload = completion(calls=[native_call()])
         payload["choices"][0]["message"]["reasoning"] = "hidden reasoning"
@@ -192,6 +204,7 @@ def test_sdk_integration_uses_verified_model_and_no_fallback(context, config, mo
     assert context.model_dump() == before
     assert [request.method for request in requests] == ["GET", "POST"]
     assert diagnostics["schema_validation"] == "passed"
+    assert diagnostics["data_collection"] == policy
     assert diagnostics["parallel_tool_calls"] == ("included as false" if supports_parallel else "omitted")
     assert diagnostics["native_response"]["cost_usd"] == 0
     assert diagnostics["latency_ms"] >= 0
@@ -208,6 +221,7 @@ def test_sdk_errors_never_leak_provider_body_or_retry(context, config, status, e
         methods.append(request.method)
         if request.method == "GET":
             return httpx.Response(200, json=catalog())
+        assert json.loads(request.content)["provider"]["data_collection"] == "deny"
         return httpx.Response(status, json={"error": {"message": TEST_KEY}})
 
     diagnostics = {}
@@ -335,10 +349,26 @@ def test_echoed_credential_is_redacted_from_diagnostics(context, config):
     assert diagnostics["schema_validation"] == "failed"
 
 
-def test_cli_defaults_to_one_case(monkeypatch, config, capsys):
+def test_policy_selected_at_preflight_cannot_be_changed_in_request(context, config):
+    endpoint = select_endpoint(catalog(), config)
+    assert endpoint.data_collection == "deny"
+    allow = OpenRouterConfig(api_key=TEST_KEY, data_collection="allow")
+    with pytest.raises(SmokeError, match="must match the preflight policy"):
+        build_request(context, allow, endpoint)
+
+
+@pytest.mark.parametrize("policy", ["deny", "allow"])
+def test_cli_defaults_to_one_case(monkeypatch, capsys, policy):
+    config = OpenRouterConfig(api_key=TEST_KEY, data_collection=policy)
     calls = []
 
     def fake_smoke(context, config, diagnostics):
+        warning = capsys.readouterr().err
+        assert warning == (
+            "Development mode: the selected provider may retain or train on request data. "
+            "Synthetic, non-confidential data only.\n"
+            if policy == "allow" else ""
+        )
         calls.append(context.user_request.message)
         return parse_decision(completion(calls=[native_call()]), context)
 
@@ -348,3 +378,13 @@ def test_cli_defaults_to_one_case(monkeypatch, config, capsys):
     assert main() == 0
     assert calls == [CASES["balance"][0]]
     assert json.loads(capsys.readouterr().out)["case"] == "balance"
+
+
+def test_allow_mode_rejects_custom_messages_before_network(monkeypatch):
+    config = OpenRouterConfig(api_key=TEST_KEY, data_collection="allow")
+    monkeypatch.setattr("sys.argv", ["smoke_test_openrouter", "--message", "custom input"])
+    monkeypatch.setattr("scripts.smoke_test_openrouter.load_config", lambda: config)
+    monkeypatch.setattr("scripts.smoke_test_openrouter.run_smoke", lambda *args: pytest.fail("Unexpected request"))
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2

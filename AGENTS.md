@@ -105,6 +105,8 @@ Phase 05.2.1 verified that the Gemma free endpoint passes preflight with the opt
 
 Allowlist provider error diagnostics. Record HTTP status, sanitized message, error code, reported limit source, provider name, request ID, and the documented rate-limit headers when available. Exclude raw bodies, arbitrary headers, credentials, and reasoning. Use the reported source for diagnosis and leave missing fields unspecified. Model changes go through the explicit `LLM_MODEL` configuration and the same free-route checks.
 
+`LLM_DATA_COLLECTION` defaults to `deny`. Explicit `allow` is limited to built-in synthetic smoke cases and warns that the provider may retain or train on the input. Carry the validated policy from preflight into routing. OpenRouter enforces it together with account and workspace restrictions. Never downgrade privacy automatically or use confidential inputs. Run one manual synthetic check with `.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case balance`. The reported Gemma 429 identified upstream shared capacity, while the Nemotron 404 identified a data policy mismatch for free model training.
+
 ## Financial Safety
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
