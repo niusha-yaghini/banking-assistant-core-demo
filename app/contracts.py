@@ -192,3 +192,16 @@ class SessionResponse(BaseModel):
     messages: list[ChatMessage]
     planner_input: PlannerInput
     full_tools_history: list[RequestToolHistory]
+    inference: "InferenceInspection | None" = None
+    synthetic_development_mode: bool = False
+    acknowledgement_required: bool = False
+
+
+class InferenceInspection(BaseModel):
+    pre_inference: PlannerInput
+    output: PlannerOutput
+    diagnostics: dict[str, JsonValue]
+
+
+class InteractiveSubmission(MessageSubmission):
+    acknowledge_synthetic: bool = Field(default=False, strict=True)

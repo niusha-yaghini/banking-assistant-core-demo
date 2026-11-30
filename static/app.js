@@ -4,16 +4,23 @@ const send = document.querySelector("#send");
 const reset = document.querySelector("#reset");
 const retry = document.querySelector("#retry");
 const copy = document.querySelector("#copy");
+const copyOutput = document.querySelector("#copy-output");
+const contextView = document.querySelector("#context-view");
+const acknowledgement = document.querySelector("#acknowledgement");
+const acknowledgementLabel = document.querySelector("#acknowledgement-label");
+const developmentWarning = document.querySelector("#development-warning");
+const diagnosticView = document.querySelector("#diagnostics");
 const log = document.querySelector("#conversation-log");
 const count = document.querySelector("#message-count");
 const statusLine = document.querySelector("#status");
 const sections = [...document.querySelectorAll("#context > details")];
-const accordions = document.querySelectorAll("#context details");
+const accordions = document.querySelectorAll(".inspector details");
 
 let sessionId;
 let plannerInput;
 let busy = false;
 let pendingRecovery;
+let snapshot;
 
 function setStatus(text, error = false) {
   statusLine.textContent = text;
@@ -32,6 +39,8 @@ async function request(path, method, body) {
     const detail = Array.isArray(error.detail) ? error.detail[0]?.msg : error.detail;
     const failure = new Error(detail || `Request failed (HTTP ${response.status}).`);
     failure.status = response.status;
+    failure.turnCommitted = error.turn_committed;
+    failure.diagnostics = error.diagnostics;
     throw failure;
   }
   try {
@@ -68,26 +77,10 @@ function validateSession(response) {
   }
 }
 
-function render(response) {
-  validateSession(response);
-  const context = response.planner_input;
-  const messages = response.messages.map(({ role, content }) => {
-    const bubble = document.createElement("p");
-    bubble.className = "message";
-    bubble.dataset.role = role;
-    bubble.dir = "auto";
-    bubble.textContent = content;
-    return bubble;
-  });
-  if (messages.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = "Send a message to inspect a tool selection.";
-    messages.push(empty);
-  }
-  const total = response.messages.filter(({ role }) => role === "user").length;
+function renderInputs() {
+  const context = contextView.value === "before" ? snapshot.inference.pre_inference : snapshot.planner_input;
   const taskCount = context.state.tasks.length;
-  const storedHistory = response.full_tools_history;
+  const storedHistory = snapshot.full_tools_history;
   const countCalls = (history) => history.reduce((total, record) => total + record.tool_calls.length, 0);
   const counters = {
     chat_history: `${context.chat_history.length} / 3`,
@@ -106,17 +99,50 @@ function render(response) {
   document.querySelector("#current-calls").textContent = `Tool Calls: ${countCalls(context.tools_history)}`;
   document.querySelector("#stored-count").textContent =
     `Requests: ${storedHistory.length} · Tool Calls: ${countCalls(storedHistory)}`;
+  plannerInput = context;
+}
+
+function render(response) {
+  validateSession(response);
+  if (response.inference) {
+    validateSession({ ...response, planner_input: response.inference.pre_inference });
+  }
+  snapshot = response;
+  contextView.value = response.inference ? "before" : "after";
+  renderInputs();
+  developmentWarning.hidden = !response.synthetic_development_mode && !response.acknowledgement_required;
+  acknowledgementLabel.hidden = !response.acknowledgement_required;
+  acknowledgement.checked = false;
+  document.querySelector("#planner-output").textContent = JSON.stringify(response.inference?.output ?? null, null, 2);
+  diagnosticView.textContent = JSON.stringify(response.inference?.diagnostics ?? null, null, 2);
+  const messages = response.messages.map(({ role, content }) => {
+    const bubble = document.createElement("p");
+    bubble.className = "message";
+    bubble.dataset.role = role;
+    bubble.dir = "auto";
+    bubble.textContent = content;
+    return bubble;
+  });
+  if (messages.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Send a message to inspect a tool selection.";
+    messages.push(empty);
+  }
+  const total = response.messages.filter(({ role }) => role === "user").length;
   log.replaceChildren(...messages);
   log.scrollTop = log.scrollHeight;
   count.textContent = `${total} ${total === 1 ? "message" : "messages"}`;
   sessionId = response.session_id;
-  plannerInput = context;
 }
 
 function setBusy(value) {
   busy = value;
-  message.disabled = send.disabled = reset.disabled = busy || !sessionId || Boolean(pendingRecovery);
+  message.disabled = reset.disabled = acknowledgement.disabled = busy || !sessionId || Boolean(pendingRecovery);
+  send.disabled = message.disabled || (snapshot?.acknowledgement_required && !acknowledgement.checked);
   copy.disabled = busy || !sessionId || Boolean(pendingRecovery);
+  copyOutput.disabled = copy.disabled || !snapshot?.inference;
+  contextView.disabled = copy.disabled || !snapshot?.inference;
   retry.hidden = busy || (Boolean(sessionId) && !pendingRecovery);
   retry.textContent = pendingRecovery ? "Reload Session" : "Retry Connection";
 }
@@ -130,8 +156,12 @@ async function update(path, pendingText, body) {
     message.value = "";
     setStatus("");
   } catch (error) {
-    if (sessionId && error.status !== 422) {
-      pendingRecovery = { requestId: plannerInput.user_request?.request_id, body };
+    if (error.turnCommitted === false && error.status !== 409) {
+      diagnosticView.textContent = JSON.stringify(error.diagnostics ?? null, null, 2);
+      if (error.diagnostics) document.querySelector("#inference-diagnostics").open = true;
+      setStatus(error.message, true);
+    } else if (sessionId && error.status !== 422) {
+      pendingRecovery = { requestId: snapshot.planner_input.user_request?.request_id, body };
       setStatus(`${error.message} Reload the session before sending again.`, true);
     } else {
       setStatus(error.message, true);
@@ -149,7 +179,7 @@ async function reloadSession() {
   try {
     const response = await request(`/api/sessions/${sessionId}`, "GET");
     render(response);
-    const latest = plannerInput.user_request;
+    const latest = snapshot.planner_input.user_request;
     const submitted = pendingRecovery.body;
     if ((!submitted && !latest) || (submitted && latest
         && latest.request_id !== pendingRecovery.requestId && latest.message === submitted.message)) {
@@ -176,13 +206,17 @@ function initialize() {
 
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!sessionId || busy || pendingRecovery) return;
+  if (!sessionId || send.disabled) return;
   if (!message.value.trim()) {
     setStatus("Enter a message before sending.", true);
     return;
   }
-  update(`/api/sessions/${sessionId}/messages`, "Sending message…", { message: message.value });
+  update(`/api/sessions/${sessionId}/messages`, "Planner is processing…", {
+    message: message.value, acknowledge_synthetic: acknowledgement.checked,
+  });
 });
+acknowledgement.addEventListener("change", () => setBusy(busy));
+contextView.addEventListener("change", renderInputs);
 
 reset.addEventListener("click", () => {
   if (sessionId && !pendingRecovery) update(`/api/sessions/${sessionId}/reset`, "Resetting conversation…");
@@ -195,13 +229,15 @@ document.querySelector("#expand").addEventListener("click", () => {
 document.querySelector("#collapse").addEventListener("click", () => {
   for (const section of accordions) section.open = false;
 });
-copy.addEventListener("click", async () => {
+async function copyJson(value, label) {
   try {
-    await navigator.clipboard.writeText(JSON.stringify(plannerInput, null, 2));
-    setStatus("Planner JSON copied.");
+    await navigator.clipboard.writeText(JSON.stringify(value, null, 2));
+    setStatus(`${label} copied.`);
   } catch {
     setStatus("Clipboard access is unavailable.", true);
   }
-});
+}
+copy.addEventListener("click", () => copyJson(plannerInput, "Planner JSON"));
+copyOutput.addEventListener("click", () => copyJson(snapshot.inference.output, "Planner Output JSON"));
 
 initialize();

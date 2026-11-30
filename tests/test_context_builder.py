@@ -2,12 +2,11 @@ from copy import deepcopy
 
 from app.context_builder import ContextBuilder
 from app.contracts import MessageSubmission, PlannerInput, UserRequest
-from app.state import SessionStore
 from app.tools_catalog import TOOLS_CATALOG
 
 
-def test_exactly_six_fields_are_present_at_initialization():
-    context = ContextBuilder().build(SessionStore().create())
+def test_exactly_six_fields_are_present_at_initialization(legacy_store):
+    context = ContextBuilder().build(legacy_store.create())
     assert isinstance(context, PlannerInput)
     assert context.model_dump() == {
         "user_request": None,
@@ -19,9 +18,9 @@ def test_exactly_six_fields_are_present_at_initialization():
     }
 
 
-def test_context_excludes_current_turn_and_does_not_mutate_state():
+def test_context_excludes_current_turn_and_does_not_mutate_state(legacy_store):
     builder = ContextBuilder()
-    store = SessionStore()
+    store = legacy_store
     initial = store.create()
     session_id = initial.session_id
     catalog = builder.build(initial).tools_catalog
@@ -50,8 +49,8 @@ def test_context_excludes_current_turn_and_does_not_mutate_state():
     assert builder.build(session).tools_catalog == catalog
 
 
-def test_staged_request_exposes_prior_state_and_empty_calls():
-    store = SessionStore()
+def test_staged_request_exposes_prior_state_and_empty_calls(legacy_store):
+    store = legacy_store
     session_id = store.create().session_id
     previous = store.submit(session_id, MessageSubmission(message="موجودی کارت اصلی"))
     request = UserRequest(request_id="REQ_STAGED", message="پرداخت قسط ازدواج")

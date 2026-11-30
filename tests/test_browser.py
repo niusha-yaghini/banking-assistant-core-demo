@@ -5,11 +5,8 @@ from threading import Thread
 import pytest
 import uvicorn
 
-from app.main import create_app
-
-
 @pytest.fixture
-def browser_page():
+def browser_page(provider_app, request):
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome")
@@ -18,7 +15,8 @@ def browser_page():
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
-            server = uvicorn.Server(uvicorn.Config(create_app(), log_level="error"))
+            options = getattr(request, "param", {})
+            server = uvicorn.Server(uvicorn.Config(provider_app(**options), log_level="error"))
             thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
             thread.start()
             try:
@@ -76,6 +74,11 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         planner = payload["planner_input"]
         expect(textarea).to_have_value("")
         expect(page.locator('[data-role="assistant"]').last).to_have_text(tool)
+        expect(page.locator("#context-view")).to_have_value("before")
+        assert_snapshot(page, payload["inference"]["pre_inference"])
+        assert json.loads(page.locator("#planner-output").text_content()) == payload["inference"]["output"]
+        assert json.loads(page.locator("#diagnostics").text_content())["total_tokens"] == 7
+        page.select_option("#context-view", "after")
         assert_snapshot(page, planner)
         tasks = planner["state"]["tasks"]
         records = planner["tools_history"]
@@ -108,18 +111,22 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         send.click()
     planner = unmatched.value.json()["planner_input"]
     expect(textarea).to_have_value("")
-    expect(page.locator('[data-role="assistant"]').last).to_have_text("عملکرد ناموفق")
+    expect(page.locator('[data-role="assistant"]').last).to_have_text("سلام! چطور می‌توانم کمک کنم؟")
     assert planner["tools_history"][-1]["tool_calls"] == []
     assert len(planner["tools_history"]) == 1
     expect(tools_count).to_have_text("Requests: 4 · Tool Calls: 3")
     expect(current_count).to_have_text("Tool Calls: 0")
     expect(page.locator(".message")).to_have_count(8)
+    page.select_option("#context-view", "after")
     assert_snapshot(page, planner)
     copy = page.get_by_role("button", name="Copy JSON")
     expect(copy).to_be_enabled()
     copy.click()
     expect(page.get_by_role("status")).to_have_text("Planner JSON copied.")
     assert json.loads(page.evaluate("navigator.clipboard.readText()")) == planner
+    page.get_by_role("button", name="Copy Planner Output JSON").click()
+    expect(page.get_by_role("status")).to_have_text("Planner Output JSON copied.")
+    assert json.loads(page.evaluate("navigator.clipboard.readText()")) == unmatched.value.json()["inference"]["output"]
     assert page.request.get(f"{origin}/api/sessions/{initial['session_id']}/context").json() == planner
     with page.expect_response(lambda response: response.url.endswith("/reset")) as reset:
         page.get_by_role("button", name="Reset Conversation").click()
@@ -169,5 +176,46 @@ def test_reload_session_recovers_an_accepted_message_without_resending(browser_p
     expect(send).to_be_enabled()
     expect(page.locator('[data-role="assistant"]')).to_have_text("installment_payment")
     assert len(requests) == 1
+    assert json.loads(page.locator('[data-field="state"] pre').text_content())["tasks"] == []
+    assert json.loads(page.locator("#current-history").text_content())[0]["tool_calls"] == []
+    page.select_option("#context-view", "after")
     assert len(json.loads(page.locator('[data-field="state"] pre').text_content())["tasks"]) == 1
-    assert len(json.loads(page.locator("#current-history").text_content())) == 1
+
+
+@pytest.mark.parametrize("browser_page", [
+    {"data_collection": "allow", "synthetic_development_mode": True},
+], indirect=True)
+def test_development_acknowledgement_and_failed_inference_recovery(browser_page):
+    page, origin, expect = browser_page
+    page.goto(origin)
+    send = page.get_by_role("button", name="Send Message")
+    textarea = page.get_by_label("User message")
+    expect(textarea).to_be_enabled()
+    expect(page.locator("#development-warning")).to_be_visible()
+    expect(send).to_be_disabled()
+    page.locator("#acknowledgement").check()
+    textarea.fill("سلام")
+
+    def fail(route):
+        expect(send).to_be_disabled()
+        expect(page.get_by_role("status")).to_have_text("Planner is processing…")
+        expect(textarea).to_have_value("سلام")
+        route.fulfill(status=429, json={
+            "detail": "پیام ثبت نشد.", "turn_committed": False,
+            "diagnostics": {"provider_error": {"http_status": 429}},
+        })
+
+    page.route("**/messages", fail, times=1)
+    send.click()
+    expect(page.get_by_role("status")).to_have_text("پیام ثبت نشد.")
+    assert json.loads(page.locator("#diagnostics").text_content())["provider_error"]["http_status"] == 429
+    expect(textarea).to_have_value("سلام")
+    expect(page.locator(".message")).to_have_count(0)
+    expect(send).to_be_enabled()
+    send.click()
+    expect(page.locator(".message")).to_have_count(2)
+    expect(page.locator("#acknowledgement-label")).to_be_hidden()
+    page.get_by_role("button", name="Reset Conversation").click()
+    expect(page.locator(".message")).to_have_count(0)
+    expect(page.locator("#acknowledgement")).to_be_visible()
+    expect(send).to_be_disabled()

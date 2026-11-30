@@ -3,11 +3,10 @@ from pydantic import ValidationError
 
 from app.contracts import MessageSubmission
 from app.context_builder import ContextBuilder
-from app.state import SessionStore
 
 
-def test_multiple_calls_share_one_request_and_steps_are_independent():
-    store = SessionStore()
+def test_multiple_calls_share_one_request_and_steps_are_independent(legacy_store):
+    store = legacy_store
     session_id = store.create().session_id
     other_id = store.create().session_id
     assert store.get_tools_history(session_id) == []

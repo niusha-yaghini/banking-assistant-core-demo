@@ -149,6 +149,21 @@ summary::after { content: "+"; margin-left: auto; color: var(--muted); }
 details[open] summary::after { content: "−"; }
 details .history-detail { margin: .5rem .75rem; }
 .history-note { margin: .25rem .85rem .65rem; color: var(--muted); font-size: .875rem; }
+#development-warning, #acknowledgement-label {
+  font-family: Shabnam, system-ui, Tahoma, sans-serif;
+  text-align: start;
+}
+#development-warning {
+  padding: .75rem 1rem;
+  background: #fff5df;
+  border: 1px solid #ebd7a7;
+  border-radius: .65rem;
+}
+#acknowledgement-label { margin-bottom: .75rem; }
+#acknowledgement-label[hidden] { display: none; }
+#context-view { max-width: 100%; padding: .35rem; margin: .35rem 0; }
+.inference-inspector { padding: 0 1.2rem 1.2rem; }
+#copy-output { margin: 0 .85rem .65rem; }
 summary .count { font-weight: 400; }
 pre {
   margin: 0;

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Niusha is an agentic banking assistant under incremental development. This repository currently runs a local playground for inspecting context and temporary rule-based decisions. The long-term architecture uses a replaceable Planner that consumes structured context and produces validated structured decisions.
+Niusha is an agentic banking assistant under incremental development. This repository runs a local playground for inspecting the OpenRouter Planner's structured context and validated decisions.
 
 ## Development Principles
 
@@ -17,17 +17,20 @@ Niusha is an agentic banking assistant under incremental development. This repos
 - The session store stages and publishes each turn atomically in memory. It stores the transcript, cumulative State, and full request-level Tools History per session.
 - State preserves one typed task per accepted request. Tools History groups ordered calls under each request ID.
 - The Context Builder reads session data and the stable Tools Catalog and returns a detached six-field PlannerInput.
-- The rule-based processor returns a validated PlannerOutput using deterministic keywords and word positions. The store applies the decision to the task, history, and transcript. The processor has no dependency on the store, API, or frontend.
+- The interactive route and standalone smoke CLI share the OpenRouter adapter. The store stages the turn, calls the Planner outside the global lock, and commits only validated results. The legacy rule-based module serves isolated tests and comparison.
 - The frontend inspector renders backend values and exposes full stored history separately from the Planner context.
-- The isolated smoke CLI accepts synthetic PlannerInput and uses OpenRouter as an external inference provider. It converts catalog entries into native functions and validates one native call or direct answer as PlannerOutput. FastAPI continues to run the rule-based path.
+- The session response exposes the exact pre-inference input, validated output, and allowlisted diagnostics separately from the post-processing snapshot. Failed inference commits nothing. One in-flight turn per session prevents duplicate commits, and reset invalidates late results.
 
 ```mermaid
 flowchart LR
     UI[Playground UI] --> API[FastAPI]
-    API --> Store[Session store and rule-based processor]
-    Store --> Builder[Context Builder]
-    Builder --> UI
-    CLI[Standalone smoke CLI] --> Adapter[OpenRouter adapters]
+    API --> Store[Stage session turn]
+    Store --> Builder[Pre-inference Context Builder]
+    Builder --> Adapter[Shared OpenRouter inference]
+    Adapter --> Commit[Validate and commit decision]
+    Commit --> API
+    API --> UI
+    CLI[Standalone smoke CLI] --> Adapter
     Adapter -->|Verified free route and native tools| OR[OpenRouter]
     OR -->|One native call or direct answer| Adapter
     Adapter -->|Validated decision and diagnostics| CLI
@@ -46,11 +49,12 @@ flowchart LR
 - Each history record contains `request_id`, `text`, and ordered `tool_calls`. Each call contains `call_id`, `step`, `tool`, `arguments`, `status`, and `result`. Steps start at 1 per request.
 - Planner history is filtered by the current request ID. The full history is stored per session and returned separately as `full_tools_history` for inspection.
 - Chat History contains at most three prior individual messages and excludes both messages of the current turn. The full transcript is kept separately.
-- Before processing, the staged context contains the new user request, prior State, and an empty call list for the new request. The frontend displays the post-processing snapshot with the appended task and any selected call.
+- Before inference, the staged context contains the new request, prior State and chat, and an empty current call list. The frontend defaults to this captured input and can show the separately built committed snapshot.
+- A successful direct answer stores its model-supplied text and retains the existing failed/no-tool task representation. Provider or validation failures leave the transcript, tasks, history, and previous inspection intact.
 
 ## Current Banking Tools
 
-`balance` matches کارت and extracts word 3 as source. `installment_payment` matches قسط and extracts word 3 as destination. `money_transfer` matches منتقل and extracts words 1 and 3 as amount and destination. Priority follows that order. The current tools are catalog entries used for selection and positional extraction.
+`balance`, `installment_payment`, and `money_transfer` are catalog entries used for semantic selection and argument extraction. Preserve original Persian wording and amounts. The active path applies the validated decision without running a banking tool.
 
 ## Repository Structure
 
@@ -105,7 +109,7 @@ Phase 05.2.1 verified that the Gemma free endpoint passes preflight with the opt
 
 Allowlist provider error diagnostics. Record HTTP status, sanitized message, error code, reported limit source, provider name, request ID, and the documented rate-limit headers when available. Exclude raw bodies, arbitrary headers, credentials, and reasoning. Use the reported source for diagnosis and leave missing fields unspecified. Model changes go through the explicit `LLM_MODEL` configuration and the same free-route checks.
 
-`LLM_DATA_COLLECTION` defaults to `deny`. Explicit `allow` is limited to built-in synthetic smoke cases and warns that the provider may retain or train on the input. Carry the validated policy from preflight into routing. OpenRouter enforces it together with account and workspace restrictions. Never downgrade privacy automatically or use confidential inputs. Run one manual synthetic check with `.\.venv\Scripts\python.exe -m scripts.smoke_test_openrouter --case balance`. The reported Gemma 429 identified upstream shared capacity, while the Nemotron 404 identified a data policy mismatch for free model training.
+`LLM_DATA_COLLECTION` defaults to `deny`. Interactive `allow` requires `LLM_SYNTHETIC_DEVELOPMENT_MODE=true` and explicit per-session acknowledgement enforced by the backend. Reset clears acknowledgement. Show the persistent Persian warning and reject obvious sensitive identifiers. Input checks are limited and users must supply only synthetic, non-confidential data. Standalone `allow` remains limited to built-in smoke cases. The provider may retain or train on inputs. Carry the validated policy from preflight into routing and respect account and workspace restrictions.
 
 ## Financial Safety
 
@@ -117,7 +121,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phases 01–04 established context inspection, structured tasks, temporary selection, multi-step request history, typed slots, and current-request history scoping. Phase 05.1 added provider-independent schemas and validated Planner decisions. Phase 05.2 adds the isolated OpenRouter smoke CLI. Sessions use one in-memory server process, and the inspector shows post-processing context. The next phase will integrate a verified native-tool Planner into the application.
+Phase 05.3 integrates the Phase 05.2 OpenRouter adapter into the localhost playground. Sessions use a single in-memory server process. Phase 05.3 verification uses offline mocks and headless Chrome. Manual live browser checks are separate. Execution prerequisites and tool execution belong to a later phase.
 
 ## Documentation Maintenance
 

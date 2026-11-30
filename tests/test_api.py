@@ -2,12 +2,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.contracts import PlannerInput, SessionResponse
-from app.main import create_app
 
 
 @pytest.fixture
-def client():
-    with TestClient(create_app()) as client:
+def client(provider_app):
+    with TestClient(provider_app()) as client:
         yield client
 
 
@@ -50,7 +49,7 @@ def test_session_lifecycle_and_response_contracts(client):
         context = updated.planner_input
         assert updated.session_id == initial.session_id
         assert [(item.role, item.content) for item in context.chat_history] == expected_messages[-3:]
-        expected_messages.extend([("user", message), ("assistant", tool or "عملکرد ناموفق")])
+        expected_messages.extend([("user", message), ("assistant", tool or "سلام! چطور می‌توانم کمک کنم؟")])
         assert [(item.role, item.content) for item in updated.messages] == expected_messages
         assert context.user_request.message == message
         request_ids.add(context.user_request.request_id)
@@ -81,6 +80,12 @@ def test_session_lifecycle_and_response_contracts(client):
         past_selections.append(selection)
         assert context.tools_history == [selection]
         assert updated.full_tools_history == past_selections
+        before = updated.inference.pre_inference
+        assert before.state.tasks == past_tasks[:-1]
+        assert before.user_request == context.user_request
+        assert before.chat_history == context.chat_history
+        assert before.tools_history[0].tool_calls == []
+        assert len(before.model_dump()) == 6
         if index == 4:
             assert len(context.state.tasks) == len(updated.full_tools_history) == 4
             assert sum(len(record.tool_calls) for record in updated.full_tools_history) == 3

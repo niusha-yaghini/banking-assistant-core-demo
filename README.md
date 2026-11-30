@@ -1,8 +1,8 @@
 # Niusha Planner Playground
 
-Phase 05.2.3 — Configurable OpenRouter Data Collection
+Phase 05.3 — Interactive LLM Planner
 
-The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
+The local playground uses OpenRouter native tool calling to select a banking tool or return a direct answer. It displays the exact six-field pre-inference context, the validated decision, and the committed session snapshot. Model-derived arguments are unverified development data.
 
 ## Run locally on Windows PowerShell
 
@@ -11,6 +11,19 @@ From the repository root, with Python 3.12 installed:
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+Set `OPENROUTER_API_KEY` privately, choose an exact compatible `:free` model, and restart after configuration changes. For the developer-reported Nemotron route, the local settings are:
+
+```dotenv
+LLM_MODEL=nvidia/nemotron-3.5-lightning:free
+LLM_DATA_COLLECTION=allow
+LLM_SYNTHETIC_DEVELOPMENT_MODE=true
+```
+
+```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -29,7 +42,7 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `app/main.py` | FastAPI routes, response assembly, and static files |
 | `app/contracts.py` | Pydantic request, State, task, selection, and context schemas |
 | `app/state.py` | In-memory sessions and atomic turn updates |
-| `app/rule_based_processor.py` | Temporary keyword rules and positional field extraction |
+| `app/rule_based_processor.py` | Legacy baseline exercised by isolated tests |
 | `app/context_builder.py` | Read-only inspection snapshots and bounded history |
 | `app/tools_catalog.py` | Three provider-independent tool descriptions and generated JSON Schemas |
 | `app/openrouter_smoke.py` | Configuration, catalog preflight, SDK transport, and native tool adapters |
@@ -44,10 +57,13 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 ```mermaid
 flowchart LR
     UI[Playground UI] --> API[FastAPI]
-    API --> Store[Session store and rule-based processor]
-    Store --> Builder[Context Builder]
-    Builder --> UI
-    CLI[Standalone smoke CLI] --> Adapter[OpenRouter adapters]
+    API --> Store[Stage session turn]
+    Store --> Builder[Pre-inference Context Builder]
+    Builder --> Adapter[Shared OpenRouter inference]
+    Adapter --> Commit[Validate and commit decision]
+    Commit --> API
+    API --> UI
+    CLI[Standalone smoke CLI] --> Adapter
     Adapter -->|Verified free route and native tools| OR[OpenRouter]
     OR -->|One native call or direct answer| Adapter
     Adapter -->|Validated decision and diagnostics| CLI
@@ -69,15 +85,15 @@ flowchart LR
 
 ## Selection and task schemas
 
-The first matching substring wins, in the priority shown below. Task fields use positions from Python's `message.split()`. Missing positions become `null`, the original message stays intact, and transfer amounts retain their original string form.
+The LLM selects tools semantically and supplies arguments. Missing values remain `null`. The prompt asks the model to preserve original wording and monetary units.
 
-| Priority | Keyword | Tool | Task-specific fields and word positions |
-| --- | --- | --- | --- |
-| 1 | کارت | `balance` | `{"source": null}` with source from word 3 |
-| 2 | قسط | `installment_payment` | `{"destination": null}` with destination from word 3 |
-| 3 | منتقل | `money_transfer` | `{"amount": null, "destination": null}` with amount from word 1 and destination from word 3 |
+| Tool | Task-specific slots |
+| --- | --- |
+| `balance` | `{"source": null}` |
+| `installment_payment` | `{"destination": null}` |
+| `money_transfer` | `{"amount": null, "destination": null}` |
 
-Every task has `task_id`, `request_id`, `tool`, `status`, and an object-valued `slots`. A match uses status `selected` and the typed slot fields in the table. An unmatched request uses `tool: null`, `status: "failed"`, and `slots: {}`, with an empty call list and the reply «عملکرد ناموفق». Validation rejects unexpected fields and incompatible tool, status, and slot combinations.
+Every task has `task_id`, `request_id`, `tool`, `status`, and object-valued `slots`. A tool request uses `selected`. A validated direct answer displays the model's message and uses the legacy no-tool record with `tool: null`, `status: "failed"`, and `slots: {}`. This status reflects the existing State schema. The Planner decision succeeded. A provider failure creates no task.
 
 ### Tools History contract
 
@@ -117,16 +133,16 @@ Argument models define the catalog's provider-independent JSON Schemas and valid
 | POST | `/api/sessions/{session_id}/reset` | Same session ID, cleared transcript, and initial snapshot |
 
 1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
-2. Under a lock, the session store stages the new user request and an empty request history record. At this point, the Context Builder can read the new request, earlier State, and the empty call list. This staged context is available for future pre-inference use.
-3. The temporary processor receives the staged user request and returns a validated `ToolRequest` or `FinalAnswer`. The store maps it to the existing task and assistant reply. For tool requests, it also records step 1 using the decision arguments. The store publishes the task, history, and reply together.
+2. Under a short lock, the store stages the new request and an empty history record. The read-only Context Builder constructs the exact pre-inference context from this staged snapshot.
+3. Outside the lock, the shared OpenRouter adapter verifies the free route, sends one completion request, and validates the decision. The store maps it to a task and reply, records any selected call with a null result, and commits the whole turn together. The active chat path uses the LLM exclusively.
 4. After processing, the read-only Context Builder takes at most three prior messages, includes all State tasks, and matches Tools History by current request ID. The current message and its reply stay outside `chat_history`. The updated snapshot contains the new task and any selected call.
-5. The browser immediately renders the entire transcript, State, and Tools History from the response while preserving the open accordion sections. Reset clears the selected session's transcript, tasks, and selection history while retaining its ID and catalog.
+5. The browser defaults to **Actual Planner Input — Before Inference** and can switch to **Current Session Snapshot — After Processing**. Output and allowlisted diagnostics are separate. Copy JSON copies the selected input view. Planner Output has a separate copy action.
 
-If a submission response cannot be rendered, **Reload Session** reads the latest transcript and context without resending the message.
+Failed inference leaves the full transcript, tasks, history, and previous successful inspection unchanged. The frontend retains the draft and shows a Persian error plus sanitized diagnostics for the failed attempt. A manual resend stages a new request ID and can commit once. If delivery is uncertain, **Reload Session** reads the committed snapshot without resending. One inference at a time is permitted per session. Reset discards late results, and a replacement turn for that session can start once the prior request exits.
 
 A browser reload starts a new session. State is process-local and disappears on server restart. Run with a single worker so requests reach the same in-memory store. Locale defaults to `fa-IR`. Session, request, and task IDs use UUID-based suffixes.
 
-The playground uses positional rules and synthetic data. Its schemas describe planning inputs. The inspector shows post-processing context and displays the full parameter schemas in Tools Catalog. Live inference is isolated in the standalone smoke command.
+Interactive `allow` requires `LLM_SYNTHETIC_DEVELOPMENT_MODE=true` and explicit acknowledgement per session. Reset clears it. The default data policy is `deny`. Obvious long numeric identifiers and credential-like strings are blocked. These checks are limited and users must provide only synthetic, non-confidential input. The application is a localhost development playground. Banking tool execution belongs to a future phase.
 
 ## OpenRouter smoke test
 
@@ -245,9 +261,125 @@ For HTTP errors, look for `provider_error` in the JSON report. It includes the H
 
 To test another compatible free model manually, set `LLM_MODEL` in `.env` to its exact `:free` ID. Clear any conflicting process-level override first. The same price, capabilities, privacy, and strict routing checks apply. Errors stop the command. Offline tests mock HTTP responses and use no inference quota.
 
-The next phase will connect a verified native-tool Planner to the application flow. This standalone command performs decision inspection only.
+The standalone command and interactive app share the OpenRouter adapter. The standalone command continues to limit `allow` to built-in synthetic cases.
 
-## Example PlannerInput
+## Manual browser evaluation
+
+Open `http://127.0.0.1:8000`, acknowledge the synthetic-data warning if prompted, and send one example per freshly reset session to test independent intent recognition. Then run two examples in sequence and compare the inspector views. The pre-inference view for the second message should contain prior State and up to three preceding messages, with an empty current call list. The post-processing view should show the appended task and any selected call.
+
+| Synthetic message | Expected decision or argument |
+| --- | --- |
+| چقد پول تو کارتمه | `balance`, source refers to the card |
+| چقد پول دارم | `balance`, source null |
+| چقدر پول دارم | `balance`, source null |
+| چقدر توی کارتم پول دارم | `balance`, source refers to the card |
+| چقد توی حسابم پول دارم | `balance`, source refers to the account |
+| موجودی حساب اصلی رو بگو | `balance`, source حساب اصلی |
+| قسط وام ازدواجم رو بده | `installment_payment`, destination وام ازدواج |
+| پنجاه هزار تومان بزن به علی | `money_transfer`, amount پنجاه هزار تومان and destination علی |
+| پول بزن به کارت رضا | `money_transfer`, amount null and destination refers to Reza |
+| سلام، خوبی؟ | `FINAL_ANSWER` |
+| امروز هوا چطوره؟ | `FINAL_ANSWER` |
+
+These are expectations for manual comparison. Equivalent Persian wording may differ from the examples. Phase 05.3 regression tests use mocked provider responses. The developer reported a previous standalone Nemotron balance call with source `main`, 8,563 ms latency, 1,621 tokens, and zero reported cost. This phase used offline verification.
+
+## First-turn pre-inference example
+
+This illustrative canonical input uses a shortened request ID. The matching mocked decision is `{"type":"TOOL_REQUEST","tool":"balance","arguments":{"source":null}}`.
+
+```json
+{
+  "user_request": {
+    "message": "چقدر پول دارم؟",
+    "request_id": "REQ_001",
+    "locale": "fa-IR"
+  },
+  "chat_history": [],
+  "state": {
+    "tasks": []
+  },
+  "tools_catalog": [
+    {
+      "name": "balance",
+      "description": "Retrieve the user's account or card balance.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "description": "The account or card referred to by the user. Use null when unspecified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "installment_payment",
+      "description": "Handle a user's request to pay a loan installment.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "description": "The loan or installment referred to by the user. Use null when unspecified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "destination"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "money_transfer",
+      "description": "Handle a user's request to transfer money.",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "description": "The raw monetary amount expressed by the user, including its unit when provided.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destination": {
+            "description": "The intended recipient or destination.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "amount",
+          "destination"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "tools_history": [
+    {
+      "request_id": "REQ_001",
+      "text": "چقدر پول دارم؟",
+      "tool_calls": []
+    }
+  ],
+  "experiment": null
+}
+```
+
+## Post-processing PlannerInput example
 
 IDs are shortened for readability. After the four messages «موجودی کارت اصلی», «پرداخت قسط ازدواج», «۵۰۰۰۰ منتقل علی», and «سلام», the snapshot is:
 

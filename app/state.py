@@ -1,4 +1,5 @@
 from copy import deepcopy
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from threading import Lock
 from uuid import uuid4
@@ -6,10 +7,9 @@ from uuid import uuid4
 from pydantic import JsonValue, TypeAdapter
 
 from .contracts import (
-    ChatMessage, MessageSubmission, RequestToolHistory, State, Task, ToolCallRecord, ToolName,
-    ToolRequest, UserRequest,
+    ChatMessage, InferenceInspection, MessageSubmission, RequestToolHistory, State, Task,
+    ToolCallRecord, ToolName, ToolRequest, UserRequest,
 )
-from .rule_based_processor import process_request
 
 
 TASK_ADAPTER = TypeAdapter(Task)
@@ -24,6 +24,8 @@ class SessionState:
     latest_request_index: int = 0
     tools_history: list[RequestToolHistory] = field(default_factory=list)
     experiment: JsonValue = None
+    inference: InferenceInspection | None = None
+    acknowledged_synthetic: bool = False
 
     def stage_request(self, request: UserRequest) -> "SessionState":
         return replace(
@@ -42,6 +44,10 @@ class SessionNotFound(Exception):
     pass
 
 
+class SessionConflict(Exception):
+    pass
+
+
 def append_call(
     history: RequestToolHistory, tool: ToolName, arguments: dict[str, JsonValue]
 ) -> RequestToolHistory:
@@ -57,8 +63,10 @@ def append_call(
 
 
 class SessionStore:
-    def __init__(self) -> None:
+    def __init__(self, plan: Callable[[SessionState], InferenceInspection]) -> None:
+        self._plan = plan
         self._sessions: dict[str, SessionState] = {}
+        self._in_flight: set[str] = set()
         self._lock = Lock()
 
     def create(self) -> SessionState:
@@ -104,12 +112,20 @@ class SessionStore:
         except KeyError as error:
             raise SessionNotFound(session_id) from error
 
-    def submit(self, session_id: str, submission: MessageSubmission) -> SessionState:
+    def submit(
+        self, session_id: str, submission: MessageSubmission, *, acknowledge_synthetic: bool = False
+    ) -> SessionState:
         with self._lock:
             current = self._get_session(session_id)
+            if session_id in self._in_flight:
+                raise SessionConflict("درخواستی برای این گفت‌وگو در حال پردازش است.")
             request = UserRequest(request_id=f"REQ_{uuid4().hex}", message=submission.message)
             staged = current.stage_request(request)
-            decision = process_request(request)
+            staged.acknowledged_synthetic = current.acknowledged_synthetic or acknowledge_synthetic
+            self._in_flight.add(session_id)
+        try:
+            inference = InferenceInspection.model_validate(self._plan(staged).model_dump())
+            decision = inference.output
             task_ids = {"task_id": f"TASK_{uuid4().hex}", "request_id": request.request_id}
             if isinstance(decision, ToolRequest):
                 arguments = decision.arguments.model_dump()
@@ -126,13 +142,19 @@ class SessionStore:
                 })
                 reply = decision.message
             staged.messages.append(ChatMessage(role="assistant", content=reply))
-            # Publish the whole turn together so readers see a consistent snapshot.
             state = replace(
                 staged,
                 state=State(tasks=[*current.state.tasks, task]),
+                inference=inference,
             )
-            self._sessions[session_id] = state
-            return state
+            with self._lock:
+                if self._get_session(session_id) is not current:
+                    raise SessionConflict("گفت‌وگو تغییر کرده است. پاسخ این درخواست ثبت نشد.")
+                self._sessions[session_id] = state
+                return state
+        finally:
+            with self._lock:
+                self._in_flight.discard(session_id)
 
     def reset(self, session_id: str) -> SessionState:
         with self._lock:

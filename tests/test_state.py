@@ -1,11 +1,10 @@
 import pytest
 
 from app.contracts import MessageSubmission, State
-from app.state import SessionStore
 
 
-def test_initial_sessions_are_isolated():
-    store = SessionStore()
+def test_initial_sessions_are_isolated(legacy_store):
+    store = legacy_store
     first = store.create()
     second = store.create()
     assert first.session_id != second.session_id
@@ -17,8 +16,8 @@ def test_initial_sessions_are_isolated():
     assert store.get(second.session_id).messages == []
 
 
-def test_submission_preserves_messages_and_appends_each_request():
-    store = SessionStore()
+def test_submission_preserves_messages_and_appends_each_request(legacy_store):
+    store = legacy_store
     initial = store.create()
     session_id = initial.session_id
     first = store.submit(session_id, MessageSubmission(message="سلام"))
@@ -33,8 +32,8 @@ def test_submission_preserves_messages_and_appends_each_request():
     assert initial.messages == []
 
 
-def test_reset_clears_selected_session():
-    store = SessionStore()
+def test_reset_clears_selected_session(legacy_store):
+    store = legacy_store
     first = store.create()
     second = store.create()
     first_id = first.session_id
@@ -51,8 +50,8 @@ def test_reset_clears_selected_session():
     assert len(store.get(second_id).state.tasks) == 1
 
 
-def test_processing_failure_preserves_previous_session(monkeypatch):
-    store = SessionStore()
+def test_processing_failure_preserves_previous_session(legacy_store, monkeypatch):
+    store = legacy_store
     session_id = store.create().session_id
     submission = MessageSubmission(message="کارت")
     before = store.submit(session_id, submission)
@@ -60,7 +59,7 @@ def test_processing_failure_preserves_previous_session(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("Processing failed")
 
-    monkeypatch.setattr("app.state.process_request", fail)
+    monkeypatch.setattr(store, "_plan", fail)
     with pytest.raises(RuntimeError, match="Processing failed"):
         store.submit(session_id, submission)
     assert store.get(session_id) is before

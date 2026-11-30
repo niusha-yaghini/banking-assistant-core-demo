@@ -5,20 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=scoped-tools-history" defer></script>
+  <script src="/static/app.js?v=llm-inspector" defer></script>
 </head>
 <body>
   <main class="workspace">
     <header class="page-header">
       <div>
         <h1>Niusha Planner Playground</h1>
-        <p>Phase 05.1 — Tool Calling Contracts</p>
+        <p>Phase 05.3 — LLM Planner</p>
       </div>
       <div class="processing-status">
-        <span class="planner-status">Rule-based processing</span>
-        <small>AI Planner integration pending</small>
+        <span class="planner-status">OpenRouter Planner</span>
       </div>
     </header>
+    <p id="development-warning" lang="fa" dir="rtl" hidden>محیط آزمایشی — فقط از داده‌های ساختگی و غیرمحرمانه استفاده کنید. ارائه‌دهنده مدل ممکن است داده‌های ارسالی را ذخیره کرده یا برای آموزش استفاده کند.</p>
 
     <div class="panels">
       <section class="panel conversation" aria-labelledby="conversation-title">
@@ -32,6 +32,10 @@
         <form id="message-form">
           <label for="message">User message</label>
           <textarea id="message" lang="fa" dir="auto" rows="3" placeholder="پیام خود را بنویسید…" required disabled></textarea>
+          <label id="acknowledgement-label" lang="fa" dir="rtl" hidden>
+            <input type="checkbox" id="acknowledgement">
+            تأیید می‌کنم که فقط داده‌های ساختگی و غیرمحرمانه ارسال می‌کنم.
+          </label>
           <div class="actions">
             <button type="submit" id="send" class="primary" disabled>Send Message</button>
             <button type="button" id="reset" disabled>Reset Conversation</button>
@@ -51,6 +55,11 @@
           </div>
         </header>
         <div id="context">
+          <label for="context-view">Planner input view</label>
+          <select id="context-view" disabled>
+            <option value="before">Actual Planner Input — Before Inference</option>
+            <option value="after" selected>Current Session Snapshot — After Processing</option>
+          </select>
           <details data-field="user_request" open>
             <summary>User Request<span class="count" hidden></span></summary>
             <pre tabindex="0">Waiting for session…</pre>
@@ -82,6 +91,17 @@
           <details data-field="experiment">
             <summary>Experiment<span class="count" hidden></span></summary>
             <pre tabindex="0">Waiting for session…</pre>
+          </details>
+        </div>
+        <div class="inference-inspector">
+          <details id="decision">
+            <summary>Planner Output</summary>
+            <button type="button" id="copy-output" disabled>Copy Planner Output JSON</button>
+            <pre id="planner-output" tabindex="0">null</pre>
+          </details>
+          <details id="inference-diagnostics">
+            <summary>Inference Diagnostics</summary>
+            <pre id="diagnostics" tabindex="0">null</pre>
           </details>
         </div>
       </section>
