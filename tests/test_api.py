@@ -40,7 +40,7 @@ def test_session_lifecycle_and_response_contracts(client):
         ("موجودی کارت اصلی", "balance", {"source": "اصلی"}),
         ("پرداخت قسط ازدواج", "installment_payment", {"destination": "ازدواج"}),
         ("۵۰۰۰۰ منتقل علی", "money_transfer", {"amount": "۵۰۰۰۰", "destination": "علی"}),
-        ("  سلام\t\n", None, {"status": "failed"}),
+        ("سلام", None, {}),
         ("کارت", "balance", {"source": None}),
     ]
     for index, (message, tool, task_fields) in enumerate(examples, start=1):
@@ -59,7 +59,7 @@ def test_session_lifecycle_and_response_contracts(client):
         assert task_id.startswith("TASK_")
         assert task.model_dump() == {
             "task_id": task_id, "request_id": context.user_request.request_id,
-            "tool": tool, **task_fields,
+            "tool": tool, "status": "failed" if tool is None else "selected", "slots": task_fields,
         }
         past_tasks.append(task)
         assert len(context.state.tasks) == index
@@ -79,7 +79,12 @@ def test_session_lifecycle_and_response_contracts(client):
                 "arguments": task_fields, "status": "selected", "result": None,
             }
         past_selections.append(selection)
-        assert context.tools_history == past_selections
+        assert context.tools_history == [selection]
+        assert updated.full_tools_history == past_selections
+        if index == 4:
+            assert len(context.state.tasks) == len(updated.full_tools_history) == 4
+            assert sum(len(record.tool_calls) for record in updated.full_tools_history) == 3
+            assert len(updated.messages) == 8
         fetched = client.get(f"{url}/context")
         assert fetched.status_code == 200
         assert PlannerInput.model_validate(fetched.json()) == context

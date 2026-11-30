@@ -21,6 +21,18 @@ class SessionState:
     tools_history: list[RequestToolHistory] = field(default_factory=list)
     experiment: JsonValue = None
 
+    def stage_request(self, request: UserRequest) -> "SessionState":
+        return replace(
+            self,
+            messages=[*self.messages, ChatMessage(role="user", content=request.message)],
+            latest_request=request,
+            latest_request_index=len(self.messages),
+            tools_history=[
+                *self.tools_history,
+                RequestToolHistory(request_id=request.request_id, text=request.message),
+            ],
+        )
+
 
 class SessionNotFound(Exception):
     pass
@@ -92,23 +104,17 @@ class SessionStore:
         with self._lock:
             current = self._get_session(session_id)
             request = UserRequest(request_id=f"REQ_{uuid4().hex}", message=submission.message)
-            messages = [*current.messages, ChatMessage(role="user", content=request.message)]
-            request_index = len(current.messages)
+            staged = current.stage_request(request)
             task = process_request(request, task_id=f"TASK_{uuid4().hex}")
-            history = RequestToolHistory(request_id=request.request_id, text=request.message)
             if task.tool is not None:
-                arguments = task.model_dump(exclude={"task_id", "request_id", "tool"})
-                history = append_call(history, task.tool, arguments)
-            messages.append(ChatMessage(role="assistant", content=task.tool or FAILED_REPLY))
+                staged.tools_history[-1] = append_call(
+                    staged.tools_history[-1], task.tool, task.slots.model_dump()
+                )
+            staged.messages.append(ChatMessage(role="assistant", content=task.tool or FAILED_REPLY))
             # Publish the whole turn together so readers see a consistent snapshot.
-            state = SessionState(
-                session_id=session_id,
+            state = replace(
+                staged,
                 state=State(tasks=[*current.state.tasks, task]),
-                messages=messages,
-                latest_request=request,
-                latest_request_index=request_index,
-                tools_history=[*current.tools_history, history],
-                experiment=current.experiment,
             )
             self._sessions[session_id] = state
             return state

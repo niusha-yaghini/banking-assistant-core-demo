@@ -24,21 +24,24 @@ def test_chat_roles_are_validated():
 
 
 @pytest.mark.parametrize("tool,fields", [
-    ("balance", {"destination": "علی"}),
-    ("installment_payment", {"source": "اصلی"}),
-    ("money_transfer", {"source": "اصلی"}),
-    ("money_transfer", {"amount": 50000}),
-    ("balance", {"status": "selected"}),
-    ("balance", {"slots": {"source": "اصلی"}}),
-    (None, {"status": "selected"}),
-    (None, {"status": "failed", "source": None}),
+    ("balance", {"slots": {"destination": "علی"}}),
+    ("balance", {"slots": {"source": None, "amount": None}}),
+    ("balance", {"slots": None}),
+    ("installment_payment", {"slots": {"source": "اصلی"}}),
+    ("money_transfer", {"slots": {"source": "اصلی"}}),
+    ("money_transfer", {"slots": {"amount": 50000, "destination": None}}),
+    ("balance", {"status": "failed"}),
+    ("balance", {"source": "اصلی"}),
+    (None, {"status": "selected", "slots": {}}),
+    (None, {"slots": {"source": None}}),
 ])
 def test_task_discriminator_rejects_invalid_fields(tool, fields):
     with pytest.raises(ValidationError):
         TypeAdapter(Task).validate_python({
             "task_id": "TASK_001", "request_id": "REQ_001",
-            "tool": tool, **fields,
-        })
+            "tool": tool, "status": "failed" if tool is None else "selected",
+            "slots": {"source": None},
+        } | fields)
 
 
 @pytest.mark.parametrize("fields", [

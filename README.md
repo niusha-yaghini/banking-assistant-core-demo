@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 03 — Multi-Step Tools History
+Phase 04 — State and Tools History
 
 The playground shows a conversation alongside a six-field, post-processing `PlannerInput` inspection snapshot. Temporary keyword rules produce one task and one request-level history record per accepted user message. Each record can hold an ordered list of tool calls. The AI Planner is a future integration. Extracted tokens are unverified development data.
 
@@ -35,6 +35,22 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `static/index.html`, `styles.css`, `app.js` | Conversation and JSON inspector |
 | `static/fonts/` | Locally served [Shabnam v5.0.1 Without Latin](https://github.com/rastikerdar/shabnam-font/tree/v5.0.1/dist/Without-Latin) and its upstream license |
 | `tests/` | Contract, rule, session, context, and API tests |
+| `AGENTS.md` | Persistent repository guidance for coding agents |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[Frontend inspector] --> API[FastAPI request handler]
+    API --> Store[In-memory session store]
+    Store --> Rules[Temporary rule-based processor]
+    Rules -->|Typed task| Store
+    Store -->|Transcript, State, and stored history| Builder[Read-only Context Builder]
+    Catalog[Tools Catalog] --> Builder
+    Builder -->|Six-field PlannerInput| API
+    Store -->|Full history inspection metadata| API
+    API --> UI
+```
 
 ## PlannerInput contract
 
@@ -44,7 +60,7 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `chat_history` | Up to three individual user and assistant messages before the latest request, in chronological order |
 | `state` | Cumulative typed tasks in chronological order, initially `{"tasks": []}` |
 | `tools_catalog` | Three backend-managed tool descriptions |
-| `tools_history` | Chronological request records, each with `request_id`, original `text`, and an ordered `tool_calls` array |
+| `tools_history` | History for the current request ID, including all of its calls in order. Empty before the first request |
 | `experiment` | Reserved JSON value, initialized to null |
 
 ## Selection and task schemas
@@ -57,13 +73,15 @@ The first matching substring wins, in the priority shown below. Task fields use 
 | 2 | قسط | `installment_payment` | `{"destination": null}` with destination from word 3 |
 | 3 | منتقل | `money_transfer` | `{"amount": null, "destination": null}` with amount from word 1 and destination from word 3 |
 
-Every task has a `task_id`, `request_id`, and `tool`. A match populates the tool-specific fields directly on the task and returns the tool name as the assistant reply. An unmatched request yields a task with `tool: null` and `status: "failed"`, a history entry with `tool_calls: []`, and the reply «عملکرد ناموفق». Validation rejects extra fields on every task type.
+Every task has `task_id`, `request_id`, `tool`, `status`, and an object-valued `slots`. A match uses status `selected` and the typed slot fields in the table. An unmatched request uses `tool: null`, `status: "failed"`, and `slots: {}`, with an empty call list and the reply «عملکرد ناموفق». Validation rejects unexpected fields and incompatible tool, status, and slot combinations.
 
 ### Tools History contract
 
 `RequestToolHistory` stores the request ID, unchanged user text, and a list of `ToolCallRecord` objects. Each call has a UUID-based `call_id`, a positive integer `step`, a supported `tool`, typed `arguments` matching that tool, a `status` of `selected`, `running`, `success`, `failed`, or `skipped`, and a `result` object or null. Argument values are strings or null and use the same fields as the task schemas above. The temporary processor records at most one call per request, with `status: "selected"` and `result: null`.
 
-The session store assigns steps starting at 1 independently for every request. Its internal history methods append a call to an existing request and retrieve either that request's calls or the full session history. The inspector counts request records and recorded calls separately.
+The session store assigns steps starting at 1 independently for every request and retains the entire session history. The Context Builder selects the relevant record by current request ID. A future ongoing-task context may include relevant calls from earlier requests. The current implementation scopes Planner history to one request.
+
+Session responses carry complete stored history in `full_tools_history`, alongside `planner_input`. The Tools History accordion independently expands **Current Request History** and **Full Session History**, shows scoped counters, and identifies stored history as inspection metadata. **Copy JSON** copies the six-field PlannerInput only.
 
 ## API and message flow
 
@@ -77,14 +95,16 @@ The session store assigns steps starting at 1 independently for every request. I
 | POST | `/api/sessions/{session_id}/reset` | Same session ID, cleared transcript, and initial snapshot |
 
 1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
-2. Under a lock, the session store loads the session, generates a request ID, and stages the original user message. It records where the current request begins in the transcript.
+2. Under a lock, the session store stages the new user request and an empty request history record. At this point, the Context Builder can read the new request, earlier State, and the empty call list. This staged context is available for future pre-inference use.
 3. The temporary processor applies the keyword and positional rules. The store stages the task and the request history record. If a tool matches, it builds step 1 using the task's extracted fields. The store publishes the task, history, and assistant reply together.
-4. The read-only Context Builder uses the recorded boundary to take at most three preceding messages. The current user message and its assistant reply stay outside `chat_history`. The snapshot contains the current task and tool selection and stays consistent on repeated reads.
+4. After processing, the read-only Context Builder takes at most three prior messages, includes all State tasks, and matches Tools History by current request ID. The current message and its reply stay outside `chat_history`. The updated snapshot contains the new task and any selected call.
 5. The browser immediately renders the entire transcript, State, and Tools History from the response while preserving the open accordion sections. Reset clears the selected session's transcript, tasks, and selection history while retaining its ID and catalog.
 
 If a submission response cannot be rendered, **Reload Session** reads the latest transcript and context without resending the message.
 
 A browser reload starts a new session. State is process-local and disappears on server restart. Run with a single worker so requests reach the same in-memory store. Locale defaults to `fa-IR`. Session, request, and task IDs use UUID-based suffixes.
+
+The playground uses positional rules and synthetic data. Future auxiliary operations could support account or card selection, recipient resolution, loan selection, validation, authentication, authorization, and confirmation. Those operations require separate design. The current catalog advertises the three primary tool descriptions only.
 
 ## Example PlannerInput
 
@@ -117,26 +137,36 @@ IDs are shortened for readability. After the four messages «موجودی کار
         "task_id": "TASK_001",
         "request_id": "REQ_001",
         "tool": "balance",
-        "source": "اصلی"
+        "status": "selected",
+        "slots": {
+          "source": "اصلی"
+        }
       },
       {
         "task_id": "TASK_002",
         "request_id": "REQ_002",
         "tool": "installment_payment",
-        "destination": "ازدواج"
+        "status": "selected",
+        "slots": {
+          "destination": "ازدواج"
+        }
       },
       {
         "task_id": "TASK_003",
         "request_id": "REQ_003",
         "tool": "money_transfer",
-        "amount": "۵۰۰۰۰",
-        "destination": "علی"
+        "status": "selected",
+        "slots": {
+          "amount": "۵۰۰۰۰",
+          "destination": "علی"
+        }
       },
       {
         "task_id": "TASK_004",
         "request_id": "REQ_004",
         "tool": null,
-        "status": "failed"
+        "status": "failed",
+        "slots": {}
       }
     ]
   },
@@ -156,27 +186,6 @@ IDs are shortened for readability. After the four messages «موجودی کار
   ],
   "tools_history": [
     {
-      "request_id": "REQ_001",
-      "text": "موجودی کارت اصلی",
-      "tool_calls": [
-        {"call_id": "CALL_001", "step": 1, "tool": "balance", "arguments": {"source": "اصلی"}, "status": "selected", "result": null}
-      ]
-    },
-    {
-      "request_id": "REQ_002",
-      "text": "پرداخت قسط ازدواج",
-      "tool_calls": [
-        {"call_id": "CALL_002", "step": 1, "tool": "installment_payment", "arguments": {"destination": "ازدواج"}, "status": "selected", "result": null}
-      ]
-    },
-    {
-      "request_id": "REQ_003",
-      "text": "۵۰۰۰۰ منتقل علی",
-      "tool_calls": [
-        {"call_id": "CALL_003", "step": 1, "tool": "money_transfer", "arguments": {"amount": "۵۰۰۰۰", "destination": "علی"}, "status": "selected", "result": null}
-      ]
-    },
-    {
       "request_id": "REQ_004",
       "text": "سلام",
       "tool_calls": []
@@ -184,6 +193,69 @@ IDs are shortened for readability. After the four messages «موجودی کار
   ],
   "experiment": null
 }
+```
+
+### Full stored Tools History
+
+The same session response exposes these four records separately as inspection metadata.
+
+```json
+[
+  {
+    "request_id": "REQ_001",
+    "text": "موجودی کارت اصلی",
+    "tool_calls": [
+      {
+        "call_id": "CALL_001",
+        "step": 1,
+        "tool": "balance",
+        "arguments": {
+          "source": "اصلی"
+        },
+        "status": "selected",
+        "result": null
+      }
+    ]
+  },
+  {
+    "request_id": "REQ_002",
+    "text": "پرداخت قسط ازدواج",
+    "tool_calls": [
+      {
+        "call_id": "CALL_002",
+        "step": 1,
+        "tool": "installment_payment",
+        "arguments": {
+          "destination": "ازدواج"
+        },
+        "status": "selected",
+        "result": null
+      }
+    ]
+  },
+  {
+    "request_id": "REQ_003",
+    "text": "۵۰۰۰۰ منتقل علی",
+    "tool_calls": [
+      {
+        "call_id": "CALL_003",
+        "step": 1,
+        "tool": "money_transfer",
+        "arguments": {
+          "amount": "۵۰۰۰۰",
+          "destination": "علی"
+        },
+        "status": "selected",
+        "result": null
+      }
+    ]
+  },
+  {
+    "request_id": "REQ_004",
+    "text": "سلام",
+    "tool_calls": []
+  }
+]
 ```
 
 ### Multiple calls for one request

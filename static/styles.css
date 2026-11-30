@@ -147,6 +147,8 @@ summary:hover { color: var(--accent); }
 summary::-webkit-details-marker { display: none; }
 summary::after { content: "+"; margin-left: auto; color: var(--muted); }
 details[open] summary::after { content: "−"; }
+details .history-detail { margin: .5rem .75rem; }
+.history-note { margin: .25rem .85rem .65rem; color: var(--muted); font-size: .875rem; }
 summary .count { font-weight: 400; }
 pre {
   margin: 0;

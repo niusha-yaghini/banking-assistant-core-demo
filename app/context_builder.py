@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from .contracts import ChatMessage, PlannerInput
+from .contracts import ChatMessage, PlannerInput, RequestToolHistory
 from .state import SessionState
 from .tools_catalog import TOOLS_CATALOG
 
@@ -13,10 +13,18 @@ class ContextBuilder:
             chat_history=deepcopy(self._select_history(session)),
             state=session.state.model_copy(deep=True),
             tools_catalog=[tool.model_copy() for tool in TOOLS_CATALOG],
-            tools_history=deepcopy(session.tools_history),
+            tools_history=deepcopy(self._select_tools_history(session)),
             experiment=deepcopy(session.experiment),
         )
 
     def _select_history(self, session: SessionState) -> list[ChatMessage]:
         end = session.latest_request_index
         return session.messages[max(0, end - 3):end]
+
+    def _select_tools_history(self, session: SessionState) -> list[RequestToolHistory]:
+        if session.latest_request is None:
+            return []
+        return [
+            record for record in session.tools_history
+            if record.request_id == session.latest_request.request_id
+        ]

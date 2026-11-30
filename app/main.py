@@ -22,6 +22,7 @@ def create_app() -> FastAPI:
             session_id=state.session_id,
             messages=state.messages,
             planner_input=builder.build(state),
+            full_tools_history=state.tools_history,
         )
 
     @app.exception_handler(SessionNotFound)

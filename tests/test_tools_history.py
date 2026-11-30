@@ -40,8 +40,13 @@ def test_multiple_calls_share_one_request_and_steps_are_independent():
         store.append_tool_call(session_id, first_id, "balance", {"destination": None})
     builder = ContextBuilder()
     snapshot = builder.build(store.get(session_id))
-    assert snapshot.tools_history == records
+    assert snapshot.tools_history == [records[1]]
     snapshot.tools_history[0].tool_calls.clear()
-    assert builder.build(store.get(session_id)).tools_history == records
+    assert builder.build(store.get(session_id)).tools_history == [records[1]]
+    current_call = store.append_tool_call(session_id, second_id, "balance", {"source": None})
+    assert builder.build(store.get(session_id)).tools_history[0].tool_calls == [
+        *second_calls, current_call,
+    ]
+    assert store.get_tool_calls(session_id, first_id) == first_calls
     store.reset(session_id)
     assert store.get_tools_history(session_id) == []

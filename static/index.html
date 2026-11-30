@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=multi-step-history" defer></script>
+  <script src="/static/app.js?v=scoped-tools-history" defer></script>
 </head>
 <body>
   <main class="workspace">
     <header class="page-header">
       <div>
         <h1>Niusha Planner Playground</h1>
-        <p>Phase 03 — Multi-Step Tools History</p>
+        <p>Phase 04 — State and Tools History</p>
       </div>
       <div class="processing-status">
         <span class="planner-status">Rule-based processing</span>
@@ -69,7 +69,15 @@
           </details>
           <details data-field="tools_history">
             <summary>Tools History<span class="count" hidden></span></summary>
-            <pre tabindex="0">Waiting for session…</pre>
+            <details class="history-detail" open>
+              <summary>Current Request History<span class="count" id="current-calls"></span></summary>
+              <pre id="current-history" tabindex="0">Waiting for session…</pre>
+            </details>
+            <details class="history-detail">
+              <summary>Full Session History <span class="count" id="stored-count"></span></summary>
+              <p class="history-note">Stored History — Not Included in Planner Input</p>
+              <pre id="stored-history" tabindex="0">Waiting for session…</pre>
+            </details>
           </details>
           <details data-field="experiment">
             <summary>Experiment<span class="count" hidden></span></summary>

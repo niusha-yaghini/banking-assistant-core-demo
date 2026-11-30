@@ -30,10 +30,11 @@ def browser_page():
 
 
 def assert_snapshot(page, context):
-    sections = page.locator("#context details")
+    sections = page.locator("#context > details")
     assert sections.count() == len(context) == 6
     for field, value in context.items():
-        assert json.loads(page.locator(f'[data-field="{field}"] pre').text_content()) == value
+        output = page.locator("#current-history" if field == "tools_history" else f'[data-field="{field}"] pre')
+        assert json.loads(output.text_content()) == value
 
 
 def test_conversation_and_inspector_use_the_same_response(browser_page):
@@ -47,13 +48,21 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
     initial = created.value.json()
     assert_snapshot(page, initial["planner_input"])
     assert len(initial["planner_input"]["tools_catalog"]) == 3
-    tools_count = page.locator('[data-field="tools_history"] .count')
+    tools_count = page.locator("#stored-count")
+    current_count = page.locator("#current-calls")
     expect(tools_count).to_have_text("Requests: 0 · Tool Calls: 0")
+    page.get_by_role("button", name="Expand All").click()
+    expect(page.locator("#context details[open]")).to_have_count(8)
+    page.get_by_text("Full Session History", exact=False).click()
+    expect(page.locator("#current-history")).to_be_visible()
+    expect(page.locator("#stored-history")).to_be_hidden()
+    page.get_by_role("button", name="Collapse All").click()
+    expect(page.locator("#context details[open]")).to_have_count(0)
     page.get_by_role("button", name="Expand All").click()
     textarea = page.get_by_label("User message")
     turns = [
-        ("پرداخت قسط دوم", "installment_payment", {"destination": "دوم"}),
         ("موجودی کارت اصلی", "balance", {"source": "اصلی"}),
+        ("پرداخت قسط ازدواج", "installment_payment", {"destination": "ازدواج"}),
         ("۵۰۰۰۰ منتقل علی", "money_transfer", {"amount": "۵۰۰۰۰", "destination": "علی"}),
     ]
     for number, (text, tool, fields) in enumerate(turns, 1):
@@ -67,11 +76,17 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         assert_snapshot(page, planner)
         tasks = planner["state"]["tasks"]
         records = planner["tools_history"]
-        assert len(tasks) == len(records) == number
+        stored = payload["full_tools_history"]
+        assert len(tasks) == len(stored) == number
+        assert records == stored[-1:]
+        assert json.loads(page.locator("#stored-history").text_content()) == stored
         assert len({task["task_id"] for task in tasks}) == number
-        assert len({entry["request_id"] for entry in records}) == number
+        assert len({entry["request_id"] for entry in stored}) == number
         assert tasks[-1]["tool"] == tool
-        assert tasks[-1] == {"task_id": tasks[-1]["task_id"], "request_id": records[-1]["request_id"], "tool": tool, **fields}
+        assert tasks[-1] == {
+            "task_id": tasks[-1]["task_id"], "request_id": records[-1]["request_id"],
+            "tool": tool, "status": "selected", "slots": fields,
+        }
         call, = records[-1]["tool_calls"]
         assert records[-1]["request_id"] == tasks[-1]["request_id"]
         assert records[-1]["text"] == text
@@ -80,6 +95,7 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
             "arguments": fields, "status": "selected", "result": None,
         }
         expect(tools_count).to_have_text(f"Requests: {number} · Tool Calls: {number}")
+        expect(current_count).to_have_text("Tool Calls: 1")
         index = (number - 1) * 2
         assert planner["chat_history"] == payload["messages"][max(0, index - 3):index]
 
@@ -91,7 +107,10 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
     expect(textarea).to_have_value("")
     expect(page.locator('[data-role="assistant"]').last).to_have_text("عملکرد ناموفق")
     assert planner["tools_history"][-1]["tool_calls"] == []
+    assert len(planner["tools_history"]) == 1
     expect(tools_count).to_have_text("Requests: 4 · Tool Calls: 3")
+    expect(current_count).to_have_text("Tool Calls: 0")
+    expect(page.locator(".message")).to_have_count(8)
     assert_snapshot(page, planner)
     copy = page.get_by_role("button", name="Copy JSON")
     expect(copy).to_be_enabled()
@@ -148,4 +167,4 @@ def test_reload_session_recovers_an_accepted_message_without_resending(browser_p
     expect(page.locator('[data-role="assistant"]')).to_have_text("installment_payment")
     assert len(requests) == 1
     assert len(json.loads(page.locator('[data-field="state"] pre').text_content())["tasks"]) == 1
-    assert len(json.loads(page.locator('[data-field="tools_history"] pre').text_content())) == 1
+    assert len(json.loads(page.locator("#current-history").text_content())) == 1

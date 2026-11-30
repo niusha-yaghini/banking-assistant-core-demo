@@ -29,27 +29,31 @@ class ChatMessage(BaseModel):
 ToolName = Literal["balance", "installment_payment", "money_transfer"]
 
 
-class BalanceArguments(BaseModel):
+class BalanceSlots(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: str | None
 
 
-class InstallmentPaymentArguments(BaseModel):
+class InstallmentPaymentSlots(BaseModel):
     model_config = ConfigDict(extra="forbid")
     destination: str | None
 
 
-class MoneyTransferArguments(BaseModel):
+class MoneyTransferSlots(BaseModel):
     model_config = ConfigDict(extra="forbid")
     amount: str | None
     destination: str | None
 
 
-ToolArguments = BalanceArguments | InstallmentPaymentArguments | MoneyTransferArguments
+class EmptySlots(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+ToolArguments = BalanceSlots | InstallmentPaymentSlots | MoneyTransferSlots
 TOOL_ARGUMENT_MODELS = {
-    "balance": BalanceArguments,
-    "installment_payment": InstallmentPaymentArguments,
-    "money_transfer": MoneyTransferArguments,
+    "balance": BalanceSlots,
+    "installment_payment": InstallmentPaymentSlots,
+    "money_transfer": MoneyTransferSlots,
 }
 
 
@@ -62,23 +66,26 @@ class TaskRecord(BaseModel):
 
 class BalanceTask(TaskRecord):
     tool: Literal["balance"]
-    source: str | None = None
+    status: Literal["selected"]
+    slots: BalanceSlots
 
 
 class InstallmentPaymentTask(TaskRecord):
     tool: Literal["installment_payment"]
-    destination: str | None = None
+    status: Literal["selected"]
+    slots: InstallmentPaymentSlots
 
 
 class MoneyTransferTask(TaskRecord):
     tool: Literal["money_transfer"]
-    amount: str | None = None
-    destination: str | None = None
+    status: Literal["selected"]
+    slots: MoneyTransferSlots
 
 
 class FailedTask(TaskRecord):
     tool: Literal[None]
     status: Literal["failed"]
+    slots: EmptySlots
 
 
 Task = Annotated[
@@ -140,3 +147,4 @@ class SessionResponse(BaseModel):
     session_id: str
     messages: list[ChatMessage]
     planner_input: PlannerInput
+    full_tools_history: list[RequestToolHistory]

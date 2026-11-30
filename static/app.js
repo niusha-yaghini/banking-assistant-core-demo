@@ -7,7 +7,8 @@ const copy = document.querySelector("#copy");
 const log = document.querySelector("#conversation-log");
 const count = document.querySelector("#message-count");
 const statusLine = document.querySelector("#status");
-const sections = [...document.querySelectorAll("#context details")];
+const sections = [...document.querySelectorAll("#context > details")];
+const accordions = document.querySelectorAll("#context details");
 
 let sessionId;
 let plannerInput;
@@ -60,7 +61,9 @@ function validateSession(response) {
       || !Array.isArray(context.tools_catalog) || !Array.isArray(context.tools_history)) {
     throw new Error("Invalid Planner Input. Expected all six context fields.");
   }
-  if (!context.tools_history.every((record) => isObject(record) && Array.isArray(record.tool_calls))) {
+  const isHistory = (value) => Array.isArray(value)
+    && value.every((record) => isObject(record) && Array.isArray(record.tool_calls));
+  if (!isHistory(context.tools_history) || !isHistory(response.full_tools_history)) {
     throw new Error("Incompatible Tools History. Expected a tool_calls array for each request.");
   }
 }
@@ -84,22 +87,25 @@ function render(response) {
   }
   const total = response.messages.filter(({ role }) => role === "user").length;
   const taskCount = context.state.tasks.length;
-  const requestCount = context.tools_history.length;
-  const callCount = context.tools_history.reduce((total, record) => total + record.tool_calls.length, 0);
+  const storedHistory = response.full_tools_history;
+  const countCalls = (history) => history.reduce((total, record) => total + record.tool_calls.length, 0);
   const counters = {
     chat_history: `${context.chat_history.length} / 3`,
     state: `${taskCount} ${taskCount === 1 ? "task" : "tasks"}`,
     tools_catalog: context.tools_catalog.length,
-    tools_history: `Requests: ${requestCount} · Tool Calls: ${callCount}`,
   };
   for (const section of sections) {
     const field = section.dataset.field;
     const value = context[field];
     section.querySelector("pre").textContent = JSON.stringify(value, null, 2);
-    const badge = section.querySelector(".count");
+    const badge = section.querySelector(":scope > summary .count");
     badge.hidden = !Object.hasOwn(counters, field);
     badge.textContent = counters[field] ?? "";
   }
+  document.querySelector("#stored-history").textContent = JSON.stringify(storedHistory, null, 2);
+  document.querySelector("#current-calls").textContent = `Tool Calls: ${countCalls(context.tools_history)}`;
+  document.querySelector("#stored-count").textContent =
+    `Requests: ${storedHistory.length} · Tool Calls: ${countCalls(storedHistory)}`;
   log.replaceChildren(...messages);
   log.scrollTop = log.scrollHeight;
   count.textContent = `${total} ${total === 1 ? "message" : "messages"}`;
@@ -184,10 +190,10 @@ reset.addEventListener("click", () => {
 retry.addEventListener("click", () => pendingRecovery ? reloadSession() : initialize());
 
 document.querySelector("#expand").addEventListener("click", () => {
-  for (const section of sections) section.open = true;
+  for (const section of accordions) section.open = true;
 });
 document.querySelector("#collapse").addEventListener("click", () => {
-  for (const section of sections) section.open = false;
+  for (const section of accordions) section.open = false;
 });
 copy.addEventListener("click", async () => {
   try {
