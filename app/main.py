@@ -215,6 +215,7 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
         "data_collection": config.data_collection,
         "provider_error": report.get("provider_error"),
         **({"ollama": report["ollama"]} if "ollama" in report else {}),
+        **({"ollama_execution": report["ollama_execution"]} if "ollama_execution" in report else {}),
         **extra,
     }, config.api_key)
 

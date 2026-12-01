@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.5 — Local Ollama Planner
+Phase 05.5.2 — Ollama Structured Output and CPU Inference
 
 The local playground uses native tool calling through explicitly selected OpenRouter or local Ollama. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
 
@@ -47,6 +47,10 @@ LLM_REASONING_ENABLED=false
 LLM_DATA_COLLECTION=deny
 OLLAMA_NUM_CTX=4096
 OLLAMA_KEEP_ALIVE=30m
+OLLAMA_NUM_GPU=0
+OLLAMA_NUM_THREAD=8
+OLLAMA_OUTPUT_MODE=structured
+OLLAMA_FEW_SHOT=true
 ```
 
 ```powershell
@@ -61,9 +65,52 @@ The adapter permits literal HTTP loopback origins, disables proxy inheritance an
 
 A successful local turn makes one loopback inventory GET and one native chat POST through the lifespan-owned pool. Qwen3 receives `think: false` by default. The app validates native arguments, preserves returned Persian text and JSON null, and rejects tool-shaped assistant text. Model output can still choose the wrong intent or omit or translate a supplied argument. [Ollama native chat API](https://docs.ollama.com/api/chat)
 
-Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, and validation status. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
+Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
+
+`OLLAMA_OUTPUT_MODE=native` is the default and keeps native tool calling. `structured` uses `/api/chat` with a JSON Schema in `format` and includes the complete tool catalog in the prompt. The wire schema inlines four disjoint alternatives, one for a direct answer and one per tool. It derives object properties from the canonical models, uses constant decision/tool tags and closed objects, and keeps required nullable arguments. It avoids schema references and discriminator metadata in Ollama's grammar. The canonical Pydantic validator still checks the returned JSON before commit. `OLLAMA_FEW_SHOT=true` adds six synthetic examples to the system prompt in structured mode. The six-field PlannerInput stays the same. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+
+Omit `OLLAMA_NUM_GPU` for automatic placement. `0` requests CPU-only inference. Omit `OLLAMA_NUM_THREAD` to use the daemon default. The inspector reports the options sent. Check `ollama ps` for actual placement.
+
+### Structured output benchmark
+
+With the configured model installed and no other active traffic for that model, run the bounded synthetic comparison. It unloads the configured local model before each arm and leaves the final arm's model resident according to `OLLAMA_KEEP_ALIVE`.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.benchmark_ollama_planner
+```
+
+The script fixes zero GPUs, eight threads, and thinking off across all arms. It keeps the configured temperature, token limits, model, and context window. It reuses the same canonical inputs, including a seeded State/reference case, and prints per-turn token/cache counts, durations, validation, expected tool, argument values, exact-match flags, placeholders, and loaded VRAM. Timings cover the standalone backend adapter path. The interactive inspector continues to report full FastAPI handler time separately.
+
+Local run on Ollama 0.40.19 with `qwen3:1.7b`, context 4096, temperature zero, and a 1024-token completion cap. Ollama reported zero loaded VRAM for all 27 trials. Each arm used one cold balance turn, its warm repeat, and seven varying warm inputs.
+
+| Mode | Valid schema | Intended decision | Cold ms | Warm identical ms | Warm varying median ms | Cached tokens on warm varying inputs |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Native | 5/9 | 2/9 | 3,954 | 709 | 661 | 589–590 |
+| Structured | 9/9 | 2/9 | 3,692 | 1,134 | 2,187 | 135–136 |
+| Structured with examples | 9/9 | 4/9 | 4,281 | 854 | 2,007 | 353–354 |
+
+Both structured arms handled greeting and negation as direct answers. Without examples the model returned direct answers even for banking intents. With examples, both transfer arguments matched semantically and exactly, including the raw amount in تومان and JSON null for the missing amount. Balance, installment, and reference intent still missed on that arm. No textual null placeholders appeared in validated arguments. Schema validity and CPU placement do not establish banking accuracy or production latency. The earlier developer benchmark compared automatic placement and CPU-only with a forced balance schema and warm cache reuse. Its faster CPU timings do not measure the full Planner task.
 
 In the local four-case check with thinking disabled, Qwen3 returned the exact Persian balance source and a direct greeting. It returned a direct answer for installment, and its native transfer call supplied `"5000"` for «پنجاه هزار تومان». These are model-quality limits despite valid output schemas. Review arguments against the synthetic input before interpreting a decision as correct. Completion requests in that run took about 5–20 seconds on the development machine.
+
+### Standalone native-tool diagnostic
+
+With local Ollama selected, `OLLAMA_OUTPUT_MODE=native`, and thinking disabled, run the fixed synthetic probe:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.smoke_test_ollama --diagnose-balance --inspect-native
+```
+
+The comparison uses fresh-session context for «موجودی حساب اصلیم رو بگو». Both calls use the same canonical PlannerInput and request ID. Only the wire-level tools array changes. The normal app sends the full catalog. `--inspect-native` explicitly enables bounded, sanitized assistant-content and tool-call inspection in the terminal. Thinking fields and marked reasoning are excluded. Omit that flag to see the comparison and metrics without native content. A nonzero exit status means at least one exact decision failed to match.
+
+On Ollama 0.40.19 with `qwen3:1.7b`, both requests returned JSON-shaped text in `message.content` with `message.tool_calls` absent and `done_reason: stop`. The three-tool output used «حساب اصلیم». The balance-only output used «حساب اصلی». Both were rejected as `textual_tool_call`. The installed model advertised tools, and its template contained tool-call delimiters. This identifies the API response channel as the immediate cause. It does not isolate model generation from template rendering or Ollama's tool parser.
+
+| Wire catalog | Prompt tokens | Cached prompt tokens | Completion tokens | Load ms | Prompt eval ms | Generation ms | Exact validated decision |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Three tools | 710 | 589 | 20 | 14.40 | 4,825.80 | 1,775.73 | No |
+| Balance only | 567 | 386 | 19 | 3.29 | 8,874.94 | 1,751.12 | No |
+
+The original browser session's full context was unavailable. The fresh-session probe reproduces the failure mode. Its metrics came from one sequential comparison with different cache reuse. To isolate the upstream cause, compare a known-working native balance prompt against this prompt with the same local model and settings, inspecting the server's rendered tool template and tool parser behavior on synthetic input. Keep the application's native-call requirement in place.
 
 ## Project structure
 
