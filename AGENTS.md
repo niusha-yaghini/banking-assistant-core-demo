@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Niusha is an agentic banking assistant under incremental development. This repository runs a local playground for inspecting the OpenRouter Planner's structured context and validated decisions.
+Niusha is an agentic banking assistant under incremental development. The local playground inspects structured context and validated decisions from the explicitly selected OpenRouter or local Ollama Planner.
 
 ## Development Principles
 
@@ -17,7 +17,7 @@ Niusha is an agentic banking assistant under incremental development. This repos
 - The session store stages and publishes each turn atomically in memory. It stores the transcript, cumulative State, and full request-level Tools History per session.
 - State preserves one typed task per accepted request. Tools History groups ordered calls under each request ID.
 - The Context Builder reads session data and the stable Tools Catalog and returns a detached six-field PlannerInput.
-- The interactive route and standalone smoke CLI share the OpenRouter adapter. The store stages the turn, calls the Planner outside the global lock, and commits only validated results. The legacy rule-based module serves isolated tests and comparison.
+- The interactive route and corresponding smoke CLI share each provider's adapter. The store stages the turn, calls the Planner outside the global lock, and commits only validated results. The legacy rule-based module serves isolated tests and comparison.
 - The frontend inspector renders backend values and exposes full stored history separately from the Planner context.
 - The session response exposes the exact pre-inference input, validated output, and allowlisted diagnostics separately from the post-processing snapshot. Failed inference commits nothing. One in-flight turn per session prevents duplicate commits, and reset invalidates late results.
 
@@ -26,7 +26,8 @@ flowchart LR
     UI[Playground UI] --> API[FastAPI]
     API --> Store[Stage session turn]
     Store --> Builder[Pre-inference Context Builder]
-    Builder --> Adapter[Shared OpenRouter inference]
+    Builder --> Adapter[Configured Planner adapter]
+    Adapter -->|Local inventory and native chat| Local[Ollama on loopback]
     Adapter --> Cache[Bounded endpoint metadata cache]
     Cache -->|Miss or expiry: endpoint GET| OR
     Adapter --> Commit[Validate and commit decision]
@@ -69,6 +70,7 @@ flowchart LR
 | `app/rule_based_processor.py` | Temporary selection and extraction |
 | `app/tools_catalog.py` | Three provider-independent tool definitions and generated parameter schemas |
 | `app/openrouter_smoke.py`, `scripts/smoke_test_openrouter.py` | Isolated OpenRouter adapters, transport, and synthetic smoke CLI |
+| `app/ollama.py`, `scripts/smoke_test_ollama.py` | Loopback-only native Ollama adapter and synthetic smoke CLI |
 | `static/` | HTML, CSS, browser JavaScript, and local Shabnam assets |
 | `tests/` | Contract, processor, store, context, API, and Chrome regression tests |
 | `requirements.txt`, `README.md` | Dependencies, setup, and usage examples |
@@ -100,6 +102,8 @@ Execute applicable tests after changes. Report actual results and identify skipp
 Keep normal tests offline with mocked HTTP transport and synthetic keys. A live smoke run is explicit and defaults to a single inference.
 
 ## External Provider Configuration
+
+Select `openrouter` (default) or `ollama` explicitly with `LLM_PROVIDER`. Local Ollama accepts only a literal HTTP loopback origin, an installed local model tag, and `LLM_DATA_COLLECTION=deny`. Verify the model inventory before chat, reject remote aliases and redirects, and send no credentials. Use the lifespan-owned pool and native tool definitions. Qwen3 thinking is disabled by default. Keep reported metrics separate from Planner contracts and preserve Persian values and JSON null. For manual synthetic verification run `.\.venv\Scripts\python.exe -m scripts.smoke_test_ollama --all`. Keep ordinary tests offline.
 
 Use the variables documented in `.env.example`. Process environment values take precedence over untracked local `.env`. Keep credentials out of source, logs, frontend payloads, test fixtures, and diagnostics. Preserve Git exclusions and never display authorization headers or provider reasoning.
 
@@ -133,7 +137,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phase 05.3 integrates the Phase 05.2 OpenRouter adapter into the localhost playground. Sessions use a single in-memory server process. Phase 05.3 verification uses offline mocks and headless Chrome. Manual live browser checks are separate. Execution prerequisites and tool execution belong to a later phase.
+Phase 05.5 adds optional local Ollama inference alongside OpenRouter. Sessions use a single in-memory server process. Automated verification uses offline mocks and headless Chrome. Manual synthetic model checks are separate. Execution prerequisites and tool execution belong to a later phase.
 
 ## Documentation Maintenance
 

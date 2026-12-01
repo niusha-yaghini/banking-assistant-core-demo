@@ -58,6 +58,8 @@ def redact_diagnostic(value, api_key: str):
     if isinstance(value, list):
         return [redact_diagnostic(item, api_key) for item in value]
     if isinstance(value, str):
+        if not api_key:
+            return _SECRET_PATTERN.sub("[REDACTED]", value)
         escaped_key = json.dumps(api_key, ensure_ascii=False)[1:-1]
         return _SECRET_PATTERN.sub("[REDACTED]", value.replace(api_key, "[REDACTED]").replace(
             escaped_key, "[REDACTED]"
@@ -113,13 +115,20 @@ class EligibleEndpoint:
     completion_price: str | int | float
 
 
-def load_config(env_file: Path | None = None) -> OpenRouterConfig:
+def read_environment(env_file: Path | None = None) -> dict[str, str | None]:
     if env_file is None:
         env_file = Path(__file__).resolve().parent.parent / ".env"
     try:
-        values = {**dotenv_values(env_file, interpolate=False), **os.environ}
+        return {**dotenv_values(env_file, interpolate=False), **os.environ}
     except (OSError, UnicodeError):
         raise SmokeError("Could not read local environment configuration.") from None
+
+
+def load_config(
+    env_file: Path | None = None, *, values: dict[str, str | None] | None = None,
+) -> OpenRouterConfig:
+    if values is None:
+        values = read_environment(env_file)
 
     def get(name: str, default: str = "") -> str:
         return (values.get(name, default) or "").strip()
@@ -151,13 +160,11 @@ def load_config(env_file: Path | None = None) -> OpenRouterConfig:
         raise SmokeError("LLM temperature, timeout, and max token settings must be numeric.") from None
 
 
-def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: EligibleEndpoint) -> dict:
-    if endpoint.data_collection != config.data_collection:
-        raise SmokeError("The request data policy must match the preflight policy.")
+def planner_messages(context: PlannerInput, api_key: str = "") -> list[dict]:
     if context.user_request is None:
         raise SmokeError("A current synthetic user request is required.")
     history = context.model_dump(mode="json")
-    if redact_diagnostic(history, config.api_key) != history:
+    if redact_diagnostic(history, api_key) != history:
         raise SmokeError("The synthetic context contains credential-like text.")
     # The current text is sent once as the final user message.
     for entry in history["tools_history"]:
@@ -171,15 +178,25 @@ def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: Eli
     }
     if context.experiment is not None:
         data["experiment"] = history["experiment"]
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "Context data (JSON): " + json.dumps(data, ensure_ascii=False)},
+        *history["chat_history"],
+        {"role": "user", "content": context.user_request.message},
+    ]
+
+
+def native_tools(context: PlannerInput) -> list[dict]:
+    return [{"type": "function", "function": tool.model_dump(mode="json")} for tool in context.tools_catalog]
+
+
+def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: EligibleEndpoint) -> dict:
+    if endpoint.data_collection != config.data_collection:
+        raise SmokeError("The request data policy must match the preflight policy.")
     request = {
         "model": config.model,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": "Context data (JSON): " + json.dumps(data, ensure_ascii=False)},
-            *history["chat_history"],
-            {"role": "user", "content": context.user_request.message},
-        ],
-        "tools": [{"type": "function", "function": tool.model_dump(mode="json")} for tool in context.tools_catalog],
+        "messages": planner_messages(context, config.api_key),
+        "tools": native_tools(context),
         "tool_choice": "auto",
         "stream": False,
         "temperature": config.temperature,

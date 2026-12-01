@@ -1,8 +1,8 @@
 # Niusha Planner Playground
 
-Phase 05.4.3 — Provider Metadata Cache and Client Reuse
+Phase 05.5 — Local Ollama Planner
 
-The local playground uses OpenRouter native tool calling to select a banking tool or return a direct answer. It displays the exact six-field pre-inference context, the validated decision, and the committed session snapshot. Model-derived arguments are unverified development data.
+The local playground uses native tool calling through explicitly selected OpenRouter or local Ollama. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
 
 ## Run locally on Windows PowerShell
 
@@ -35,6 +35,36 @@ Open `http://127.0.0.1:8000`. To run the tests:
 
 The browser regression tests use Playwright and an installed Chrome browser. Install Playwright into the virtual environment with `python -m pip install playwright` to include those tests in the same run.
 
+## Local Ollama on Windows
+
+With Ollama running and `qwen3:1.7b` installed, set these values in your local `.env` and restart the app. Process environment overrides take precedence. Switch back by setting `LLM_PROVIDER=openrouter` and restoring the corresponding model and URL.
+
+```dotenv
+LLM_PROVIDER=ollama
+LLM_MODEL=qwen3:1.7b
+LLM_BASE_URL=http://127.0.0.1:11434
+LLM_REASONING_ENABLED=false
+LLM_DATA_COLLECTION=deny
+OLLAMA_NUM_CTX=4096
+OLLAMA_KEEP_ALIVE=30m
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# Separate terminal for the standalone smoke test
+.\.venv\Scripts\python.exe -m scripts.smoke_test_ollama --all
+```
+
+The smoke CLI defaults to balance and accepts `--case balance`, `--case installment`, `--case transfer`, or `--case no-tool`. It compares decision type and tool and shows argument values for manual comparison. If the local machine needs more time, adjust `LLM_TIMEOUT_SECONDS` explicitly.
+
+The adapter permits literal HTTP loopback origins, disables proxy inheritance and redirects, and checks that the configured model appears in Ollama's local inventory without remote metadata before sending a prompt. It sends no credentials and trusts the loopback daemon and its inventory. To also disable cloud features at the daemon, use Ollama local-only mode. Use synthetic inputs for both providers. [Ollama local-only configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
+
+A successful local turn makes one loopback inventory GET and one native chat POST through the lifespan-owned pool. Qwen3 receives `think: false` by default. The app validates native arguments, preserves returned Persian text and JSON null, and rejects tool-shaped assistant text. Model output can still choose the wrong intent or omit or translate a supplied argument. [Ollama native chat API](https://docs.ollama.com/api/chat)
+
+Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, and validation status. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
+
+In the local four-case check with thinking disabled, Qwen3 returned the exact Persian balance source and a direct greeting. It returned a direct answer for installment, and its native transfer call supplied `"5000"` for «پنجاه هزار تومان». These are model-quality limits despite valid output schemas. Review arguments against the synthetic input before interpreting a decision as correct. Completion requests in that run took about 5–20 seconds on the development machine.
+
 ## Project structure
 
 | Path | Responsibility |
@@ -46,6 +76,7 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 | `app/context_builder.py` | Read-only inspection snapshots and bounded history |
 | `app/tools_catalog.py` | Three provider-independent tool descriptions and generated JSON Schemas |
 | `app/openrouter_smoke.py` | Configuration, catalog preflight, SDK transport, and native tool adapters |
+| `app/ollama.py`, `scripts/smoke_test_ollama.py` | Loopback-only native chat adapter and standalone synthetic smoke test |
 | `scripts/smoke_test_openrouter.py` | Standalone synthetic request cases and diagnostics |
 | `static/index.html`, `styles.css`, `app.js` | Conversation and JSON inspector |
 | `static/fonts/` | Locally served [Shabnam v5.0.1 Without Latin](https://github.com/rastikerdar/shabnam-font/tree/v5.0.1/dist/Without-Latin) and its upstream license |
@@ -59,7 +90,8 @@ flowchart LR
     UI[Playground UI] --> API[FastAPI]
     API --> Store[Stage session turn]
     Store --> Builder[Pre-inference Context Builder]
-    Builder --> Adapter[Shared OpenRouter inference]
+    Builder --> Adapter[Configured Planner adapter]
+    Adapter -->|Local inventory and native chat| Local[Ollama on loopback]
     Adapter --> Cache[Bounded endpoint metadata cache]
     Cache -->|Miss or expiry: endpoint GET| OR
     Adapter --> Commit[Validate and commit decision]
@@ -136,7 +168,7 @@ Argument models define the catalog's provider-independent JSON Schemas and valid
 
 1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
 2. Under a short lock, the store stages the new request and an empty history record. The read-only Context Builder constructs the exact pre-inference context from this staged snapshot.
-3. Outside the lock, the shared OpenRouter adapter verifies the free route, sends one completion request, and validates the decision. The store maps it to a task and reply, records any selected call with a null result, and commits the whole turn together. The active chat path uses the LLM exclusively.
+3. Outside the lock, the selected adapter verifies its route, sends one completion request, and validates the decision. The store maps it to a task and reply, records any selected call with a null result, and commits the whole turn together.
 4. After processing, the read-only Context Builder takes at most three prior messages, includes all State tasks, and matches Tools History by current request ID. The current message and its reply stay outside `chat_history`. The updated snapshot contains the new task and any selected call.
 5. The browser defaults to **Actual Planner Input — Before Inference** and can switch to **Current Session Snapshot — After Processing**. Output and allowlisted diagnostics are separate. Copy JSON copies the selected input view. Planner Output has a separate copy action.
 
@@ -146,7 +178,7 @@ A browser reload starts a new session. State is process-local and disappears on 
 
 Interactive `allow` requires `LLM_SYNTHETIC_DEVELOPMENT_MODE=true` and explicit acknowledgement per session. Reset clears it. The default data policy is `deny`. Obvious long numeric identifiers and credential-like strings are blocked. These checks are limited and users must provide only synthetic, non-confidential input. The application is a localhost development playground. Banking tool execution belongs to a future phase.
 
-## Planner performance baseline
+## OpenRouter performance baseline
 
 Configuration loads when the application is created. FastAPI's lifespan opens one HTTP client and one OpenAI SDK client and closes the owned pool at shutdown. The message handler runs synchronous network I/O in a worker thread outside the session lock. It stages the request, builds pre-inference context, checks endpoint eligibility from technical metadata, submits one completion, validates the output, and commits the turn atomically.
 

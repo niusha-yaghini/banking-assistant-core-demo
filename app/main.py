@@ -11,7 +11,8 @@ from fastapi.staticfiles import StaticFiles
 
 from .context_builder import ContextBuilder
 from .contracts import InferenceInspection, InteractiveSubmission, PlannerInput, SessionResponse, ToolRequest
-from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, load_config, redact_diagnostic, run_smoke
+from .ollama import OllamaConfig, OllamaRuntime, load_planner_config as load_config
+from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, redact_diagnostic, run_smoke
 from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 
@@ -45,7 +46,10 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal runtime
-        runtime = OpenRouterRuntime(config, transport) if config is not None else None
+        if isinstance(config, OllamaConfig):
+            runtime = OllamaRuntime(config, transport)
+        elif config is not None:
+            runtime = OpenRouterRuntime(config, transport)
         try:
             yield
         finally:
@@ -74,7 +78,10 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ ساختگی استفاده کنید.", {})
         report: dict = {"timings_ms": timings}
         try:
-            output = run_smoke(pre, config, report, runtime=runtime)
+            output = (
+                runtime.plan(pre, report) if isinstance(runtime, OllamaRuntime)
+                else run_smoke(pre, config, report, runtime=runtime)
+            )
         except SmokeError as error:
             provider_status = report.get("provider_error", {}).get("http_status")
             raise TurnFailure(
@@ -178,7 +185,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
     return app
 
 
-def inspection_diagnostics(report: dict, config: OpenRouterConfig, **extra) -> dict:
+def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig, **extra) -> dict:
     native = report.get("native_response", {})
     usage = native.get("usage", {})
     choices = native.get("choices", [])
@@ -207,6 +214,7 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig, **extra) -> d
         "finish_reason": choices[0].get("finish_reason") if choices else None,
         "data_collection": config.data_collection,
         "provider_error": report.get("provider_error"),
+        **({"ollama": report["ollama"]} if "ollama" in report else {}),
         **extra,
     }, config.api_key)
 
