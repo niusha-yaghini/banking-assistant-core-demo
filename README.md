@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.5.2 — Ollama Structured Output and CPU Inference
+Phase 05.5.3 — Planner Decision Boundary and Tool Selection
 
 The local playground uses native tool calling through explicitly selected OpenRouter or local Ollama. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
 
@@ -64,6 +64,10 @@ The smoke CLI defaults to balance and accepts `--case balance`, `--case installm
 The adapter permits literal HTTP loopback origins, disables proxy inheritance and redirects, and checks that the configured model appears in Ollama's local inventory without remote metadata before sending a prompt. It sends no credentials and trusts the loopback daemon and its inventory. To also disable cloud features at the daemon, use Ollama local-only mode. Use synthetic inputs for both providers. [Ollama local-only configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 
 A successful local turn makes one loopback inventory GET and one native chat POST through the lifespan-owned pool. Qwen3 receives `think: false` by default. The app validates native arguments, preserves returned Persian text and JSON null, and rejects tool-shaped assistant text. Model output can still choose the wrong intent or omit or translate a supplied argument. [Ollama native chat API](https://docs.ollama.com/api/chat)
+
+The Planner selects a catalog tool and extracts arguments for supported banking requests, including requests with missing details. Missing arguments use JSON null. It reserves direct replies for requests that need no catalog tool. The conversation shows the selected tool name, and Planner Output shows the full validated decision. State and Tools History record the selection with status `selected`, and the tool call's result stays null. The playground never executes banking tools. Schema validation checks the decision's shape and allowed values. Tool choice and argument accuracy still depend on the model.
+
+The Phase 05.5.3 CPU benchmark adds «موجودی کارتم چقدره» to the Phase 05.5.2 cases. Run `python -m scripts.benchmark_ollama_planner` with the local configuration above. Each arm reports schema validity, decision type, tool match, exact arguments including nulls, token counts, and cold and warm timings. With Qwen3 1.7B and eight CPU threads, structured mode with examples produced 10/10 schema-valid decisions and selected the correct tool on 7/8 banking attempts. Only 4/8 banking attempts had exact arguments. One banking request received a direct answer. A live Chrome check of the added card prompt showed `balance` with source `کارتم` in the inspector and a null tool result in history. The model remains experimental because it can invent missing values, change Persian wording, or miss a supported request.
 
 Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
 

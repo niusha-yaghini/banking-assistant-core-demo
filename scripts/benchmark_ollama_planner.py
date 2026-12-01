@@ -24,6 +24,7 @@ def cases():
     )
     rows = [
         ("balance", "موجودی حساب اصلیم رو بگو", "balance", {"source": "حساب اصلیم"}),
+        ("reported_card", "موجودی کارتم چقدره", "balance", {"source": "کارتم"}),
         ("balance_null", "چقد پول دارم؟", "balance", {"source": None}),
         ("installment", "قسط وام ازدواج رو بده", "installment_payment", {"destination": "وام ازدواج"}),
         ("transfer", "پنجاه هزار تومان بزن به علی", "money_transfer",
@@ -75,13 +76,18 @@ def main():
                 standalone_backend = elapsed_ms(started)
                 native = report.get("native_response", {})
                 actual_args = output.get("arguments") if output else None
-                matched = output is not None and output.get("tool") == expected_tool
+                expected_type = "TOOL_REQUEST" if expected_tool else "FINAL_ANSWER"
+                decision = output.get("type") if output else None
+                matched = decision == "TOOL_REQUEST" and output.get("tool") == expected_tool
                 resident = loaded_model(runtime)
                 print(json.dumps({
                     "mode": mode, "few_shot": few_shot, "phase": phase, "case": name,
                     "schema_valid": report.get("schema_validation") == "passed",
-                    "expected_tool": expected_tool, "tool_correct": matched, "arguments": actual_args,
-                    "exact_arguments": actual_args == expected_args if matched and expected_args is not None else None,
+                    "expected_type": expected_type, "decision_type": decision,
+                    "decision_type_correct": decision == expected_type,
+                    "expected_tool": expected_tool, "actual_tool": output.get("tool") if output else None,
+                    "tool_correct": matched if expected_tool else None, "arguments": actual_args,
+                    "exact_arguments": matched and actual_args == expected_args if expected_tool else None,
                     "placeholders": [
                         key for key, value in (actual_args or {}).items()
                         if isinstance(value, str) and value.strip().casefold() in {"none", "null", "undefined"}

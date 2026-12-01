@@ -249,6 +249,7 @@ def test_environment_preserves_explicit_zero(monkeypatch):
 
 @pytest.mark.parametrize("decision", [
     {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": None}},
+    {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": "کارتم"}},
     {"type": "TOOL_REQUEST", "tool": "installment_payment", "arguments": {"destination": "وام ازدواج"}},
     {"type": "TOOL_REQUEST", "tool": "money_transfer", "arguments": {"amount": "پنجاه هزار تومان", "destination": "علی"}},
     {"type": "FINAL_ANSWER", "message": "سلام"},
@@ -270,7 +271,8 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         branches = format_schema["anyOf"]
         assert len(branches) == 4
         assert all(branch["additionalProperties"] is False for branch in branches)
-        for branch, tool in zip(branches[1:], catalog, strict=True):
+        assert branches[-1]["properties"]["type"]["const"] == "FINAL_ANSWER"
+        for branch, tool in zip(branches[:-1], catalog, strict=True):
             assert branch["properties"]["tool"]["const"] == tool["name"]
             args = branch["properties"]["arguments"]
             assert args["additionalProperties"] is False
@@ -280,10 +282,12 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
-        result = client.post(f"{url}/messages", json={"message": "پیام ساختگی"})
+        message = "موجودی کارتم چقدره" if decision.get("arguments") == {"source": "کارتم"} else "پیام ساختگی"
+        result = client.post(f"{url}/messages", json={"message": message})
         assert result.status_code == 200
         payload = result.json()
         assert payload["inference"]["output"] == decision
+        assert payload["messages"][-1]["content"] == (decision.get("tool") or decision["message"])
         assert len(payload["inference"]["pre_inference"]) == 6
         assert payload["inference"]["diagnostics"]["ollama_execution"] == {
             "requested_num_gpu": 0, "requested_num_thread": 8, "output_mode": "structured", "few_shot": True,

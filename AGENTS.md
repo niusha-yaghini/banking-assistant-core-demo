@@ -59,6 +59,8 @@ flowchart LR
 
 `balance`, `installment_payment`, and `money_transfer` are catalog entries used for semantic selection and argument extraction. Preserve original Persian wording and amounts. The active path applies the validated decision without running a banking tool.
 
+For supported banking requests, instruct the Planner to select a tool even when arguments are missing. Represent missing values as JSON null. Reserve direct answers for requests that need no catalog tool. The Planner must avoid claims of banking work in progress or completed. The conversation shows only the tool name for a validated selection and the inspector shows the full decision. Evaluate semantic accuracy separately from schema validity and keep benchmark prompts distinct from few-shot examples.
+
 ## Repository Structure
 
 | Path | Responsibility |
