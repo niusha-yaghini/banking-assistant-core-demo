@@ -94,7 +94,14 @@ def test_session_lifecycle_and_response_contracts(client):
         assert fetched.status_code == 200
         assert PlannerInput.model_validate(fetched.json()) == context
         assert client.get(f"{url}/context").json() == fetched.json() == response.json()["planner_input"]
-        assert client.get(url).json() == response.json()
+        submitted = response.json()
+        timings = submitted["inference"]["diagnostics"]["timings_ms"]
+        for field in (
+            "session_staging", "session_validation", "session_commit",
+            "post_processing_context", "response_model_serialization", "total_backend",
+        ):
+            assert timings.pop(field) >= 0
+        assert client.get(url).json() == submitted
 
     assert len(request_ids) == len(examples)
     assert len(call_ids) == sum(tool is not None for _, tool, _ in examples)

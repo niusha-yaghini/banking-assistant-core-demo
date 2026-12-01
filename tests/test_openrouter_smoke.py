@@ -209,6 +209,7 @@ def test_sdk_integration_uses_verified_model_and_no_fallback(context, monkeypatc
     assert diagnostics["native_response"]["cost_usd"] == 0
     assert diagnostics["latency_ms"] >= 0
     assert diagnostics["native_response"]["usage"]["completion_tokens"] is None
+    assert diagnostics["native_response"]["usage"]["reasoning_tokens"] is None
     assert "hidden reasoning" not in repr(diagnostics)
     assert TEST_KEY not in repr(diagnostics)
 
@@ -317,8 +318,11 @@ def test_incompatible_endpoint_never_sends_inference(context, config):
         assert request.method == "GET"
         return httpx.Response(200, json=catalog(supported_parameters=["tool_choice", "temperature", "max_tokens"]))
 
+    diagnostics = {}
     with pytest.raises(SmokeError, match="Missing advertised parameters: tools"):
-        run_smoke(context, config, {}, transport=httpx.MockTransport(handle))
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    assert diagnostics["external_http_request_count"] == 1
+    assert diagnostics["external_http"]["completion_request"] == {"count": 0, "duration_ms": None}
 
 
 def test_timeout_is_sanitized_and_never_retried(context, config):

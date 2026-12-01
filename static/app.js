@@ -10,6 +10,7 @@ const acknowledgement = document.querySelector("#acknowledgement");
 const acknowledgementLabel = document.querySelector("#acknowledgement-label");
 const developmentWarning = document.querySelector("#development-warning");
 const diagnosticView = document.querySelector("#diagnostics");
+const timingSummary = document.querySelector("#timing-summary");
 const log = document.querySelector("#conversation-log");
 const count = document.querySelector("#message-count");
 const statusLine = document.querySelector("#status");
@@ -114,7 +115,7 @@ function render(response) {
   acknowledgementLabel.hidden = !response.acknowledgement_required;
   acknowledgement.checked = false;
   document.querySelector("#planner-output").textContent = JSON.stringify(response.inference?.output ?? null, null, 2);
-  diagnosticView.textContent = JSON.stringify(response.inference?.diagnostics ?? null, null, 2);
+  renderDiagnostics(response.inference?.diagnostics);
   const messages = response.messages.map(({ role, content }) => {
     const bubble = document.createElement("p");
     bubble.className = "message";
@@ -134,6 +135,17 @@ function render(response) {
   log.scrollTop = log.scrollHeight;
   count.textContent = `${total} ${total === 1 ? "message" : "messages"}`;
   sessionId = response.session_id;
+}
+
+function renderDiagnostics(diagnostics) {
+  diagnosticView.textContent = JSON.stringify(diagnostics ?? null, null, 2);
+  const total = diagnostics?.timings_ms?.total_backend;
+  const count = diagnostics?.external_http_request_count;
+  timingSummary.hidden = total == null && count == null;
+  timingSummary.textContent = [
+    total == null ? "" : `Backend: ${total} ms`,
+    count == null ? "" : `External HTTP requests: ${count}`,
+  ].filter(Boolean).join(" · ");
 }
 
 function setBusy(value) {
@@ -157,7 +169,7 @@ async function update(path, pendingText, body) {
     setStatus("");
   } catch (error) {
     if (error.turnCommitted === false && error.status !== 409) {
-      diagnosticView.textContent = JSON.stringify(error.diagnostics ?? null, null, 2);
+      renderDiagnostics(error.diagnostics);
       if (error.diagnostics) document.querySelector("#inference-diagnostics").open = true;
       setStatus(error.message, true);
     } else if (sessionId && error.status !== 422) {

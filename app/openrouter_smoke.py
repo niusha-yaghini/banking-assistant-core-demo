@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from time import monotonic
+from time import perf_counter
 
 import httpx
 from dotenv import dotenv_values
@@ -16,6 +16,7 @@ from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 from pydantic import TypeAdapter, ValidationError
 
 from .contracts import PlannerInput, PlannerOutput
+from .profiling import elapsed_ms, measure
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
@@ -35,6 +36,7 @@ SYSTEM_PROMPT = (
     "Select by meaning and use native tool calling for a matching banking request, with at most "
     "one tool call. Use available user-provided information, preserving raw monetary amounts "
     "and units. Keep aliases, names, loans and destinations in their original language. "
+    'Use actual JSON null for missing values, never textual placeholders "None", "null", or "undefined". '
     "For supported intents, select the tool with null for unknown arguments instead of asking "
     "for clarification. Never invent account or card numbers, recipients, amounts, balances, "
     "or banking details. When no tool is appropriate, answer directly and concisely in "
@@ -233,7 +235,7 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-def parse_decision(response: dict, context: PlannerInput) -> PlannerOutput:
+def _parse_output(response: dict, context: PlannerInput) -> dict:
     choices = response.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise SmokeError("Expected exactly one completion choice.")
@@ -269,8 +271,19 @@ def parse_decision(response: dict, context: PlannerInput) -> PlannerOutput:
         if finish != "stop":
             raise SmokeError("The completion did not finish with a supported outcome.")
         decision = {"type": "FINAL_ANSWER", "message": content}
+    return decision
+
+
+def parse_decision(
+    response: dict, context: PlannerInput, *, timings: dict[str, float] | None = None,
+) -> PlannerOutput:
+    if timings is None:
+        timings = {}
+    with measure(timings, "output_parsing"):
+        decision = _parse_output(response, context)
     try:
-        return _OUTPUT.validate_python(decision)
+        with measure(timings, "output_validation"):
+            return _OUTPUT.validate_python(decision)
     except ValidationError:
         raise SmokeError("The model decision failed schema validation.") from None
 
@@ -383,6 +396,8 @@ def _response_fragment(response: dict) -> dict:
         finish = choice.get("finish_reason")
         choices.append({"finish_reason": finish if isinstance(finish, str) else None, "message": fragment})
     usage = response.get("usage")
+    token_details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    reasoning = token_details.get("reasoning_tokens") if isinstance(token_details, dict) else None
     cost = usage.get("cost") if isinstance(usage, dict) else None
     return {
         "model": response.get("model") if isinstance(response.get("model"), str) else None,
@@ -390,8 +405,11 @@ def _response_fragment(response: dict) -> dict:
         "cost_usd": cost if type(cost) in (int, float) and math.isfinite(cost) else None,
         "choices": choices,
         "usage": {
-            key: usage.get(key) if isinstance(usage, dict) and type(usage.get(key)) is int else None
-            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            **{
+                key: usage.get(key) if isinstance(usage, dict) and type(usage.get(key)) is int else None
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            },
+            "reasoning_tokens": reasoning if type(reasoning) is int and reasoning >= 0 else None,
         },
     }
 
@@ -400,14 +418,24 @@ def run_smoke(
     context: PlannerInput, config: OpenRouterConfig, diagnostics: dict,
     *, transport: httpx.BaseTransport | None = None,
 ) -> PlannerOutput:
+    timings = diagnostics.setdefault("timings_ms", {})
+    external = {
+        stage: {"count": 0, "duration_ms": None}
+        for stage in ("model_catalog_request", "endpoint_catalog_request", "completion_request")
+    }
     diagnostics.update(
         configured_model=config.model,
         data_collection=config.data_collection,
         planner_input=redact_diagnostic(context.model_dump(mode="json"), config.api_key),
         schema_validation="not run",
+        external_http=external,
+        external_http_request_count=0,
     )
 
     def restrict_headers(request: httpx.Request) -> None:
+        stage = "completion_request" if request.method == "POST" else "endpoint_catalog_request"
+        external[stage]["count"] += 1
+        diagnostics["external_http_request_count"] += 1
         # The SDK also reads OpenAI-specific header overrides from the process environment.
         request.headers = httpx.Headers({"Host": request.url.host, "Accept": "application/json"})
         if request.method == "POST":
@@ -419,14 +447,22 @@ def run_smoke(
                 "X-Stainless-Raw-Response": "true",
             })
 
-    with httpx.Client(
-        timeout=config.timeout, transport=transport, trust_env=False, follow_redirects=False,
-        event_hooks={"request": [restrict_headers]},
-    ) as http:
+    with measure(timings, "http_client_setup"):
+        http = httpx.Client(
+            timeout=config.timeout, transport=transport, trust_env=False, follow_redirects=False,
+            event_hooks={"request": [restrict_headers]},
+        )
+    with http:
         try:
-            response = http.get(f"{config.base_url}/models/{config.model}/endpoints")
-            response.raise_for_status()
-            endpoint = select_endpoint(response.json(), config)
+            try:
+                with measure(timings, "endpoint_catalog_request"):
+                    response = http.get(f"{config.base_url}/models/{config.model}/endpoints")
+            finally:
+                if external["endpoint_catalog_request"]["count"]:
+                    external["endpoint_catalog_request"]["duration_ms"] = timings["endpoint_catalog_request"]
+            with measure(timings, "provider_validation"):
+                response.raise_for_status()
+                endpoint = select_endpoint(response.json(), config)
         except httpx.HTTPStatusError as error:
             diagnostics["provider_error"] = _error_details(error.response, config.api_key)
             raise _status_failure(error.response.status_code) from None
@@ -437,22 +473,26 @@ def run_smoke(
         except ValueError:
             raise SmokeError("OpenRouter returned an invalid catalog response.") from None
 
-        request = build_request(context, config, endpoint)
+        with measure(timings, "input_adapter"):
+            request = build_request(context, config, endpoint)
         diagnostics["endpoint"] = endpoint.tag
         diagnostics["supported_parameters"] = sorted(endpoint.supported_parameters)
         diagnostics["parallel_tool_calls"] = "included as false" if "parallel_tool_calls" in request else "omitted"
         diagnostics["native_request"] = request
         sdk_body = {key: value for key, value in request.items() if key != "provider"}
-        started = monotonic()
+        started = perf_counter()
         try:
-            client = OpenAI(
-                api_key=config.api_key, base_url=config.base_url, timeout=config.timeout,
-                max_retries=0, http_client=http, organization="", project="",
-            )
-            raw = client.chat.completions.with_raw_response.create(
-                **sdk_body, extra_body={"provider": request["provider"]},
-            )
-            payload = raw.http_response.json()
+            with measure(timings, "sdk_client_setup"):
+                client = OpenAI(
+                    api_key=config.api_key, base_url=config.base_url, timeout=config.timeout,
+                    max_retries=0, http_client=http, organization="", project="",
+                )
+            with measure(timings, "completion_request"):
+                raw = client.chat.completions.with_raw_response.create(
+                    **sdk_body, extra_body={"provider": request["provider"]},
+                )
+            with measure(timings, "completion_json_decode"):
+                payload = raw.http_response.json()
         except APITimeoutError:
             raise SmokeError("OpenRouter inference timed out.") from None
         except APIConnectionError:
@@ -463,7 +503,9 @@ def run_smoke(
         except (APIError, ValueError):
             raise SmokeError("OpenRouter returned a malformed completion.") from None
         finally:
-            diagnostics["latency_ms"] = round((monotonic() - started) * 1000, 2)
+            diagnostics["latency_ms"] = elapsed_ms(started)
+            if external["completion_request"]["count"]:
+                external["completion_request"]["duration_ms"] = timings["completion_request"]
     if isinstance(payload, dict) and payload.get("error"):
         diagnostics["provider_error"] = _error_details(raw.http_response, config.api_key, payload)
         raise SmokeError("OpenRouter returned an embedded provider error.")
@@ -471,7 +513,7 @@ def run_smoke(
         raise SmokeError("OpenRouter returned an invalid completion or an embedded provider error.")
     diagnostics["native_response"] = redact_diagnostic(_response_fragment(payload), config.api_key)
     try:
-        decision = parse_decision(payload, context)
+        decision = parse_decision(payload, context, timings=timings)
         values = decision.model_dump()
         if redact_diagnostic(values, config.api_key) != values:
             raise SmokeError("The model response contained credential-like text.")
@@ -479,4 +521,10 @@ def run_smoke(
         diagnostics["schema_validation"] = "failed"
         raise
     diagnostics["schema_validation"] = "passed"
+    if decision.type == "TOOL_REQUEST":
+        diagnostics["argument_quality_warnings"] = [
+            {"argument": name, "code": "textual_null_placeholder"}
+            for name, value in decision.arguments.model_dump().items()
+            if isinstance(value, str) and value.strip().casefold() in {"none", "null", "undefined"}
+        ]
     return decision

@@ -43,6 +43,50 @@ def test_semantic_tool_decision_is_the_only_source_of_task_values(provider_app, 
     assert payload["planner_input"]["tools_history"][0]["tool_calls"][0]["result"] is None
 
 
+@pytest.mark.parametrize("source, warnings", [
+    (None, []),
+    ("None", [{"argument": "source", "code": "textual_null_placeholder"}]),
+    ("null", [{"argument": "source", "code": "textual_null_placeholder"}]),
+    ("حساب اصلی", []),
+])
+def test_argument_profiling_preserves_provider_values(provider_app, source, warnings):
+    def infer(body):
+        payload = completion("balance", {"source": source}).json()
+        payload["usage"]["completion_tokens_details"] = {"reasoning_tokens": 2}
+        payload["choices"][0]["message"]["reasoning"] = "hidden model trace"
+        return httpx.Response(200, json=payload)
+
+    with TestClient(provider_app(infer)) as client:
+        url, _ = create_session(client)
+        response = client.post(f"{url}/messages", json={"message": "چقدر پول دارم؟"})
+    assert response.status_code == 200
+    payload = response.json()
+    inspection = payload["inference"]
+    assert inspection["output"]["arguments"]["source"] == source
+    assert payload["planner_input"]["state"]["tasks"][0]["slots"]["source"] == source
+    assert payload["full_tools_history"][0]["tool_calls"][0]["arguments"]["source"] == source
+    diagnostics = inspection["diagnostics"]
+    assert diagnostics["argument_quality_warnings"] == warnings
+    assert diagnostics["reasoning_tokens"] == 2
+    assert "hidden model trace" not in response.text
+    assert "mock-test-credential" not in response.text
+    timings = diagnostics["timings_ms"]
+    assert {
+        "context_building", "http_client_setup", "endpoint_catalog_request", "provider_validation",
+        "input_adapter", "sdk_client_setup", "completion_request", "completion_json_decode",
+        "output_parsing", "output_validation", "session_staging", "session_validation",
+        "session_commit", "post_processing_context", "response_model_serialization", "total_backend",
+    } == timings.keys()
+    assert all(0 <= value <= timings["total_backend"] for value in timings.values())
+    assert diagnostics["latency_ms"] >= timings["completion_request"]
+    assert diagnostics["external_http_request_count"] == 2
+    assert diagnostics["external_http"] == {
+        "model_catalog_request": {"count": 0, "duration_ms": None},
+        "endpoint_catalog_request": {"count": 1, "duration_ms": timings["endpoint_catalog_request"]},
+        "completion_request": {"count": 1, "duration_ms": timings["completion_request"]},
+    }
+
+
 def test_missing_config_blocks_inference(monkeypatch):
     def missing():
         raise SmokeError("Set OPENROUTER_API_KEY in the environment or local .env.")

@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from time import perf_counter
 
 import httpx
 from fastapi import FastAPI, Request
@@ -10,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from .context_builder import ContextBuilder
 from .contracts import InferenceInspection, InteractiveSubmission, PlannerInput, SessionResponse, ToolRequest
 from .openrouter_smoke import OpenRouterConfig, SmokeError, load_config, redact_diagnostic, run_smoke
+from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 
 
@@ -50,11 +52,13 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         if requires_acknowledgement and not staged.acknowledged_synthetic:
             raise TurnFailure(403, "پیش از ارسال، استفاده از داده‌های ساختگی را تأیید کنید.", {})
 
-        pre = builder.build(staged)
+        timings: dict[str, float] = {}
+        with measure(timings, "context_building"):
+            pre = builder.build(staged)
         text = pre.user_request.message
         if SENSITIVE.search(text) or redact_diagnostic(text, config.api_key) != text:
             raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ ساختگی استفاده کنید.", {})
-        report: dict = {}
+        report: dict = {"timings_ms": timings}
         try:
             output = run_smoke(pre, config, report, transport=transport)
         except SmokeError as error:
@@ -80,11 +84,11 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
 
     store = SessionStore(plan)
 
-    def session_response(state: SessionState) -> SessionResponse:
+    def session_response(state: SessionState, context: PlannerInput | None = None) -> SessionResponse:
         return SessionResponse(
             session_id=state.session_id,
             messages=state.messages,
-            planner_input=builder.build(state),
+            planner_input=context if context is not None else builder.build(state),
             full_tools_history=state.tools_history,
             inference=state.inference,
             synthetic_development_mode=bool(config and config.synthetic_development_mode),
@@ -133,11 +137,25 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
     def get_context(session_id: str) -> PlannerInput:
         return builder.build(store.get(session_id))
 
-    @app.post("/api/sessions/{session_id}/messages")
-    def submit_message(session_id: str, submission: InteractiveSubmission) -> SessionResponse:
-        return session_response(store.submit(
-            session_id, submission, acknowledge_synthetic=submission.acknowledge_synthetic,
-        ))
+    @app.post("/api/sessions/{session_id}/messages", response_model=SessionResponse)
+    def submit_message(session_id: str, submission: InteractiveSubmission) -> JSONResponse:
+        started = perf_counter()
+        timings: dict[str, float] = {}
+        try:
+            state = store.submit(
+                session_id, submission, acknowledge_synthetic=submission.acknowledge_synthetic,
+                timings=timings,
+            )
+        except TurnFailure as error:
+            error.diagnostics.setdefault("timings_ms", {}).update(timings, total_backend=elapsed_ms(started))
+            raise
+        with measure(timings, "post_processing_context"):
+            context = builder.build(state)
+        with measure(timings, "response_model_serialization"):
+            payload = session_response(state, context).model_dump(mode="json")
+        timings["total_backend"] = elapsed_ms(started)
+        payload["inference"]["diagnostics"]["timings_ms"].update(timings)
+        return JSONResponse(payload)
 
     @app.post("/api/sessions/{session_id}/reset")
     def reset_session(session_id: str) -> SessionResponse:
@@ -159,6 +177,11 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig, **extra) -> d
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
         "total_tokens": usage.get("total_tokens"),
+        "reasoning_tokens": usage.get("reasoning_tokens"),
+        "argument_quality_warnings": report.get("argument_quality_warnings", []),
+        "timings_ms": report.get("timings_ms", {}),
+        "external_http": report.get("external_http"),
+        "external_http_request_count": report.get("external_http_request_count", 0),
         "cost_usd": native.get("cost_usd"),
         "finish_reason": choices[0].get("finish_reason") if choices else None,
         "data_collection": config.data_collection,

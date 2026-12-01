@@ -2,6 +2,7 @@ from copy import deepcopy
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from threading import Lock
+from time import perf_counter
 from uuid import uuid4
 
 from pydantic import JsonValue, TypeAdapter
@@ -10,6 +11,7 @@ from .contracts import (
     ChatMessage, InferenceInspection, MessageSubmission, RequestToolHistory, State, Task,
     ToolCallRecord, ToolName, ToolRequest, UserRequest,
 )
+from .profiling import elapsed_ms, measure
 
 
 TASK_ADAPTER = TypeAdapter(Task)
@@ -113,8 +115,12 @@ class SessionStore:
             raise SessionNotFound(session_id) from error
 
     def submit(
-        self, session_id: str, submission: MessageSubmission, *, acknowledge_synthetic: bool = False
+        self, session_id: str, submission: MessageSubmission, *, acknowledge_synthetic: bool = False,
+        timings: dict[str, float] | None = None,
     ) -> SessionState:
+        if timings is None:
+            timings = {}
+        started = perf_counter()
         with self._lock:
             current = self._get_session(session_id)
             if session_id in self._in_flight:
@@ -123,8 +129,12 @@ class SessionStore:
             staged = current.stage_request(request)
             staged.acknowledged_synthetic = current.acknowledged_synthetic or acknowledge_synthetic
             self._in_flight.add(session_id)
+        timings["session_staging"] = elapsed_ms(started)
         try:
-            inference = InferenceInspection.model_validate(self._plan(staged).model_dump())
+            planned = self._plan(staged)
+            with measure(timings, "session_validation"):
+                inference = InferenceInspection.model_validate(planned.model_dump())
+            started = perf_counter()
             decision = inference.output
             task_ids = {"task_id": f"TASK_{uuid4().hex}", "request_id": request.request_id}
             if isinstance(decision, ToolRequest):
@@ -151,6 +161,7 @@ class SessionStore:
                 if self._get_session(session_id) is not current:
                     raise SessionConflict("گفت‌وگو تغییر کرده است. پاسخ این درخواست ثبت نشد.")
                 self._sessions[session_id] = state
+                timings["session_commit"] = elapsed_ms(started)
                 return state
         finally:
             with self._lock:

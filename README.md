@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.3 — Interactive LLM Planner
+Phase 05.4.1 — Planner Performance Profiling and Argument Quality
 
 The local playground uses OpenRouter native tool calling to select a banking tool or return a direct answer. It displays the exact six-field pre-inference context, the validated decision, and the committed session snapshot. Model-derived arguments are unverified development data.
 
@@ -143,6 +143,32 @@ Failed inference leaves the full transcript, tasks, history, and previous succes
 A browser reload starts a new session. State is process-local and disappears on server restart. Run with a single worker so requests reach the same in-memory store. Locale defaults to `fa-IR`. Session, request, and task IDs use UUID-based suffixes.
 
 Interactive `allow` requires `LLM_SYNTHETIC_DEVELOPMENT_MODE=true` and explicit acknowledgement per session. Reset clears it. The default data policy is `deny`. Obvious long numeric identifiers and credential-like strings are blocked. These checks are limited and users must provide only synthetic, non-confidential input. The application is a localhost development playground. Banking tool execution belongs to a future phase.
+
+## Planner performance baseline
+
+Configuration is loaded when the application is created. After FastAPI validates the message, the handler stages the session, constructs pre-inference context, sets up an HTTP client, fetches the model's endpoint catalog, checks route eligibility, adapts the input, creates the SDK client, and submits one completion request. It decodes the completion JSON, parses the native decision, validates PlannerOutput, revalidates the inspection bundle, maps and commits the session update, builds post-processing context, and dumps the response model.
+
+On success there are two external HTTP requests: one GET to the model-specific endpoints catalog and one POST for chat completion. There is no separate general models-catalog request. The SDK and HTTP client are created for each inference. The GET and POST share that turn's HTTP client and can reuse a connection if the connection remains open. The HTTP pool closes at the end of inference, so connections are not pooled across turns. Counted requests are client dispatch attempts, including failed attempts. An error before completion dispatch can leave the count at one or zero.
+
+| Diagnostic | Measurement |
+| --- | --- |
+| `timings_ms.session_staging`, `context_building` | Session lock and staging, then construction of the six-field context |
+| `http_client_setup`, `endpoint_catalog_request`, `provider_validation` | HTTP client creation, endpoint GET through body receipt, then catalog JSON decode and route checks |
+| `input_adapter`, `sdk_client_setup` | Native payload construction and SDK construction |
+| `completion_request`, `completion_json_decode` | SDK completion round trip through body receipt, then JSON decode |
+| `output_parsing`, `output_validation` | Native decision and argument JSON parsing, then Pydantic PlannerOutput validation |
+| `session_validation`, `session_commit` | Inspection bundle validation, then task/history mapping, lock wait, and atomic publication |
+| `post_processing_context`, `response_model_serialization` | Committed context building and response model construction plus JSON-compatible dump |
+| `total_backend` | Inclusive elapsed time inside the message handler through the response model dump. Excludes framework request validation, final JSON encoding, and transfer to the browser |
+| `latency_ms` | Compatibility metric spanning SDK setup through completion JSON decode on success, or through completion error handling on failure |
+
+Timings use a monotonic clock in milliseconds. The stage durations are individual scopes. The total and compatibility latency overlap those stages, and external HTTP durations repeat the corresponding GET/POST stage values. Do not sum them together. The measured stages need not sum exactly to the handler total. The per-handler timings appear on the submission response. Reloading a session retains the inference timings but lacks the original submission handler timings.
+
+`reasoning_tokens` comes from `usage.completion_tokens_details.reasoning_tokens` and is null when unavailable. It is a usage metric, and the inspector excludes reasoning text. If the native argument JSON contains `null`, it stays null. A string such as `"None"` or `"null"` survives parsing, validation, storage, and display as a string. The Planner prompt requests actual JSON null for missing values. The inspector flags textual placeholders with the affected argument name and preserves the original value.
+
+To collect a live baseline manually, start the app as above, open Chrome DevTools **Network**, and send the same synthetic balance question across several fresh sessions. Record the browser request duration, `total_backend`, `completion_request`, endpoint GET duration, and token counts for each turn. Run a separate sequence in one session to see how the full State and recent Chat History affect the prompt. Keep the model and data policy constant for comparison. Report the first turn separately from subsequent turns. No live calls are made by the automated suite.
+
+The developer reported about 5,790 ms browser time and 4,281 ms compatibility latency for one Nemotron balance turn. The roughly 1,509 ms difference was unmeasured and cannot be attributed from that sample. Provider wait, endpoint GET, client setup, browser transit, and growing context are candidates to measure. The next phase should target the largest repeatable cost first. If client setup or endpoint preflight dominates, evaluate connection reuse or metadata reuse separately. If the completion dominates, compare provider and token timings before optimizing reasoning or context.
 
 ## OpenRouter smoke test
 

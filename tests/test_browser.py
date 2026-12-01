@@ -78,6 +78,10 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         assert_snapshot(page, payload["inference"]["pre_inference"])
         assert json.loads(page.locator("#planner-output").text_content()) == payload["inference"]["output"]
         assert json.loads(page.locator("#diagnostics").text_content())["total_tokens"] == 7
+        diagnostics = json.loads(page.locator("#diagnostics").text_content())
+        assert diagnostics["reasoning_tokens"] is None
+        assert diagnostics["timings_ms"]["total_backend"] >= 0
+        expect(page.locator("#timing-summary")).to_contain_text("External HTTP requests: 2")
         page.select_option("#context-view", "after")
         assert_snapshot(page, planner)
         tasks = planner["state"]["tasks"]

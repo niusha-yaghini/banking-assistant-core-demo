@@ -115,6 +115,12 @@ Allowlist provider error diagnostics. Record HTTP status, sanitized message, err
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
 
+## Performance Baseline
+
+The app loads configuration at creation. Each inference opens its own HTTP client and SDK client. The endpoint catalog GET verifies pricing and capability before the completion POST. The two requests can share a connection within the turn. Record external attempts and measure the route stages with a monotonic clock. Keep inclusive totals and compatibility `latency_ms` separate from the individual stages. Handler time covers the response model dump, with framework validation, final JSON encoding, and browser transfer outside that boundary. README defines the stages and the manual Chrome baseline procedure.
+
+Report reasoning tokens only when supplied in completion usage details. Exclude reasoning traces. Flag textual placeholders by argument while preserving model output values. Compare repeated live baseline measurements manually before choosing the next optimization.
+
 ## Git Workflow
 
 Inspect existing changes before editing and preserve unrelated user work. Create commits and push only with explicit approval.
