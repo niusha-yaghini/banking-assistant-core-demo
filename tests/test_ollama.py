@@ -10,6 +10,7 @@ from app.contracts import CompactProposal, State
 from app.main import create_app
 from app.ollama import STRUCTURED_EXAMPLES, STRUCTURED_FOLLOW_UP, OllamaConfig, OllamaRuntime, load_planner_config
 from app.openrouter_smoke import SmokeError, native_slot_evidence
+from app.structured_proposal import STRUCTURED_FORMAT
 from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES, apply_proposal
 from app.tools_catalog import TOOLS_CATALOG
 from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, compact_wire, envelope, wire_slots
@@ -394,9 +395,7 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         assert body["messages"][-1] == {"role": "user", "content": message}
         format_schema = body["format"]
         assert "$ref" not in json.dumps(format_schema) and "discriminator" not in json.dumps(format_schema)
-        assert format_schema["required"] == ["action"]
-        assert format_schema["additionalProperties"] is False
-        assert set(format_schema["properties"]["action"]["enum"]) == {"CALL_TOOL", "ASK_USER", "RESPOND", "CANCEL_TASK"}
+        assert format_schema == STRUCTURED_FORMAT
         return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(decision), ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
@@ -493,16 +492,10 @@ def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, mon
 @pytest.mark.parametrize(("content", "finish"), [
     ("{", "stop"),
     ('{"type":"FINAL_ANSWER","message":"سلام"}', "stop"),
-    (json.dumps(envelope(operation="CREATE_TASK", tool="unknown", slots={}, decision={
-        "type": "TOOL_REQUEST", "tool": "balance",
-    })), "stop"),
-    (json.dumps(envelope(operation="CREATE_TASK", tool="balance", slots={
-        **BALANCE_EMPTY, "source_reference": 12,
-    })), "stop"),
-    (json.dumps(envelope(operation="CREATE_TASK", tool="balance", slots={
-        **BALANCE_EMPTY, "extra": "hidden-value",
-    })), "stop"),
-    (json.dumps(envelope(operation="CREATE_TASK", tool="balance", slots={})), "stop"),
+    ('{"action":"CALL_TOOL","tool":"unknown"}', "stop"),
+    ('{"action":"CALL_TOOL","tool":"balance","slots":{"source_reference":12}}', "stop"),
+    ('{"action":"CALL_TOOL","tool":"balance","slots":{"extra":"hidden-value"}}', "stop"),
+    ('{"action":"CALL_TOOL","tool":"balance","slots":{}}', "stop"),
     ('{"state_update":{"operation":"NO_CHANGE","expected_version":0},"decision":{},"decision":{}}', "stop"),
     (json.dumps(envelope()), "length"),
 ])
@@ -517,6 +510,34 @@ def test_invalid_structured_decisions_remain_atomic(local_app, monkeypatch, cont
         assert result.json()["diagnostics"]["schema_validation"] == "failed"
         assert "hidden-value" not in result.text
         assert client.get(url).json() == initial
+
+
+def test_rejects_response_on_amount_follow_up_without_changing_commit(local_app, monkeypatch):
+    monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured", context_mode="compact"))
+    proposal = {"action": "ASK_USER", "tool": "money_transfer", "slots": {"amount": "20 تومن"},
+                "target": "amount.scale"}
+
+    def infer(_):
+        return httpx.Response(200, json=native_response(content=json.dumps(proposal, ensure_ascii=False)))
+
+    with TestClient(local_app(infer)) as client:
+        url, _ = session(client)
+        first = client.post(f"{url}/messages", json={"message": "20 تومن منتقل کن"})
+        assert first.status_code == 200
+        before = client.get(url).json()
+        task, = before["planner_input"]["state"]["tasks"]
+        proposal = {"action": "ASK_USER", "task_id": task["task_id"], "slots": {"amount": "20 هزار تومن"},
+                    "target": "destination_reference", "response": "greeting"}
+        result = client.post(f"{url}/messages", json={"message": "20 هزار تومن"})
+        assert result.status_code == 502
+        diagnostics = result.json()["diagnostics"]
+        assert diagnostics["context_mode"] == "compact"
+        attempt = diagnostics["attempted_decision"]
+        assert (attempt["status"], attempt["stage"], attempt["category"], attempt["field_path"]) == (
+            "rejected", "output_validation", "extra_forbidden", ["response"],
+        )
+        assert attempt["action"] == "ASK_USER" and attempt["open_task_match"] is True
+        assert client.get(url).json() == before
 
 
 @pytest.mark.parametrize("mode", ["full", "compact"])

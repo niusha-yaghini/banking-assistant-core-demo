@@ -21,6 +21,7 @@ from .amount_policy import interpret_amount
 from .attempt_inspection import SENSITIVE, capture_attempt
 from .compact_planner import derive_output
 from .model_context import project_model_data
+from .structured_proposal import validate_structured_proposal
 from .contracts import CompactProposal, CreateTask, PlannerInput, PlannerOutput, SparseSlots, TASK_SLOT_MODELS, TaskSlotsProposal
 from .profiling import elapsed_ms, measure
 from .task_policy import TaskProposalError, slot_requirements
@@ -70,7 +71,7 @@ class SmokeError(Exception):
     """A diagnostic safe to display without the provider error body."""
 
 
-def parse_compact(data, context, failure, report, api_key="") -> PlannerOutput:
+def parse_compact(data, context, failure, report, api_key="", *, structured: bool = False) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
 
@@ -78,7 +79,7 @@ def parse_compact(data, context, failure, report, api_key="") -> PlannerOutput:
     if attempt is not None:
         capture_attempt(attempt, data, context, protected)
     try:
-        proposal = CompactProposal.model_validate(data)
+        proposal = CompactProposal.model_validate(validate_structured_proposal(data) if structured else data)
         values = proposal.model_dump(exclude_unset=True)
         if proposal.question and (protected(proposal.question) or SENSITIVE.search(proposal.question)):
             raise TaskProposalError("The compact proposal contained protected text.", "protected_text", ("question",))

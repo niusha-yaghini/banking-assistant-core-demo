@@ -9,15 +9,16 @@ from pathlib import Path
 from time import perf_counter
 
 import httpx
+
 from .attempt_inspection import new_attempt
-from .contracts import CompactProposal, PlannerInput, PlannerOutput
+from .contracts import PlannerInput, PlannerOutput
 from .openrouter_smoke import (
     PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
     load_config as load_openrouter_config,
     native_tools, parse_compact, parse_decision, planner_messages, read_environment, redact_diagnostic,
 )
-from .planner_schema import inline_schema
 from .profiling import elapsed_ms, measure
+from .structured_proposal import STRUCTURED_FORMAT
 
 
 STRUCTURED_EXAMPLES = (
@@ -42,7 +43,6 @@ DESTINATION_FOLLOW_UP = (
     {"action": "CALL_TOOL", "task_id": "TASK_example",
      "slots": {"transfer_method": "account", "destination_reference": "حساب مینا"}},
 )
-STRUCTURED_FORMAT = inline_schema(CompactProposal.model_json_schema())
 
 
 @dataclass(frozen=True)
@@ -209,6 +209,7 @@ class OllamaRuntime:
         timings = report.setdefault("timings_ms", {})
         report.update(
             attempted_decision=new_attempt(context),
+            context_mode=config.context_mode,
             schema_validation="not run", http_client_reused=True,
             external_http_request_count=0, reasoning_requested="enabled" if config.reasoning_enabled else "disabled",
             reasoning_configuration_sent=False,
@@ -242,6 +243,7 @@ class OllamaRuntime:
                         request["options"][name] = value
                 if config.output_mode == "structured":
                     messages[0]["content"] = PLANNER_INSTRUCTIONS
+                    messages[0]["content"] += " Omit unused fields and nulls."
                     if config.few_shot:
                         few_shot = "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
                             json.dumps(example, ensure_ascii=False, separators=(",", ":"))
@@ -439,4 +441,4 @@ def _parse_structured(message, finish, context: PlannerInput, timings: dict, fai
             raise SmokeError("Ollama did not return valid structured JSON.") from None
     failure["stage"] = "output_validation"
     with measure(timings, "output_validation"):
-        return parse_compact(decision, context, failure, report)
+        return parse_compact(decision, context, failure, report, structured=True)

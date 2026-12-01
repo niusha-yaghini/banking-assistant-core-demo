@@ -222,6 +222,7 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
     choices = native.get("choices", [])
     return redact_diagnostic({
         "configured_model": config.model,
+        "context_mode": config.context_mode,
         "model": native.get("model"),
         "provider": native.get("provider"),
         "schema_validation": report.get("schema_validation"),

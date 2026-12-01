@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.1.5 — Rejection Diagnostics, Response Simplification and Context Projection
+Phase 06.1.6 — Action-Specific Planner Output Schema
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -207,7 +207,9 @@ The initial product policy treats literal digits followed by bare «تومن» a
 
 ### Compact proposal and internal validation
 
-The model returns one flat JSON object. `CALL_TOOL` and `ASK_USER` identify a new `tool` or a current open `task_id`. Optional `slots` contains changed values only. Omitted or null values preserve existing information. Amounts are verbatim strings, including clarification fragments. `ASK_USER` requires a `target`. The backend checks any optional `question` for protected text, discards it, and renders the template for the target. `RESPOND` uses a bounded `response` of greeting, thanks, goodbye, or unsupported. `CANCEL_TASK` takes an open task ID.
+The model returns one flat JSON object. Ollama structured mode uses six closed `anyOf` branches. `CALL_TOOL` and `ASK_USER` each have a new-task branch requiring `tool` and an existing-task branch requiring `task_id`. The existing-task branch allows a redundant `tool` only if it matches the resolved task. Both banking actions allow sparse `slots`. `ASK_USER` requires `target`. `RESPOND` requires a bounded `response` of greeting, thanks, goodbye, or unsupported. `CANCEL_TASK` requires the open task ID. Omit unused fields and nulls. Amounts remain verbatim strings.
+
+Structured mode omits the `question` field. Native Ollama and OpenRouter retain the existing compact JSON compatibility path, including its protected-text checks and backend clarification templates. Both paths still validate task references, slots, and completeness against canonical State. The installed Ollama version must be checked for enforcement of the inlined root `anyOf` and closed branches. The adapter rejects incompatible output without a fallback. [Exact old and new wire schemas](docs/planner-wire-schemas.md)
 
 For «20 هزار تومن» after the scale question, the expected proposal is:
 
@@ -337,13 +339,15 @@ Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` a
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
-## Manual verification for Phase 06.1.5
+## Manual verification for Phase 06.1.6
 
 When runtime verification is authorized, run the automated suite and start a local instance with `qwen3:4b`, structured output, and few-shot examples enabled. Check both the decision envelope and the committed State. A schema-valid farewell can still be a semantic error. Try the examples in fresh sessions, then repeat them after a prior tool selection in one session.
 
 Send «20 تومن منتقل کن», then «20 هزار تومن» in the same session. Check that the compact follow-up references the original task, the internal amount resolves to 200,000 rials, both phrases appear in amount evidence, and the next question asks for the destination. Check that Tools History contains no selection for either turn. In a fresh session, «20 تومن» alone should create no transfer. Compare prompt and completion sizes and latency with the previous phase only after measuring the same inputs and settings.
 
 Continue with «به حساب علی بزن». Check that a successful selection uses the same task ID, keeps the amount, and records a null result. If the backend rejects the proposal, compare the new attempt’s request ID, path, and expected targets with the prior committed proposal, then confirm that the session snapshot stayed unchanged. Repeat under `LLM_CONTEXT_MODE=compact` in a fresh session with the same synthetic inputs and model settings.
+
+Confirm that the installed Ollama accepts the structured schema. Inspect the amount follow-up for `ASK_USER` with a target and the destination follow-up for `CALL_TOOL` with neither a response identifier nor a clarification target. Check a greeting and cancellation of an open task for their restricted fields. The diagnostics show `context_mode` even when there is no projected context to display. Compare actual completion tokens and timings only after a matched runtime measurement.
 
 | Example | Expected observation |
 | --- | --- |
