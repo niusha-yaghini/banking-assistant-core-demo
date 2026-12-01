@@ -150,7 +150,7 @@ def test_local_failure_does_not_commit_or_retry(local_app, fault):
     with TestClient(local_app(fail)) as client:
         url, initial = session(client)
         result = client.post(f"{url}/messages", json={"message": "پیام ساختگی"})
-        assert result.status_code == 502 and calls == 1
+        assert result.status_code == (504 if fault == "timeout" else 502) and calls == 1
         assert result.json()["turn_committed"] is False
         assert "private" not in result.text
         expected = {
@@ -240,6 +240,74 @@ def test_env_explicitly_selects_ollama_without_credentials(monkeypatch):
     monkeypatch.setattr("app.ollama.read_environment", lambda path: {"LLM_PROVIDER": "unexpected"})
     with pytest.raises(SmokeError, match="LLM_PROVIDER"):
         load_planner_config()
+
+
+def test_timeout_uses_existing_environment_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_BASE_URL", OllamaConfig.base_url)
+    monkeypatch.setenv("LLM_MODEL", OllamaConfig.model)
+    monkeypatch.setenv("LLM_DATA_COLLECTION", "deny")
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLM_TIMEOUT_SECONDS=120\n", encoding="utf-8")
+    assert load_planner_config(env_file).timeout == 120
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "90")
+    assert load_planner_config(env_file).timeout == 90
+
+
+@pytest.mark.parametrize(("exception", "kind", "stage"), [
+    (httpx.ConnectTimeout, "connect", "completion_request"),
+    (httpx.ReadTimeout, "read", "completion_request"),
+    (httpx.PoolTimeout, "pool", "completion_request"),
+    (httpx.WriteTimeout, "write", "completion_request"),
+    (httpx.ReadTimeout, "read", "local_model_catalog_request"),
+])
+def test_timeout_reports_pre_inference_sizes_and_preserves_session(monkeypatch, exception, kind, stage):
+    config = OllamaConfig(timeout=120, output_mode="structured", few_shot=True, num_gpu=0, num_thread=8)
+    monkeypatch.setattr("app.main.load_config", lambda: config)
+    requests = []
+    selected = envelope(operation="CREATE_TASK", tool="balance", slots=BALANCE,
+                        decision={"type": "TOOL_REQUEST", "tool": "balance"})
+
+    def handle(request):
+        requests.append(request)
+        if request.url.path == "/api/tags":
+            if len(requests) == 3 and stage == "local_model_catalog_request":
+                raise exception("private exception details", request=request)
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+        if len(requests) == 2:
+            return httpx.Response(200, json=native_response(content=json.dumps(selected, ensure_ascii=False)))
+        raise exception("private exception details", request=request)
+
+    with TestClient(create_app(transport=httpx.MockTransport(handle))) as client:
+        url, _ = session(client)
+        assert client.post(f"{url}/messages", json={"message": "موجودی کارت اصلی رو بگو"}).status_code == 200
+        before = client.get(url).json()
+        result = client.post(f"{url}/messages", json={"message": "20 تومن منتقل کن"})
+        assert result.status_code == 504
+        body = result.json()
+        assert body["turn_committed"] is False
+        assert "private exception details" not in result.text and "20 تومن منتقل کن" not in result.text
+        diagnostics = body["diagnostics"]
+        assert diagnostics["ollama_timeout"] == {"kind": kind, "stage": stage}
+        assert diagnostics["ollama_timeout_seconds"] == dict.fromkeys(("connect", "read", "pool", "write"), 120)
+        assert diagnostics["schema_validation"] == "not run"
+        assert diagnostics["validation_failure"] is None
+        assert diagnostics["prompt_tokens"] is diagnostics["completion_tokens"] is None
+        sizes = diagnostics["ollama_request_size"]
+        assert sizes["planner_input_chars"] > 0
+        assert sizes["requested_num_ctx"] == 4096 and sizes["requested_num_predict"] == 1024
+        assert 0 < sizes["few_shot_chars"] < sizes["system_prompt_chars"]
+        if stage == "completion_request":
+            sent = requests[-1]
+            wire = json.loads(sent.content)
+            assert sizes["system_prompt_chars"] == len(wire["messages"][0]["content"])
+            assert sizes["request_body_bytes"] == len(sent.content)
+            assert sizes["structured_schema_bytes"] == len(json.dumps(
+                wire["format"], ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8"))
+        assert len(requests) == (4 if stage == "completion_request" else 3)
+        assert client.get(url).json() == before
 
 
 @pytest.mark.parametrize("settings", [

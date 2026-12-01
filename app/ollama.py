@@ -279,6 +279,7 @@ class OllamaRuntime:
             external_http_request_count=0, reasoning_requested="enabled" if config.reasoning_enabled else "disabled",
             reasoning_configuration_sent=False,
             native_response={"provider": "ollama"},
+            ollama_timeout_seconds=self.http.timeout.as_dict(),
             ollama_execution={
                 "requested_num_gpu": config.num_gpu, "requested_num_thread": config.num_thread,
                 "output_mode": config.output_mode, "few_shot": config.few_shot,
@@ -289,24 +290,11 @@ class OllamaRuntime:
             for stage in ("local_model_catalog_request", "completion_request")
         }
         report["external_http"] = external
-        stage = "local_model_catalog_request"
+        stage = "input_adapter"
         try:
             with measure(timings, stage):
-                external[stage]["count"] = 1
-                report["external_http_request_count"] += 1
-                inventory = self.http.get("/api/tags")
-                inventory.raise_for_status()
-                metadata = inventory.json(object_pairs_hook=_unique_keys)
-            models = metadata.get("models") if isinstance(metadata, dict) else None
-            matches = [
-                model for model in models if isinstance(model, dict)
-                and (model.get("model") or model.get("name")) == config.model
-            ] if isinstance(models, list) else []
-            if not matches or any(model.get("remote_host") or model.get("remote_model") for model in matches):
-                raise SmokeError("The configured Ollama model must be installed locally and have no remote route.")
-
-            with measure(timings, "input_adapter"):
                 messages = planner_messages(context)
+                few_shot = ""
                 request = {
                     "model": config.model, "messages": messages,
                     "stream": False, "think": config.reasoning_enabled,
@@ -321,13 +309,14 @@ class OllamaRuntime:
                 if config.output_mode == "structured":
                     messages[0]["content"] = PLANNER_INSTRUCTIONS
                     if config.few_shot:
-                        messages[0]["content"] += "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
+                        few_shot = "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
                             json.dumps(example, ensure_ascii=False, separators=(",", ":"))
                             for example in STRUCTURED_EXAMPLES
                         )
-                        messages[0]["content"] += "\nSynthetic follow-up (prior context, user message, envelope):\n" + (
+                        few_shot += "\nSynthetic follow-up (prior context, user message, envelope):\n" + (
                             json.dumps(STRUCTURED_FOLLOW_UP, ensure_ascii=False, separators=(",", ":"))
                         )
+                        messages[0]["content"] += few_shot
                     messages[1]["content"] += "\nTools Catalog (JSON): " + json.dumps(
                         [{"name": tool.name, "description": tool.description} for tool in context.tools_catalog],
                         ensure_ascii=False, separators=(",", ":"),
@@ -338,6 +327,33 @@ class OllamaRuntime:
                     request["tools"] = [
                         tool for tool in tools if not balance_only or tool["function"]["name"] == "balance"
                     ]
+                chat_request = self.http.build_request("POST", "/api/chat", json=request)
+                report["ollama_request_size"] = {
+                    "system_prompt_chars": len(messages[0]["content"]),
+                    "few_shot_chars": len(few_shot),
+                    "planner_input_chars": len(context.model_dump_json()),
+                    "structured_schema_bytes": len(json.dumps(
+                        request["format"], ensure_ascii=False, separators=(",", ":"),
+                    ).encode("utf-8")) if "format" in request else None,
+                    "request_body_bytes": len(chat_request.content),
+                    "requested_num_ctx": config.num_ctx,
+                    "requested_num_predict": config.max_tokens,
+                }
+            stage = "local_model_catalog_request"
+            with measure(timings, stage):
+                external[stage]["count"] = 1
+                report["external_http_request_count"] += 1
+                inventory = self.http.get("/api/tags")
+                inventory.raise_for_status()
+                metadata = inventory.json(object_pairs_hook=_unique_keys)
+            models = metadata.get("models") if isinstance(metadata, dict) else None
+            matches = [
+                model for model in models if isinstance(model, dict)
+                and (model.get("model") or model.get("name")) == config.model
+            ] if isinstance(models, list) else []
+            if not matches or any(model.get("remote_host") or model.get("remote_model") for model in matches):
+                raise SmokeError("The configured Ollama model must be installed locally and have no remote route.")
+
             stage = "completion_request"
             started = perf_counter()
             try:
@@ -345,14 +361,21 @@ class OllamaRuntime:
                     external[stage]["count"] = 1
                     report["external_http_request_count"] += 1
                     report["reasoning_configuration_sent"] = True
-                    response = self.http.post("/api/chat", json=request)
+                    response = self.http.send(chat_request)
                     response.raise_for_status()
                 with measure(timings, "completion_json_decode"):
                     payload = response.json(object_pairs_hook=_unique_keys)
             finally:
                 report["latency_ms"] = elapsed_ms(started)
-        except httpx.TimeoutException:
-            raise SmokeError("The local Ollama request timed out.") from None
+        except httpx.TimeoutException as error:
+            timeout_kind = {
+                httpx.ConnectTimeout: "connect", httpx.ReadTimeout: "read",
+                httpx.PoolTimeout: "pool", httpx.WriteTimeout: "write",
+            }
+            kind = next((name for cls, name in timeout_kind.items() if isinstance(error, cls)), "unknown")
+            report["ollama_timeout"] = {"stage": stage, "kind": kind}
+            operation = "inference" if stage == "completion_request" else "model inventory request"
+            raise SmokeError(f"The local Ollama {operation} timed out ({kind}).") from None
         except httpx.RequestError:
             raise SmokeError("Could not connect to the local Ollama service.") from None
         except httpx.HTTPStatusError as error:
@@ -360,6 +383,8 @@ class OllamaRuntime:
             report["provider_error"] = {"http_status": status}
             raise SmokeError(f"Ollama returned HTTP {status}.") from None
         except (ValueError, RecursionError):
+            if stage == "input_adapter":
+                raise SmokeError("Could not serialize the local Ollama request.") from None
             if stage == "completion_request":
                 report.update(schema_validation="failed", validation_failure={
                     "stage": "completion_json_decode", "category": "other_schema_validation_error",

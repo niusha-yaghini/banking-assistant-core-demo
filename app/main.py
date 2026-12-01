@@ -94,6 +94,14 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
                 else run_smoke(pre, config, report, runtime=runtime)
             )
         except SmokeError as error:
+            timeout = report.get("ollama_timeout")
+            if timeout is not None:
+                message = (
+                    "مهلت پاسخ‌گویی مدل محلی Ollama به پایان رسید. پیام ثبت نشد."
+                    if timeout["stage"] == "completion_request"
+                    else "مهلت بررسی مدل‌های نصب‌شدهٔ Ollama به پایان رسید. پیام ثبت نشد."
+                )
+                raise TurnFailure(504, message, inspection_diagnostics(report, config, error=str(error))) from None
             provider_status = report.get("provider_error", {}).get("http_status")
             raise TurnFailure(
                 429 if provider_status == 429 else 502,
@@ -235,6 +243,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
         "provider_error": report.get("provider_error"),
         **({"ollama": report["ollama"]} if "ollama" in report else {}),
         **({"ollama_execution": report["ollama_execution"]} if "ollama_execution" in report else {}),
+        **{key: report[key] for key in ("ollama_timeout_seconds", "ollama_timeout", "ollama_request_size")
+           if key in report},
         **extra,
     }, config.api_key)
 

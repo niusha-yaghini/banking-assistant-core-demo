@@ -45,6 +45,7 @@ LLM_MODEL=qwen3:4b
 LLM_BASE_URL=http://127.0.0.1:11434
 LLM_REASONING_ENABLED=false
 LLM_DATA_COLLECTION=deny
+LLM_TIMEOUT_SECONDS=120
 OLLAMA_NUM_CTX=4096
 OLLAMA_KEEP_ALIVE=30m
 OLLAMA_NUM_GPU=0
@@ -59,7 +60,17 @@ OLLAMA_FEW_SHOT=true
 .\.venv\Scripts\python.exe -m scripts.smoke_test_ollama --all
 ```
 
-The smoke CLI defaults to balance and accepts `--case balance`, `--case installment`, `--case transfer`, or `--case no-tool`. It compares decision type and tool and shows argument values for manual comparison. If the local machine needs more time, adjust `LLM_TIMEOUT_SECONDS` explicitly.
+The smoke CLI defaults to balance and accepts `--case balance`, `--case installment`, `--case transfer`, or `--case no-tool`. It compares decision type and tool and shows argument values for manual comparison.
+
+### Ollama timeout and request diagnostics
+
+The 30-second default comes from `load_planner_config`, which reads `LLM_TIMEOUT_SECONDS` and passes it to the lifespan-owned HTTPX client. This scalar configures the connect, read, pool, and write limits for both the inventory GET and inference POST. The read limit measures inactivity while waiting for data. It is separate from the total elapsed duration. The local development example above allows 120 seconds per HTTPX timeout category. Use this override in an Ollama-only setup. OpenRouter continues to use its existing `LLM_TIMEOUT_SECONDS` handling and 30-second default.
+
+A local timeout returns HTTP 504 with a message for inference or inventory, `ollama_timeout` with the stage and timeout kind, and `ollama_timeout_seconds` with all four effective limits. The staged turn is discarded. Output validation stays at `not run` and measured token counts are null when the model returns no response.
+
+`ollama_request_size` reports the full system prompt length, appended few-shot block length (including its headings), serialized six-field PlannerInput length, UTF-8 structured schema size (null in native mode), and exact serialized HTTP request body size. Character counts are Unicode code points. It also reports the configured context window and output budget. These measurements are available after request preparation, including on inventory and inference timeouts. They contain no raw prompt, schema, or request contents and provide no token estimates.
+
+When runtime verification is authorized, use the Ollama settings above and submit «20 تومن منتقل کن». Check that the diagnostics show the effective 120-second limits and record whether the model returns a decision. In a separate synthetic session, use a short timeout to reproduce a failure and confirm HTTP 504, the reported stage and kind, and an unchanged transcript, State, and Tools History after reloading the session. A longer limit alone does not explain the observed inference duration.
 
 The adapter permits literal HTTP loopback origins, disables proxy inheritance and redirects, and checks that the configured model appears in Ollama's local inventory without remote metadata before sending a prompt. It sends no credentials and trusts the loopback daemon and its inventory. To also disable cloud features at the daemon, use Ollama local-only mode. Use synthetic inputs for both providers. [Ollama local-only configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features)
 

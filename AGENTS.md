@@ -114,6 +114,8 @@ Select `openrouter` (default) or `ollama` explicitly with `LLM_PROVIDER`. Local 
 
 Use the variables documented in `.env.example`. Process environment values take precedence over untracked local `.env`. Keep credentials out of source, logs, frontend payloads, test fixtures, and diagnostics. Preserve Git exclusions and never display authorization headers or provider reasoning.
 
+Reuse `LLM_TIMEOUT_SECONDS` for Ollama. The default is 30 seconds, and the local development example is 120. Record the effective HTTPX connect, read, pool, and write limits and the request stage on timeout. Report request lengths and configured budgets separately from provider-measured token counts. Timeout diagnostics contain no raw payloads and failed turns publish no session changes.
+
 Use only explicit `:free` OpenRouter model IDs with verified zero pricing and compatible endpoint parameters. Keep strict parameter and privacy routing, zero pricing caps, and disabled model fallback, provider fallback, and SDK retries. Stop when those conditions cannot be met. Send typed slot schemas as native function definitions. Accept one native proposal or a strict JSON envelope. Keep all provider inputs synthetic. The OpenRouter setup is a development PoC.
 
 Require native tools, automatic tool choice, temperature, and max-token support. Pin the request to the endpoint checked by preflight. Send `parallel_tool_calls: false` only when that endpoint advertises support and report omission otherwise. Enforce the single-call limit in the system prompt and reject multiple calls during output validation.
