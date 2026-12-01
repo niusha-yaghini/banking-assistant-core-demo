@@ -15,7 +15,7 @@ from dotenv import dotenv_values
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, OpenAI
 from pydantic import TypeAdapter, ValidationError
 
-from .contracts import PlannerInput, PlannerOutput
+from .contracts import PlannerInput, PlannerOutput, TOOL_ARGUMENT_MODELS
 from .profiling import elapsed_ms, measure
 
 
@@ -72,8 +72,11 @@ class OpenRouterConfig:
     max_tokens: int = 1024
     data_collection: str = "deny"
     synthetic_development_mode: bool = False
+    reasoning_enabled: bool | None = None
 
     def __post_init__(self):
+        if self.reasoning_enabled is not None and type(self.reasoning_enabled) is not bool:
+            raise SmokeError("LLM_REASONING_ENABLED must be true or false.")
         if type(self.synthetic_development_mode) is not bool:
             raise SmokeError("LLM_SYNTHETIC_DEVELOPMENT_MODE must be true or false.")
         if self.data_collection not in ("deny", "allow"):
@@ -113,6 +116,9 @@ def load_config(env_file: Path | None = None) -> OpenRouterConfig:
         return (values.get(name, default) or "").strip()
 
     try:
+        reasoning = get("LLM_REASONING_ENABLED") if "LLM_REASONING_ENABLED" in values else None
+        if reasoning not in (None, "true", "false"):
+            raise SmokeError("LLM_REASONING_ENABLED must be true or false.")
         synthetic_mode = get("LLM_SYNTHETIC_DEVELOPMENT_MODE", "false")
         if synthetic_mode not in ("true", "false"):
             raise SmokeError("LLM_SYNTHETIC_DEVELOPMENT_MODE must be true or false.")
@@ -125,6 +131,7 @@ def load_config(env_file: Path | None = None) -> OpenRouterConfig:
             max_tokens=int(get("LLM_MAX_TOKENS", "1024")),
             data_collection=get("LLM_DATA_COLLECTION", "deny"),
             synthetic_development_mode=synthetic_mode == "true",
+            reasoning_enabled=None if reasoning is None else reasoning == "true",
         )
     except ValueError:
         raise SmokeError("LLM temperature, timeout, and max token settings must be numeric.") from None
@@ -173,6 +180,10 @@ def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: Eli
     }
     if "parallel_tool_calls" in endpoint.supported_parameters:
         request["parallel_tool_calls"] = False
+    if config.reasoning_enabled is not None:
+        if "reasoning" not in endpoint.supported_parameters:
+            raise SmokeError("The selected endpoint does not advertise reasoning configuration support.")
+        request["reasoning"] = {"enabled": config.reasoning_enabled}
     return request
 
 
@@ -204,16 +215,20 @@ def select_endpoint(payload: object, config: OpenRouterConfig) -> EligibleEndpoi
     ]
     if not free:
         raise SmokeError("No endpoint with verified zero inference pricing exists for the configured model.")
+    reasoning = data.get("reasoning")
+    if config.reasoning_enabled is False and isinstance(reasoning, dict) and reasoning.get("mandatory") is True:
+        raise SmokeError("The configured model requires reasoning and cannot disable it.")
+    required = _REQUIRED_PARAMETERS | ({"reasoning"} if config.reasoning_enabled is not None else set())
     missing = set()
     for endpoint in free:
         parameters = endpoint.get("supported_parameters")
         supported = {value for value in parameters if isinstance(value, str)} if isinstance(parameters, list) else set()
-        missing.update(_REQUIRED_PARAMETERS - supported)
+        missing.update(required - supported)
         tag = endpoint.get("tag")
         choice = endpoint.get("supports_tool_choice")
         limit = endpoint.get("max_completion_tokens")
         if (
-            _REQUIRED_PARAMETERS <= supported
+            required <= supported
             and isinstance(choice, dict) and choice.get("auto") is True
             and isinstance(tag, str) and re.fullmatch(r"[a-zA-Z0-9._/-]+", tag)
             and (limit is None or type(limit) is int and limit >= config.max_tokens)
@@ -235,56 +250,118 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-def _parse_output(response: dict, context: PlannerInput) -> dict:
+def _diagnostic_name(value: object) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,47}", value):
+        if not re.search(r"(?i)^sk-|\d{8,}", value):
+            return value
+    return "[redacted]"
+
+
+class DecisionFailure(SmokeError):
+    def __init__(self, message: str, category: str):
+        super().__init__(message)
+        self.category = category
+
+
+def _parse_output(response: dict, context: PlannerInput, details: dict) -> dict:
     choices = response.get("choices")
+    if choices is None or choices == []:
+        raise DecisionFailure("Expected exactly one completion choice, but the response was empty.", "empty_response")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
-        raise SmokeError("Expected exactly one completion choice.")
+        raise DecisionFailure("Expected exactly one completion choice.", "other_schema_validation_error")
     choice = choices[0]
     finish = choice.get("finish_reason")
-    if finish == "length":
-        raise SmokeError("The completion was truncated.")
     message = choice.get("message")
+    calls = message.get("tool_calls") if isinstance(message, dict) else None
+    if isinstance(calls, list):
+        details["native_tool_call_count"] = len(calls)
+    if finish == "length":
+        raise DecisionFailure("The completion was truncated.", "truncated_response")
     if not isinstance(message, dict) or message.get("role") != "assistant" or message.get("refusal"):
-        raise SmokeError("Expected an unrefused assistant message.")
-    calls = message.get("tool_calls")
+        raise DecisionFailure("Expected an unrefused assistant message.", "other_schema_validation_error")
     content = message.get("content")
     if message.get("function_call") is not None or (calls is not None and not isinstance(calls, list)):
-        raise SmokeError("Unsupported tool response structure.")
+        raise DecisionFailure("Unsupported tool response structure.", "other_schema_validation_error")
+    details["native_tool_call_count"] = len(calls or [])
     if calls:
         if len(calls) != 1:
-            raise SmokeError("Multiple tool calls are unsupported.")
+            raise DecisionFailure("Multiple tool calls are unsupported.", "multiple_tool_calls")
         if finish != "tool_calls" or (content is not None and (not isinstance(content, str) or content.strip())):
-            raise SmokeError("Conflicting or incomplete tool response.")
+            raise DecisionFailure("Conflicting or incomplete tool response.", "other_schema_validation_error")
         call = calls[0]
         function = call.get("function") if isinstance(call, dict) and call.get("type") == "function" else None
         if not isinstance(function, dict) or not isinstance(function.get("arguments"), str):
-            raise SmokeError("Invalid native function call.")
+            raise DecisionFailure("Invalid native function call.", "other_schema_validation_error")
         name = function.get("name")
+        details["native_tool_name"] = _diagnostic_name(name)
         if not isinstance(name, str) or name not in {tool.name for tool in context.tools_catalog}:
-            raise SmokeError("The model selected an unknown tool.")
+            raise DecisionFailure("The model selected an unknown tool.", "unknown_tool")
+        details["argument_json_parsed"] = False
         try:
             arguments = json.loads(function["arguments"], object_pairs_hook=_unique_keys)
         except (ValueError, RecursionError):
-            raise SmokeError("The model returned malformed tool argument JSON.") from None
+            raise DecisionFailure("The model returned malformed tool argument JSON.", "malformed_arguments_json") from None
+        details["argument_json_parsed"] = True
+        if isinstance(arguments, dict) and name in TOOL_ARGUMENT_MODELS:
+            fields = TOOL_ARGUMENT_MODELS[name].model_fields
+            details["argument_names"] = [_diagnostic_name(key) for key in sorted(arguments)[:30]]
+            details["missing_required_arguments"] = [
+                key for key, field in fields.items() if field.is_required() and key not in arguments
+            ]
+            details["unexpected_arguments"] = [
+                _diagnostic_name(key) for key in sorted(arguments.keys() - fields.keys())[:30]
+            ]
         decision = {"type": "TOOL_REQUEST", "tool": name, "arguments": arguments}
     else:
         if finish != "stop":
-            raise SmokeError("The completion did not finish with a supported outcome.")
+            raise DecisionFailure("The completion did not finish with a supported outcome.", "other_schema_validation_error")
         decision = {"type": "FINAL_ANSWER", "message": content}
     return decision
 
 
 def parse_decision(
     response: dict, context: PlannerInput, *, timings: dict[str, float] | None = None,
+    failure: dict | None = None,
 ) -> PlannerOutput:
     if timings is None:
         timings = {}
-    with measure(timings, "output_parsing"):
-        decision = _parse_output(response, context)
+    details: dict = {}
+    try:
+        with measure(timings, "output_parsing"):
+            decision = _parse_output(response, context, details)
+    except DecisionFailure as error:
+        if failure is not None:
+            failure.update(details, stage="output_parsing", category=error.category)
+        raise
     try:
         with measure(timings, "output_validation"):
             return _OUTPUT.validate_python(decision)
-    except ValidationError:
+    except ValidationError as error:
+        if failure is not None:
+            errors = error.errors(include_input=False, include_context=False, include_url=False)[:30]
+            invalid = [
+                {
+                    "argument": _diagnostic_name(item["loc"][-1]),
+                    "expected_type": "object" if item["type"] == "model_type" else "string_or_null",
+                }
+                for item in errors if item["loc"] and "arguments" in item["loc"]
+                and item["type"] in {"model_type", "string_type", "string_sub_type"}
+            ]
+            category = "other_schema_validation_error"
+            if details.get("missing_required_arguments"):
+                category = "missing_required_argument"
+            elif details.get("unexpected_arguments"):
+                category = "unexpected_argument"
+            elif invalid:
+                category = "invalid_argument_type"
+            elif decision["type"] == "FINAL_ANSWER" and (
+                decision["message"] is None or isinstance(decision["message"], str) and not decision["message"].strip()
+            ):
+                category = "empty_response"
+            failure.update(
+                details, stage="output_validation", category=category, invalid_argument_types=invalid,
+                pydantic_locations=[[_diagnostic_name(part) for part in item["loc"]] for item in errors],
+            )
         raise SmokeError("The model decision failed schema validation.") from None
 
 
@@ -378,23 +455,20 @@ def _response_fragment(response: dict) -> dict:
         message = choice.get("message")
         fragment = {}
         if isinstance(message, dict):
-            fragment = {key: message.get(key) for key in ("role", "content") if isinstance(message.get(key), str)}
+            fragment = {"role": _diagnostic_name(message.get("role"))}
             calls = message.get("tool_calls")
             if isinstance(calls, list):
                 fragment["tool_calls"] = []
                 for call in calls:
                     if not isinstance(call, dict):
                         continue
-                    entry = {key: call[key] for key in ("id", "type") if isinstance(call.get(key), str)}
+                    entry = {key: _diagnostic_name(call[key]) for key in ("id", "type") if isinstance(call.get(key), str)}
                     function = call.get("function")
                     if isinstance(function, dict):
-                        entry["function"] = {
-                            key: function[key] for key in ("name", "arguments")
-                            if isinstance(function.get(key), str)
-                        }
+                        entry["function"] = {"name": _diagnostic_name(function.get("name"))}
                     fragment["tool_calls"].append(entry)
         finish = choice.get("finish_reason")
-        choices.append({"finish_reason": finish if isinstance(finish, str) else None, "message": fragment})
+        choices.append({"finish_reason": _diagnostic_name(finish) if isinstance(finish, str) else None, "message": fragment})
     usage = response.get("usage")
     token_details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
     reasoning = token_details.get("reasoning_tokens") if isinstance(token_details, dict) else None
@@ -428,6 +502,14 @@ def run_smoke(
         data_collection=config.data_collection,
         planner_input=redact_diagnostic(context.model_dump(mode="json"), config.api_key),
         schema_validation="not run",
+        reasoning_requested=(
+            "provider_default" if config.reasoning_enabled is None else
+            "enabled" if config.reasoning_enabled else "disabled"
+        ),
+        reasoning_configuration_sent=False,
+        reasoning_warning=None,
+        completion_token_budget_reached=None,
+        validation_failure=None,
         external_http=external,
         external_http_request_count=0,
     )
@@ -439,6 +521,7 @@ def run_smoke(
         # The SDK also reads OpenAI-specific header overrides from the process environment.
         request.headers = httpx.Headers({"Host": request.url.host, "Accept": "application/json"})
         if request.method == "POST":
+            diagnostics["reasoning_configuration_sent"] = config.reasoning_enabled is not None
             request.headers.update({
                 "Authorization": f"Bearer {config.api_key}",
                 "Content-Type": "application/json",
@@ -479,7 +562,8 @@ def run_smoke(
         diagnostics["supported_parameters"] = sorted(endpoint.supported_parameters)
         diagnostics["parallel_tool_calls"] = "included as false" if "parallel_tool_calls" in request else "omitted"
         diagnostics["native_request"] = request
-        sdk_body = {key: value for key, value in request.items() if key != "provider"}
+        extra_body = {key: request[key] for key in ("provider", "reasoning") if key in request}
+        sdk_body = {key: value for key, value in request.items() if key not in extra_body}
         started = perf_counter()
         try:
             with measure(timings, "sdk_client_setup"):
@@ -489,7 +573,7 @@ def run_smoke(
                 )
             with measure(timings, "completion_request"):
                 raw = client.chat.completions.with_raw_response.create(
-                    **sdk_body, extra_body={"provider": request["provider"]},
+                    **sdk_body, extra_body=extra_body,
                 )
             with measure(timings, "completion_json_decode"):
                 payload = raw.http_response.json()
@@ -499,8 +583,14 @@ def run_smoke(
             raise SmokeError("OpenRouter inference failed because of a network error.") from None
         except APIStatusError as error:
             diagnostics["provider_error"] = _error_details(error.response, config.api_key)
+            message = diagnostics["provider_error"].get("provider_message", "")
+            if config.reasoning_enabled is not None and error.status_code in {400, 422} and "reasoning" in message.casefold():
+                raise SmokeError("OpenRouter rejected the requested reasoning configuration.") from None
             raise _status_failure(error.status_code) from None
         except (APIError, ValueError):
+            diagnostics["validation_failure"] = {
+                "stage": "completion_json_decode", "category": "other_schema_validation_error",
+            }
             raise SmokeError("OpenRouter returned a malformed completion.") from None
         finally:
             diagnostics["latency_ms"] = elapsed_ms(started)
@@ -510,15 +600,32 @@ def run_smoke(
         diagnostics["provider_error"] = _error_details(raw.http_response, config.api_key, payload)
         raise SmokeError("OpenRouter returned an embedded provider error.")
     if not isinstance(payload, dict):
+        diagnostics["validation_failure"] = {
+            "stage": "output_parsing", "category": "other_schema_validation_error",
+        }
         raise SmokeError("OpenRouter returned an invalid completion or an embedded provider error.")
-    diagnostics["native_response"] = redact_diagnostic(_response_fragment(payload), config.api_key)
+    native = redact_diagnostic(_response_fragment(payload), config.api_key)
+    diagnostics["native_response"] = native
+    usage = native["usage"]
+    tokens = usage["completion_tokens"]
+    budget_reached = None if tokens is None else tokens >= config.max_tokens
+    diagnostics["completion_token_budget_reached"] = budget_reached
+    if config.reasoning_enabled is False and (usage["reasoning_tokens"] or 0) > 0:
+        diagnostics["reasoning_warning"] = "reasoning_tokens_reported_when_disabled"
+    choices = native["choices"]
+    failure = {
+        "finish_reason": choices[0]["finish_reason"] if choices else None,
+        "completion_token_budget_reached": budget_reached,
+    }
     try:
-        decision = parse_decision(payload, context, timings=timings)
+        decision = parse_decision(payload, context, timings=timings, failure=failure)
         values = decision.model_dump()
         if redact_diagnostic(values, config.api_key) != values:
+            failure.update(stage="output_validation", category="other_schema_validation_error")
             raise SmokeError("The model response contained credential-like text.")
     except SmokeError:
         diagnostics["schema_validation"] = "failed"
+        diagnostics["validation_failure"] = redact_diagnostic(failure, config.api_key)
         raise
     diagnostics["schema_validation"] = "passed"
     if decision.type == "TOOL_REQUEST":

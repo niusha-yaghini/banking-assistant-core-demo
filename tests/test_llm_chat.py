@@ -158,6 +158,10 @@ def test_provider_failure_rolls_back_and_manual_retry_commits_once(provider_app,
         assert failed.status_code == status
         assert failed.json()["turn_committed"] is False
         assert "private" not in failed.text
+        if failure == "multiple":
+            details = failed.json()["diagnostics"]["validation_failure"]
+            assert details["category"] == "multiple_tool_calls"
+            assert details["native_tool_call_count"] == 2
         if failure in {"rate", "routing"}:
             assert failed.json()["diagnostics"]["provider_error"]["limit_source"] == "test_limit"
         assert client.get(url).json() == initial

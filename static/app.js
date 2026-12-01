@@ -141,10 +141,12 @@ function renderDiagnostics(diagnostics) {
   diagnosticView.textContent = JSON.stringify(diagnostics ?? null, null, 2);
   const total = diagnostics?.timings_ms?.total_backend;
   const count = diagnostics?.external_http_request_count;
-  timingSummary.hidden = total == null && count == null;
+  const reasoning = diagnostics?.reasoning_tokens;
+  timingSummary.hidden = total == null && count == null && reasoning == null;
   timingSummary.textContent = [
     total == null ? "" : `Backend: ${total} ms`,
     count == null ? "" : `External HTTP requests: ${count}`,
+    reasoning == null ? "" : `Reasoning tokens: ${reasoning}`,
   ].filter(Boolean).join(" · ");
 }
 

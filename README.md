@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.4.1 — Planner Performance Profiling and Argument Quality
+Phase 05.4.2 — Reasoning Configuration and Validation Diagnostics
 
 The local playground uses OpenRouter native tool calling to select a banking tool or return a direct answer. It displays the exact six-field pre-inference context, the validated decision, and the committed session snapshot. Model-derived arguments are unverified development data.
 
@@ -169,6 +169,24 @@ Timings use a monotonic clock in milliseconds. The stage durations are individua
 To collect a live baseline manually, start the app as above, open Chrome DevTools **Network**, and send the same synthetic balance question across several fresh sessions. Record the browser request duration, `total_backend`, `completion_request`, endpoint GET duration, and token counts for each turn. Run a separate sequence in one session to see how the full State and recent Chat History affect the prompt. Keep the model and data policy constant for comparison. Report the first turn separately from subsequent turns. No live calls are made by the automated suite.
 
 The developer reported about 5,790 ms browser time and 4,281 ms compatibility latency for one Nemotron balance turn. The roughly 1,509 ms difference was unmeasured and cannot be attributed from that sample. Provider wait, endpoint GET, client setup, browser transit, and growing context are candidates to measure. The next phase should target the largest repeatable cost first. If client setup or endpoint preflight dominates, evaluate connection reuse or metadata reuse separately. If the completion dominates, compare provider and token timings before optimizing reasoning or context.
+
+## Reasoning and validation diagnostics
+
+The developer's Nemotron sample spent 8,434.82 ms of 9,172.72 ms in the completion stage (about 92%). The provider reported 1,015 reasoning tokens out of 1,024 completion tokens (about 99%). The model finished with `tool_calls`, and schema validation failed. Reaching the completion budget alone gives no evidence of what validation rule failed.
+
+Set `LLM_REASONING_ENABLED=false` in local `.env` to request disabled reasoning, or `true` to request enabled reasoning. Remove the variable to preserve provider defaults. Explicit modes require advertised `reasoning` support and are forwarded as `reasoning.enabled`. If preflight finds no compatible route or the provider rejects the requested option, the request fails without retrying. If disabled reasoning is accepted but the provider reports reasoning tokens, the inspector shows a warning. Reasoning exclusion is a display control that can still consume tokens. The inspector filters reasoning text separately. [OpenRouter reasoning guide](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+
+The Nemotron free endpoint advertises the `reasoning` parameter. NVIDIA documents a model-level thinking toggle. Those findings do not establish whether this OpenRouter route honors `enabled: false` alongside native tools. [OpenRouter endpoint metadata](https://openrouter.ai/api/v1/models/nvidia/nemotron-3.5-lightning:free/endpoints) · [NVIDIA model card](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4)
+
+Inference Diagnostics shows the requested mode, whether it was sent, reasoning and completion token counts, and whether reported completion tokens reached the configured budget. `validation_failure` records the stage, category, and sanitized structural details where available. It distinguishes malformed JSON, missing keys, extra keys, bad argument types, unknown tools, multiple calls, empty responses, and provider-reported truncation. The validation envelope excludes raw values and Pydantic input, context, and message text. Failed decisions leave the session unchanged.
+
+### Controlled manual benchmark
+
+1. Set `LLM_REASONING_ENABLED=true` and restart the localhost application.
+2. Use fresh sessions and repeat identical synthetic prompts, including «چقد پول تو کارتمه». Record the selected tool, argument correctness, schema status and category, reasoning and completion tokens, completion duration, total backend time, Chrome Network duration, and reported cost.
+3. Change only `LLM_REASONING_ENABLED=false`, restart, and repeat the same prompts and number of samples. Keep the model, provider endpoint, data policy, temperature, context, timeout, and `LLM_MAX_TOKENS=1024` unchanged. Compare quality and median timing, and retain errors with their diagnostic category.
+
+Provider behavior and performance differences require manual live measurement. The automated suite uses mocked responses.
 
 ## OpenRouter smoke test
 

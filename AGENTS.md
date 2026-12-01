@@ -121,6 +121,8 @@ The app loads configuration at creation. Each inference opens its own HTTP clien
 
 Report reasoning tokens only when supplied in completion usage details. Exclude reasoning traces. Flag textual placeholders by argument while preserving model output values. Compare repeated live baseline measurements manually before choosing the next optimization.
 
+`LLM_REASONING_ENABLED=true` or `false` sends an explicit OpenRouter reasoning request only on an eligible route. Omission keeps provider defaults. Advertised support does not establish that the route honors disabling. Report nonzero reasoning tokens after a disable request. Keep reasoning exclusion distinct from disabling. For validation diagnostics, emit bounded names, stable codes, and Pydantic locations without input values. Use the finish reason as evidence of truncation and track the token budget separately. Benchmark enabled and disabled modes in fresh sessions while holding the model, context, and token budget constant.
+
 ## Git Workflow
 
 Inspect existing changes before editing and preserve unrelated user work. Create commits and push only with explicit approval.

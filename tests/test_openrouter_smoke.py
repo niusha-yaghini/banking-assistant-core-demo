@@ -76,6 +76,101 @@ def test_missing_key_is_reported(tmp_path, monkeypatch):
         load_config(tmp_path / ".env")
 
 
+@pytest.mark.parametrize("value, expected", [(None, None), ("true", True), ("false", False), ("invalid", None)])
+def test_reasoning_environment(tmp_path, monkeypatch, value, expected):
+    monkeypatch.delenv("LLM_REASONING_ENABLED", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", TEST_KEY)
+    path = tmp_path / ".env"
+    if value is not None:
+        path.write_text(f"LLM_REASONING_ENABLED={value}\n", encoding="utf-8")
+    if value == "invalid":
+        with pytest.raises(SmokeError, match="LLM_REASONING_ENABLED"):
+            load_config(path)
+    else:
+        assert load_config(path).reasoning_enabled is expected
+
+
+@pytest.mark.parametrize("mode", [None, False, True])
+def test_reasoning_flags_reach_openrouter_and_preserve_reported_usage(context, mode):
+    config = OpenRouterConfig(api_key=TEST_KEY, reasoning_enabled=mode)
+    diagnostics = {}
+
+    def handle(request):
+        if request.method == "GET":
+            data = catalog()
+            data["data"]["endpoints"][0]["supported_parameters"].append("reasoning")
+            return httpx.Response(200, json=data)
+        body = json.loads(request.content)
+        if mode is None:
+            assert "reasoning" not in body
+        else:
+            assert body["reasoning"] == {"enabled": mode}
+        payload = completion(calls=[native_call()])
+        payload["usage"] = {"completion_tokens": config.max_tokens, "completion_tokens_details": {"reasoning_tokens": 2}}
+        payload["choices"][0]["message"]["reasoning"] = "hidden reasoning"
+        return httpx.Response(200, json=payload)
+
+    run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    assert diagnostics["reasoning_configuration_sent"] is (mode is not None)
+    assert diagnostics["completion_token_budget_reached"] is True
+    assert diagnostics["schema_validation"] == "passed"
+    assert diagnostics["native_response"]["usage"]["reasoning_tokens"] == 2
+    assert diagnostics["reasoning_warning"] == ("reasoning_tokens_reported_when_disabled" if mode is False else None)
+    assert "hidden reasoning" not in repr(diagnostics)
+
+
+def test_explicit_reasoning_on_unsupported_route_stops_before_post(context):
+    diagnostics = {}
+    config = OpenRouterConfig(api_key=TEST_KEY, reasoning_enabled=False)
+
+    def handle(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json=catalog())
+
+    with pytest.raises(SmokeError, match="Missing advertised parameters: reasoning"):
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    assert diagnostics["reasoning_configuration_sent"] is False
+
+
+@pytest.mark.parametrize("payload, category", [
+    (completion(calls=[native_call(arguments="{")]), "malformed_arguments_json"),
+    (completion(calls=[native_call(arguments="{}")]), "missing_required_argument"),
+    (completion(calls=[native_call(arguments='{"source":null,"extra":"PRIVATE_VALUE"}')]), "unexpected_argument"),
+    (completion(calls=[native_call(arguments='{"source":{"value":"PRIVATE_VALUE"}}')]), "invalid_argument_type"),
+    (completion(calls=[native_call(tool="not_a_tool")]), "unknown_tool"),
+    (completion(calls=[native_call(), native_call()]), "multiple_tool_calls"),
+    (completion(content="", finish="stop"), "empty_response"),
+    (completion(content="", finish="length"), "truncated_response"),
+])
+def test_decision_failure_reports_structure_without_raw_values(context, config, payload, category):
+    diagnostics = {}
+
+    def handle(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        return httpx.Response(200, json={**payload, "usage": {"completion_tokens": config.max_tokens}})
+
+    with pytest.raises(SmokeError):
+        run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
+    failure = diagnostics["validation_failure"]
+    assert failure["category"] == category
+    assert failure["completion_token_budget_reached"] is True
+    if category == "malformed_arguments_json":
+        assert failure["argument_json_parsed"] is False
+        assert "pydantic_locations" not in failure
+    if category == "missing_required_argument":
+        assert failure["argument_json_parsed"] is True
+        assert failure["missing_required_arguments"] == ["source"]
+        assert ["TOOL_REQUEST", "arguments", "source"] in failure["pydantic_locations"]
+        assert failure["finish_reason"] == "tool_calls"
+    if category == "unexpected_argument":
+        assert failure["unexpected_arguments"] == ["extra"]
+    if category == "invalid_argument_type":
+        assert failure["invalid_argument_types"] == [{"argument": "source", "expected_type": "string_or_null"}]
+    assert "PRIVATE_VALUE" not in repr(diagnostics)
+    assert TEST_KEY not in repr(diagnostics)
+
+
 @pytest.mark.parametrize("values, error", [
     ({"model": "google/paid"}, ":free"),
     ({"model": "openrouter/free"}, ":free"),

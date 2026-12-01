@@ -80,6 +80,10 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         assert json.loads(page.locator("#diagnostics").text_content())["total_tokens"] == 7
         diagnostics = json.loads(page.locator("#diagnostics").text_content())
         assert diagnostics["reasoning_tokens"] is None
+        assert diagnostics["reasoning_requested"] == "provider_default"
+        assert diagnostics["reasoning_configuration_sent"] is False
+        assert diagnostics["completion_token_budget_reached"] is False
+        assert diagnostics["validation_failure"] is None
         assert diagnostics["timings_ms"]["total_backend"] >= 0
         expect(page.locator("#timing-summary")).to_contain_text("External HTTP requests: 2")
         page.select_option("#context-view", "after")
@@ -204,15 +208,24 @@ def test_development_acknowledgement_and_failed_inference_recovery(browser_page)
         expect(send).to_be_disabled()
         expect(page.get_by_role("status")).to_have_text("Planner is processing…")
         expect(textarea).to_have_value("سلام")
-        route.fulfill(status=429, json={
+        route.fulfill(status=502, json={
             "detail": "پیام ثبت نشد.", "turn_committed": False,
-            "diagnostics": {"provider_error": {"http_status": 429}},
+            "diagnostics": {
+                "provider_error": None,
+                "reasoning_requested": "disabled", "reasoning_configuration_sent": True,
+                "reasoning_tokens": 10, "completion_token_budget_reached": True,
+                "validation_failure": {"category": "missing_required_argument"},
+            },
         })
 
     page.route("**/messages", fail, times=1)
     send.click()
     expect(page.get_by_role("status")).to_have_text("پیام ثبت نشد.")
-    assert json.loads(page.locator("#diagnostics").text_content())["provider_error"]["http_status"] == 429
+    failure = json.loads(page.locator("#diagnostics").text_content())
+    assert failure["provider_error"] is None
+    assert failure["validation_failure"]["category"] == "missing_required_argument"
+    assert failure["reasoning_requested"] == "disabled"
+    expect(page.locator("#timing-summary")).to_contain_text("Reasoning tokens: 10")
     expect(textarea).to_have_value("سلام")
     expect(page.locator(".message")).to_have_count(0)
     expect(send).to_be_enabled()
