@@ -1,54 +1,75 @@
-"""Translate a compact semantic proposal into the existing internal transaction."""
+"""Resolve a semantic proposal and derive the internal Planner transaction."""
 
 from .amount_policy import UNITS, interpret_amount, whole_amount_mention
-from .contracts import CompactProposal, PlannerInput, PlannerOutput, TASK_SLOT_MODELS
-from .task_policy import AMOUNT_TARGETS, TaskProposalError, slot_requirements, validate_new_task
+from .contracts import PlannerInput, PlannerOutput, TASK_SLOT_MODELS
+from .structured_proposal import SemanticProposal
+from .task_policy import (
+    AMOUNT_TARGETS, TaskProposalError, next_task_decision, validate_new_task, validate_transfer_method,
+)
 
 
-def derive_output(proposal: CompactProposal, context: PlannerInput, attempt: dict | None = None) -> PlannerOutput:
-    action = proposal.action
+def current_evidence(slot: str, text: str, message: str) -> dict:
+    start = message.find(text) if message.count(text) == 1 else None
+    return {"slot": slot, "source": "CURRENT_MESSAGE", "text": text, "start": start,
+            "end": start + len(text) if start is not None else None}
+
+
+def derive_output(
+    proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
+) -> PlannerOutput:
+    kind = proposal["kind"]
     request = context.user_request
     message = request.message if request else ""
-    update = {"expected_version": context.state.version}
+    update = {"expected_version": context.state.version, "operation": "NO_CHANGE"}
     entities = []
     intent = None
-    supplied = proposal.model_dump(exclude_none=True, exclude={"question"})
+    previous = None
+    tool = proposal.get("tool")
+    reference = proposal.get("task_id")
+    if tool is not None and tool not in {entry.name for entry in context.tools_catalog}:
+        raise TaskProposalError("The capability is unavailable.", "invalid_capability", ("tool",))
 
-    allowed = {
-        "RESPOND": {"response"}, "CANCEL_TASK": {"task_id"},
-        "ASK_USER": {"tool", "task_id", "slots", "target"},
-        "CALL_TOOL": {"tool", "task_id", "slots"},
-    }[action]
-    if extra := supplied.keys() - allowed - {"action"}:
-        raise TaskProposalError("The action does not accept this field.", "unexpected_action_field", (min(extra),))
+    resolution = "new_task" if kind == "START" else "not_applicable"
+    if kind in ("CONTINUE", "CORRECT", "CANCEL"):
+        candidates = [task for task in context.state.tasks if task.status in ("COLLECTING_SLOTS", "READY")
+                      and (tool is None or task.tool == tool)]
+        if reference is not None:
+            previous = next((task for task in candidates if task.task_id == reference), None)
+            if previous is None:
+                if report is not None:
+                    report["task_resolution"] = {"outcome": "invalid_reference", "task_id": None}
+                raise TaskProposalError("The referenced task is unavailable or conflicts with the intent.",
+                                        "invalid_task_reference", ("task_id",))
+            resolution = "explicit_reference"
+        elif len(candidates) == 1:
+            previous = candidates[0]
+            resolution = "unique_open_task"
+        else:
+            resolution = "ambiguous" if candidates else "no_open_task"
+    if report is not None:
+        report["task_resolution"] = {"outcome": resolution, "task_id": previous.task_id if previous else None}
 
-    previous = next((task for task in context.state.tasks if task.task_id == proposal.task_id), None)
-    if proposal.task_id is not None and (previous is None or previous.status not in ("COLLECTING_SLOTS", "READY")):
-        raise TaskProposalError("The referenced task is unavailable or closed.", "invalid_task_reference", ("task_id",))
-
-    if action == "RESPOND":
-        if proposal.response is None:
-            raise TaskProposalError("Choose a bounded response.", "missing_response", ("response",))
-        social = proposal.response != "unsupported"
-        classification = "SOCIAL" if social else "UNSUPPORTED"
-        update["operation"] = "NO_CHANGE"
-        decision = ({"type": "SOCIAL_RESPONSE", "response_id": proposal.response}
-                    if social else {"type": "UNSUPPORTED_REQUEST"})
-    elif action == "CANCEL_TASK":
-        if previous is None:
-            raise TaskProposalError("Cancellation requires an open task.", "invalid_task_reference", ("task_id",))
+    if kind == "RESPOND":
+        response = proposal["response"]
+        classification = "UNSUPPORTED" if response == "unsupported" else "SOCIAL"
+        decision = ({"type": "UNSUPPORTED_REQUEST"} if response == "unsupported"
+                    else {"type": "SOCIAL_RESPONSE", "response_id": response})
+    elif resolution in ("ambiguous", "no_open_task"):
+        classification = "CANCELLATION" if kind == "CANCEL" else "BANKING"
+        decision = {"type": "ASK_TASK_REFERENCE"}
+    elif kind == "CANCEL":
         classification = "CANCELLATION"
         update.update(operation="CANCEL_TASK", task_id=previous.task_id)
         decision = {"type": "CANCEL_TASK"}
     else:
-        intent = previous.tool if previous else proposal.tool
-        if intent not in {tool.name for tool in context.tools_catalog} or (
-            previous and proposal.tool not in (None, previous.tool)
-        ):
-            raise TaskProposalError("A matching banking capability is required.", "invalid_capability", ("tool",))
+        intent = previous.tool if previous else tool
         fields = TASK_SLOT_MODELS[intent].model_fields
         slots = previous.slots.model_dump() if previous else dict.fromkeys(fields)
-        changes = proposal.slots.model_dump(exclude_unset=True) if proposal.slots else {}
+        changes = dict(proposal.get("slots", {}))
+        method_evidence = changes.pop("transfer_method_evidence", None)
+        if method_evidence is not None and "transfer_method" not in changes:
+            raise TaskProposalError("Method evidence requires a method.", "unbound_evidence",
+                                    ("slots", "transfer_method_evidence"))
         if extra := changes.keys() - fields.keys():
             raise TaskProposalError("The slot does not belong to this capability.", "invalid_slot", ("slots", min(extra)))
         isolated = message.strip().strip("؟?!،.").strip()
@@ -57,7 +78,12 @@ def derive_output(proposal: CompactProposal, context: PlannerInput, attempt: dic
         for name, value in changes.items():
             if value is None:
                 continue
-            if name in ("source_type", "transfer_method"):
+            if name == "transfer_method":
+                slots[name] = value
+                if method_evidence is not None:
+                    entities.append(current_evidence(name, method_evidence, message))
+                continue
+            if name == "source_type":
                 slots[name] = value
                 entities.append({"slot": name, "source": "INFERRED", "text": None, "start": None, "end": None})
                 continue
@@ -82,28 +108,19 @@ def derive_output(proposal: CompactProposal, context: PlannerInput, attempt: dic
                 slots[name] = amount.model_dump()
             else:
                 slots[name] = value
-            start = message.find(value) if message.count(value) == 1 else None
-            entities.append({"slot": target, "source": "CURRENT_MESSAGE", "text": value, "start": start,
-                             "end": start + len(value) if start is not None else None})
+            entities.append(current_evidence(target, value, message))
         classification = "BANKING"
         typed_slots = TASK_SLOT_MODELS[intent].model_validate(slots)
-        _, missing, ambiguous = slot_requirements(intent, typed_slots)
-        pending = [*ambiguous, *missing]
-        if attempt is not None:
-            attempt.update(missing_slots=missing, ambiguous_slots=ambiguous,
-                           expected_targets=pending[:1] if intent == "money_transfer" else pending)
+        old_slots = previous.slots if previous else None
+        validate_transfer_method(typed_slots, old_slots, [method_evidence] if method_evidence else [], message)
+        decision = next_task_decision(intent, typed_slots, attempt)
         update.update(operation="UPDATE_TASK" if previous else "CREATE_TASK", tool=intent, slots=slots)
         if previous:
             update["task_id"] = previous.task_id
-        if action == "ASK_USER":
-            if (proposal.target not in pending
-                    or intent == "money_transfer" and pending and proposal.target != pending[0]):
-                raise TaskProposalError("Choose an applicable unresolved target.", "invalid_clarification_target", ("target",))
-            decision = {"type": "ASK_CLARIFICATION", "slot": proposal.target}
-        else:
-            if pending:
-                raise TaskProposalError("Tool selection requires complete slots.", "incomplete_or_conflicting_action", ("action",))
-            decision = {"type": "TOOL_REQUEST", "tool": intent}
+        if report is not None:
+            report["normalized_slot_updates"] = {name: slots[name] for name in changes}
+    if report is not None:
+        report["derived_decision"] = decision
     return PlannerOutput.model_validate({
         "understanding": {"classification": classification, "banking_intent": intent},
         "entities": entities,

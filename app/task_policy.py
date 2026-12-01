@@ -6,7 +6,7 @@ from pydantic import TypeAdapter
 
 from .contracts import (
     AskClarification, CancelDecision, CancelTask, ClarificationTarget, EntityEvidence, MoneyTransferSlots,
-    NoChange, PlannerOutput, SelectTool, SlotName, SocialResponse, State, Task, TaskSlots,
+    NoChange, PlannerOutput, SelectTool, SlotName, SocialResponse, State, Task, TaskReferenceClarification, TaskSlots,
     ToolName, UnsupportedRequest, UpdateTask,
 )
 from .amount_policy import LITERAL, UNITS, interpret_amount, scale_choice, whole_amount_mention
@@ -77,6 +77,35 @@ def slot_requirements(
             elif slots.amount.status != "RESOLVED":
                 missing.insert(0, "amount.unit" if slots.amount.status == "MISSING_UNIT" else "amount.number")
     return required, missing, ambiguous
+
+
+def next_task_decision(tool: ToolName, slots: TaskSlots, attempt: dict | None = None) -> dict:
+    _, missing, ambiguous = slot_requirements(tool, slots)
+    pending = [*ambiguous, *missing]
+    if attempt is not None:
+        attempt.update(missing_slots=missing, ambiguous_slots=ambiguous, expected_targets=pending[:1])
+    if pending:
+        return {"type": "ASK_CLARIFICATION", "slot": pending[0]}
+    return {"type": "TOOL_REQUEST", "tool": tool}
+
+
+def validate_transfer_method(slots: TaskSlots, previous: TaskSlots | None, evidence: list[str], message: str) -> None:
+    if not isinstance(slots, MoneyTransferSlots) or slots.transfer_method is None:
+        return
+    method = slots.transfer_method
+    if isinstance(previous, MoneyTransferSlots) and previous.transfer_method == method and not evidence:
+        return
+    for text in evidence:
+        if text not in message:
+            continue
+        if method == "recipient" and text == slots.recipient_name:
+            return
+        if method == "card" and re.fullmatch(r"کارت\s+به\s+کارت|به\s+(?:شماره\s+)?کارت(?:\s+.+)?", text):
+            return
+        if method == "account" and re.fullmatch(r"به\s+(?:شماره\s+)?حساب(?:\s+.+)?", text):
+            return
+    raise TaskProposalError("The transfer method requires explicit destination evidence.",
+                            "ungrounded_transfer_method", ("slots", "transfer_method"))
 
 
 def clarification_reply(target: ClarificationTarget, slots: TaskSlots) -> str:
@@ -197,6 +226,8 @@ def apply_proposal(
             return state, SOCIAL_REPLIES[decision.response_id], None
         if isinstance(decision, UnsupportedRequest) and output.understanding.classification == "UNSUPPORTED":
             return state, "این درخواست در این نسخه پشتیبانی نمی‌شود.", None
+        if isinstance(decision, TaskReferenceClarification) and output.understanding.classification in ("BANKING", "CANCELLATION"):
+            return state, "منظورتون کدوم درخواسته؟", None
         raise TaskProposalError("This decision requires a task update.", "invalid_no_change", ("decision", "type"))
 
     version = state.version + 1
@@ -236,6 +267,10 @@ def apply_proposal(
             validate_new_task(state, update.tool, message, raw)
         old_slots = previous.slots if previous else None
         _validate_entities(output.entities, update.slots, old_slots, message)
+        validate_transfer_method(update.slots, old_slots, [
+            entity.text for entity in output.entities
+            if entity.source == "CURRENT_MESSAGE" and entity.slot == "transfer_method" and entity.text is not None
+        ], message)
         _validate_slot_evidence(update.slots, message, old_slots, output.entities)
         required, missing, ambiguous = slot_requirements(update.tool, update.slots)
         pending = [*ambiguous, *missing]
@@ -270,3 +305,4 @@ def apply_proposal(
             selected = task
     tasks[index:index + 1] = [task]
     return State(version=version, tasks=tasks), reply, selected
+import re

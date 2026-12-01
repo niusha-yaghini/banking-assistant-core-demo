@@ -238,6 +238,10 @@ class CancelDecision(StrictContract):
     type: Literal["CANCEL_TASK"]
 
 
+class TaskReferenceClarification(StrictContract):
+    type: Literal["ASK_TASK_REFERENCE"]
+
+
 class Understanding(StrictContract):
     classification: Literal["BANKING", "SOCIAL", "UNSUPPORTED", "CANCELLATION"]
     banking_intent: ToolName | None
@@ -256,7 +260,7 @@ class PlannerOutput(StrictContract):
     entities: list[EntityEvidence] = Field(max_length=16)
     state_update: Annotated[CreateTask | UpdateTask | CancelTask | NoChange, Field(discriminator="operation")]
     decision: Annotated[
-        SelectTool | AskClarification | SocialResponse | UnsupportedRequest | CancelDecision,
+        SelectTool | AskClarification | SocialResponse | UnsupportedRequest | CancelDecision | TaskReferenceClarification,
         Field(discriminator="type"),
     ]
 
@@ -332,12 +336,9 @@ class InferenceInspection(BaseModel):
     pre_inference: PlannerInput
     output: PlannerOutput
     diagnostics: dict[str, JsonValue]
-    compact_proposal: CompactProposal | None = None
+    semantic_proposal: dict[str, JsonValue] | None = None
     committed_task: Task | None = None
 
-    @field_serializer("compact_proposal")
-    def serialize_compact_proposal(self, proposal: CompactProposal | None) -> dict | None:
-        return proposal.model_dump(exclude_unset=True) if proposal is not None else None
 
 
 class InteractiveSubmission(MessageSubmission):

@@ -19,12 +19,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from .amount_policy import interpret_amount
 from .attempt_inspection import SENSITIVE, capture_attempt
-from .compact_planner import derive_output
+from .compact_planner import current_evidence, derive_output
 from .model_context import project_model_data
-from .structured_proposal import validate_structured_proposal
+from .structured_proposal import SemanticSlots, validate_semantic_proposal
 from .contracts import CompactProposal, CreateTask, PlannerInput, PlannerOutput, SparseSlots, TASK_SLOT_MODELS, TaskSlotsProposal
 from .profiling import elapsed_ms, measure
-from .task_policy import TaskProposalError, slot_requirements
+from .task_policy import TaskProposalError, next_task_decision, validate_transfer_method
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
@@ -42,28 +42,21 @@ _UNSAFE_ERROR_TEXT = re.compile(
     re.IGNORECASE,
 )
 PLANNER_INSTRUCTIONS = (
-    "Plan only the final user message. Earlier chat and State are context. Selected tools were never executed. "
-    "Return one JSON object with action and only relevant fields. "
-    "Use CALL_TOOL or ASK_USER for a banking request. For a new task give tool: balance, installment_payment, "
-    "or money_transfer. For a follow-up or correction give its existing open task_id. An isolated amount "
-    "without an open transfer task is unsupported. Never create a duplicate open task. "
-    "Use sparse slots with only new information. Copy reference and amount phrases verbatim. "
-    "Amount is a string, including for a clarification. "
-    "For balance use source_type (account or card) and source_reference. Installment needs loan_reference. "
-    "Transfer needs resolved amount, destination and method (card, account or recipient). "
-    "For card or account use destination_reference; for recipient use recipient_name. "
-    "Ask about amount.scale for bare digits with تومن, amount.unit for missing unit or amount.number "
-    "for missing or unsupported digits. Ask amount if no amount was given. Digits with explicit هزار or میلیون "
-    "and a currency unit are resolved. A repeated unit does not resolve scale. Ask the destination next if unknown. "
-    "ASK_USER needs target. The backend renders the question. "
-    "Use CALL_TOOL only when the prospective task is complete. "
-    "For greetings, thanks, farewells and unsupported requests use RESPOND with response set to greeting, "
-    "thanks, goodbye, or unsupported. Use CANCEL_TASK with task_id for explicit cancellation. "
-    "Never produce execution claims, balances, credentials, derived numeric amounts, or state metadata."
+    "Interpret only the final user message. Earlier chat and State are context. Selected tools were never executed. "
+    "Return one semantic JSON object. Use START with tool for an explicitly new banking request. "
+    "Use CONTINUE for a clarification reply, CORRECT for an amendment, and CANCEL for explicit cancellation. "
+    "Include tool when it helps identify the task and task_id only if needed to disambiguate. "
+    "Use RESPOND with greeting, thanks, goodbye, or unsupported for other messages. "
+    "Supply only changed slots. Keep amounts and references verbatim. For an account or card destination "
+    "use destination_reference. For a named recipient use recipient_name. "
+    "Supply transfer_method only with transfer_method_evidence copied from the current message: "
+    "a destination phrase such as به کارت or به حساب, or the verbatim named recipient for recipient. "
+    "An amount alone does not specify a transfer method. Omit unknown values. "
+    "The backend calculates amounts, completeness, and next steps. Never claim a banking result."
 )
 SYSTEM_PROMPT = PLANNER_INSTRUCTIONS + (
-    " A native function call proposes slots for a new task. It never executes the tool. "
-    "Prefer the compact object for clarification and use it for all follow-ups and non-banking actions."
+    " One native function call may propose slots for an explicitly new task only. "
+    "Use semantic JSON for follow-ups, corrections, cancellation and non-banking replies."
 )
 
 
@@ -71,7 +64,7 @@ class SmokeError(Exception):
     """A diagnostic safe to display without the provider error body."""
 
 
-def parse_compact(data, context, failure, report, api_key="", *, structured: bool = False) -> PlannerOutput:
+def parse_semantic(data, context, failure, report, api_key="") -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
 
@@ -79,24 +72,20 @@ def parse_compact(data, context, failure, report, api_key="", *, structured: boo
     if attempt is not None:
         capture_attempt(attempt, data, context, protected)
     try:
-        proposal = CompactProposal.model_validate(validate_structured_proposal(data) if structured else data)
-        values = proposal.model_dump(exclude_unset=True)
-        if proposal.question and (protected(proposal.question) or SENSITIVE.search(proposal.question)):
-            raise TaskProposalError("The compact proposal contained protected text.", "protected_text", ("question",))
-        if redact_diagnostic(values, api_key) != values or INTERNAL_MARKUP.search(proposal.model_dump_json()):
-            raise TaskProposalError("The compact proposal contained protected text.", "protected_text")
-        output = derive_output(proposal, context, attempt)
+        proposal = validate_semantic_proposal(data)
+        if protected(json.dumps(proposal, ensure_ascii=False)):
+            raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
+        output = derive_output(proposal, context, attempt, report)
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
-        allowed = CompactProposal.model_fields.keys() | SparseSlots.model_fields.keys()
+        allowed = {"kind", "tool", "task_id", "response", "slots", "action", "target", "question"} | SemanticSlots.__annotations__.keys()
         failure.update(stage="output_validation", category=issue["type"],
                        field_path=[part if part in allowed else "[redacted]" for part in issue["loc"]])
-        raise SmokeError("The compact proposal failed schema validation.") from None
+        raise SmokeError("The semantic proposal failed schema validation.") from None
     except TaskProposalError as error:
         failure.update(stage="proposal_validation", category=error.category, field_path=list(error.path))
         raise SmokeError(str(error)) from None
-    values.pop("question", None)
-    report["compact_proposal"] = values
+    report["semantic_proposal"] = proposal
     if attempt is not None:
         attempt.update(status="validated", proposal_validated=True)
     return output
