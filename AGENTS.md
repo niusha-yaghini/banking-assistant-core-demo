@@ -46,8 +46,9 @@ flowchart LR
 
 - PlannerInput contains `user_request`, `chat_history`, `state`, `tools_catalog`, `tools_history`, and `experiment`.
 - State contains `version` and `tasks`. The backend assigns task IDs, keeps each original request ID, and derives typed slots, required and missing slots, clarification target, lifecycle status, and task state version.
-- PlannerOutput has a strict `state_update` proposal and a `decision`. The update is creation, update, cancellation, or no change, with an expected version. The decisions are tool selection, clarification, bounded social response, unsupported request, and cancellation.
+- PlannerOutput contains `understanding`, `entities`, `state_update`, and `decision`. Validate classification and banking intent against the operation. Ground current-message spans against the original message and prior-state evidence against the same open task. Inferred categorical evidence carries no text or offsets.
 - Centralize slot requirements and conditional rules in `app/task_policy.py`. Keep user-mentioned references verbatim and unresolved values as JSON null. Require semantic completeness before selection. Treat `READY` as semantic completeness only.
+- Keep amount interpretation narrow and evidence-based in `app/amount_policy.py`. Separate missing amount components from ambiguous scale. Keep the same task and raw amount on a scale or unit clarification. `20 تومن` preserves the number and unit and requires a scale clarification. Its alternatives never grant execution or banking verification.
 - Each history record contains `request_id`, `text`, and ordered `tool_calls`. Each call contains `call_id`, `step`, `tool`, `arguments`, `status`, and `result`. Steps start at 1 per request.
 - Planner history is filtered by the current request ID. The full history is stored per session and returned separately as `full_tools_history` for inspection.
 - Chat History contains at most three prior individual messages and excludes both messages of the current turn. The full transcript is kept separately.
@@ -143,7 +144,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phase 06.1 establishes a versioned task and slot contract for a single Planner. Explicit proposals support basic updates and cancellation of open tasks. Full multi-turn resolution, full Persian amount normalization, and banking execution are deferred. Phase 06.1 runtime verification requires separate authorization.
+Phase 06.1.1 uses one Qwen3 4B inference per turn for classification, task identification, extraction, slot binding, proposed mutation, and next decision. This phase supports targeted partial amount clarification. General Persian word-number normalization, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
 
 ## Documentation Maintenance
 

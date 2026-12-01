@@ -11,70 +11,78 @@ from time import perf_counter
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
+from .amount_policy import interpret_amount
 from .contracts import PlannerInput, PlannerOutput, TaskSlotsProposal
 from .openrouter_smoke import (
     INTERNAL_MARKUP, PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
     load_config as load_openrouter_config,
-    native_tools, parse_decision, planner_messages, read_environment, redact_diagnostic,
+    native_slot_evidence, native_tools, parse_decision, planner_messages, read_environment, redact_diagnostic,
 )
 from .planner_schema import inline_schema
 from .profiling import elapsed_ms, measure
 
 
+def _example(message, decision, *, tool=None, slots=None):
+    return message, {
+        "understanding": {
+            "classification": "BANKING" if tool else
+            "SOCIAL" if decision["type"] == "SOCIAL_RESPONSE" else "UNSUPPORTED",
+            "banking_intent": tool,
+        },
+        "entities": native_slot_evidence(slots, message),
+        "state_update": {
+            "operation": "CREATE_TASK" if tool else "NO_CHANGE", "expected_version": 0,
+            **({"tool": tool, "slots": slots} if tool else {}),
+        },
+        "decision": decision,
+    }
+
+
+def _transfer_example(raw=None, *, recipient=None):
+    return {
+        "amount": interpret_amount(raw).model_dump() if raw else None,
+        "transfer_method": "recipient" if recipient else None,
+        "source_reference": None, "recipient_name": recipient, "destination_reference": None,
+    }
+
+
 STRUCTURED_EXAMPLES = (
-    ("مانده حساب سپهر رو بده", {
-        "state_update": {"operation": "CREATE_TASK", "expected_version": 0, "tool": "balance",
-                         "slots": {"source_type": "account", "source_reference": "حساب سپهر"}},
-        "decision": {"type": "TOOL_REQUEST", "tool": "balance"},
-    }),
-    ("برای سارا پول بزن", {
-        "state_update": {"operation": "CREATE_TASK", "expected_version": 0, "tool": "money_transfer",
-                         "slots": {"amount": None, "transfer_method": "recipient", "source_reference": None,
-                                   "recipient_name": "سارا", "destination_reference": None}},
-        "decision": {"type": "ASK_CLARIFICATION", "slot": "amount"},
-    }),
-    ("موجودی من چنده؟", {
-        "state_update": {"operation": "CREATE_TASK", "expected_version": 0, "tool": "balance",
-                         "slots": {"source_type": None, "source_reference": None}},
-        "decision": {"type": "ASK_CLARIFICATION", "slot": "source_type"},
-    }),
-    ("30 تومن به کارت مینا بفرست", {
+    _example("موجودی من چنده؟", {"type": "ASK_CLARIFICATION", "slot": "source_type"},
+             tool="balance", slots={"source_type": None, "source_reference": None}),
+    _example("برای سارا پول بزن", {"type": "ASK_CLARIFICATION", "slot": "amount"},
+             tool="money_transfer", slots=_transfer_example(recipient="سارا")),
+    _example("30 تومن بفرست", {"type": "ASK_CLARIFICATION", "slot": "amount.scale"},
+             tool="money_transfer", slots=_transfer_example("30 تومن")),
+    _example("۳۰ به سارا بفرست", {"type": "ASK_CLARIFICATION", "slot": "amount.unit"},
+             tool="money_transfer", slots=_transfer_example("۳۰", recipient="سارا")),
+    _example("۱۵۰۰ ریال بفرست", {"type": "ASK_CLARIFICATION", "slot": "destination_reference"},
+             tool="money_transfer", slots=_transfer_example("۱۵۰۰ ریال")),
+    _example("قسط وام خودرو رو پرداخت کن", {"type": "TOOL_REQUEST", "tool": "installment_payment"},
+             tool="installment_payment", slots={"loan_reference": "وام خودرو", "installment_reference": None,
+                                                 "source_reference": None}),
+    _example("درود، صبح بخیر", {"type": "SOCIAL_RESPONSE", "response_id": "greeting"}),
+    _example("تا بعد، بدرود", {"type": "SOCIAL_RESPONSE", "response_id": "goodbye"}),
+    _example("یه شعر برام بگو", {"type": "UNSUPPORTED_REQUEST"}),
+)
+_EXAMPLE_PRIOR = interpret_amount("30 تومن")
+STRUCTURED_FOLLOW_UP = (
+    {"version": 1, "task_id": "TASK_example", "tool": "money_transfer",
+     "status": "COLLECTING_SLOTS", "awaiting_clarification_slot": "amount.scale",
+     "slots": _transfer_example("30 تومن")},
+    "هزار",
+    {
+        "understanding": {"classification": "BANKING", "banking_intent": "money_transfer"},
+        "entities": [
+            {"slot": "amount", "source": "PRIOR_STATE", "text": "30 تومن", "start": None, "end": None},
+            {"slot": "amount.scale", "source": "CURRENT_MESSAGE", "text": "هزار", "start": 0, "end": 4},
+        ],
         "state_update": {
-            "operation": "CREATE_TASK", "expected_version": 0, "tool": "money_transfer",
-            "slots": {"amount": {"raw_text": "30 تومن", "digit": None, "unit": None, "rial": None},
-                      "transfer_method": "card", "source_reference": None, "recipient_name": "مینا",
-                      "destination_reference": "کارت مینا"},
+            "operation": "UPDATE_TASK", "expected_version": 1, "task_id": "TASK_example", "tool": "money_transfer",
+            "slots": {**_transfer_example("30 تومن"),
+                      "amount": interpret_amount("30 تومن", previous=_EXAMPLE_PRIOR, qualifier="هزار").model_dump()},
         },
-        "decision": {"type": "ASK_CLARIFICATION", "slot": "amount"},
-    }),
-    ("قسط وام خودرو رو پرداخت کن", {
-        "state_update": {
-            "operation": "CREATE_TASK", "expected_version": 0, "tool": "installment_payment",
-            "slots": {"loan_reference": "وام خودرو", "installment_reference": None, "source_reference": None},
-        },
-        "decision": {"type": "TOOL_REQUEST", "tool": "installment_payment"},
-    }),
-    ("۱۵۰۰ ریال به نادر بفرست", {
-        "state_update": {
-            "operation": "CREATE_TASK", "expected_version": 0, "tool": "money_transfer",
-            "slots": {"amount": {"raw_text": "۱۵۰۰ ریال", "digit": 1500, "unit": "rial", "rial": 1500},
-                      "transfer_method": "recipient", "source_reference": None, "recipient_name": "نادر",
-                      "destination_reference": None},
-        },
-        "decision": {"type": "TOOL_REQUEST", "tool": "money_transfer"},
-    }),
-    ("درود، صبح بخیر", {
-        "state_update": {"operation": "NO_CHANGE", "expected_version": 0},
-        "decision": {"type": "SOCIAL_RESPONSE", "response_id": "greeting"},
-    }),
-    ("تا بعد، بدرود", {
-        "state_update": {"operation": "NO_CHANGE", "expected_version": 0},
-        "decision": {"type": "SOCIAL_RESPONSE", "response_id": "goodbye"},
-    }),
-    ("یه شعر برام بگو", {
-        "state_update": {"operation": "NO_CHANGE", "expected_version": 0},
-        "decision": {"type": "UNSUPPORTED_REQUEST"},
-    }),
+        "decision": {"type": "ASK_CLARIFICATION", "slot": "destination_reference"},
+    },
 )
 PLANNER_OUTPUT = TypeAdapter(PlannerOutput)
 
@@ -95,12 +103,12 @@ def structured_format() -> dict:
     # still checks the tool-to-slot match, and the store checks task completeness.
     return {"anyOf": [
         {"type": "object", "additionalProperties": False, "required": schema["required"],
-         "properties": {"state_update": {"anyOf": [updates["CREATE_TASK"], updates["UPDATE_TASK"]]},
+         "properties": {**schema["properties"], "state_update": {"anyOf": [updates["CREATE_TASK"], updates["UPDATE_TASK"]]},
                         "decision": {"anyOf": [decisions["ASK_CLARIFICATION"], decisions["TOOL_REQUEST"]]}}},
         {"type": "object", "additionalProperties": False, "required": schema["required"],
-         "properties": {"state_update": updates["CANCEL_TASK"], "decision": decisions["CANCEL_TASK"]}},
+         "properties": {**schema["properties"], "state_update": updates["CANCEL_TASK"], "decision": decisions["CANCEL_TASK"]}},
         {"type": "object", "additionalProperties": False, "required": schema["required"],
-         "properties": {"state_update": updates["NO_CHANGE"],
+         "properties": {**schema["properties"], "state_update": updates["NO_CHANGE"],
                         "decision": {"anyOf": [decisions["SOCIAL_RESPONSE"], decisions["UNSUPPORTED_REQUEST"]]}}},
     ]}
 
@@ -316,6 +324,9 @@ class OllamaRuntime:
                         messages[0]["content"] += "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
                             json.dumps(example, ensure_ascii=False, separators=(",", ":"))
                             for example in STRUCTURED_EXAMPLES
+                        )
+                        messages[0]["content"] += "\nSynthetic follow-up (prior context, user message, envelope):\n" + (
+                            json.dumps(STRUCTURED_FOLLOW_UP, ensure_ascii=False, separators=(",", ":"))
                         )
                     messages[1]["content"] += "\nTools Catalog (JSON): " + json.dumps(
                         [{"name": tool.name, "description": tool.description} for tool in context.tools_catalog],

@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from time import perf_counter
 
+from app.amount_policy import interpret_amount
 from app.context_builder import ContextBuilder
 from app.contracts import UserRequest
 from app.ollama import OllamaConfig, OllamaRuntime, load_planner_config
@@ -23,7 +24,7 @@ def cases():
         ("installment", "قسط وام ازدواج رو بده", "TOOL_REQUEST", "installment_payment",
          {"loan_reference": "وام ازدواج", "installment_reference": None, "source_reference": None}),
         ("transfer", "۵۰۰۰۰ تومان بزن به علی", "TOOL_REQUEST", "money_transfer",
-         {"amount": {"raw_text": "۵۰۰۰۰ تومان", "digit": 50000, "unit": "toman", "rial": 500000},
+         {"amount": interpret_amount("۵۰۰۰۰ تومان").model_dump(),
           "transfer_method": "recipient", "source_reference": None, "recipient_name": "علی",
           "destination_reference": None}),
         ("transfer_null", "واسه رضا پول بزن", "ASK_CLARIFICATION", "money_transfer",

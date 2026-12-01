@@ -4,10 +4,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.amount_policy import interpret_amount
 from app.contracts import PlannerOutput, State
 from app.main import create_app
-from app.ollama import STRUCTURED_EXAMPLES, OllamaConfig, OllamaRuntime, load_planner_config
-from app.openrouter_smoke import SmokeError
+from app.ollama import STRUCTURED_EXAMPLES, STRUCTURED_FOLLOW_UP, OllamaConfig, OllamaRuntime, load_planner_config
+from app.openrouter_smoke import SmokeError, native_slot_evidence
 from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES, apply_proposal
 from app.tools_catalog import TOOLS_CATALOG
 from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, envelope
@@ -86,7 +87,9 @@ def test_local_chat_contract_and_diagnostics(local_app, message, call, content, 
     with TestClient(local_app(chat)) as client:
         url, initial = session(client)
         result = client.post(f"{url}/messages", json={"message": message}).json()
-        assert result["inference"]["output"] == expected
+        assert result["inference"]["output"] == {
+            **expected, "entities": native_slot_evidence(call["function"]["arguments"], message) if call else [],
+        }
         assert len(requests) == 1
         request = requests[0]
         assert request["model"] == MODEL
@@ -259,26 +262,34 @@ def test_environment_preserves_explicit_zero(monkeypatch):
     )
 
 
-def transfer_proposal(raw, *, method=None, recipient=None, destination=None):
+def transfer_proposal(message, raw, *, method=None, recipient=None, destination=None):
+    amount = interpret_amount(raw) if raw else None
+    slots = {
+        "amount": amount.model_dump() if amount else None,
+        "transfer_method": method, "source_reference": None,
+        "recipient_name": recipient, "destination_reference": destination,
+    }
     return envelope(
-        operation="CREATE_TASK", tool="money_transfer",
-        slots={
-            "amount": {"raw_text": raw, "digit": None, "unit": None, "rial": None} if raw else None,
-            "transfer_method": method, "source_reference": None,
-            "recipient_name": recipient, "destination_reference": destination,
-        },
-        decision={"type": "ASK_CLARIFICATION", "slot": "amount"},
+        operation="CREATE_TASK", tool="money_transfer", slots=slots,
+        entities=native_slot_evidence(slots, message),
+        decision={"type": "ASK_CLARIFICATION", "slot": (
+            "amount" if amount is None else "amount.scale" if amount.status == "AMBIGUOUS_SCALE" else "amount.number"
+        )},
     )
 
 
+SCALE_REPLY = "منظورتان 20 هزار تومان است یا 20 میلیون تومان؟ اگر مبلغ دیگری مدنظر دارید، آن را کامل بگویید."
+
+
 @pytest.mark.parametrize(("message", "decision", "reply"), [
-    ("20 تومن انتقال بده", transfer_proposal("20 تومن"), CLARIFICATIONS["amount"]),
+    ("20 تومن انتقال بده", transfer_proposal("20 تومن انتقال بده", "20 تومن"), SCALE_REPLY),
     ("20 تومن به کارت علی پول بزن",
-     transfer_proposal("20 تومن", method="card", recipient="علی", destination="کارت علی"),
-     CLARIFICATIONS["amount"]),
-    ("پول بزن به علی", transfer_proposal(None, method="recipient", recipient="علی"), CLARIFICATIONS["amount"]),
+     transfer_proposal("20 تومن به کارت علی پول بزن", "20 تومن", method="card", recipient="علی", destination="کارت علی"),
+     SCALE_REPLY),
+    ("پول بزن به علی", transfer_proposal("پول بزن به علی", None, method="recipient", recipient="علی"), CLARIFICATIONS["amount"]),
     ("پنجاه هزار تومان بزن به علی",
-     transfer_proposal("پنجاه هزار تومان", method="recipient", recipient="علی"), CLARIFICATIONS["amount"]),
+     transfer_proposal("پنجاه هزار تومان بزن به علی", "پنجاه هزار تومان", method="recipient", recipient="علی"),
+     CLARIFICATIONS["amount.number"]),
     ("چقد پول دارم", envelope(
         operation="CREATE_TASK", tool="balance", slots=BALANCE_EMPTY,
         decision={"type": "ASK_CLARIFICATION", "slot": "source_type"},
@@ -315,7 +326,7 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         assert "$ref" not in json.dumps(format_schema) and "discriminator" not in json.dumps(format_schema)
         banking, cancellation, no_change = format_schema["anyOf"]
         for branch in (banking, cancellation, no_change):
-            assert set(branch["required"]) == {"state_update", "decision"}
+            assert set(branch["required"]) == {"understanding", "entities", "state_update", "decision"}
             assert branch["additionalProperties"] is False
         assert {op["properties"]["operation"]["const"] for op in banking["properties"]["state_update"]["anyOf"]} == {
             "CREATE_TASK", "UPDATE_TASK",
@@ -368,13 +379,29 @@ def test_structured_examples_pass_canonical_and_task_validation(message, example
     apply_proposal(State(), output, "REQ_example", message, {tool.name for tool in TOOLS_CATALOG})
 
 
+def test_structured_follow_up_example_matches_its_prior_task():
+    catalog = {tool.name for tool in TOOLS_CATALOG}
+    prior, message, example = STRUCTURED_FOLLOW_UP
+    original_message, original = next(
+        (text, output) for text, output in STRUCTURED_EXAMPLES
+        if output["decision"].get("slot") == "amount.scale"
+    )
+    state, _, _ = apply_proposal(State(), PlannerOutput.model_validate(original),
+                                 "REQ_first", original_message, catalog)
+    state.tasks[0].task_id = prior["task_id"]
+    updated, _, selected = apply_proposal(state, PlannerOutput.model_validate(example),
+                                         "REQ_followup", message, catalog)
+    assert selected is None
+    assert updated.tasks[0].awaiting_clarification_slot == "destination_reference"
+
+
 def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, monkeypatch):
     monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured", few_shot=True))
     first = "موجودی کارت اصلی رو بگو"
     follow_up = "20 تومن انتقال بده"
     selected = envelope(operation="CREATE_TASK", tool="balance", slots=BALANCE,
                         decision={"type": "TOOL_REQUEST", "tool": "balance"})
-    proposal = transfer_proposal("20 تومن")
+    proposal = transfer_proposal(follow_up, "20 تومن")
     proposal["state_update"]["expected_version"] = 1
 
     def infer(body):
@@ -398,7 +425,7 @@ def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, mon
         assert result.status_code == 200
         payload = result.json()
         assert [task["tool"] for task in payload["planner_input"]["state"]["tasks"]] == ["balance", "money_transfer"]
-        assert payload["messages"][-1]["content"] == CLARIFICATIONS["amount"]
+        assert payload["messages"][-1]["content"] == SCALE_REPLY
         assert payload["full_tools_history"][-1]["tool_calls"] == []
 
 

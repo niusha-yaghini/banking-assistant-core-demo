@@ -44,23 +44,41 @@ PLANNER_INSTRUCTIONS = (
     "or unsupported request. Balance inquiries map to balance, loan installment payments to "
     "installment_payment, and sending money (including to a card) to money_transfer. A greeting combined "
     "with a banking request is a banking request. Respect negation.\n"
-    "2. For a banking intent, keep its tool even when every slot is missing. Copy Persian references "
-    "and raw amount text verbatim or retain evidence from the same open task. Include every slot key, "
-    "using JSON null for unknown values. With literal digits and ریال or تومان, digit is the integer "
-    "as written, unit is rial or toman, and rial is digit for ریال or ten times digit for تومان. "
-    "Preserve forms such as تومن and written-out numbers "
-    "as raw_text with unresolved normalized fields set to null. Never infer a multiplier.\n"
-    "3. Use CREATE_TASK for a new task or UPDATE_TASK with the existing open task_id for a follow-up. "
+    "2. Set understanding.classification to BANKING, CANCELLATION, SOCIAL, or UNSUPPORTED. Set "
+    "banking_intent to the money_transfer, balance, or installment_payment tool for banking, otherwise null. "
+    "A short answer to an open task's clarification is a banking follow-up.\n"
+    "3. Extract verbatim Persian entities and bind them to slots. Each entities entry has slot, source, "
+    "text, start and end. CURRENT_MESSAGE uses zero-based character offsets, end exclusive. "
+    "PRIOR_STATE repeats the retained slot text with null offsets. INFERRED is for categorical slots "
+    "with null text and offsets. Use [] when no evidence applies.\n"
+    "4. Use CREATE_TASK for a new task or UPDATE_TASK with the same open task_id for a clarification. "
+    "Preserve the task's known fields. Include every slot key, with null for unknown values. "
+    "A monetary mention stores raw_text, number_text, digit, unit_text, unit, scale, normalized_amount, "
+    "amount_rial and status. digit is the integer as spoken in digits before scale; unit is rial or toman. "
+    "A bare colloquial تومن with digits keeps the number and unit but has AMBIGUOUS_SCALE and null "
+    "scale, normalized_amount and amount_rial. A bare ریال or تومان with digits uses scale 1. "
+    "An explicit هزار or میلیون uses scale 1000 or 1000000. Multiply digit by scale, then by 10 only "
+    "for toman-to-rial. With digits but no unit use MISSING_UNIT. With only a unit use MISSING_NUMBER. "
+    "With unsupported word numbers use MENTIONED and preserve any literal unit. Use INVALID for nonpositive numbers. "
+    "For a standalone scale or unit answer retain raw_text from the open task and bind current evidence "
+    "to amount.scale or amount.unit. A scale answer can include the same digits. "
+    "For a numeric answer to MISSING_NUMBER bind amount.number. "
+    "A repeated unit leaves scale unresolved. An alternative explicit complete amount can replace raw_text; "
+    "bind every new raw amount to CURRENT_MESSAGE evidence for amount.\n"
+    "5. Choose the next decision against the proposed slots. "
     f"Required slots: {json.dumps(REQUIRED_SLOTS)}. Transfer also requires the destination slot for its method: "
-    f"{json.dumps(TRANSFER_DESTINATION)}. Amount is unresolved until rial is known. "
+    f"{json.dumps(TRANSFER_DESTINATION)}. Resolve amount first, then any applicable destination and method. "
+    "Ask for destination_reference before transfer_method when neither method nor destination is known. "
+    "For amounts ask amount when absent, amount.scale for AMBIGUOUS_SCALE, amount.unit for MISSING_UNIT, "
+    "and amount.number for other incomplete amounts. "
     "Pair the update with ASK_CLARIFICATION naming a missing slot, or TOOL_REQUEST naming the same tool "
     "if all requirements are satisfied. Missing slots always call for clarification, never a social or unsupported reply.\n"
-    "4. An explicit cancellation of an open task pairs CANCEL_TASK (with task_id) with a CANCEL_TASK decision. "
+    "An explicit cancellation of an open task pairs CANCEL_TASK (with task_id) with a CANCEL_TASK decision. "
     "Otherwise use NO_CHANGE with SOCIAL_RESPONSE only for a social turn: greeting for a greeting, "
     "thanks for gratitude, goodbye only for an actual farewell. Use NO_CHANGE with UNSUPPORTED_REQUEST "
     "for requests outside the catalog.\n"
-    "Return one JSON envelope with state_update (tag operation, expected_version copied from state.version) "
-    "and decision (tag type). No free text, markdown, invented identifiers, or banking results."
+    "Return one JSON envelope with understanding, entities, state_update (tag operation and expected_version "
+    "copied from state.version), and decision (tag type). No free text, markdown, invented identifiers, or banking results."
 )
 SYSTEM_PROMPT = PLANNER_INSTRUCTIONS + (
     " For a new banking task you may alternatively send one native call containing all slot keys, "
@@ -317,6 +335,22 @@ class DecisionFailure(SmokeError):
         self.category = category
 
 
+def native_slot_evidence(arguments: object, message: str) -> list[dict]:
+    """Native calls supply slots directly, so only attach evidence that can be located."""
+    evidence = []
+    if not isinstance(arguments, dict):
+        return evidence
+    for slot in ("source_reference", "loan_reference", "installment_reference", "recipient_name",
+                 "destination_reference", "amount"):
+        value = arguments.get(slot)
+        if slot == "amount":
+            value = value.get("raw_text") if isinstance(value, dict) else None
+        if isinstance(value, str) and value and (start := message.find(value)) >= 0:
+            evidence.append({"slot": slot, "source": "CURRENT_MESSAGE", "text": value,
+                             "start": start, "end": start + len(value)})
+    return evidence
+
+
 def _parse_output(response: dict, context: PlannerInput, details: dict) -> object:
     choices = response.get("choices")
     if choices is None or choices == []:
@@ -366,6 +400,8 @@ def _parse_output(response: dict, context: PlannerInput, details: dict) -> objec
                 _diagnostic_name(key) for key in sorted(arguments.keys() - fields.keys())[:30]
             ]
         decision = {
+            "understanding": {"classification": "BANKING", "banking_intent": name},
+            "entities": native_slot_evidence(arguments, context.user_request.message if context.user_request else ""),
             "state_update": {"operation": "CREATE_TASK", "expected_version": context.state.version,
                              "tool": name, "slots": arguments},
             "decision": {"type": "TOOL_REQUEST", "tool": name},
@@ -409,11 +445,12 @@ def parse_decision(
                     failure.update(stage="output_validation", category="unknown_tool")
                 raise SmokeError("The model selected a tool outside the supplied catalog.")
             if details.get("native_tool_call_count") and isinstance(update, CreateTask):
-                _, missing = slot_requirements(update.tool, update.slots)
-                if missing:
+                _, missing, ambiguous = slot_requirements(update.tool, update.slots)
+                pending = [*ambiguous, *missing]
+                if pending:
                     output = PlannerOutput.model_validate({
-                        "state_update": update.model_dump(),
-                        "decision": {"type": "ASK_CLARIFICATION", "slot": missing[0]},
+                        **output.model_dump(),
+                        "decision": {"type": "ASK_CLARIFICATION", "slot": pending[0]},
                     })
             return output
     except ValidationError as error:

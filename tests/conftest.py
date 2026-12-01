@@ -15,7 +15,11 @@ BALANCE_EMPTY = {"source_type": None, "source_reference": None}
 INSTALLMENT = {"loan_reference": "ازدواج", "installment_reference": None, "source_reference": None}
 TRANSFER_MESSAGE = "۵۰۰۰۰ تومان منتقل علی"
 TRANSFER = {
-    "amount": {"raw_text": "۵۰۰۰۰ تومان", "digit": 50000, "unit": "toman", "rial": 500000},
+    "amount": {
+        "raw_text": "۵۰۰۰۰ تومان", "number_text": "۵۰۰۰۰", "digit": 50000,
+        "unit_text": "تومان", "unit": "toman", "scale": 1, "normalized_amount": 50000,
+        "amount_rial": 500000, "status": "RESOLVED",
+    },
     "transfer_method": "recipient", "source_reference": None, "recipient_name": "علی",
     "destination_reference": None,
 }
@@ -29,10 +33,17 @@ ANSWERS = {
 }
 
 
-def envelope(version=0, *, operation="NO_CHANGE", decision=None, **fields):
+def envelope(version=0, *, operation="NO_CHANGE", decision=None, entities=(), **fields):
+    decision = {"type": "SOCIAL_RESPONSE", "response_id": "greeting"} if decision is None else decision
+    classification = {
+        "CREATE_TASK": "BANKING", "UPDATE_TASK": "BANKING", "CANCEL_TASK": "CANCELLATION",
+        "NO_CHANGE": "SOCIAL" if decision["type"] == "SOCIAL_RESPONSE" else "UNSUPPORTED",
+    }[operation]
     return {
+        "understanding": {"classification": classification, "banking_intent": fields.get("tool")},
+        "entities": list(entities),
         "state_update": {"operation": operation, "expected_version": version, **fields},
-        "decision": {"type": "SOCIAL_RESPONSE", "response_id": "greeting"} if decision is None else decision,
+        "decision": decision,
     }
 
 

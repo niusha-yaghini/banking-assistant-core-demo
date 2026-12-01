@@ -6,6 +6,7 @@ import logging
 import sys
 from uuid import uuid4
 
+from app.amount_policy import interpret_amount
 from app.contracts import PlannerInput, State, UserRequest
 from app.openrouter_smoke import SmokeError, load_config, redact_diagnostic, run_smoke
 from app.tools_catalog import TOOLS_CATALOG
@@ -21,8 +22,8 @@ CASES = {
         "slots": {"loan_reference": "وام ازدواجم", "installment_reference": None, "source_reference": None},
     }),
     "transfer": ("پنجاه هزار تومان بزن به علی", {
-        "type": "ASK_CLARIFICATION", "slot": "amount",
-        "slots": {"amount": {"raw_text": "پنجاه هزار تومان", "digit": None, "unit": None, "rial": None},
+        "type": "ASK_CLARIFICATION", "slot": "amount.number",
+        "slots": {"amount": interpret_amount("پنجاه هزار تومان").model_dump(),
                   "transfer_method": "recipient", "source_reference": None, "recipient_name": "علی",
                   "destination_reference": None},
     }),

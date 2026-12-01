@@ -56,7 +56,7 @@ def test_explicit_follow_up_preserves_task_identity(provider_app, follow_up):
     ("موجودی", create_proposal("balance", BALANCE, {"type": "TOOL_REQUEST", "tool": "balance"})),
     ("لغو کن", envelope(operation="CANCEL_TASK", task_id="TASK_other", decision={"type": "CANCEL_TASK"})),
     ("۵۰۰۰۰ تومان منتقل علی", create_proposal("money_transfer",
-        {**TRANSFER, "amount": {**TRANSFER["amount"], "rial": 1}},
+        {**TRANSFER, "amount": {**TRANSFER["amount"], "amount_rial": 1}},
         {"type": "TOOL_REQUEST", "tool": "money_transfer"})),
     ("۵۰۰۰۰ تومان منتقل علی", create_proposal("money_transfer",
         {**TRANSFER, "transfer_method": "card"},

@@ -1,8 +1,8 @@
 # Niusha Planner Playground
 
-Phase 06.1.1 — Planner Semantic Decision Regression Fix
+Phase 06.1.1 — Semantic Understanding, Partial Slots and Clarification
 
-The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
+The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
 ## Run locally on Windows PowerShell
 
@@ -171,7 +171,7 @@ flowchart LR
 
 ## Task and slot contracts
 
-State starts at version 0. Each task has a stable `task_id`, its originating `request_id`, a `tool`, typed `slots`, a lifecycle `status`, `required_slots`, `missing_slots`, `awaiting_clarification_slot`, and `state_version` for its most recent change. The backend assigns IDs and increments the State version once per task mutation. Social and unsupported turns leave the version and task list intact.
+State starts at version 0. Each task has a stable `task_id`, its originating `request_id`, a `tool`, typed `slots`, a lifecycle `status`, `required_slots`, `missing_slots`, `ambiguous_slots`, `awaiting_clarification_slot`, and `state_version` for its most recent change. The backend assigns IDs and increments the State version once per task mutation. Social and unsupported turns leave the version and task list intact. Slot values have task-level `verification: "UNVERIFIED"` in this synthetic phase.
 
 | Tool | Slots | Semantic requirements in this phase |
 | --- | --- | --- |
@@ -179,18 +179,28 @@ State starts at version 0. Each task has a stable `task_id`, its originating `re
 | `installment_payment` | `loan_reference`, `installment_reference`, `source_reference` | Loan reference |
 | `money_transfer` | `amount`, `transfer_method`, `source_reference`, `recipient_name`, `destination_reference` | Amount resolved in rials and a method. Card and account methods require a destination reference. The recipient method requires a name. |
 
-References are user-mentioned phrases. They confer no identity verification or authorization and must preserve the original wording. All unresolved fields use JSON null. A transfer amount is null or an object with nullable `raw_text`, `digit` (positive integer), `unit` (`rial` or `toman`), and `rial` (positive integer). The backend checks numeric values against literal digits and an explicit unit. Written-out Persian numbers, grouped numerals, and richer normalization are deferred. Retain the raw phrase and ask for clarification when the amount cannot be resolved.
+References preserve user-mentioned wording. A null amount means no amount was extracted. A mentioned amount has verbatim `raw_text`, `number_text` and `unit_text` where available, `digit` for the literal integer before applying scale, and canonical `unit` of `rial` or `toman`. `scale` is a multiplier of 1, 1,000, or 1,000,000. `normalized_amount` is digit × scale in the stated currency. `amount_rial` is the normalized amount in rials, using 10 rials per toman. Unresolved fields use JSON null. Amount status distinguishes `MENTIONED`, `MISSING_NUMBER`, `MISSING_UNIT`, `AMBIGUOUS_SCALE`, `INVALID`, and `RESOLVED`. Semantic resolution grants no authorization.
+
+The initial product policy treats literal digits followed by bare «تومن» as ambiguous in scale. For «20 تومن» preserve digit 20 and unit `toman`, then ask whether the user means 20 thousand or 20 million toman, or another explicit amount. A unit-only reply preserves the ambiguity. A standalone «هزار» or «میلیون» resolves it on the same task and keeps the original raw phrase. An explicit amount such as «20 هزار تومان» resolves directly, and another complete amount can replace the first one. Missing units and missing digits have separate questions. Once the amount resolves, collect the applicable destination and method. Source is optional in the current transfer policy. Grouped numerals and full Persian word-number parsing are deferred to Phase 06.2.
 
 `COLLECTING_SLOTS` denotes pending requirements. `READY` means semantically complete. The current flow validates readiness and records `SELECTED` in the same commit when the next decision requests the matching tool. `CANCELLED` closes an open task. Selection grants no authorization and produces no banking result.
 
 ### PlannerOutput contract
 
-The strict envelope has two fields. `state_update` is tagged by `operation` and includes `expected_version`. `CREATE_TASK` supplies the tool and full slot object. `UPDATE_TASK` also targets an open task ID in the current session and keeps its original request reference. `CANCEL_TASK` targets an open task ID. `NO_CHANGE` leaves tasks intact.
+The strict envelope has four fields. `understanding` carries classification and banking intent. `entities` binds evidence to affected slots. Current-message evidence uses zero-based Unicode character offsets with an exclusive end and must match the original request text. Prior-state evidence refers to the same open task with null offsets. Inferred categorical evidence uses null text and offsets. The latest envelope is visible next to its request in the inspector and stays outside PlannerInput. This phase generates no BIO labels.
 
-The `decision` is tagged by `type`. `TOOL_REQUEST` names the matching tool and requires all semantic slots. `ASK_CLARIFICATION` names a missing slot. `SOCIAL_RESPONSE` selects `greeting`, `thanks`, or `goodbye`. `UNSUPPORTED_REQUEST` uses a fixed template and creates no task. `CANCEL_TASK` pairs with the cancellation operation. The previous `FINAL_ANSWER` and free-text message field were removed from the active contract.
+`state_update` is tagged by `operation` and includes `expected_version`. `CREATE_TASK` supplies the tool and full slot object. `UPDATE_TASK` also targets an open task ID in the current session and keeps its original request reference. `CANCEL_TASK` targets an open task ID. `NO_CHANGE` leaves tasks intact. One inference classifies the request, identifies the task, extracts and binds entities, and proposes the mutation and next decision. The backend validates the prospective state before committing.
+
+The `decision` is tagged by `type`. `TOOL_REQUEST` names the matching tool and requires all semantic slots. `ASK_CLARIFICATION` targets a missing or ambiguous field. `SOCIAL_RESPONSE` selects `greeting`, `thanks`, or `goodbye`. `UNSUPPORTED_REQUEST` uses a fixed template and creates no task. `CANCEL_TASK` pairs with the cancellation operation.
+
+Example for «موجودی کارتم چقدره».
 
 ```json
 {
+  "understanding": {"classification": "BANKING", "banking_intent": "balance"},
+  "entities": [
+    {"slot": "source_reference", "source": "CURRENT_MESSAGE", "text": "کارتم", "start": 7, "end": 12}
+  ],
   "state_update": {
     "operation": "CREATE_TASK",
     "expected_version": 0,
@@ -325,8 +335,10 @@ When runtime verification is authorized, run the automated suite and start a loc
 
 | Example | Expected observation |
 | --- | --- |
-| 20 تومن انتقال بده | Transfer clarification. Keep `20 تومن` verbatim and leave normalized fields null. |
-| 20 تومن به کارت علی پول بزن | Transfer clarification. Retain the card reference and leave the amount unresolved. |
+| 20 تومن انتقال بده | Ask about scale. Keep digit 20, unit `toman`, and the raw phrase. |
+| 20 تومن به کارت علی پول بزن | Ask about scale and retain the card reference. |
+| 20 به علی بفرست | Ask for the currency unit only. |
+| 20 هزار تومان به علی بفرست | Resolve to 200,000 rials and select the transfer. |
 | پول بزن به علی | Transfer clarification for the missing amount. |
 | پنجاه هزار تومان بزن به علی | Transfer clarification with the raw amount preserved. |
 | چقد پول دارم | Balance clarification for the missing source. |
@@ -343,4 +355,4 @@ When runtime verification is authorized, run the automated suite and start a loc
 | سلام | Bounded social reply and no task |
 | امروز هوا چطوره؟ | Unsupported reply and no task |
 
-For a follow-up, check that a valid explicit update keeps the same task ID and original request ID. Check that cancellation closes an open task without a call. Compare both inspector snapshots and confirm that rejected proposals leave the prior snapshot and transcript intact. Model decisions and the structured grammar still require runtime verification.
+In one fresh session send «20 تومن منتقل کن», «تومن», «تومان», then «هزار». The first three replies should ask the scale question. The final reply should ask for the destination. Compare the task IDs and original request IDs after each turn. The same task should retain `20 تومن` and finish with a scale of 1,000 and `amount_rial: 200000`. Verify that each turn has an empty tool-call list so far. Repeat with «میلیون» or a different complete amount. Inspect the evidence spans and compare before-inference and after-processing State. Runtime verification has not been performed.

@@ -45,10 +45,15 @@ class InstallmentPaymentSlots(StrictContract):
 
 
 class TransferAmount(StrictContract):
-    raw_text: MessageText | None
-    digit: int | None = Field(gt=0)
+    raw_text: MessageText
+    number_text: MessageText | None
+    digit: int | None
+    unit_text: MessageText | None
     unit: Literal["rial", "toman"] | None
-    rial: int | None = Field(gt=0)
+    scale: Literal[1, 1000, 1000000] | None
+    normalized_amount: int | None = Field(gt=0)
+    amount_rial: int | None = Field(gt=0)
+    status: Literal["MENTIONED", "MISSING_NUMBER", "MISSING_UNIT", "AMBIGUOUS_SCALE", "RESOLVED", "INVALID"]
 
 
 class MoneyTransferSlots(StrictContract):
@@ -119,6 +124,7 @@ SlotName = Literal[
     "source_type", "source_reference", "loan_reference", "installment_reference",
     "amount", "transfer_method", "recipient_name", "destination_reference",
 ]
+ClarificationTarget = SlotName | Literal["amount.number", "amount.unit", "amount.scale"]
 TaskStatus = Literal["COLLECTING_SLOTS", "READY", "SELECTED", "CANCELLED"]
 TaskSlots = BalanceSlots | InstallmentPaymentSlots | MoneyTransferSlots
 TASK_SLOT_MODELS = {
@@ -138,9 +144,11 @@ class TaskRecord(StrictContract):
     request_id: str
     status: TaskStatus
     required_slots: list[SlotName]
-    missing_slots: list[SlotName]
-    awaiting_clarification_slot: SlotName | None
+    missing_slots: list[ClarificationTarget]
+    ambiguous_slots: list[ClarificationTarget] = Field(default_factory=list)
+    awaiting_clarification_slot: ClarificationTarget | None
     state_version: int = Field(ge=1)
+    verification: Literal["UNVERIFIED"] = "UNVERIFIED"
 
 
 class BalanceTask(TaskRecord):
@@ -205,7 +213,7 @@ class SelectTool(StrictContract):
 
 class AskClarification(StrictContract):
     type: Literal["ASK_CLARIFICATION"]
-    slot: SlotName
+    slot: ClarificationTarget
 
 
 class SocialResponse(StrictContract):
@@ -224,7 +232,22 @@ class CancelDecision(StrictContract):
     type: Literal["CANCEL_TASK"]
 
 
+class Understanding(StrictContract):
+    classification: Literal["BANKING", "SOCIAL", "UNSUPPORTED", "CANCELLATION"]
+    banking_intent: ToolName | None
+
+
+class EntityEvidence(StrictContract):
+    slot: ClarificationTarget
+    source: Literal["CURRENT_MESSAGE", "PRIOR_STATE", "INFERRED"]
+    text: MessageText | None
+    start: int | None = Field(ge=0)
+    end: int | None = Field(ge=0)
+
+
 class PlannerOutput(StrictContract):
+    understanding: Understanding
+    entities: list[EntityEvidence] = Field(max_length=16)
     state_update: Annotated[CreateTask | UpdateTask | CancelTask | NoChange, Field(discriminator="operation")]
     decision: Annotated[
         SelectTool | AskClarification | SocialResponse | UnsupportedRequest | CancelDecision,
