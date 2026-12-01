@@ -115,6 +115,8 @@ function render(response) {
   acknowledgementLabel.hidden = !response.acknowledgement_required;
   acknowledgement.checked = false;
   document.querySelector("#planner-output").textContent = JSON.stringify(response.inference?.output ?? null, null, 2);
+  document.querySelector("#compact-proposal").textContent = JSON.stringify(response.inference?.compact_proposal ?? null, null, 2);
+  document.querySelector("#committed-task").textContent = JSON.stringify(response.inference?.committed_task ?? null, null, 2);
   renderDiagnostics(response.inference?.diagnostics);
   const messages = response.messages.map(({ role, content }) => {
     const bubble = document.createElement("p");

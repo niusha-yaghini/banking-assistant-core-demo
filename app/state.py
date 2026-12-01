@@ -139,7 +139,11 @@ class SessionStore:
                 next_state, reply, selected = apply_proposal(
                     current.state, inference.output, request.request_id, request.message,
                     {tool.name for tool in TOOLS_CATALOG},
+                    question=inference.compact_proposal.question if inference.compact_proposal else None,
                 )
+                if next_state.version != current.state.version:
+                    inference.committed_task = next(task for task in next_state.tasks
+                                                     if task.state_version == next_state.version)
             started = perf_counter()
             if selected is not None:
                 staged.tools_history[-1] = append_call(

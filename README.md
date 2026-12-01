@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.1.1 — Semantic Understanding, Partial Slots and Clarification
+Phase 06.1.3 — Compact LLM Planner and Backend-Owned State
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -82,7 +82,7 @@ Historical Phase 05.5.3 checks used Qwen3 1.7B and the previous decision contrac
 
 Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
 
-`OLLAMA_OUTPUT_MODE=native` keeps native tool calling available. `structured` sends the envelope schema in `/api/chat` `format` and includes catalog names and descriptions in the prompt. The inline schema pairs task updates with tool selection or clarification, cancellation with cancellation, and no change with social or unsupported decisions. Canonical validation still checks the tool-to-slot match, and the session store checks completeness. `OLLAMA_FEW_SHOT=true` adds synthetic examples to the structured system prompt. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+`OLLAMA_OUTPUT_MODE=native` keeps native tool support. Structured mode sends the compact proposal schema in Ollama format. The backend validates the compact proposal and builds the internal decision with state and amount metadata. Few-shot examples remain optional.
 
 Omit `OLLAMA_NUM_GPU` for automatic placement. `0` requests CPU-only inference. Omit `OLLAMA_NUM_THREAD` to use the daemon default. The inspector reports the options sent. Check `ollama ps` for actual placement.
 
@@ -196,33 +196,21 @@ The initial product policy treats literal digits followed by bare «تومن» a
 
 `COLLECTING_SLOTS` denotes pending requirements. `READY` means semantically complete. The current flow validates readiness and records `SELECTED` in the same commit when the next decision requests the matching tool. `CANCELLED` closes an open task. Selection grants no authorization and produces no banking result.
 
-### PlannerOutput contract
+### Compact proposal and internal validation
 
-The strict envelope has four fields. `understanding` carries classification and banking intent. `entities` binds evidence to affected slots. Current-message evidence uses zero-based Unicode character offsets with an exclusive end and must match the original request text. Prior-state evidence refers to the same open task with null offsets. Inferred categorical evidence uses null text and offsets. The latest envelope is visible next to its request in the inspector and stays outside PlannerInput. This phase generates no BIO labels.
+The model returns one flat JSON object. `CALL_TOOL` and `ASK_USER` identify a new `tool` or a current open `task_id`. Optional `slots` contains changed values only. Omitted or null values preserve existing information. Amounts are verbatim strings, including clarification fragments. `ASK_USER` requires a `target` and may supply a short Persian `question` that matches approved wording for that target. If omitted, the backend renders the approved default. `RESPOND` uses a bounded `response` of greeting, thanks, goodbye, or unsupported. `CANCEL_TASK` takes an open task ID.
 
-`state_update` is tagged by `operation` and includes `expected_version`. `CREATE_TASK` supplies the tool and full slot object. `UPDATE_TASK` also targets an open task ID in the current session and keeps its original request reference. `CANCEL_TASK` targets an open task ID. `NO_CHANGE` leaves tasks intact. One inference classifies the request, identifies the task, extracts and binds entities, and proposes the mutation and next decision. The backend validates the prospective state before committing.
-
-The `decision` is tagged by `type`. `TOOL_REQUEST` names the matching tool and requires all semantic slots. `ASK_CLARIFICATION` targets a missing or ambiguous field. `SOCIAL_RESPONSE` selects `greeting`, `thanks`, or `goodbye`. `UNSUPPORTED_REQUEST` uses a fixed template and creates no task. `CANCEL_TASK` pairs with the cancellation operation.
-
-Example for «موجودی کارتم چقدره».
+For «20 هزار تومن» after the scale question, the expected proposal is:
 
 ```json
-{
-  "understanding": {"classification": "BANKING", "banking_intent": "balance"},
-  "entities": [
-    {"slot": "source_reference", "source": "CURRENT_MESSAGE", "text": "کارتم", "start": 7, "end": 12}
-  ],
-  "state_update": {
-    "operation": "CREATE_TASK",
-    "expected_version": 0,
-    "tool": "balance",
-    "slots": {"source_type": "card", "source_reference": "کارتم"}
-  },
-  "decision": {"type": "TOOL_REQUEST", "tool": "balance"}
-}
+{"action":"ASK_USER","task_id":"TASK_example","slots":{"amount":"20 هزار تومن"},"target":"destination_reference"}
 ```
 
-In native mode, both adapters can receive a single native call containing typed slots. They translate it into a creation proposal and use the centralized requirements to choose selection or a missing-slot clarification. A complete JSON envelope in assistant content can express all supported operations. Raw assistant prose and bare tool-shaped text are rejected.
+The backend resolves the amount to 20,000 toman and 200,000 rials, retains the initial amount phrase and clarification with their request IDs, and keeps the same task. It derives spans for unique verbatim mentions and leaves offsets null when a mention repeats. Inferred categorical slots are marked separately. Task IDs, versions, lifecycle, completeness, and monetary arithmetic remain backend-owned. The internal validation envelope remains `understanding`, `entities`, `state_update`, and `decision`.
+
+The inspector shows the compact proposal, internal decision and evidence, committed task change, and before/after State separately. Rejected proposals report a sanitized category and field path. Native function submissions use the existing catalog capabilities with literal amount arguments, then derive their internal slots on the backend. Compact JSON handles follow-ups. The native function channel does not provide a compact JSON object for inspection.
+
+This phase permits one open task per capability. A follow-up includes that task ID. A supported standalone amount with no open transfer task cannot create one. Clarification wording is bounded by approved target-specific phrases. Free-form banking replies and real banking execution remain outside this phase.
 
 ### Tools History contract
 
@@ -340,9 +328,11 @@ Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` a
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
-## Manual verification for Phase 06.1.1
+## Manual verification for Phase 06.1.3
 
 When runtime verification is authorized, run the automated suite and start a local instance with `qwen3:4b`, structured output, and few-shot examples enabled. Check both the decision envelope and the committed State. A schema-valid farewell can still be a semantic error. Try the examples in fresh sessions, then repeat them after a prior tool selection in one session.
+
+Send «20 تومن منتقل کن», then «20 هزار تومن» in the same session. Check that the compact follow-up references the original task, the internal amount resolves to 200,000 rials, both phrases appear in amount evidence, and the next question asks for the destination. Check that Tools History contains no selection for either turn. In a fresh session, «20 تومن» alone should create no transfer. Compare prompt and completion sizes and latency with the previous phase only after measuring the same inputs and settings.
 
 | Example | Expected observation |
 | --- | --- |

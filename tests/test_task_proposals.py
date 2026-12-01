@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import BALANCE, BALANCE_EMPTY, TRANSFER, completion, envelope
+from conftest import BALANCE, BALANCE_EMPTY, completion, envelope
 
 
 def create_proposal(tool, slots, decision):
@@ -50,17 +50,15 @@ def test_explicit_follow_up_preserves_task_identity(provider_app, follow_up):
 
 
 @pytest.mark.parametrize(("message", "proposed"), [
-    ("موجودی", envelope(1)),
+    ("موجودی", {"action": "RESPOND", "response": "greeting", "expected_version": 1}),
     ("موجودی", create_proposal("balance", BALANCE_EMPTY, {"type": "TOOL_REQUEST", "tool": "balance"})),
     ("موجودی", create_proposal("balance", BALANCE_EMPTY, {"type": "ASK_CLARIFICATION", "slot": "amount"})),
     ("موجودی", create_proposal("balance", BALANCE, {"type": "TOOL_REQUEST", "tool": "balance"})),
     ("لغو کن", envelope(operation="CANCEL_TASK", task_id="TASK_other", decision={"type": "CANCEL_TASK"})),
-    ("۵۰۰۰۰ تومان منتقل علی", create_proposal("money_transfer",
-        {**TRANSFER, "amount": {**TRANSFER["amount"], "amount_rial": 1}},
-        {"type": "TOOL_REQUEST", "tool": "money_transfer"})),
-    ("۵۰۰۰۰ تومان منتقل علی", create_proposal("money_transfer",
-        {**TRANSFER, "transfer_method": "card"},
-        {"type": "TOOL_REQUEST", "tool": "money_transfer"})),
+    ("۵۰۰۰۰ تومان منتقل علی", {"action": "CALL_TOOL", "tool": "money_transfer",
+                               "slots": {"amount": {"amount_rial": 1}}}),
+    ("۵۰۰۰۰ تومان منتقل علی", {"action": "CALL_TOOL", "tool": "money_transfer",
+                               "slots": {"amount": "۵۰۰۰۰ تومان", "transfer_method": "card"}}),
 ])
 def test_invalid_semantic_proposal_leaves_session_unchanged(provider_app, message, proposed):
     with TestClient(provider_app(lambda _: completion(None, None, output=proposed))) as client:

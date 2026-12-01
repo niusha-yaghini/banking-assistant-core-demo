@@ -46,7 +46,7 @@ flowchart LR
 
 - PlannerInput contains `user_request`, `chat_history`, `state`, `tools_catalog`, `tools_history`, and `experiment`.
 - State contains `version` and `tasks`. The backend assigns task IDs, keeps each original request ID, and derives typed slots, required and missing slots, clarification target, lifecycle status, and task state version.
-- PlannerOutput contains `understanding`, `entities`, `state_update`, and `decision`. Validate classification and banking intent against the operation. Ground current-message spans against the original message and prior-state evidence against the same open task. Inferred categorical evidence carries no text or offsets.
+- The model-facing proposal uses `CALL_TOOL`, `ASK_USER`, `RESPOND`, or `CANCEL_TASK` with sparse slots. The backend derives the internal `understanding`, `entities`, `state_update`, and `decision` envelope. Ground current-message spans when a phrase occurs once. Retain verbatim amount evidence and its request ID in the task. Inferred categorical evidence carries no text or offsets.
 - Centralize slot requirements and conditional rules in `app/task_policy.py`. Keep user-mentioned references verbatim and unresolved values as JSON null. Require semantic completeness before selection. Treat `READY` as semantic completeness only.
 - Keep amount interpretation narrow and evidence-based in `app/amount_policy.py`. Separate missing amount components from ambiguous scale. Keep the same task and raw amount on a scale or unit clarification. `20 تومن` preserves the number and unit and requires a scale clarification. Its alternatives never grant execution or banking verification.
 - Each history record contains `request_id`, `text`, and ordered `tool_calls`. Each call contains `call_id`, `step`, `tool`, `arguments`, `status`, and `result`. Steps start at 1 per request.
@@ -106,7 +106,7 @@ Keep normal tests offline with mocked HTTP transport and synthetic keys. A live 
 
 ## External Provider Configuration
 
-Use a single configured Planner model. The local model is Qwen3 4B. Ollama supports native and schema-constrained structured output. Its inline wire schema pairs operation families with allowable decision types. Canonical validation matches slots to tools, and the session store separately checks task transitions and completeness. Few-shot examples stay in the trusted system prompt. The current user message stays last, with earlier chat roles preserved. The benchmark and smoke paths require an explicit manual invocation.
+Use a single configured Planner model. The local model is Qwen3 4B. Ollama supports native and schema-constrained structured output. Keep its model-facing schema compact and check action-field compatibility, slot ownership, and completeness in the backend. Allow only approved wording for clarification questions. Few-shot examples stay in the trusted system prompt. The current user message stays last, with earlier chat roles preserved. The benchmark and smoke paths require an explicit manual invocation.
 
 Use the standalone Ollama CLI's `--diagnose-balance` mode for the fixed synthetic three-tool versus balance-only comparison. Native response inspection requires explicit `--inspect-native` and remains terminal-only. Exclude thinking and credentials. Keep the full tool catalog and strict native-call validation in the interactive app, and report only safe failure categories there.
 
@@ -146,7 +146,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phase 06.1.1 uses one Qwen3 4B inference per turn for classification, task identification, extraction, slot binding, proposed mutation, and next decision. This phase supports targeted partial amount clarification. General Persian word-number normalization, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
+Phase 06.1.3 uses one Qwen3 4B inference per turn for sparse semantic proposals. Keep backend validation authoritative and preserve the same task across clarification turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
 
 ## Documentation Maintenance
 

@@ -118,6 +118,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         return InferenceInspection(
             pre_inference=pre,
             output=output,
+            compact_proposal=report.get("compact_proposal"),
             diagnostics=inspection_diagnostics(
                 report, config, decision_type=output.decision.type,
                 selected_tool=output.decision.tool if isinstance(output.decision, SelectTool) else None,
@@ -194,7 +195,8 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         except TaskProposalError as error:
             raise TurnFailure(502, "پیشنهاد برنامه‌ریز معتبر نبود. پیام ثبت نشد.", {
                 "error": str(error),
-                "validation_failure": {"stage": "session_validation", "category": "invalid_task_proposal"},
+                "validation_failure": {"stage": "session_validation", "category": error.category,
+                                       "field_path": list(error.path)},
                 "timings_ms": {**timings, "total_backend": elapsed_ms(started)},
             }) from None
         with measure(timings, "post_processing_context"):

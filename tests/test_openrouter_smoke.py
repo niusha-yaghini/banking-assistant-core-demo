@@ -14,7 +14,7 @@ from app.openrouter_smoke import (
     load_config, parse_decision, run_smoke, select_endpoint,
 )
 from scripts.smoke_test_openrouter import CASES, compare_output, main, synthetic_context
-from conftest import envelope
+from conftest import compact_wire, envelope, wire_slots
 
 
 TEST_KEY = "mock-test-credential"
@@ -358,7 +358,8 @@ def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, c
     assert messages[-2] == {"role": "assistant", "content": "prior reply"}
     assert messages[-1] == {"role": "user", "content": context.user_request.message}
     assert sum(context.user_request.message in entry["content"] for entry in messages) == 1
-    assert request["tools"] == [{"type": "function", "function": tool} for tool in before["tools_catalog"]]
+    assert [tool["function"]["name"] for tool in request["tools"]] == [tool["name"] for tool in before["tools_catalog"]]
+    assert request["tools"][2]["function"]["parameters"]["properties"]["amount"]["type"] == ["string", "null"]
     assert TEST_KEY not in json.dumps(request)
 
 
@@ -367,13 +368,13 @@ def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, c
 ])
 def test_valid_native_tool_calls(context, case, tool):
     _, expected = CASES[case]
-    reply = completion(calls=[native_call(tool, json.dumps(expected["slots"]))])
+    reply = completion(calls=[native_call(tool, json.dumps(wire_slots(expected["slots"])))])
     assert all(compare_output(parse_decision(reply, context).model_dump(), expected))
 
 
 def test_bounded_social_response_and_explicit_null(context):
     social = envelope()
-    assert parse_decision(completion(content=json.dumps(social), finish="stop"), context).model_dump() == social
+    assert parse_decision(completion(content=json.dumps(compact_wire(social)), finish="stop"), context).model_dump() == social
     assert parse_decision(completion(calls=[native_call()]), context).state_update.slots.source_reference is None
 
 

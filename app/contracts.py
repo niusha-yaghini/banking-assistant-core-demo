@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationInfo, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationInfo, field_serializer, field_validator
 
 
 def require_nonblank(value: str) -> str:
@@ -149,6 +149,12 @@ class TaskRecord(StrictContract):
     awaiting_clarification_slot: ClarificationTarget | None
     state_version: int = Field(ge=1)
     verification: Literal["UNVERIFIED"] = "UNVERIFIED"
+    amount_evidence: list["AmountEvidence"] = Field(default_factory=list)
+
+
+class AmountEvidence(StrictContract):
+    request_id: str
+    text: MessageText
 
 
 class BalanceTask(TaskRecord):
@@ -255,6 +261,27 @@ class PlannerOutput(StrictContract):
     ]
 
 
+class SparseSlots(StrictContract):
+    source_type: Literal["account", "card"] | None = None
+    source_reference: MessageText | None = None
+    loan_reference: MessageText | None = None
+    installment_reference: MessageText | None = None
+    amount: MessageText | None = None
+    transfer_method: Literal["card", "account", "recipient"] | None = None
+    recipient_name: MessageText | None = None
+    destination_reference: MessageText | None = None
+
+
+class CompactProposal(StrictContract):
+    action: Literal["CALL_TOOL", "ASK_USER", "RESPOND", "CANCEL_TASK"]
+    tool: ToolName | None = None
+    task_id: MessageText | None = None
+    slots: SparseSlots | None = None
+    target: ClarificationTarget | None = None
+    question: Annotated[MessageText, Field(max_length=160)] | None = None
+    response: Literal["greeting", "thanks", "goodbye", "unsupported"] | None = None
+
+
 class ToolDefinition(BaseModel):
     name: ToolName
     description: str
@@ -305,6 +332,12 @@ class InferenceInspection(BaseModel):
     pre_inference: PlannerInput
     output: PlannerOutput
     diagnostics: dict[str, JsonValue]
+    compact_proposal: CompactProposal | None = None
+    committed_task: Task | None = None
+
+    @field_serializer("compact_proposal")
+    def serialize_compact_proposal(self, proposal: CompactProposal | None) -> dict | None:
+        return proposal.model_dump(exclude_unset=True) if proposal is not None else None
 
 
 class InteractiveSubmission(MessageSubmission):

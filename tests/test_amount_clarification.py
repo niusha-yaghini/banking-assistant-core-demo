@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.amount_policy import interpret_amount
-from conftest import completion, envelope
+from conftest import compact_wire, completion, envelope
 
 
 AMBIGUOUS = {
@@ -121,17 +121,19 @@ def test_scale_clarification_keeps_the_same_task(provider_app, answer, resolved)
         assert all(not row["tool_calls"] for row in payload["full_tools_history"])
 
 
-@pytest.mark.parametrize("fault", ["span", "normalization", "target", "classification"])
+@pytest.mark.parametrize("fault", ["evidence", "normalization", "target", "capability", "question"])
 def test_invalid_amount_proposal_rolls_back(provider_app, fault):
-    proposal = transfer(AMBIGUOUS.copy(), "amount.scale", entities=[evidence("amount", "20 تومن")])
-    if fault == "span":
-        proposal["entities"][0]["end"] -= 1
+    proposal = compact_wire(transfer(AMBIGUOUS, "amount.scale", entities=[evidence("amount", "20 تومن")]))
+    if fault == "evidence":
+        proposal["slots"]["amount"] = "25 تومن"
     elif fault == "normalization":
-        proposal["state_update"]["slots"]["amount"]["digit"] = 20000000
+        proposal["slots"]["amount"] = {"digit": 20000000}
     elif fault == "target":
-        proposal["decision"]["slot"] = "amount.unit"
+        proposal["target"] = "amount.unit"
+    elif fault == "question":
+        proposal["question"] = "رمز کارت را بگویید."
     else:
-        proposal["understanding"] = {"classification": "SOCIAL", "banking_intent": None}
+        proposal["tool"] = "balance"
     with TestClient(provider_app(lambda _: completion(None, None, output=proposal))) as client:
         initial = client.post("/api/sessions").json()
         url = f"/api/sessions/{initial['session_id']}"

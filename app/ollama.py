@@ -9,111 +9,33 @@ from pathlib import Path
 from time import perf_counter
 
 import httpx
-from pydantic import TypeAdapter, ValidationError
-
-from .amount_policy import interpret_amount
-from .contracts import PlannerInput, PlannerOutput, TaskSlotsProposal
+from .contracts import CompactProposal, PlannerInput, PlannerOutput
 from .openrouter_smoke import (
-    INTERNAL_MARKUP, PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
+    PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
     load_config as load_openrouter_config,
-    native_slot_evidence, native_tools, parse_decision, planner_messages, read_environment, redact_diagnostic,
+    native_tools, parse_compact, parse_decision, planner_messages, read_environment, redact_diagnostic,
 )
 from .planner_schema import inline_schema
 from .profiling import elapsed_ms, measure
 
 
-def _example(message, decision, *, tool=None, slots=None):
-    return message, {
-        "understanding": {
-            "classification": "BANKING" if tool else
-            "SOCIAL" if decision["type"] == "SOCIAL_RESPONSE" else "UNSUPPORTED",
-            "banking_intent": tool,
-        },
-        "entities": native_slot_evidence(slots, message),
-        "state_update": {
-            "operation": "CREATE_TASK" if tool else "NO_CHANGE", "expected_version": 0,
-            **({"tool": tool, "slots": slots} if tool else {}),
-        },
-        "decision": decision,
-    }
-
-
-def _transfer_example(raw=None, *, recipient=None):
-    return {
-        "amount": interpret_amount(raw).model_dump() if raw else None,
-        "transfer_method": "recipient" if recipient else None,
-        "source_reference": None, "recipient_name": recipient, "destination_reference": None,
-    }
-
-
 STRUCTURED_EXAMPLES = (
-    _example("موجودی من چنده؟", {"type": "ASK_CLARIFICATION", "slot": "source_type"},
-             tool="balance", slots={"source_type": None, "source_reference": None}),
-    _example("برای سارا پول بزن", {"type": "ASK_CLARIFICATION", "slot": "amount"},
-             tool="money_transfer", slots=_transfer_example(recipient="سارا")),
-    _example("30 تومن بفرست", {"type": "ASK_CLARIFICATION", "slot": "amount.scale"},
-             tool="money_transfer", slots=_transfer_example("30 تومن")),
-    _example("۳۰ به سارا بفرست", {"type": "ASK_CLARIFICATION", "slot": "amount.unit"},
-             tool="money_transfer", slots=_transfer_example("۳۰", recipient="سارا")),
-    _example("۱۵۰۰ ریال بفرست", {"type": "ASK_CLARIFICATION", "slot": "destination_reference"},
-             tool="money_transfer", slots=_transfer_example("۱۵۰۰ ریال")),
-    _example("قسط وام خودرو رو پرداخت کن", {"type": "TOOL_REQUEST", "tool": "installment_payment"},
-             tool="installment_payment", slots={"loan_reference": "وام خودرو", "installment_reference": None,
-                                                 "source_reference": None}),
-    _example("درود، صبح بخیر", {"type": "SOCIAL_RESPONSE", "response_id": "greeting"}),
-    _example("تا بعد، بدرود", {"type": "SOCIAL_RESPONSE", "response_id": "goodbye"}),
-    _example("یه شعر برام بگو", {"type": "UNSUPPORTED_REQUEST"}),
+    ("20 تومن منتقل کن", {"action": "ASK_USER", "tool": "money_transfer",
+                         "slots": {"amount": "20 تومن"}, "target": "amount.scale"}),
+    ("موجودی حساب سپهر رو بگو", {"action": "CALL_TOOL", "tool": "balance",
+                                  "slots": {"source_type": "account", "source_reference": "حساب سپهر"}}),
+    ("برای سارا پول بزن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount",
+                           "slots": {"transfer_method": "recipient", "recipient_name": "سارا"}}),
+    ("صبح بخیر", {"action": "RESPOND", "response": "greeting"}),
+    ("یه شعر برام بگو", {"action": "RESPOND", "response": "unsupported"}),
 )
-_EXAMPLE_PRIOR = interpret_amount("30 تومن")
 STRUCTURED_FOLLOW_UP = (
-    {"version": 1, "task_id": "TASK_example", "tool": "money_transfer",
-     "status": "COLLECTING_SLOTS", "awaiting_clarification_slot": "amount.scale",
-     "slots": _transfer_example("30 تومن")},
-    "هزار",
-    {
-        "understanding": {"classification": "BANKING", "banking_intent": "money_transfer"},
-        "entities": [
-            {"slot": "amount", "source": "PRIOR_STATE", "text": "30 تومن", "start": None, "end": None},
-            {"slot": "amount.scale", "source": "CURRENT_MESSAGE", "text": "هزار", "start": 0, "end": 4},
-        ],
-        "state_update": {
-            "operation": "UPDATE_TASK", "expected_version": 1, "task_id": "TASK_example", "tool": "money_transfer",
-            "slots": {**_transfer_example("30 تومن"),
-                      "amount": interpret_amount("30 تومن", previous=_EXAMPLE_PRIOR, qualifier="هزار").model_dump()},
-        },
-        "decision": {"type": "ASK_CLARIFICATION", "slot": "destination_reference"},
-    },
+    {"task_id": "TASK_example", "tool": "money_transfer", "awaiting_clarification_slot": "amount.scale"},
+    "20 هزار تومن",
+    {"action": "ASK_USER", "task_id": "TASK_example", "slots": {"amount": "20 هزار تومن"},
+     "target": "destination_reference"},
 )
-PLANNER_OUTPUT = TypeAdapter(PlannerOutput)
-
-
-def structured_format() -> dict:
-    schema = inline_schema(PlannerOutput.model_json_schema())
-    updates = {
-        branch["properties"]["operation"]["const"]: {
-            **branch, "properties": {"operation": branch["properties"]["operation"], **branch["properties"]},
-        }
-        for branch in schema["properties"]["state_update"]["anyOf"]
-    }
-    decisions = {
-        branch["properties"]["type"]["const"]: branch
-        for branch in schema["properties"]["decision"]["anyOf"]
-    }
-    # Pair each operation family with its allowed decisions. The canonical parser
-    # still checks the tool-to-slot match, and the store checks task completeness.
-    return {"anyOf": [
-        {"type": "object", "additionalProperties": False, "required": schema["required"],
-         "properties": {**schema["properties"], "state_update": {"anyOf": [updates["CREATE_TASK"], updates["UPDATE_TASK"]]},
-                        "decision": {"anyOf": [decisions["ASK_CLARIFICATION"], decisions["TOOL_REQUEST"]]}}},
-        {"type": "object", "additionalProperties": False, "required": schema["required"],
-         "properties": {**schema["properties"], "state_update": updates["CANCEL_TASK"], "decision": decisions["CANCEL_TASK"]}},
-        {"type": "object", "additionalProperties": False, "required": schema["required"],
-         "properties": {**schema["properties"], "state_update": updates["NO_CHANGE"],
-                        "decision": {"anyOf": [decisions["SOCIAL_RESPONSE"], decisions["UNSUPPORTED_REQUEST"]]}}},
-    ]}
-
-
-STRUCTURED_FORMAT = structured_format()
+STRUCTURED_FORMAT = inline_schema(CompactProposal.model_json_schema())
 
 
 @dataclass(frozen=True)
@@ -421,7 +343,7 @@ class OllamaRuntime:
             raise SmokeError("Ollama returned no assistant message.")
         if config.output_mode == "structured":
             try:
-                output = _parse_structured(message, finish, context, timings, failure)
+                output = _parse_structured(message, finish, context, timings, failure, report)
             except SmokeError:
                 report.update(schema_validation="failed", validation_failure=failure)
                 raise
@@ -439,7 +361,7 @@ class OllamaRuntime:
                 if re.search(r"</?think\b", content, re.IGNORECASE):
                     category = "internal_markup"
                 elif re.search(r"</?tool_call\b", content, re.IGNORECASE) or (
-                    not calls and '"state_update"' not in content
+                    not calls and '"action"' not in content
                     and re.search(r'(?:^|\n)\s*(?:```(?:json)?\s*)?\{\s*"', content)
                     and re.search(r'"(?:name|tool|arguments|tool_calls)"\s*:', content)
                 ):
@@ -470,7 +392,7 @@ class OllamaRuntime:
         try:
             output = parse_decision(
                 {"choices": [{"message": message, "finish_reason": finish or "stop"}]},
-                context, timings=timings, failure=failure,
+                context, timings=timings, failure=failure, report=report,
             )
             values = output.model_dump()
             if redact_diagnostic(values, "") != values:
@@ -482,7 +404,7 @@ class OllamaRuntime:
         return output
 
 
-def _parse_structured(message, finish, context: PlannerInput, timings: dict, failure: dict) -> PlannerOutput:
+def _parse_structured(message, finish, context: PlannerInput, timings: dict, failure: dict, report: dict) -> PlannerOutput:
     with measure(timings, "output_parsing"):
         if finish == "length":
             failure["category"] = "truncated_response"
@@ -501,15 +423,4 @@ def _parse_structured(message, finish, context: PlannerInput, timings: dict, fai
             raise SmokeError("Ollama did not return valid structured JSON.") from None
     failure["stage"] = "output_validation"
     with measure(timings, "output_validation"):
-        try:
-            output = PLANNER_OUTPUT.validate_python(decision)
-        except ValidationError:
-            raise SmokeError("Ollama's structured decision failed schema validation.") from None
-        update = output.state_update
-        if isinstance(update, TaskSlotsProposal) and update.tool not in {tool.name for tool in context.tools_catalog}:
-            failure["category"] = "unknown_tool"
-            raise SmokeError("Ollama selected a tool outside the supplied catalog.")
-        values = output.model_dump()
-        if redact_diagnostic(values, "") != values or INTERNAL_MARKUP.search(output.model_dump_json()):
-            raise SmokeError("Ollama's structured decision contained credential-like text or internal markup.")
-        return output
+        return parse_compact(decision, context, failure, report)

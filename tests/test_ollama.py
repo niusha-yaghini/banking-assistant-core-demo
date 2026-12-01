@@ -5,13 +5,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.amount_policy import interpret_amount
-from app.contracts import PlannerOutput, State
+from app.compact_planner import derive_output
+from app.contracts import CompactProposal, State
 from app.main import create_app
 from app.ollama import STRUCTURED_EXAMPLES, STRUCTURED_FOLLOW_UP, OllamaConfig, OllamaRuntime, load_planner_config
 from app.openrouter_smoke import SmokeError, native_slot_evidence
 from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES, apply_proposal
 from app.tools_catalog import TOOLS_CATALOG
-from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, envelope
+from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, compact_wire, envelope, wire_slots
+from scripts.smoke_test_openrouter import synthetic_context
 from scripts.smoke_test_ollama import BALANCE_REPRO, _diagnose_balance, _inspect_message
 
 
@@ -19,7 +21,7 @@ MODEL = "qwen3:4b"
 
 
 def native_call(name="balance", **arguments):
-    return {"function": {"name": name, "arguments": arguments}}
+    return {"function": {"name": name, "arguments": wire_slots(arguments)}}
 
 
 def native_response(*calls, content="", **overrides):
@@ -75,7 +77,7 @@ def session(client):
         operation="CREATE_TASK", tool="money_transfer", slots=TRANSFER,
         decision={"type": "TOOL_REQUEST", "tool": "money_transfer"},
     ), "money_transfer"),
-    ("سلام", None, json.dumps(envelope()), envelope(), SOCIAL_REPLIES["greeting"]),
+    ("سلام", None, json.dumps(compact_wire(envelope())), envelope(), SOCIAL_REPLIES["greeting"]),
 ])
 def test_local_chat_contract_and_diagnostics(local_app, message, call, content, expected, reply):
     requests = []
@@ -88,7 +90,7 @@ def test_local_chat_contract_and_diagnostics(local_app, message, call, content, 
         url, initial = session(client)
         result = client.post(f"{url}/messages", json={"message": message}).json()
         assert result["inference"]["output"] == {
-            **expected, "entities": native_slot_evidence(call["function"]["arguments"], message) if call else [],
+            **expected, "entities": native_slot_evidence(expected["state_update"]["slots"], message) if call else [],
         }
         assert len(requests) == 1
         request = requests[0]
@@ -99,7 +101,7 @@ def test_local_chat_contract_and_diagnostics(local_app, message, call, content, 
         before = result["inference"]["pre_inference"]
         assert len(before) == 6 and before["state"] == initial["planner_input"]["state"]
         assert request["messages"][-1] == {"role": "user", "content": message}
-        assert request["tools"] == [{"type": "function", "function": item} for item in before["tools_catalog"]]
+        assert [item["function"]["name"] for item in request["tools"]] == [item["name"] for item in before["tools_catalog"]]
         assert result["messages"][-1]["content"] == reply
         diagnostics = result["inference"]["diagnostics"]
         assert diagnostics["model"] == MODEL and diagnostics["provider"] == "ollama"
@@ -276,7 +278,7 @@ def test_timeout_reports_pre_inference_sizes_and_preserves_session(monkeypatch, 
                 raise exception("private exception details", request=request)
             return httpx.Response(200, json={"models": [{"name": MODEL}]})
         if len(requests) == 2:
-            return httpx.Response(200, json=native_response(content=json.dumps(selected, ensure_ascii=False)))
+            return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(selected), ensure_ascii=False)))
         raise exception("private exception details", request=request)
 
     with TestClient(create_app(transport=httpx.MockTransport(handle))) as client:
@@ -392,28 +394,18 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         assert body["messages"][-1] == {"role": "user", "content": message}
         format_schema = body["format"]
         assert "$ref" not in json.dumps(format_schema) and "discriminator" not in json.dumps(format_schema)
-        banking, cancellation, no_change = format_schema["anyOf"]
-        for branch in (banking, cancellation, no_change):
-            assert set(branch["required"]) == {"understanding", "entities", "state_update", "decision"}
-            assert branch["additionalProperties"] is False
-        assert {op["properties"]["operation"]["const"] for op in banking["properties"]["state_update"]["anyOf"]} == {
-            "CREATE_TASK", "UPDATE_TASK",
-        }
-        assert {d["properties"]["type"]["const"] for d in banking["properties"]["decision"]["anyOf"]} == {
-            "TOOL_REQUEST", "ASK_CLARIFICATION",
-        }
-        assert {d["properties"]["type"]["const"] for d in no_change["properties"]["decision"]["anyOf"]} == {
-            "SOCIAL_RESPONSE", "UNSUPPORTED_REQUEST",
-        }
-        assert cancellation["properties"]["decision"]["properties"]["type"]["const"] == "CANCEL_TASK"
-        return httpx.Response(200, json=native_response(content=json.dumps(decision, ensure_ascii=False)))
+        assert format_schema["required"] == ["action"]
+        assert format_schema["additionalProperties"] is False
+        assert set(format_schema["properties"]["action"]["enum"]) == {"CALL_TOOL", "ASK_USER", "RESPOND", "CANCEL_TASK"}
+        return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(decision), ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
         result = client.post(f"{url}/messages", json={"message": message})
         assert result.status_code == 200
         payload = result.json()
-        assert payload["inference"]["output"] == decision
+        assert payload["inference"]["output"]["decision"] == decision["decision"]
+        assert payload["inference"]["compact_proposal"] == compact_wire(decision)
         assert payload["messages"][-1]["content"] == reply
         state = payload["planner_input"]["state"]
         history, = payload["full_tools_history"]
@@ -442,7 +434,7 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
 
 @pytest.mark.parametrize(("message", "example"), STRUCTURED_EXAMPLES)
 def test_structured_examples_pass_canonical_and_task_validation(message, example):
-    output = PlannerOutput.model_validate(example)
+    output = derive_output(CompactProposal.model_validate(example), synthetic_context(message))
     assert output.model_dump() == example
     apply_proposal(State(), output, "REQ_example", message, {tool.name for tool in TOOLS_CATALOG})
 
@@ -452,12 +444,13 @@ def test_structured_follow_up_example_matches_its_prior_task():
     prior, message, example = STRUCTURED_FOLLOW_UP
     original_message, original = next(
         (text, output) for text, output in STRUCTURED_EXAMPLES
-        if output["decision"].get("slot") == "amount.scale"
+        if output.get("target") == "amount.scale"
     )
-    state, _, _ = apply_proposal(State(), PlannerOutput.model_validate(original),
+    state, _, _ = apply_proposal(State(), derive_output(CompactProposal.model_validate(original), synthetic_context(original_message)),
                                  "REQ_first", original_message, catalog)
     state.tasks[0].task_id = prior["task_id"]
-    updated, _, selected = apply_proposal(state, PlannerOutput.model_validate(example),
+    context = synthetic_context(message).model_copy(update={"state": state})
+    updated, _, selected = apply_proposal(state, derive_output(CompactProposal.model_validate(example), context),
                                          "REQ_followup", message, catalog)
     assert selected is None
     assert updated.tasks[0].awaiting_clarification_slot == "destination_reference"
@@ -482,9 +475,9 @@ def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, mon
                 {"role": "user", "content": follow_up},
             ]
             assert sum(follow_up in message["content"] for message in messages) == 1
-            assert "No banking operation was executed" in messages[0]["content"]
+            assert "Selected tools were never executed" in messages[0]["content"]
             output = proposal
-        return httpx.Response(200, json=native_response(content=json.dumps(output, ensure_ascii=False)))
+        return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(output), ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
