@@ -210,7 +210,10 @@ class AskClarification(StrictContract):
 
 class SocialResponse(StrictContract):
     type: Literal["SOCIAL_RESPONSE"]
-    response_id: Literal["greeting", "thanks", "goodbye"]
+    response_id: Literal["greeting", "thanks", "goodbye"] = Field(
+        description="For a social turn only. Use greeting for greetings, thanks for gratitude, "
+        "and goodbye only for an actual farewell.",
+    )
 
 
 class UnsupportedRequest(StrictContract):

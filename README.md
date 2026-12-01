@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.1 — Task, Slot and Planner Decision Contracts
+Phase 06.1.1 — Planner Semantic Decision Regression Fix
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
 
@@ -71,7 +71,7 @@ Historical Phase 05.5.3 checks used Qwen3 1.7B and the previous decision contrac
 
 Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
 
-`OLLAMA_OUTPUT_MODE=native` keeps native tool calling available. `structured` sends the envelope schema in `/api/chat` `format` and includes the catalog in the prompt. The wire schema inlines references and encodes tool-specific slot objects. Both paths validate the canonical Pydantic envelope. `OLLAMA_FEW_SHOT=true` adds synthetic examples to the structured system prompt. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+`OLLAMA_OUTPUT_MODE=native` keeps native tool calling available. `structured` sends the envelope schema in `/api/chat` `format` and includes catalog names and descriptions in the prompt. The inline schema pairs task updates with tool selection or clarification, cancellation with cancellation, and no change with social or unsupported decisions. Canonical validation still checks the tool-to-slot match, and the session store checks completeness. `OLLAMA_FEW_SHOT=true` adds synthetic examples to the structured system prompt. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
 
 Omit `OLLAMA_NUM_GPU` for automatic placement. `0` requests CPU-only inference. Omit `OLLAMA_NUM_THREAD` to use the daemon default. The inspector reports the options sent. Check `ollama ps` for actual placement.
 
@@ -319,12 +319,22 @@ Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` a
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
-## Manual verification for Phase 06.1
+## Manual verification for Phase 06.1.1
 
-When runtime verification is authorized, run the automated suite and browser regressions, then start a local instance using the Ollama settings above. Use synthetic data and a fresh session for each independent example.
+When runtime verification is authorized, run the automated suite and start a local instance with `qwen3:4b`, structured output, and few-shot examples enabled. Check both the decision envelope and the committed State. A schema-valid farewell can still be a semantic error. Try the examples in fresh sessions, then repeat them after a prior tool selection in one session.
 
 | Example | Expected observation |
 | --- | --- |
+| 20 تومن انتقال بده | Transfer clarification. Keep `20 تومن` verbatim and leave normalized fields null. |
+| 20 تومن به کارت علی پول بزن | Transfer clarification. Retain the card reference and leave the amount unresolved. |
+| پول بزن به علی | Transfer clarification for the missing amount. |
+| پنجاه هزار تومان بزن به علی | Transfer clarification with the raw amount preserved. |
+| چقد پول دارم | Balance clarification for the missing source. |
+| موجودی کارت اصلیم رو بگو | Balance selection with the verbatim card reference. |
+| قسط وام ازدواجم رو بده | Installment selection with the verbatim loan reference. |
+| سلام | Greeting and no task. |
+| خداحافظ | Farewell and no task. |
+| هوا امروز چطوره | Unsupported reply and no task. |
 | موجودی کارتم چقدره | `balance` selection with the verbatim card reference |
 | موجودی چقدره؟ | Clarification and a collecting task with an empty call list |
 | قسط وام خودرو رو بده | Installment selection with a loan reference |

@@ -11,7 +11,7 @@ from time import perf_counter
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
-from .contracts import PlannerInput, PlannerOutput, TASK_SLOT_MODELS, TaskSlotsProposal
+from .contracts import PlannerInput, PlannerOutput, TaskSlotsProposal
 from .openrouter_smoke import (
     INTERNAL_MARKUP, PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
     load_config as load_openrouter_config,
@@ -21,9 +21,6 @@ from .planner_schema import inline_schema
 from .profiling import elapsed_ms, measure
 
 
-LOCAL_TOOL_INSTRUCTIONS = (
-    "\nSend function calls only on the native channel. Assistant JSON content carries Planner envelopes."
-)
 STRUCTURED_EXAMPLES = (
     ("مانده حساب سپهر رو بده", {
         "state_update": {"operation": "CREATE_TASK", "expected_version": 0, "tool": "balance",
@@ -36,9 +33,47 @@ STRUCTURED_EXAMPLES = (
                                    "recipient_name": "سارا", "destination_reference": None}},
         "decision": {"type": "ASK_CLARIFICATION", "slot": "amount"},
     }),
-    ("سلام", {
+    ("موجودی من چنده؟", {
+        "state_update": {"operation": "CREATE_TASK", "expected_version": 0, "tool": "balance",
+                         "slots": {"source_type": None, "source_reference": None}},
+        "decision": {"type": "ASK_CLARIFICATION", "slot": "source_type"},
+    }),
+    ("30 تومن به کارت مینا بفرست", {
+        "state_update": {
+            "operation": "CREATE_TASK", "expected_version": 0, "tool": "money_transfer",
+            "slots": {"amount": {"raw_text": "30 تومن", "digit": None, "unit": None, "rial": None},
+                      "transfer_method": "card", "source_reference": None, "recipient_name": "مینا",
+                      "destination_reference": "کارت مینا"},
+        },
+        "decision": {"type": "ASK_CLARIFICATION", "slot": "amount"},
+    }),
+    ("قسط وام خودرو رو پرداخت کن", {
+        "state_update": {
+            "operation": "CREATE_TASK", "expected_version": 0, "tool": "installment_payment",
+            "slots": {"loan_reference": "وام خودرو", "installment_reference": None, "source_reference": None},
+        },
+        "decision": {"type": "TOOL_REQUEST", "tool": "installment_payment"},
+    }),
+    ("۱۵۰۰ ریال به نادر بفرست", {
+        "state_update": {
+            "operation": "CREATE_TASK", "expected_version": 0, "tool": "money_transfer",
+            "slots": {"amount": {"raw_text": "۱۵۰۰ ریال", "digit": 1500, "unit": "rial", "rial": 1500},
+                      "transfer_method": "recipient", "source_reference": None, "recipient_name": "نادر",
+                      "destination_reference": None},
+        },
+        "decision": {"type": "TOOL_REQUEST", "tool": "money_transfer"},
+    }),
+    ("درود، صبح بخیر", {
         "state_update": {"operation": "NO_CHANGE", "expected_version": 0},
         "decision": {"type": "SOCIAL_RESPONSE", "response_id": "greeting"},
+    }),
+    ("تا بعد، بدرود", {
+        "state_update": {"operation": "NO_CHANGE", "expected_version": 0},
+        "decision": {"type": "SOCIAL_RESPONSE", "response_id": "goodbye"},
+    }),
+    ("یه شعر برام بگو", {
+        "state_update": {"operation": "NO_CHANGE", "expected_version": 0},
+        "decision": {"type": "UNSUPPORTED_REQUEST"},
     }),
 )
 PLANNER_OUTPUT = TypeAdapter(PlannerOutput)
@@ -46,22 +81,28 @@ PLANNER_OUTPUT = TypeAdapter(PlannerOutput)
 
 def structured_format() -> dict:
     schema = inline_schema(PlannerOutput.model_json_schema())
-    branches = []
-    for operation in schema["properties"]["state_update"]["anyOf"]:
-        if "slots" not in operation["properties"]:
-            branches.append(operation)
-            continue
-        for tool, slots in TASK_SLOT_MODELS.items():
-            branches.append({
-                **operation,
-                "properties": {
-                    **operation["properties"],
-                    "tool": {"const": tool, "type": "string"},
-                    "slots": inline_schema(slots.model_json_schema()),
-                },
-            })
-    schema["properties"]["state_update"]["anyOf"] = branches
-    return schema
+    updates = {
+        branch["properties"]["operation"]["const"]: {
+            **branch, "properties": {"operation": branch["properties"]["operation"], **branch["properties"]},
+        }
+        for branch in schema["properties"]["state_update"]["anyOf"]
+    }
+    decisions = {
+        branch["properties"]["type"]["const"]: branch
+        for branch in schema["properties"]["decision"]["anyOf"]
+    }
+    # Pair each operation family with its allowed decisions. The canonical parser
+    # still checks the tool-to-slot match, and the store checks task completeness.
+    return {"anyOf": [
+        {"type": "object", "additionalProperties": False, "required": schema["required"],
+         "properties": {"state_update": {"anyOf": [updates["CREATE_TASK"], updates["UPDATE_TASK"]]},
+                        "decision": {"anyOf": [decisions["ASK_CLARIFICATION"], decisions["TOOL_REQUEST"]]}}},
+        {"type": "object", "additionalProperties": False, "required": schema["required"],
+         "properties": {"state_update": updates["CANCEL_TASK"], "decision": decisions["CANCEL_TASK"]}},
+        {"type": "object", "additionalProperties": False, "required": schema["required"],
+         "properties": {"state_update": updates["NO_CHANGE"],
+                        "decision": {"anyOf": [decisions["SOCIAL_RESPONSE"], decisions["UNSUPPORTED_REQUEST"]]}}},
+    ]}
 
 
 STRUCTURED_FORMAT = structured_format()
@@ -272,17 +313,16 @@ class OllamaRuntime:
                 if config.output_mode == "structured":
                     messages[0]["content"] = PLANNER_INSTRUCTIONS
                     if config.few_shot:
-                        messages[0]["content"] += "\nSynthetic examples (input, decision):\n" + "\n".join(
+                        messages[0]["content"] += "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
                             json.dumps(example, ensure_ascii=False, separators=(",", ":"))
                             for example in STRUCTURED_EXAMPLES
                         )
                     messages[1]["content"] += "\nTools Catalog (JSON): " + json.dumps(
-                        [tool.model_dump(mode="json") for tool in context.tools_catalog],
+                        [{"name": tool.name, "description": tool.description} for tool in context.tools_catalog],
                         ensure_ascii=False, separators=(",", ":"),
                     )
                     request["format"] = STRUCTURED_FORMAT
                 else:
-                    messages[0]["content"] += LOCAL_TOOL_INSTRUCTIONS
                     tools = native_tools(context)
                     request["tools"] = [
                         tool for tool in tools if not balance_only or tool["function"]["name"] == "balance"

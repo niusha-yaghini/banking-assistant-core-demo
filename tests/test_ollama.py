@@ -4,10 +4,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.contracts import PlannerOutput, State
 from app.main import create_app
-from app.ollama import OllamaConfig, OllamaRuntime, load_planner_config
+from app.ollama import STRUCTURED_EXAMPLES, OllamaConfig, OllamaRuntime, load_planner_config
 from app.openrouter_smoke import SmokeError
-from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES
+from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES, apply_proposal
+from app.tools_catalog import TOOLS_CATALOG
 from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, envelope
 from scripts.smoke_test_ollama import BALANCE_REPRO, _diagnose_balance, _inspect_message
 
@@ -257,13 +259,43 @@ def test_environment_preserves_explicit_zero(monkeypatch):
     )
 
 
+def transfer_proposal(raw, *, method=None, recipient=None, destination=None):
+    return envelope(
+        operation="CREATE_TASK", tool="money_transfer",
+        slots={
+            "amount": {"raw_text": raw, "digit": None, "unit": None, "rial": None} if raw else None,
+            "transfer_method": method, "source_reference": None,
+            "recipient_name": recipient, "destination_reference": destination,
+        },
+        decision={"type": "ASK_CLARIFICATION", "slot": "amount"},
+    )
+
+
 @pytest.mark.parametrize(("message", "decision", "reply"), [
-    ("موجودی کارتم چقدره", envelope(
+    ("20 تومن انتقال بده", transfer_proposal("20 تومن"), CLARIFICATIONS["amount"]),
+    ("20 تومن به کارت علی پول بزن",
+     transfer_proposal("20 تومن", method="card", recipient="علی", destination="کارت علی"),
+     CLARIFICATIONS["amount"]),
+    ("پول بزن به علی", transfer_proposal(None, method="recipient", recipient="علی"), CLARIFICATIONS["amount"]),
+    ("پنجاه هزار تومان بزن به علی",
+     transfer_proposal("پنجاه هزار تومان", method="recipient", recipient="علی"), CLARIFICATIONS["amount"]),
+    ("چقد پول دارم", envelope(
+        operation="CREATE_TASK", tool="balance", slots=BALANCE_EMPTY,
+        decision={"type": "ASK_CLARIFICATION", "slot": "source_type"},
+    ), CLARIFICATIONS["source_type"]),
+    ("موجودی کارت اصلیم رو بگو", envelope(
         operation="CREATE_TASK", tool="balance",
-        slots={"source_type": "card", "source_reference": "کارتم"},
+        slots={"source_type": "card", "source_reference": "کارت اصلیم"},
         decision={"type": "TOOL_REQUEST", "tool": "balance"},
     ), "balance"),
+    ("قسط وام ازدواجم رو بده", envelope(
+        operation="CREATE_TASK", tool="installment_payment",
+        slots={**INSTALLMENT, "loan_reference": "وام ازدواجم"},
+        decision={"type": "TOOL_REQUEST", "tool": "installment_payment"},
+    ), "installment_payment"),
     ("سلام", envelope(), SOCIAL_REPLIES["greeting"]),
+    ("خداحافظ", envelope(decision={"type": "SOCIAL_RESPONSE", "response_id": "goodbye"}), SOCIAL_REPLIES["goodbye"]),
+    ("هوا امروز چطوره", envelope(decision={"type": "UNSUPPORTED_REQUEST"}), "این درخواست در این نسخه پشتیبانی نمی‌شود."),
 ])
 def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, message, decision, reply):
     monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(
@@ -277,17 +309,24 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         assert "Synthetic examples" not in body["messages"][1]["content"]
         catalog = json.loads(body["messages"][1]["content"].split("Tools Catalog (JSON): ")[1])
         assert [item["name"] for item in catalog] == ["balance", "installment_payment", "money_transfer"]
+        assert all(set(item) == {"name", "description"} for item in catalog)
+        assert body["messages"][-1] == {"role": "user", "content": message}
         format_schema = body["format"]
         assert "$ref" not in json.dumps(format_schema) and "discriminator" not in json.dumps(format_schema)
-        assert set(format_schema["required"]) == {"state_update", "decision"}
-        updates = format_schema["properties"]["state_update"]["anyOf"]
-        tools = [branch["properties"]["tool"]["const"] for branch in updates if "tool" in branch["properties"]]
-        assert tools == [tool["name"] for tool in catalog] * 2
-        assert all(branch["additionalProperties"] is False for branch in updates)
-        decisions = format_schema["properties"]["decision"]["anyOf"]
-        assert {branch["properties"]["type"]["const"] for branch in decisions} == {
-            "TOOL_REQUEST", "ASK_CLARIFICATION", "SOCIAL_RESPONSE", "UNSUPPORTED_REQUEST", "CANCEL_TASK",
+        banking, cancellation, no_change = format_schema["anyOf"]
+        for branch in (banking, cancellation, no_change):
+            assert set(branch["required"]) == {"state_update", "decision"}
+            assert branch["additionalProperties"] is False
+        assert {op["properties"]["operation"]["const"] for op in banking["properties"]["state_update"]["anyOf"]} == {
+            "CREATE_TASK", "UPDATE_TASK",
         }
+        assert {d["properties"]["type"]["const"] for d in banking["properties"]["decision"]["anyOf"]} == {
+            "TOOL_REQUEST", "ASK_CLARIFICATION",
+        }
+        assert {d["properties"]["type"]["const"] for d in no_change["properties"]["decision"]["anyOf"]} == {
+            "SOCIAL_RESPONSE", "UNSUPPORTED_REQUEST",
+        }
+        assert cancellation["properties"]["decision"]["properties"]["type"]["const"] == "CANCEL_TASK"
         return httpx.Response(200, json=native_response(content=json.dumps(decision, ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
@@ -297,11 +336,70 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         payload = result.json()
         assert payload["inference"]["output"] == decision
         assert payload["messages"][-1]["content"] == reply
+        state = payload["planner_input"]["state"]
+        history, = payload["full_tools_history"]
+        update = decision["state_update"]
+        kind = decision["decision"]["type"]
+        if update["operation"] == "NO_CHANGE":
+            assert state == {"version": 0, "tasks": []}
+            assert history["tool_calls"] == []
+        else:
+            task, = state["tasks"]
+            assert task["tool"] == update["tool"] and task["slots"] == update["slots"]
+            if kind == "ASK_CLARIFICATION":
+                assert task["status"] == "COLLECTING_SLOTS"
+                assert task["awaiting_clarification_slot"] == decision["decision"]["slot"]
+                assert history["tool_calls"] == []
+            else:
+                assert task["status"] == "SELECTED"
+                call, = history["tool_calls"]
+                assert call["result"] is None
         assert len(payload["inference"]["pre_inference"]) == 6
         assert payload["inference"]["diagnostics"]["ollama_execution"] == {
             "requested_num_gpu": 0, "requested_num_thread": 8, "output_mode": "structured", "few_shot": True,
         }
         assert "private model trace" not in result.text
+
+
+@pytest.mark.parametrize(("message", "example"), STRUCTURED_EXAMPLES)
+def test_structured_examples_pass_canonical_and_task_validation(message, example):
+    output = PlannerOutput.model_validate(example)
+    assert output.model_dump() == example
+    apply_proposal(State(), output, "REQ_example", message, {tool.name for tool in TOOLS_CATALOG})
+
+
+def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, monkeypatch):
+    monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured", few_shot=True))
+    first = "موجودی کارت اصلی رو بگو"
+    follow_up = "20 تومن انتقال بده"
+    selected = envelope(operation="CREATE_TASK", tool="balance", slots=BALANCE,
+                        decision={"type": "TOOL_REQUEST", "tool": "balance"})
+    proposal = transfer_proposal("20 تومن")
+    proposal["state_update"]["expected_version"] = 1
+
+    def infer(body):
+        messages = body["messages"]
+        if messages[-1]["content"] == first:
+            output = selected
+        else:
+            assert messages[-3:] == [
+                {"role": "user", "content": first}, {"role": "assistant", "content": "balance"},
+                {"role": "user", "content": follow_up},
+            ]
+            assert sum(follow_up in message["content"] for message in messages) == 1
+            assert "No banking operation was executed" in messages[0]["content"]
+            output = proposal
+        return httpx.Response(200, json=native_response(content=json.dumps(output, ensure_ascii=False)))
+
+    with TestClient(local_app(infer)) as client:
+        url, _ = session(client)
+        assert client.post(f"{url}/messages", json={"message": first}).status_code == 200
+        result = client.post(f"{url}/messages", json={"message": follow_up})
+        assert result.status_code == 200
+        payload = result.json()
+        assert [task["tool"] for task in payload["planner_input"]["state"]["tasks"]] == ["balance", "money_transfer"]
+        assert payload["messages"][-1]["content"] == CLARIFICATIONS["amount"]
+        assert payload["full_tools_history"][-1]["tool_calls"] == []
 
 
 @pytest.mark.parametrize(("content", "finish"), [

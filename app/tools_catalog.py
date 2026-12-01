@@ -15,7 +15,7 @@ def define_tool(name: ToolName, description: str) -> ToolDefinition:
 
 
 TOOLS_CATALOG = (
-    define_tool("balance", "Select a balance inquiry. References are verbatim user mentions, such as کارتم."),
-    define_tool("installment_payment", "Select loan installment payment. Copy any mentioned loan, installment and source."),
-    define_tool("money_transfer", "Select a transfer. Copy the amount expression and any mentioned source or recipient."),
+    define_tool("balance", "Inquire about money available in the user's account or card."),
+    define_tool("installment_payment", "Request payment of a loan installment."),
+    define_tool("money_transfer", "Request sending money, including transfers to a card, account, or named recipient."),
 )

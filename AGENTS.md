@@ -58,7 +58,7 @@ flowchart LR
 
 `balance`, `installment_payment`, and `money_transfer` are catalog entries used for semantic selection and argument extraction. Preserve original Persian wording and amounts. The active path applies the validated decision without running a banking tool.
 
-For supported requests, prefer a typed task proposal. Ask about an applicable missing slot using a backend template. The conversation shows only the tool name for a validated selection and the inspector shows the full envelope. Evaluate semantic accuracy separately from schema validity and keep test prompts distinct from few-shot examples.
+Identify the current intent before checking slot completeness. A supported banking request needs a typed task proposal even when all slots are missing. Ask about an applicable missing slot using a backend template. Use the farewell identifier only for a real farewell. Prior assistant tool names and selected tasks record selections without execution. Evaluate semantic accuracy separately from schema validity and keep test prompts distinct from few-shot examples.
 
 ## Repository Structure
 
@@ -105,7 +105,7 @@ Keep normal tests offline with mocked HTTP transport and synthetic keys. A live 
 
 ## External Provider Configuration
 
-Use a single configured Planner model. The local Phase 06.1 model is Qwen3 4B. Ollama supports native and schema-constrained structured output. The wire schema inlines the canonical envelope and ties create/update slot shapes to the tool. Both modes validate the envelope and FastAPI separately validates task transitions. Few-shot examples stay in the trusted system prompt. The benchmark and smoke paths require an explicit manual invocation.
+Use a single configured Planner model. The local model is Qwen3 4B. Ollama supports native and schema-constrained structured output. Its inline wire schema pairs operation families with allowable decision types. Canonical validation matches slots to tools, and the session store separately checks task transitions and completeness. Few-shot examples stay in the trusted system prompt. The current user message stays last, with earlier chat roles preserved. The benchmark and smoke paths require an explicit manual invocation.
 
 Use the standalone Ollama CLI's `--diagnose-balance` mode for the fixed synthetic three-tool versus balance-only comparison. Native response inspection requires explicit `--inspect-native` and remains terminal-only. Exclude thinking and credentials. Keep the full tool catalog and strict native-call validation in the interactive app, and report only safe failure categories there.
 
