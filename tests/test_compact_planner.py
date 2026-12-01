@@ -18,7 +18,7 @@ def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(prov
         task, = before["planner_input"]["state"]["tasks"]
         assert task["slots"]["amount"]["status"] == "AMBIGUOUS_SCALE"
         assert task["slots"]["amount"]["digit"] == 20
-        assert "20 هزار تومان" in before["messages"][-1]["content"]
+        assert before["messages"][-1]["content"] == "۲۰ هزار تومان یا ۲۰ میلیون تومان؟"
         proposal = {
             "action": "ASK_USER", "tool": "money_transfer", "target": "destination_reference",
             "slots": {"amount": "20 هزار تومن"},
@@ -40,9 +40,9 @@ def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(prov
         assert updated["slots"]["amount"]["amount_rial"] == 200000
         assert [mention["text"] for mention in updated["amount_evidence"]] == ["20 تومن", "20 هزار تومن"]
         assert updated["awaiting_clarification_slot"] == "destination_reference"
-        assert after["messages"][-1]["content"] == proposal["question"]
+        assert after["messages"][-1]["content"] == "به چه کسی؟"
         assert after["inference"]["committed_task"] == updated
-        assert after["inference"]["compact_proposal"] == proposal
+        assert after["inference"]["compact_proposal"] == {key: value for key, value in proposal.items() if key != "question"}
         assert after["inference"]["output"]["entities"][0]["end"] == len("20 هزار تومن")
         assert after["inference"]["pre_inference"]["state"] == before["planner_input"]["state"]
         assert all(not record["tool_calls"] for record in after["full_tools_history"])
@@ -54,8 +54,8 @@ def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(prov
     ("20 تومن منتقل کن", {"action": "CALL_TOOL", "tool": "money_transfer", "slots": {"amount": "20 تومن"}},
      "incomplete_or_conflicting_action", ["action"]),
     ("20 تومن منتقل کن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
-                         "slots": {"amount": "20 تومن"}, "question": "رمز کارت را بگویید؟"},
-     "unsafe_clarification_question", ["question"]),
+                         "slots": {"amount": "20 تومن"}, "question": "Bearer mock-test-value"},
+     "protected_text", ["question"]),
     ("20 تومن منتقل کن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
                          "slots": {"amount": {"amount_rial": 200000}}},
      "string_type", ["slots", "amount"]),
@@ -68,5 +68,5 @@ def test_invalid_compact_proposals_report_safe_paths_and_do_not_commit(provider_
         assert result.status_code == 502 and result.json()["turn_committed"] is False
         failure = result.json()["diagnostics"]["validation_failure"]
         assert failure["category"] == category and failure["field_path"] == path
-        assert "رمز کارت" not in result.text
+        assert "mock-test-value" not in result.text
         assert client.get(url).json() == initial

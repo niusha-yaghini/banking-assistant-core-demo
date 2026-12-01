@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=compact-planner" defer></script>
+  <script src="/static/app.js?v=attempt-inspection" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -18,7 +18,7 @@
         <span class="planner-status">LLM Planner</span>
       </div>
     </header>
-    <p id="development-warning" lang="fa" dir="rtl" hidden>محیط آزمایشی — فقط از داده‌های ساختگی و غیرمحرمانه استفاده کنید. ارائه‌دهنده مدل ممکن است داده‌های ارسالی را ذخیره کرده یا برای آموزش استفاده کند.</p>
+    <p id="development-warning" lang="fa" dir="rtl" hidden>محیط آزمایشی — فقط از داده‌های غیرواقعی و غیرمحرمانه استفاده کنید. ارائه‌دهنده مدل ممکن است داده‌های ارسالی را ذخیره کرده یا برای آموزش استفاده کند.</p>
 
     <div class="panels">
       <section class="panel conversation" aria-labelledby="conversation-title">
@@ -34,7 +34,7 @@
           <textarea id="message" lang="fa" dir="auto" rows="3" placeholder="پیام خود را بنویسید…" required disabled></textarea>
           <label id="acknowledgement-label" lang="fa" dir="rtl" hidden>
             <input type="checkbox" id="acknowledgement">
-            تأیید می‌کنم که فقط داده‌های ساختگی و غیرمحرمانه ارسال می‌کنم.
+            تأیید می‌کنم که فقط داده‌های غیرواقعی و غیرمحرمانه ارسال می‌کنم.
           </label>
           <div class="actions">
             <button type="submit" id="send" class="primary" disabled>Send Message</button>
@@ -99,13 +99,21 @@
             <button type="button" id="copy-output" disabled>Copy Planner Output JSON</button>
             <pre id="planner-output" tabindex="0">null</pre>
               <details>
-                <summary>Compact Model Proposal</summary>
+                <summary>Last Committed Compact Proposal</summary>
                 <pre id="compact-proposal" tabindex="0">null</pre>
               </details>
               <details>
                 <summary>Committed Task Change</summary>
                 <pre id="committed-task" tabindex="0">null</pre>
               </details>
+          </details>
+          <details id="attempt-inspector">
+            <summary>Latest Attempted Decision</summary>
+            <pre id="attempted-decision" tabindex="0">null</pre>
+          </details>
+          <details>
+            <summary>Model-facing Context</summary>
+            <pre id="model-context" tabindex="0">null</pre>
           </details>
           <details id="inference-diagnostics">
             <summary>Inference Diagnostics</summary>

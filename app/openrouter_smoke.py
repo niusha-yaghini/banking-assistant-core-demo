@@ -18,7 +18,9 @@ from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 from pydantic import TypeAdapter, ValidationError
 
 from .amount_policy import interpret_amount
+from .attempt_inspection import SENSITIVE, capture_attempt
 from .compact_planner import derive_output
+from .model_context import project_model_data
 from .contracts import CompactProposal, CreateTask, PlannerInput, PlannerOutput, SparseSlots, TASK_SLOT_MODELS, TaskSlotsProposal
 from .profiling import elapsed_ms, measure
 from .task_policy import TaskProposalError, slot_requirements
@@ -45,14 +47,14 @@ PLANNER_INSTRUCTIONS = (
     "or money_transfer. For a follow-up or correction give its existing open task_id. An isolated amount "
     "without an open transfer task is unsupported. Never create a duplicate open task. "
     "Use sparse slots with only new information. Copy reference and amount phrases verbatim. "
-    "Amount is a string, including for a clarification. Omit unchanged slots. "
+    "Amount is a string, including for a clarification. "
     "For balance use source_type (account or card) and source_reference. Installment needs loan_reference. "
     "Transfer needs resolved amount, destination and method (card, account or recipient). "
     "For card or account use destination_reference; for recipient use recipient_name. "
     "Ask about amount.scale for bare digits with تومن, amount.unit for missing unit or amount.number "
     "for missing or unsupported digits. Ask amount if no amount was given. Digits with explicit هزار or میلیون "
     "and a currency unit are resolved. A repeated unit does not resolve scale. Ask the destination next if unknown. "
-    "ASK_USER needs target; omit question to use the safe Persian template. "
+    "ASK_USER needs target. The backend renders the question. "
     "Use CALL_TOOL only when the prospective task is complete. "
     "For greetings, thanks, farewells and unsupported requests use RESPOND with response set to greeting, "
     "thanks, goodbye, or unsupported. Use CANCEL_TASK with task_id for explicit cancellation. "
@@ -69,12 +71,20 @@ class SmokeError(Exception):
 
 
 def parse_compact(data, context, failure, report, api_key="") -> PlannerOutput:
+    def protected(text):
+        return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
+
+    attempt = report.get("attempted_decision")
+    if attempt is not None:
+        capture_attempt(attempt, data, context, protected)
     try:
         proposal = CompactProposal.model_validate(data)
         values = proposal.model_dump(exclude_unset=True)
+        if proposal.question and (protected(proposal.question) or SENSITIVE.search(proposal.question)):
+            raise TaskProposalError("The compact proposal contained protected text.", "protected_text", ("question",))
         if redact_diagnostic(values, api_key) != values or INTERNAL_MARKUP.search(proposal.model_dump_json()):
             raise TaskProposalError("The compact proposal contained protected text.", "protected_text")
-        output = derive_output(proposal, context)
+        output = derive_output(proposal, context, attempt)
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
         allowed = CompactProposal.model_fields.keys() | SparseSlots.model_fields.keys()
@@ -84,7 +94,10 @@ def parse_compact(data, context, failure, report, api_key="") -> PlannerOutput:
     except TaskProposalError as error:
         failure.update(stage="proposal_validation", category=error.category, field_path=list(error.path))
         raise SmokeError(str(error)) from None
+    values.pop("question", None)
     report["compact_proposal"] = values
+    if attempt is not None:
+        attempt.update(status="validated", proposal_validated=True)
     return output
 
 
@@ -115,8 +128,11 @@ class OpenRouterConfig:
     synthetic_development_mode: bool = False
     reasoning_enabled: bool | None = None
     provider_metadata_ttl_seconds: float = 300
+    context_mode: str = "full"
 
     def __post_init__(self):
+        if self.context_mode not in ("full", "compact"):
+            raise SmokeError("LLM_CONTEXT_MODE must be full or compact.")
         if not math.isfinite(self.provider_metadata_ttl_seconds) or self.provider_metadata_ttl_seconds < 0:
             raise SmokeError("LLM_PROVIDER_METADATA_TTL_SECONDS must be non-negative and finite.")
         if self.reasoning_enabled is not None and type(self.reasoning_enabled) is not bool:
@@ -191,29 +207,24 @@ def load_config(
             synthetic_development_mode=synthetic_mode == "true",
             reasoning_enabled=None if reasoning is None else reasoning == "true",
             provider_metadata_ttl_seconds=metadata_ttl,
+            context_mode=get("LLM_CONTEXT_MODE", "full"),
         )
     except ValueError:
         raise SmokeError("LLM temperature, timeout, and max token settings must be numeric.") from None
 
 
-def planner_messages(context: PlannerInput, api_key: str = "") -> list[dict]:
+def planner_messages(
+    context: PlannerInput, api_key: str = "", *, context_mode: str = "full", report: dict | None = None,
+) -> list[dict]:
     if context.user_request is None:
         raise SmokeError("A current synthetic user request is required.")
     history = context.model_dump(mode="json")
     if redact_diagnostic(history, api_key) != history:
         raise SmokeError("The synthetic context contains credential-like text.")
-    # The current text is sent once as the final user message.
-    for entry in history["tools_history"]:
-        if entry["request_id"] == context.user_request.request_id:
-            del entry["text"]
-    data = {
-        "request_id": context.user_request.request_id,
-        "locale": context.user_request.locale,
-        "state": history["state"],
-        "tools_history": history["tools_history"],
-    }
-    if context.experiment is not None:
-        data["experiment"] = history["experiment"]
+    data = project_model_data(history, context_mode)
+    if report is not None:
+        report["model_context"] = {"mode": context_mode, "context": data, "chat_history": history["chat_history"],
+                                   "user_message": context.user_request.message}
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": "Context data (JSON): " + json.dumps(data, ensure_ascii=False)},
@@ -233,12 +244,14 @@ def native_tools(context: PlannerInput) -> list[dict]:
     return tools
 
 
-def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: EligibleEndpoint) -> dict:
+def build_request(
+    context: PlannerInput, config: OpenRouterConfig, endpoint: EligibleEndpoint, *, report: dict | None = None,
+) -> dict:
     if endpoint.data_collection != config.data_collection:
         raise SmokeError("The request data policy must match the preflight policy.")
     request = {
         "model": config.model,
-        "messages": planner_messages(context, config.api_key),
+        "messages": planner_messages(context, config.api_key, context_mode=config.context_mode, report=report),
         "tools": native_tools(context),
         "tool_choice": "auto",
         "stream": False,
@@ -252,6 +265,8 @@ def build_request(context: PlannerInput, config: OpenRouterConfig, endpoint: Eli
             "max_price": {"prompt": 0, "completion": 0, "request": 0},
         },
     }
+    if report is not None:
+        report["model_context"]["native_tools"] = request["tools"]
     if "parallel_tool_calls" in endpoint.supported_parameters:
         request["parallel_tool_calls"] = False
     if config.reasoning_enabled is not None:
@@ -357,7 +372,7 @@ def native_slot_evidence(arguments: object, message: str) -> list[dict]:
     return evidence
 
 
-def _parse_output(response: dict, context: PlannerInput, details: dict) -> object:
+def _parse_output(response: dict, context: PlannerInput, details: dict, attempt: dict | None = None) -> object:
     choices = response.get("choices")
     if choices is None or choices == []:
         raise DecisionFailure("Expected exactly one completion choice, but the response was empty.", "empty_response")
@@ -390,12 +405,17 @@ def _parse_output(response: dict, context: PlannerInput, details: dict) -> objec
         details["native_tool_name"] = _diagnostic_name(name)
         if not isinstance(name, str) or name not in {tool.name for tool in context.tools_catalog}:
             raise DecisionFailure("The model selected an unknown tool.", "unknown_tool")
+        if attempt is not None:
+            attempt["tool"] = name
         details["argument_json_parsed"] = False
         try:
             arguments = json.loads(function["arguments"], object_pairs_hook=_unique_keys)
         except (ValueError, RecursionError):
             raise DecisionFailure("The model returned malformed tool argument JSON.", "malformed_arguments_json") from None
         details["argument_json_parsed"] = True
+        if attempt is not None:
+            capture_attempt(attempt, {"tool": name, "slots": arguments}, context,
+                            lambda text: redact_diagnostic(text, "") != text or bool(INTERNAL_MARKUP.search(text)))
         if isinstance(arguments, dict) and name in TASK_SLOT_MODELS:
             fields = TASK_SLOT_MODELS[name].model_fields
             details["argument_names"] = [_diagnostic_name(key) for key in sorted(arguments)[:30]]
@@ -438,7 +458,8 @@ def parse_decision(
     details: dict = {}
     try:
         with measure(timings, "output_parsing"):
-            decision = _parse_output(response, context, details)
+            attempt = report.get("attempted_decision") if report is not None else None
+            decision = _parse_output(response, context, details, attempt)
     except DecisionFailure as error:
         if failure is not None:
             failure.update(details, stage="output_parsing", category=error.category)
@@ -461,6 +482,10 @@ def parse_decision(
             if details.get("native_tool_call_count") and isinstance(update, CreateTask):
                 _, missing, ambiguous = slot_requirements(update.tool, update.slots)
                 pending = [*ambiguous, *missing]
+                if attempt is not None:
+                    attempt.update(status="validated", proposal_validated=True, missing_slots=missing,
+                                   ambiguous_slots=ambiguous,
+                                   expected_targets=pending[:1] if update.tool == "money_transfer" else pending)
                 if pending:
                     output = PlannerOutput.model_validate({
                         **output.model_dump(),
@@ -780,7 +805,7 @@ def _run_smoke(
         raise SmokeError("OpenRouter returned an invalid catalog response.") from None
 
     with measure(timings, "input_adapter"):
-        request = build_request(context, config, endpoint)
+        request = build_request(context, config, endpoint, report=diagnostics)
     diagnostics["endpoint"] = endpoint.tag
     diagnostics["supported_parameters"] = sorted(endpoint.supported_parameters)
     diagnostics["parallel_tool_calls"] = "included as false" if "parallel_tool_calls" in request else "omitted"

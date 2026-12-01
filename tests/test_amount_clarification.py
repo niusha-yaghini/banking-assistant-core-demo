@@ -2,6 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.amount_policy import interpret_amount
+from app.contracts import MoneyTransferSlots
+from app.task_policy import clarification_reply
 from conftest import compact_wire, completion, envelope
 
 
@@ -10,6 +12,22 @@ AMBIGUOUS = {
     "unit_text": "تومن", "unit": "toman", "scale": None, "normalized_amount": None,
     "amount_rial": None, "status": "AMBIGUOUS_SCALE",
 }
+
+
+@pytest.mark.parametrize(("number", "expected"), [("20", "۲۰"), ("٣٥", "۳۵"), ("7", "۷")])
+def test_short_scale_question_uses_dynamic_persian_digits(number, expected):
+    slots = MoneyTransferSlots(amount=interpret_amount(f"{number} تومن"), transfer_method=None,
+                              source_reference=None, recipient_name=None, destination_reference=None)
+    assert clarification_reply("amount.scale", slots) == f"{expected} هزار تومان یا {expected} میلیون تومان؟"
+
+
+@pytest.mark.parametrize(("method", "expected"), [
+    (None, "به چه کسی؟"), ("account", "به حساب چه کسی؟"), ("card", "به کارت چه کسی؟"),
+])
+def test_destination_question_matches_method(method, expected):
+    slots = MoneyTransferSlots(amount=None, transfer_method=method, source_reference=None,
+                              recipient_name=None, destination_reference=None)
+    assert clarification_reply("destination_reference", slots) == expected
 
 
 def evidence(slot, text, *, start=0):
@@ -95,7 +113,7 @@ def test_scale_clarification_keeps_the_same_task(provider_app, answer, resolved)
         assert initial["ambiguous_slots"] == ["amount.scale"]
         assert initial["slots"]["amount"] == AMBIGUOUS
         question = payload["messages"][-1]["content"]
-        assert "20 هزار تومان" in question and "20 میلیون تومان" in question
+        assert question == "۲۰ هزار تومان یا ۲۰ میلیون تومان؟"
         prior = {"slot": "amount", "source": "PRIOR_STATE", "text": "20 تومن", "start": None, "end": None}
         for version, unit_reply in enumerate(("تومن", "تومان"), start=1):
             proposal = transfer(AMBIGUOUS, "amount.scale", task_id=initial["task_id"], version=version,
@@ -131,7 +149,7 @@ def test_invalid_amount_proposal_rolls_back(provider_app, fault):
     elif fault == "target":
         proposal["target"] = "amount.unit"
     elif fault == "question":
-        proposal["question"] = "رمز کارت را بگویید."
+        proposal["question"] = "Bearer mock-test-value"
     else:
         proposal["tool"] = "balance"
     with TestClient(provider_app(lambda _: completion(None, None, output=proposal))) as client:

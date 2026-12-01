@@ -106,7 +106,9 @@ Keep normal tests offline with mocked HTTP transport and synthetic keys. A live 
 
 ## External Provider Configuration
 
-Use a single configured Planner model. The local model is Qwen3 4B. Ollama supports native and schema-constrained structured output. Keep its model-facing schema compact and check action-field compatibility, slot ownership, and completeness in the backend. Allow only approved wording for clarification questions. Few-shot examples stay in the trusted system prompt. The current user message stays last, with earlier chat roles preserved. The benchmark and smoke paths require an explicit manual invocation.
+Use a single configured Planner model. The local model is Qwen3 4B. Ollama supports native and schema-constrained structured output. Keep its model-facing schema compact and check action-field compatibility, slot ownership, and completeness in the backend. Render clarification wording in the backend and discard optional model wording after protected-text checks. Few-shot examples stay in the trusted system prompt. The current user message stays last, with earlier chat roles preserved. The benchmark and smoke paths require an explicit manual invocation.
+
+`LLM_CONTEXT_MODE=full` preserves the existing wire context. `compact` projects semantic information from the same canonical PlannerInput. Inspect the actual model-facing projection separately. Keep local attempted-decision diagnostics separate from the committed proposal and never persist a failed turn into canonical State or history. Bound diagnostic slot values to allowlisted categories or safe verbatim user spans.
 
 Use the standalone Ollama CLI's `--diagnose-balance` mode for the fixed synthetic three-tool versus balance-only comparison. Native response inspection requires explicit `--inspect-native` and remains terminal-only. Exclude thinking and credentials. Keep the full tool catalog and strict native-call validation in the interactive app, and report only safe failure categories there.
 
@@ -146,7 +148,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phase 06.1.3 uses one Qwen3 4B inference per turn for sparse semantic proposals. Keep backend validation authoritative and preserve the same task across clarification turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
+Phase 06.1.5 retains one Qwen3 4B inference per turn for sparse semantic proposals. The backend owns validation and clarification wording. Context projection is optional, and rejected attempts are visible separately from committed turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
 
 ## Documentation Maintenance
 

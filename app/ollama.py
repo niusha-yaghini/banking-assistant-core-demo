@@ -9,6 +9,7 @@ from pathlib import Path
 from time import perf_counter
 
 import httpx
+from .attempt_inspection import new_attempt
 from .contracts import CompactProposal, PlannerInput, PlannerOutput
 from .openrouter_smoke import (
     PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
@@ -35,6 +36,12 @@ STRUCTURED_FOLLOW_UP = (
     {"action": "ASK_USER", "task_id": "TASK_example", "slots": {"amount": "20 هزار تومن"},
      "target": "destination_reference"},
 )
+DESTINATION_FOLLOW_UP = (
+    {"task_id": "TASK_example", "tool": "money_transfer", "awaiting_clarification_slot": "destination_reference"},
+    "به حساب مینا بفرست",
+    {"action": "CALL_TOOL", "task_id": "TASK_example",
+     "slots": {"transfer_method": "account", "destination_reference": "حساب مینا"}},
+)
 STRUCTURED_FORMAT = inline_schema(CompactProposal.model_json_schema())
 
 
@@ -54,9 +61,12 @@ class OllamaConfig:
     num_thread: int | None = None
     output_mode: str = "native"
     few_shot: bool = False
+    context_mode: str = "full"
     api_key: str = field(default="", init=False, repr=False)
 
     def __post_init__(self):
+        if self.context_mode not in ("full", "compact"):
+            raise SmokeError("LLM_CONTEXT_MODE must be full or compact.")
         if self.num_gpu is not None and (type(self.num_gpu) is not int or self.num_gpu < 0):
             raise SmokeError("OLLAMA_NUM_GPU must be a non-negative integer.")
         if self.num_thread is not None and (type(self.num_thread) is not int or self.num_thread < 1):
@@ -130,6 +140,7 @@ def load_planner_config(env_file: Path | None = None) -> OllamaConfig | OpenRout
             num_thread=optional_int("OLLAMA_NUM_THREAD"),
             output_mode=get("OLLAMA_OUTPUT_MODE", "native"),
             few_shot=few_shot == "true",
+            context_mode=get("LLM_CONTEXT_MODE", "full"),
         )
     except ValueError:
         raise SmokeError("Ollama temperature, timeout, context, and token settings must be numeric.") from None
@@ -197,6 +208,7 @@ class OllamaRuntime:
             raise SmokeError("The balance-only native diagnostic requires OLLAMA_OUTPUT_MODE=native.")
         timings = report.setdefault("timings_ms", {})
         report.update(
+            attempted_decision=new_attempt(context),
             schema_validation="not run", http_client_reused=True,
             external_http_request_count=0, reasoning_requested="enabled" if config.reasoning_enabled else "disabled",
             reasoning_configuration_sent=False,
@@ -215,7 +227,7 @@ class OllamaRuntime:
         stage = "input_adapter"
         try:
             with measure(timings, stage):
-                messages = planner_messages(context)
+                messages = planner_messages(context, context_mode=config.context_mode, report=report)
                 few_shot = ""
                 request = {
                     "model": config.model, "messages": messages,
@@ -237,18 +249,22 @@ class OllamaRuntime:
                         )
                         few_shot += "\nSynthetic follow-up (prior context, user message, envelope):\n" + (
                             json.dumps(STRUCTURED_FOLLOW_UP, ensure_ascii=False, separators=(",", ":"))
+                            + "\n" + json.dumps(DESTINATION_FOLLOW_UP, ensure_ascii=False, separators=(",", ":"))
                         )
                         messages[0]["content"] += few_shot
-                    messages[1]["content"] += "\nTools Catalog (JSON): " + json.dumps(
-                        [{"name": tool.name, "description": tool.description} for tool in context.tools_catalog],
-                        ensure_ascii=False, separators=(",", ":"),
-                    )
+                    if config.context_mode == "full":
+                        catalog = [{"name": tool.name, "description": tool.description} for tool in context.tools_catalog]
+                        messages[1]["content"] += "\nTools Catalog (JSON): " + json.dumps(
+                            catalog, ensure_ascii=False, separators=(",", ":"),
+                        )
+                        report["model_context"]["structured_catalog"] = catalog
                     request["format"] = STRUCTURED_FORMAT
                 else:
                     tools = native_tools(context)
                     request["tools"] = [
                         tool for tool in tools if not balance_only or tool["function"]["name"] == "balance"
                     ]
+                    report["model_context"]["native_tools"] = request["tools"]
                 chat_request = self.http.build_request("POST", "/api/chat", json=request)
                 report["ollama_request_size"] = {
                     "system_prompt_chars": len(messages[0]["content"]),

@@ -24,15 +24,15 @@ TASK_ADAPTER = TypeAdapter(Task)
 
 CLARIFICATIONS: dict[ClarificationTarget, str] = {
     "source_type": "منظورتان حساب است یا کارت؟",
-    "source_reference": "کدام حساب یا کارت را در نظر دارید؟",
+    "source_reference": "از کدوم حساب‌تون؟",
     "loan_reference": "قسط مربوط به کدام وام است؟",
     "installment_reference": "کدام قسط را در نظر دارید؟",
-    "amount": "مبلغ را با عدد و واحد ریال یا تومان بگویید.",
+    "amount": "چه مبلغی؟",
     "amount.number": "لطفاً عدد مبلغ را با رقم بنویسید.",
-    "amount.unit": "واحد مبلغ ریال است یا تومان؟",
-    "transfer_method": "انتقال را به کارت، حساب یا گیرندهٔ نام‌برده می‌خواهید؟",
-    "recipient_name": "نام گیرنده چیست؟",
-    "destination_reference": "کدام مقصد ساختگی را در نظر دارید؟",
+    "amount.unit": "ریال یا تومان؟",
+    "transfer_method": "با چه روشی؟",
+    "recipient_name": "به چه کسی؟",
+    "destination_reference": "به چه کسی؟",
 }
 SOCIAL_REPLIES = {
     "greeting": "سلام! چطور می‌توانم کمک کنم؟",
@@ -48,6 +48,7 @@ class TaskProposalError(ValueError):
         super().__init__(message)
         self.category = category
         self.path = path
+        self.diagnostics = {}
 
 
 def validate_new_task(state: State, tool: ToolName, message: str, amount_text: str | None) -> None:
@@ -78,27 +79,16 @@ def slot_requirements(
     return required, missing, ambiguous
 
 
-def clarification_reply(target: ClarificationTarget, slots: TaskSlots, question: str | None = None) -> str:
+def clarification_reply(target: ClarificationTarget, slots: TaskSlots) -> str:
     reply = CLARIFICATIONS.get(target)
     if isinstance(slots, MoneyTransferSlots) and slots.amount is not None:
         if target == "amount.scale":
-            number = slots.amount.number_text
-            reply = (
-                f"منظورتان {number} هزار تومان است یا {number} میلیون تومان؟ "
-                "اگر مبلغ دیگری مدنظر دارید، آن را کامل بگویید."
-            )
+            number = str(slots.amount.digit).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+            reply = f"{number} هزار تومان یا {number} میلیون تومان؟"
         if target == "amount.number" and slots.amount.status == "INVALID":
             reply = "مبلغ باید بزرگ‌تر از صفر باشد. عدد درست را بگویید."
-    if question is not None:
-        allowed = {reply}
-        if target == "destination_reference":
-            allowed.add("پول را به کدام مقصد بفرستم؟")
-        if target == "recipient_name":
-            allowed.add("گیرنده چه کسی است؟")
-        if question not in allowed:
-            raise TaskProposalError("The question is outside the approved wording for its target.",
-                                    "unsafe_clarification_question", ("question",))
-        return question
+    if target == "destination_reference" and isinstance(slots, MoneyTransferSlots):
+        reply = {"account": "به حساب چه کسی؟", "card": "به کارت چه کسی؟"}.get(slots.transfer_method, reply)
     return reply
 
 
@@ -109,16 +99,16 @@ def _validate_entities(entities: list[EntityEvidence], slots: TaskSlots | None,
         value = getattr(slots, name, None)
         old = getattr(previous, name, None)
         if value is None:
-            raise TaskProposalError("Entity evidence must bind to a populated slot.")
+            raise TaskProposalError("Entity evidence must bind to a populated slot.", "unbound_evidence", ("entities", name))
         if entity.source == "CURRENT_MESSAGE":
             repeated = (entity.text is not None and entity.start is None and entity.end is None
                         and message.count(entity.text) > 1)
             if not repeated and (entity.text is None or entity.start is None or entity.end is None
                                  or not entity.start < entity.end <= len(message)
                                  or message[entity.start:entity.end] != entity.text):
-                raise TaskProposalError("Entity span does not match the current message.")
+                raise TaskProposalError("Entity span does not match the current message.", "invalid_evidence_span", ("entities", name))
             if name not in {"source_type", "transfer_method", "amount"} and entity.text != value:
-                raise TaskProposalError("Entity text does not match its reference slot.")
+                raise TaskProposalError("Entity text does not match its reference slot.", "evidence_slot_mismatch", ("entities", name))
             if name == "amount":
                 matches = {
                     "amount": entity.text == value.raw_text,
@@ -127,17 +117,21 @@ def _validate_entities(entities: list[EntityEvidence], slots: TaskSlots | None,
                     "amount.scale": value.scale is not None and scale_choice(entity.text.strip(), value.digit) == value.scale,
                 }
                 if not matches[entity.slot]:
-                    raise TaskProposalError("Amount evidence must match its bound component.")
+                    raise TaskProposalError("Amount evidence must match its bound component.",
+                                            "amount_component_evidence_mismatch", ("entities", entity.slot))
         elif entity.start is not None or entity.end is not None:
-            raise TaskProposalError("Only current-message evidence can have offsets.")
+            raise TaskProposalError("Only current-message evidence can have offsets.", "invalid_evidence_span", ("entities", name))
         elif entity.source == "PRIOR_STATE":
             if old is None or (name != "amount" and value != old):
-                raise TaskProposalError("Prior-state evidence must refer to the same open task.")
+                raise TaskProposalError("Prior-state evidence must refer to the same open task.",
+                                        "invalid_prior_evidence", ("entities", name))
             old_text = old.raw_text if name == "amount" else old
             if entity.text != old_text:
-                raise TaskProposalError("Prior-state evidence does not match the original slot.")
+                raise TaskProposalError("Prior-state evidence does not match the original slot.",
+                                        "invalid_prior_evidence", ("entities", name))
         elif entity.text is not None or name not in {"source_type", "transfer_method"}:
-            raise TaskProposalError("Inferred evidence is limited to categorical slots without a text span.")
+            raise TaskProposalError("Inferred evidence is limited to categorical slots without a text span.",
+                                    "invalid_inferred_evidence", ("entities", name))
 
 
 def _validate_slot_evidence(
@@ -147,7 +141,8 @@ def _validate_slot_evidence(
     old = previous.model_dump() if previous else {}
     for name, value in values.items():
         if value is None and old.get(name) is not None:
-            raise TaskProposalError("An update must preserve known slot values unless replacing them.")
+            raise TaskProposalError("An update must preserve known slot values unless replacing them.",
+                                    "known_slot_removed", ("slots", name))
         if name not in {"source_type", "transfer_method", "amount"}:
             if value is not None and (value.strip().casefold() in {"null", "none", "undefined"}
                                       or (value != old.get(name) and value not in message)):
@@ -172,10 +167,11 @@ def _validate_slot_evidence(
                   and entity.slot == AMOUNT_TARGETS.get(old_amount.status)
                   and entity.text == message.strip().strip("؟?!،.").strip()]
     if len(set(qualifiers)) > 1:
-        raise TaskProposalError("Conflicting amount clarification evidence.")
+        raise TaskProposalError("Conflicting amount clarification evidence.", "conflicting_amount_evidence", ("slots", "amount"))
     expected = interpret_amount(raw, previous=old_amount, qualifier=qualifiers[0] if qualifiers else None)
     if old_amount is not None and not retained and expected.status in {"MISSING_NUMBER", "MISSING_UNIT"}:
-        raise TaskProposalError("Use partial evidence to update the existing amount instead of replacing it.")
+        raise TaskProposalError("Use partial evidence to update the existing amount instead of replacing it.",
+                                "invalid_amount_clarification", ("slots", "amount"))
     if amount != expected:
         raise TaskProposalError("Amount fields must agree with the literal evidence and normalization policy.",
                                 "amount_evidence_mismatch", ("slots", "amount"))
@@ -188,20 +184,20 @@ AMOUNT_TARGETS: dict[str, ClarificationTarget] = {
 
 def apply_proposal(
     state: State, output: PlannerOutput, request_id: str, message: str, catalog: set[ToolName],
-    *, question: str | None = None,
 ) -> tuple[State, str, Task | None]:
     """Stage a validated semantic transition without mutating the current state."""
     update, decision = output.state_update, output.decision
     if update.expected_version != state.version:
-        raise TaskProposalError("The proposed state version is stale.")
+        raise TaskProposalError("The proposed state version is stale.", "stale_state_version", ("state_update", "expected_version"))
     if isinstance(update, NoChange):
         if output.entities or output.understanding.banking_intent is not None:
-            raise TaskProposalError("A no-change reply cannot bind task evidence or a banking intent.")
+            raise TaskProposalError("A no-change reply cannot bind task evidence or a banking intent.",
+                                    "invalid_no_change", ("state_update", "operation"))
         if isinstance(decision, SocialResponse) and output.understanding.classification == "SOCIAL":
             return state, SOCIAL_REPLIES[decision.response_id], None
         if isinstance(decision, UnsupportedRequest) and output.understanding.classification == "UNSUPPORTED":
             return state, "این درخواست در این نسخه پشتیبانی نمی‌شود.", None
-        raise TaskProposalError("This decision requires a task update.")
+        raise TaskProposalError("This decision requires a task update.", "invalid_no_change", ("decision", "type"))
 
     version = state.version + 1
     tasks = state.tasks.copy()
@@ -213,24 +209,28 @@ def apply_proposal(
                 previous = task
                 break
         if previous is None or previous.status not in ("COLLECTING_SLOTS", "READY"):
-            raise TaskProposalError("The target task is unavailable or closed.")
+            raise TaskProposalError("The target task is unavailable or closed.", "invalid_task_reference", ("task_id",))
 
     selected = None
     if isinstance(update, CancelTask):
         if previous is None or not isinstance(decision, CancelDecision):
-            raise TaskProposalError("Cancellation requires a matching decision and an open task.")
+            raise TaskProposalError("Cancellation requires a matching decision and an open task.",
+                                    "invalid_cancellation", ("decision", "type"))
         if (output.understanding.classification != "CANCELLATION"
                 or output.understanding.banking_intent not in (None, previous.tool) or output.entities):
-            raise TaskProposalError("Cancellation understanding must match the open task.")
+            raise TaskProposalError("Cancellation understanding must match the open task.",
+                                    "invalid_cancellation", ("understanding",))
         task = previous.model_copy(update={
             "status": "CANCELLED", "awaiting_clarification_slot": None, "state_version": version,
         })
         reply = "درخواست لغو شد."
     else:
         if output.understanding.classification != "BANKING" or output.understanding.banking_intent != update.tool:
-            raise TaskProposalError("The banking understanding must match the proposed capability.")
+            raise TaskProposalError("The banking understanding must match the proposed capability.",
+                                    "invalid_capability", ("understanding", "banking_intent"))
         if update.tool not in catalog or (previous is not None and previous.tool != update.tool):
-            raise TaskProposalError("The capability is unavailable or differs from the existing task.")
+            raise TaskProposalError("The capability is unavailable or differs from the existing task.",
+                                    "invalid_capability", ("tool",))
         if previous is None:
             raw = update.slots.amount.raw_text if isinstance(update.slots, MoneyTransferSlots) and update.slots.amount else None
             validate_new_task(state, update.tool, message, raw)
@@ -244,7 +244,7 @@ def apply_proposal(
         if (isinstance(decision, AskClarification) and decision.slot in pending
                 and (update.tool != "money_transfer" or decision.slot == pending[0])):
             awaiting = decision.slot
-            reply = clarification_reply(awaiting, update.slots, question)
+            reply = clarification_reply(awaiting, update.slots)
         elif isinstance(decision, SelectTool) and decision.tool == update.tool and status == "READY":
             status = "SELECTED"
             reply = update.tool

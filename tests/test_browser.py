@@ -220,6 +220,8 @@ def test_development_acknowledgement_and_failed_inference_recovery(browser_page)
                 "reasoning_requested": "disabled", "reasoning_configuration_sent": True,
                 "reasoning_tokens": 10, "completion_token_budget_reached": True,
                 "validation_failure": {"category": "missing_required_argument"},
+                "attempted_decision": {"request_id": "REQ_synthetic", "status": "rejected",
+                                       "category": "missing_required_argument"},
             },
         })
 
@@ -230,6 +232,9 @@ def test_development_acknowledgement_and_failed_inference_recovery(browser_page)
     assert failure["provider_error"] is None
     assert failure["validation_failure"]["category"] == "missing_required_argument"
     assert failure["reasoning_requested"] == "disabled"
+    attempt = json.loads(page.locator("#attempted-decision").text_content())
+    assert attempt["request_id"] == "REQ_synthetic" and attempt["status"] == "rejected"
+    assert page.locator("#compact-proposal").text_content() == "null"
     expect(page.locator("#timing-summary")).to_contain_text("Reasoning tokens: 10")
     expect(textarea).to_have_value("سلام")
     expect(page.locator(".message")).to_have_count(0)

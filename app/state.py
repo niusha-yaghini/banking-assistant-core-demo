@@ -129,6 +129,7 @@ class SessionStore:
             staged.acknowledged_synthetic = current.acknowledged_synthetic or acknowledge_synthetic
             self._in_flight.add(session_id)
         timings["session_staging"] = elapsed_ms(started)
+        planned = None
         try:
             planned = self._plan(staged)
             with measure(timings, "session_validation"):
@@ -139,7 +140,6 @@ class SessionStore:
                 next_state, reply, selected = apply_proposal(
                     current.state, inference.output, request.request_id, request.message,
                     {tool.name for tool in TOOLS_CATALOG},
-                    question=inference.compact_proposal.question if inference.compact_proposal else None,
                 )
                 if next_state.version != current.state.version:
                     inference.committed_task = next(task for task in next_state.tasks
@@ -158,9 +158,15 @@ class SessionStore:
             with self._lock:
                 if self._get_session(session_id) is not current:
                     raise SessionConflict("گفت‌وگو تغییر کرده است. پاسخ این درخواست ثبت نشد.")
+                if (attempt := inference.diagnostics.get("attempted_decision")) is not None:
+                    attempt["status"] = "committed"
                 self._sessions[session_id] = state
                 timings["session_commit"] = elapsed_ms(started)
                 return state
+        except TaskProposalError as error:
+            if planned is not None:
+                error.diagnostics = planned.diagnostics
+            raise
         finally:
             with self._lock:
                 self._in_flight.discard(session_id)

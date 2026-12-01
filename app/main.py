@@ -1,4 +1,3 @@
-import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
@@ -10,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .context_builder import ContextBuilder
+from .attempt_inspection import SENSITIVE, reject_attempt
 from .contracts import (
     InferenceInspection, InteractiveSubmission, PlannerInput, SelectTool, SessionResponse, TaskSlotsProposal,
 )
@@ -21,12 +21,6 @@ from .task_policy import TaskProposalError
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
-SENSITIVE = re.compile(
-    r"\d(?:[ \t-]*\d){9,}|\b(?:IR[ \t]*(?:\d[ \t-]*){8,}|"
-    r"(?:password|api[_ -]?key|token|authorization)\s*[:=]|sk-[a-z0-9_-]{8,})",
-    re.IGNORECASE,
-)
-
 
 def has_sensitive_text(value: object) -> bool:
     if isinstance(value, dict):
@@ -74,19 +68,19 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         if config is None or runtime is None:
             raise TurnFailure(503, "پیکربندی برنامه‌ریز آماده نیست.", {"configuration_error": config_error})
         if requires_acknowledgement and not config.synthetic_development_mode:
-            raise TurnFailure(503, "برای ارسال با سیاست allow، حالت توسعهٔ ساختگی را فعال کنید.", {
+            raise TurnFailure(503, "برای ارسال با سیاست allow، حالت آزمایشی را فعال کنید.", {
                 "configuration_error": "LLM_SYNTHETIC_DEVELOPMENT_MODE=true is required for allow.",
                 "data_collection": config.data_collection,
             })
         if requires_acknowledgement and not staged.acknowledged_synthetic:
-            raise TurnFailure(403, "پیش از ارسال، استفاده از داده‌های ساختگی را تأیید کنید.", {})
+            raise TurnFailure(403, "پیش از ارسال، استفاده از داده‌های غیرواقعی و غیرمحرمانه را تأیید کنید.", {})
 
         timings: dict[str, float] = {}
         with measure(timings, "context_building"):
             pre = builder.build(staged)
         text = pre.user_request.message
         if SENSITIVE.search(text) or redact_diagnostic(text, config.api_key) != text:
-            raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ ساختگی استفاده کنید.", {})
+            raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ غیرواقعی و غیرمحرمانه استفاده کنید.", {})
         report: dict = {"timings_ms": timings}
         try:
             output = (
@@ -95,7 +89,12 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             )
         except SmokeError as error:
             timeout = report.get("ollama_timeout")
+            reject_attempt(report, report.get("validation_failure") or {
+                "stage": timeout["stage"] if timeout else "provider_request",
+                "category": f"{timeout['kind']}_timeout" if timeout else "provider_request_failed",
+            })
             if timeout is not None:
+                report.pop("model_context", None)
                 message = (
                     "مهلت پاسخ‌گویی مدل محلی Ollama به پایان رسید. پیام ثبت نشد."
                     if timeout["stage"] == "completion_request"
@@ -113,6 +112,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         update = output.state_update
         if (isinstance(update, TaskSlotsProposal) and has_sensitive_text(update.slots.model_dump())
                 or any(has_sensitive_text(entity.text) for entity in output.entities)):
+            reject_attempt(report, {"stage": "output_validation", "category": "protected_text"})
             raise TurnFailure(502, "پاسخ برنامه‌ریز ممکن است حاوی اطلاعات حساس باشد. پیام ثبت نشد.",
                               inspection_diagnostics(report, config))
         return InferenceInspection(
@@ -193,10 +193,12 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             error.diagnostics.setdefault("timings_ms", {}).update(timings, total_backend=elapsed_ms(started))
             raise
         except TaskProposalError as error:
+            failure = {"stage": "session_validation", "category": error.category, "field_path": list(error.path)}
+            reject_attempt(error.diagnostics, failure)
             raise TurnFailure(502, "پیشنهاد برنامه‌ریز معتبر نبود. پیام ثبت نشد.", {
+                **error.diagnostics,
                 "error": str(error),
-                "validation_failure": {"stage": "session_validation", "category": error.category,
-                                       "field_path": list(error.path)},
+                "validation_failure": failure,
                 "timings_ms": {**timings, "total_backend": elapsed_ms(started)},
             }) from None
         with measure(timings, "post_processing_context"):
@@ -245,7 +247,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
         "provider_error": report.get("provider_error"),
         **({"ollama": report["ollama"]} if "ollama" in report else {}),
         **({"ollama_execution": report["ollama_execution"]} if "ollama_execution" in report else {}),
-        **{key: report[key] for key in ("ollama_timeout_seconds", "ollama_timeout", "ollama_request_size")
+        **{key: report[key] for key in ("ollama_timeout_seconds", "ollama_timeout", "ollama_request_size",
+                                        "attempted_decision", "model_context")
            if key in report},
         **extra,
     }, config.api_key)

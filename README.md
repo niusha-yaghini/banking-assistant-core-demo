@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.1.3 — Compact LLM Planner and Backend-Owned State
+Phase 06.1.5 — Rejection Diagnostics, Response Simplification and Context Projection
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -46,6 +46,7 @@ LLM_BASE_URL=http://127.0.0.1:11434
 LLM_REASONING_ENABLED=false
 LLM_DATA_COLLECTION=deny
 LLM_TIMEOUT_SECONDS=120
+LLM_CONTEXT_MODE=full
 OLLAMA_NUM_CTX=4096
 OLLAMA_KEEP_ALIVE=30m
 OLLAMA_NUM_GPU=0
@@ -61,6 +62,14 @@ OLLAMA_FEW_SHOT=true
 ```
 
 The smoke CLI defaults to balance and accepts `--case balance`, `--case installment`, `--case transfer`, or `--case no-tool`. It compares decision type and tool and shows argument values for manual comparison.
+
+### Model-facing context and local rejection inspection
+
+Set `LLM_CONTEXT_MODE=compact` to compare a smaller projection with the default `full` mode. Both providers support the setting. Restart the backend after changing it. The **Model-facing Context** panel shows the data and catalog presented to the provider separately from the canonical six-field PlannerInput. Compact mode keeps recent chat, the final user message, open task IDs, semantic slots, unresolved fields, clarification targets, relevant results present in PlannerInput, and experiment data when present. It omits closed tasks, internal versions, repeated evidence, and empty history. Native tool definitions and structured output validation remain in place.
+
+**Latest Attempted Decision** is available for local Ollama turns. It reports `request_id`, `status`, `proposal_validated`, `stage`, `category`, `field_path`, `action`, `tool`, `task_reference`, `open_task_match`, `slot_names`, `slot_values`, `missing_slots`, `ambiguous_slots`, `target`, and `expected_targets`. Unknown values remain null or empty. Only allowlisted categorical values and bounded, screened verbatim user text can appear as proposed slot values. The error response carries a rejected attempt without altering the committed session. The inspector keeps it visible until the next request or reload. **Last Committed Compact Proposal** preserves its previous value across rejection. Timeout responses retain bounded failure and size diagnostics.
+
+Clarification questions come from the backend. Optional model wording is discarded after protected-text checks. «۲۰ هزار تومان یا ۲۰ میلیون تومان؟» presents the common scale choices. A different explicit valid amount still works.
 
 ### Ollama timeout and request diagnostics
 
@@ -198,7 +207,7 @@ The initial product policy treats literal digits followed by bare «تومن» a
 
 ### Compact proposal and internal validation
 
-The model returns one flat JSON object. `CALL_TOOL` and `ASK_USER` identify a new `tool` or a current open `task_id`. Optional `slots` contains changed values only. Omitted or null values preserve existing information. Amounts are verbatim strings, including clarification fragments. `ASK_USER` requires a `target` and may supply a short Persian `question` that matches approved wording for that target. If omitted, the backend renders the approved default. `RESPOND` uses a bounded `response` of greeting, thanks, goodbye, or unsupported. `CANCEL_TASK` takes an open task ID.
+The model returns one flat JSON object. `CALL_TOOL` and `ASK_USER` identify a new `tool` or a current open `task_id`. Optional `slots` contains changed values only. Omitted or null values preserve existing information. Amounts are verbatim strings, including clarification fragments. `ASK_USER` requires a `target`. The backend checks any optional `question` for protected text, discards it, and renders the template for the target. `RESPOND` uses a bounded `response` of greeting, thanks, goodbye, or unsupported. `CANCEL_TASK` takes an open task ID.
 
 For «20 هزار تومن» after the scale question, the expected proposal is:
 
@@ -328,11 +337,13 @@ Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` a
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
-## Manual verification for Phase 06.1.3
+## Manual verification for Phase 06.1.5
 
 When runtime verification is authorized, run the automated suite and start a local instance with `qwen3:4b`, structured output, and few-shot examples enabled. Check both the decision envelope and the committed State. A schema-valid farewell can still be a semantic error. Try the examples in fresh sessions, then repeat them after a prior tool selection in one session.
 
 Send «20 تومن منتقل کن», then «20 هزار تومن» in the same session. Check that the compact follow-up references the original task, the internal amount resolves to 200,000 rials, both phrases appear in amount evidence, and the next question asks for the destination. Check that Tools History contains no selection for either turn. In a fresh session, «20 تومن» alone should create no transfer. Compare prompt and completion sizes and latency with the previous phase only after measuring the same inputs and settings.
+
+Continue with «به حساب علی بزن». Check that a successful selection uses the same task ID, keeps the amount, and records a null result. If the backend rejects the proposal, compare the new attempt’s request ID, path, and expected targets with the prior committed proposal, then confirm that the session snapshot stayed unchanged. Repeat under `LLM_CONTEXT_MODE=compact` in a fresh session with the same synthetic inputs and model settings.
 
 | Example | Expected observation |
 | --- | --- |

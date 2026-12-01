@@ -140,7 +140,10 @@ function render(response) {
 }
 
 function renderDiagnostics(diagnostics) {
-  diagnosticView.textContent = JSON.stringify(diagnostics ?? null, null, 2);
+  const { attempted_decision: attempt, model_context: modelContext, ...metrics } = diagnostics ?? {};
+  document.querySelector("#attempted-decision").textContent = JSON.stringify(attempt ?? null, null, 2);
+  document.querySelector("#model-context").textContent = JSON.stringify(modelContext ?? null, null, 2);
+  diagnosticView.textContent = JSON.stringify(diagnostics ? metrics : null, null, 2);
   const total = diagnostics?.timings_ms?.total_backend;
   const count = diagnostics?.external_http_request_count;
   const reasoning = diagnostics?.reasoning_tokens;
@@ -170,6 +173,7 @@ function setBusy(value) {
 async function update(path, pendingText, body) {
   if (busy) return;
   setBusy(true);
+  renderDiagnostics(null);
   setStatus(pendingText);
   try {
     render(await request(path, "POST", body));
@@ -178,6 +182,7 @@ async function update(path, pendingText, body) {
   } catch (error) {
     if (error.turnCommitted === false && error.status !== 409) {
       renderDiagnostics(error.diagnostics);
+      if (error.diagnostics?.attempted_decision) document.querySelector("#attempt-inspector").open = true;
       if (error.diagnostics) document.querySelector("#inference-diagnostics").open = true;
       setStatus(error.message, true);
     } else if (sessionId && error.status !== 422) {

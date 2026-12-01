@@ -2,21 +2,21 @@
 
 from .amount_policy import UNITS, interpret_amount, whole_amount_mention
 from .contracts import CompactProposal, PlannerInput, PlannerOutput, TASK_SLOT_MODELS
-from .task_policy import AMOUNT_TARGETS, TaskProposalError, clarification_reply, slot_requirements, validate_new_task
+from .task_policy import AMOUNT_TARGETS, TaskProposalError, slot_requirements, validate_new_task
 
 
-def derive_output(proposal: CompactProposal, context: PlannerInput) -> PlannerOutput:
+def derive_output(proposal: CompactProposal, context: PlannerInput, attempt: dict | None = None) -> PlannerOutput:
     action = proposal.action
     request = context.user_request
     message = request.message if request else ""
     update = {"expected_version": context.state.version}
     entities = []
     intent = None
-    supplied = proposal.model_dump(exclude_none=True)
+    supplied = proposal.model_dump(exclude_none=True, exclude={"question"})
 
     allowed = {
         "RESPOND": {"response"}, "CANCEL_TASK": {"task_id"},
-        "ASK_USER": {"tool", "task_id", "slots", "target", "question"},
+        "ASK_USER": {"tool", "task_id", "slots", "target"},
         "CALL_TOOL": {"tool", "task_id", "slots"},
     }[action]
     if extra := supplied.keys() - allowed - {"action"}:
@@ -89,6 +89,9 @@ def derive_output(proposal: CompactProposal, context: PlannerInput) -> PlannerOu
         typed_slots = TASK_SLOT_MODELS[intent].model_validate(slots)
         _, missing, ambiguous = slot_requirements(intent, typed_slots)
         pending = [*ambiguous, *missing]
+        if attempt is not None:
+            attempt.update(missing_slots=missing, ambiguous_slots=ambiguous,
+                           expected_targets=pending[:1] if intent == "money_transfer" else pending)
         update.update(operation="UPDATE_TASK" if previous else "CREATE_TASK", tool=intent, slots=slots)
         if previous:
             update["task_id"] = previous.task_id
@@ -96,7 +99,6 @@ def derive_output(proposal: CompactProposal, context: PlannerInput) -> PlannerOu
             if (proposal.target not in pending
                     or intent == "money_transfer" and pending and proposal.target != pending[0]):
                 raise TaskProposalError("Choose an applicable unresolved target.", "invalid_clarification_target", ("target",))
-            clarification_reply(proposal.target, typed_slots, proposal.question)
             decision = {"type": "ASK_CLARIFICATION", "slot": proposal.target}
         else:
             if pending:

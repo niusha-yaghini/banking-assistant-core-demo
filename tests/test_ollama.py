@@ -348,7 +348,7 @@ def transfer_proposal(message, raw, *, method=None, recipient=None, destination=
     )
 
 
-SCALE_REPLY = "منظورتان 20 هزار تومان است یا 20 میلیون تومان؟ اگر مبلغ دیگری مدنظر دارید، آن را کامل بگویید."
+SCALE_REPLY = "۲۰ هزار تومان یا ۲۰ میلیون تومان؟"
 
 
 @pytest.mark.parametrize(("message", "decision", "reply"), [
@@ -516,4 +516,99 @@ def test_invalid_structured_decisions_remain_atomic(local_app, monkeypatch, cont
         assert result.status_code == 502
         assert result.json()["diagnostics"]["schema_validation"] == "failed"
         assert "hidden-value" not in result.text
+        assert client.get(url).json() == initial
+
+
+@pytest.mark.parametrize("mode", ["full", "compact"])
+def test_destination_follow_up_and_latest_attempt(local_app, monkeypatch, mode):
+    monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured", context_mode=mode))
+    responses = []
+    requests = []
+
+    def infer(body):
+        requests.append(body)
+        return httpx.Response(200, json=native_response(content=json.dumps(responses.pop(0), ensure_ascii=False)))
+
+    with TestClient(local_app(infer)) as client:
+        url, _ = session(client)
+        responses.append({"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
+                          "slots": {"amount": "20 تومن"}})
+        first = client.post(f"{url}/messages", json={"message": "20 تومن منتقل کن"}).json()
+        task, = first["planner_input"]["state"]["tasks"]
+        task_id = task["task_id"]
+        assert first["messages"][-1]["content"] == SCALE_REPLY
+
+        responses.append({"action": "ASK_USER", "task_id": task_id, "target": "destination_reference",
+                          "slots": {"amount": "20 هزار تومن"}})
+        second = client.post(f"{url}/messages", json={"message": "20 هزار تومن"}).json()
+        assert second["messages"][-1]["content"] == "به چه کسی؟"
+        second_context = second["inference"]["diagnostics"]["model_context"]["context"]
+        pending_task, = second_context["state"]["tasks"]
+        assert pending_task["slots"]["amount"]["digit"] == 20
+        assert pending_task["slots"]["amount"]["unit"] == "toman"
+        assert pending_task["ambiguous_slots"] == ["amount.scale"]
+        assert pending_task["awaiting_clarification_slot"] == "amount.scale"
+
+        responses.append({"action": "ASK_USER", "task_id": task_id, "target": "transfer_method",
+                          "slots": {"transfer_method": "account", "destination_reference": "حساب علی"}})
+        rejection = client.post(f"{url}/messages", json={"message": "به حساب علی بزن"})
+        assert rejection.status_code == 502
+        diagnostics = rejection.json()["diagnostics"]
+        attempt = diagnostics["attempted_decision"]
+        assert attempt["status"] == "rejected" and attempt["proposal_validated"] is False
+        assert attempt["request_id"] != second["planner_input"]["user_request"]["request_id"]
+        assert attempt["stage"] == "proposal_validation"
+        assert attempt["category"] == "invalid_clarification_target" and attempt["field_path"] == ["target"]
+        assert attempt["task_reference"] == task_id and attempt["open_task_match"] is True
+        assert attempt["slot_values"] == {"transfer_method": "account", "destination_reference": "حساب علی"}
+        assert attempt["target"] == "transfer_method"
+        assert attempt["missing_slots"] == attempt["ambiguous_slots"] == attempt["expected_targets"] == []
+        committed = client.get(url).json()
+        assert committed["planner_input"] == second["planner_input"]
+        assert committed["inference"]["output"] == second["inference"]["output"]
+        assert committed["inference"]["diagnostics"]["attempted_decision"] == second["inference"]["diagnostics"]["attempted_decision"]
+        assert committed["messages"] == second["messages"]
+
+        wire = requests[-1]["messages"][1]["content"].splitlines()[0].removeprefix("Context data (JSON): ")
+        projection = diagnostics["model_context"]
+        assert projection["mode"] == mode and projection["context"] == json.loads(wire)
+        active, = projection["context"]["state"]["tasks"]
+        assert active["task_id"] == task_id and active["slots"]["amount"]["normalized_amount"] == 20000
+        if mode == "compact":
+            assert "version" not in projection["context"]["state"]
+            assert "amount_evidence" not in active and "tools_history" not in projection["context"]
+            assert projection["context"]["tools_catalog"][2]["slots"] == list(TRANSFER)
+        else:
+            assert active["amount_evidence"] and projection["context"]["tools_history"]
+
+        responses.append({"action": "CALL_TOOL", "task_id": task_id,
+                          "slots": {"transfer_method": "account", "destination_reference": "حساب علی"}})
+        final = client.post(f"{url}/messages", json={"message": "به حساب علی بزن"}).json()
+        assert final["inference"]["diagnostics"]["attempted_decision"]["status"] == "committed"
+        updated, = final["planner_input"]["state"]["tasks"]
+        assert updated["task_id"] == task_id and updated["slots"]["amount"]["amount_rial"] == 200000
+        call, = final["full_tools_history"][-1]["tool_calls"]
+        assert call["result"] is None and call["status"] == "selected"
+
+
+@pytest.mark.parametrize(("proposal", "message", "stage", "category", "path"), [
+    ({"action": "CALL_TOOL", "tool": "balance", "slots": {"source_reference": 42}},
+     "موجودی کارتم", "output_validation", "string_type", ["slots", "source_reference"]),
+    ({"action": "CALL_TOOL", "tool": "balance", "slots": {"source_type": "card", "source_reference": "null"}},
+     "موجودی کارت null", "session_validation", "ungrounded_slot", ["slots", "source_reference"]),
+])
+def test_attempt_retains_only_bounded_information(local_app, monkeypatch, proposal, message, stage, category, path):
+    monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured"))
+    def infer(_):
+        return httpx.Response(200, json=native_response(content=json.dumps(proposal, ensure_ascii=False)))
+
+    with TestClient(local_app(infer)) as client:
+        url, initial = session(client)
+        response = client.post(f"{url}/messages", json={"message": message})
+        assert response.status_code == 502
+        attempt = response.json()["diagnostics"]["attempted_decision"]
+        assert attempt["status"] == "rejected" and attempt["stage"] == stage
+        assert attempt["category"] == category and attempt["field_path"] == path
+        assert attempt["proposal_validated"] is (stage == "session_validation")
+        assert "private model trace" not in response.text
         assert client.get(url).json() == initial
