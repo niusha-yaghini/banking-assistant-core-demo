@@ -46,7 +46,7 @@ flowchart LR
 
 - PlannerInput contains `user_request`, `chat_history`, `state`, `tools_catalog`, `tools_history`, and `experiment`.
 - State contains `version` and `tasks`. The backend assigns task IDs, keeps each original request ID, and derives typed slots, required and missing slots, clarification target, lifecycle status, and task state version.
-- The model-facing proposal uses `CALL_TOOL`, `ASK_USER`, `RESPOND`, or `CANCEL_TASK` with sparse slots. The backend derives the internal `understanding`, `entities`, `state_update`, and `decision` envelope. Ground current-message spans when a phrase occurs once. Retain verbatim amount evidence and its request ID in the task. Inferred categorical evidence carries no text or offsets.
+- The model-facing proposal uses `START`, `CONTINUE`, `CORRECT`, `CANCEL`, or `RESPOND` with sparse slots. Resolve an ID-free follow-up only when exactly one eligible open task matches. Keep new tasks separate. The backend derives the internal `understanding`, `entities`, `state_update`, and `decision` envelope. Ground transfer methods in destination evidence and let the backend calculate completeness and the next decision.
 - Centralize slot requirements and conditional rules in `app/task_policy.py`. Keep user-mentioned references verbatim and unresolved values as JSON null. Require semantic completeness before selection. Treat `READY` as semantic completeness only.
 - Keep amount interpretation narrow and evidence-based in `app/amount_policy.py`. Separate missing amount components from ambiguous scale. Keep the same task and raw amount on a scale or unit clarification. `20 تومن` preserves the number and unit and requires a scale clarification. Its alternatives never grant execution or banking verification.
 - Each history record contains `request_id`, `text`, and ordered `tool_calls`. Each call contains `call_id`, `step`, `tool`, `arguments`, `status`, and `result`. Steps start at 1 per request.
@@ -108,7 +108,7 @@ Keep normal tests offline with mocked HTTP transport and synthetic keys. A live 
 
 Use a single configured Planner model. The local model is Qwen3 4B. Ollama supports native and schema-constrained structured output. Keep its model-facing schema compact and check action-field compatibility, slot ownership, and completeness in the backend. Render clarification wording in the backend and discard optional model wording after protected-text checks. Few-shot examples stay in the trusted system prompt. The current user message stays last, with earlier chat roles preserved. The benchmark and smoke paths require an explicit manual invocation.
 
-Ollama structured mode uses closed action-specific alternatives from `app/structured_proposal.py`. Omit unused and null fields in generated proposals. The shared backend still validates against canonical State. Preserve the native and OpenRouter compatibility path and verify grammar support on the installed local daemon before drawing runtime conclusions.
+Ollama structured mode uses closed semantic alternatives from `app/structured_proposal.py`. Both providers use semantic JSON for follow-ups. A native function submission proposes a new task and the backend controls progression. Verify grammar support on the installed local daemon before drawing runtime conclusions.
 
 `LLM_CONTEXT_MODE=full` preserves the existing wire context. `compact` projects semantic information from the same canonical PlannerInput. Inspect the actual model-facing projection separately. Keep local attempted-decision diagnostics separate from the committed proposal and never persist a failed turn into canonical State or history. Bound diagnostic slot values to allowlisted categories or safe verbatim user spans.
 
@@ -150,8 +150,10 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phase 06.1.5 retains one Qwen3 4B inference per turn for sparse semantic proposals. The backend owns validation and clarification wording. Context projection is optional, and rejected attempts are visible separately from committed turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
+Phase 06.1.7 retains one Qwen3 4B inference per turn for sparse semantic proposals. The backend resolves tasks, calculates pending fields, and derives the next decision. Context projection is optional, and rejected attempts are visible separately from committed turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
 
 ## Documentation Maintenance
+
+The exact Ollama request inspector is limited to acknowledged synthetic local development. Capture only the privacy-screened serialized chat body at the send boundary and keep failed attempts separate from committed session data. Exclude headers, credentials, protected banking information, and model response traces. Keep replay manual and performed against loopback only. README documents the replay variants.
 
 Review and update this guide whenever architecture, data contracts, development commands, or project conventions change. Keep it focused on persistent instructions. Use README for setup, usage, and examples.

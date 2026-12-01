@@ -5,6 +5,7 @@ const reset = document.querySelector("#reset");
 const retry = document.querySelector("#retry");
 const copy = document.querySelector("#copy");
 const copyOutput = document.querySelector("#copy-output");
+const copyActualRequest = document.querySelector("#copy-actual-request");
 const contextView = document.querySelector("#context-view");
 const acknowledgement = document.querySelector("#acknowledgement");
 const acknowledgementLabel = document.querySelector("#acknowledgement-label");
@@ -22,6 +23,7 @@ let plannerInput;
 let busy = false;
 let pendingRecovery;
 let snapshot;
+let actualRequest;
 
 function setStatus(text, error = false) {
   statusLine.textContent = text;
@@ -112,12 +114,13 @@ function render(response) {
   contextView.value = response.inference ? "before" : "after";
   renderInputs();
   developmentWarning.hidden = !response.synthetic_development_mode && !response.acknowledgement_required;
-  acknowledgementLabel.hidden = !response.acknowledgement_required;
+  acknowledgementLabel.hidden = !response.acknowledgement_required && !response.inspection_acknowledgement_available;
   acknowledgement.checked = false;
   document.querySelector("#planner-output").textContent = JSON.stringify(response.inference?.output ?? null, null, 2);
-  document.querySelector("#compact-proposal").textContent = JSON.stringify(response.inference?.compact_proposal ?? null, null, 2);
+  document.querySelector("#compact-proposal").textContent = JSON.stringify(response.inference?.semantic_proposal ?? null, null, 2);
   document.querySelector("#committed-task").textContent = JSON.stringify(response.inference?.committed_task ?? null, null, 2);
   renderDiagnostics(response.inference?.diagnostics);
+  renderActualRequest(response.inference?.diagnostics?.actual_ollama_request, "Committed turn");
   const messages = response.messages.map(({ role, content }) => {
     const bubble = document.createElement("p");
     bubble.className = "message";
@@ -139,8 +142,34 @@ function render(response) {
   sessionId = response.session_id;
 }
 
+function renderActualRequest(capture, outcome) {
+  actualRequest = capture?.body;
+  copyActualRequest.disabled = !actualRequest;
+  document.querySelector("#actual-request-content").hidden = !actualRequest;
+  document.querySelector("#actual-request-status").textContent = capture
+    ? `${outcome} · ${capture.request_id}. Synthetic local Ollama request, separate from PlannerInput.`
+    : "No request captured. Capture requires acknowledged synthetic local Ollama development and a request that passes privacy screening.";
+  const body = actualRequest ? JSON.parse(actualRequest) : {};
+  const values = {
+    system: body.messages?.[0]?.content ?? "",
+    examples: capture?.few_shot || "None appended.",
+    messages: JSON.stringify(body.messages ?? null, null, 2),
+    context: body.messages?.[1]?.content ?? "",
+    schema: Object.hasOwn(body, "format") ? JSON.stringify(body.format, null, 2) : "No format field sent.",
+    options: JSON.stringify({
+      model: body.model, stream: body.stream, think: body.think, keep_alive: body.keep_alive,
+      format: typeof body.format === "object" ? "JSON Schema (shown above)" : body.format,
+      options: body.options,
+    }, null, 2),
+    body: actualRequest ?? "",
+  };
+  for (const [key, value] of Object.entries(values)) {
+    document.querySelector(`#actual-${key}`).textContent = value;
+  }
+}
+
 function renderDiagnostics(diagnostics) {
-  const { attempted_decision: attempt, model_context: modelContext, ...metrics } = diagnostics ?? {};
+  const { attempted_decision: attempt, model_context: modelContext, actual_ollama_request, ...metrics } = diagnostics ?? {};
   document.querySelector("#attempted-decision").textContent = JSON.stringify(attempt ?? null, null, 2);
   document.querySelector("#model-context").textContent = JSON.stringify(modelContext ?? null, null, 2);
   diagnosticView.textContent = JSON.stringify(diagnostics ? metrics : null, null, 2);
@@ -174,6 +203,7 @@ async function update(path, pendingText, body) {
   if (busy) return;
   setBusy(true);
   renderDiagnostics(null);
+  renderActualRequest(null);
   setStatus(pendingText);
   try {
     render(await request(path, "POST", body));
@@ -182,6 +212,8 @@ async function update(path, pendingText, body) {
   } catch (error) {
     if (error.turnCommitted === false && error.status !== 409) {
       renderDiagnostics(error.diagnostics);
+      renderActualRequest(error.diagnostics?.actual_ollama_request, "Failed attempt");
+      if (actualRequest) document.querySelector("#actual-request").open = true;
       if (error.diagnostics?.attempted_decision) document.querySelector("#attempt-inspector").open = true;
       if (error.diagnostics) document.querySelector("#inference-diagnostics").open = true;
       setStatus(error.message, true);
@@ -264,5 +296,14 @@ async function copyJson(value, label) {
 }
 copy.addEventListener("click", () => copyJson(plannerInput, "Planner JSON"));
 copyOutput.addEventListener("click", () => copyJson(snapshot.inference.output, "Planner Output JSON"));
+copyActualRequest.addEventListener("click", async () => {
+  if (!actualRequest) return;
+  try {
+    await navigator.clipboard.writeText(actualRequest);
+    setStatus("Complete Request JSON copied.");
+  } catch {
+    setStatus("Clipboard access is unavailable.", true);
+  }
+});
 
 initialize();

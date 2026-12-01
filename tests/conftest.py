@@ -49,17 +49,22 @@ def envelope(version=0, *, operation="NO_CHANGE", decision=None, entities=(), **
 
 def wire_slots(slots):
     amount = slots.get("amount")
-    return {**slots, "amount": amount["raw_text"]} if isinstance(amount, dict) else slots
+    wire = {**slots, "amount": amount["raw_text"]} if isinstance(amount, dict) else dict(slots)
+    if method := slots.get("transfer_method"):
+        wire["transfer_method_evidence"] = {
+            "recipient": slots.get("recipient_name"), "card": "به کارت", "account": "به حساب",
+        }[method]
+    return wire
 
 
-def compact_wire(output):
+def semantic_wire(output):
     update, decision = output["state_update"], output["decision"]
     kind = decision["type"]
     if kind in ("SOCIAL_RESPONSE", "UNSUPPORTED_REQUEST"):
-        return {"action": "RESPOND", "response": decision.get("response_id", "unsupported")}
+        return {"kind": "RESPOND", "response": decision.get("response_id", "unsupported")}
     if kind == "CANCEL_TASK":
-        return {"action": "CANCEL_TASK", "task_id": update["task_id"]}
-    proposal = {"action": "ASK_USER" if kind == "ASK_CLARIFICATION" else "CALL_TOOL"}
+        return {"kind": "CANCEL", "task_id": update["task_id"]}
+    proposal = {"kind": "CONTINUE" if update["operation"] == "UPDATE_TASK" else "START"}
     proposal.update({key: update[key] for key in ("tool", "task_id") if key in update})
     slots = wire_slots({key: value for key, value in update["slots"].items() if value is not None})
     if update["operation"] == "UPDATE_TASK":
@@ -70,8 +75,6 @@ def compact_wire(output):
         if amount_qualifier:
             slots["amount"] = amount_qualifier
     proposal["slots"] = slots
-    if kind == "ASK_CLARIFICATION":
-        proposal["target"] = decision["slot"]
     return proposal
 
 
@@ -121,8 +124,8 @@ def completion(tool, arguments, *, version=0, output=None):
         }]
     else:
         message["content"] = json.dumps(
-            {"action": "RESPOND", "response": "greeting"} if output is None
-            else compact_wire(output) if "state_update" in output else output, ensure_ascii=False,
+            {"kind": "RESPOND", "response": "greeting"} if output is None
+            else semantic_wire(output) if "state_update" in output else output, ensure_ascii=False,
         )
     return httpx.Response(200, json={
         "choices": [{"message": message, "finish_reason": "tool_calls" if tool else "stop"}],

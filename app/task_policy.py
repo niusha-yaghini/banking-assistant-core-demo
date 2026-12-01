@@ -1,5 +1,6 @@
 """Backend-owned semantic requirements and task transitions."""
 
+import re
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -99,7 +100,10 @@ def validate_transfer_method(slots: TaskSlots, previous: TaskSlots | None, evide
         if text not in message:
             continue
         if method == "recipient" and text == slots.recipient_name:
-            return
+            if message.strip().strip("؟?!،.").strip() == text or re.search(
+                r"(?:^|\s)(?:به|برای|واسه|منتقل)\s+" + re.escape(text) + r"(?!\w)", message
+            ):
+                return
         if method == "card" and re.fullmatch(r"کارت\s+به\s+کارت|به\s+(?:شماره\s+)?کارت(?:\s+.+)?", text):
             return
         if method == "account" and re.fullmatch(r"به\s+(?:شماره\s+)?حساب(?:\s+.+)?", text):
@@ -305,4 +309,3 @@ def apply_proposal(
             selected = task
     tasks[index:index + 1] = [task]
     return State(version=version, tasks=tasks), reply, selected
-import re

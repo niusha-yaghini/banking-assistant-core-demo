@@ -5,15 +5,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.amount_policy import interpret_amount
-from app.compact_planner import derive_output
-from app.contracts import CompactProposal, State
+from app.compact_planner import current_evidence, derive_output
+from app.contracts import State
 from app.main import create_app
 from app.ollama import STRUCTURED_EXAMPLES, STRUCTURED_FOLLOW_UP, OllamaConfig, OllamaRuntime, load_planner_config
 from app.openrouter_smoke import SmokeError, native_slot_evidence
-from app.structured_proposal import STRUCTURED_FORMAT
+from app.structured_proposal import STRUCTURED_FORMAT, validate_semantic_proposal
 from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES, apply_proposal
 from app.tools_catalog import TOOLS_CATALOG
-from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, compact_wire, envelope, wire_slots
+from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, semantic_wire, envelope, wire_slots
 from scripts.smoke_test_openrouter import synthetic_context
 from scripts.smoke_test_ollama import BALANCE_REPRO, _diagnose_balance, _inspect_message
 
@@ -61,6 +61,54 @@ def session(client):
     return f"/api/sessions/{initial['session_id']}", initial
 
 
+@pytest.mark.parametrize(("synthetic", "acknowledge", "message", "capture_expected"), [
+    (True, True, "\u0633\u0644\u0627\u0645", True),
+    (True, False, "hello", False),
+    (False, True, "hello", False),
+    (True, True, "The password is fake-development-text", False),
+])
+def test_exact_request_inspection_gates_and_preserves_failed_attempt(
+    monkeypatch, synthetic, acknowledge, message, capture_expected,
+):
+    config = OllamaConfig(synthetic_development_mode=synthetic, output_mode="structured", few_shot=True)
+    monkeypatch.setattr("app.main.load_config", lambda: config)
+    bodies = []
+
+    def handle(request):
+        if request.url.path == "/api/tags":
+            return httpx.Response(200, json={"models": [{"name": MODEL}]})
+        assert request.url.path == "/api/chat"
+        assert "authorization" not in request.headers
+        bodies.append(request.content)
+        if len(bodies) == 2:
+            raise httpx.ReadTimeout("private timeout detail", request=request)
+        return httpx.Response(200, json=native_response(content='{"kind":"RESPOND","response":"greeting"}'))
+
+    with TestClient(create_app(transport=httpx.MockTransport(handle))) as client:
+        url, initial = session(client)
+        assert initial["inspection_acknowledgement_available"] is synthetic
+        result = client.post(f"{url}/messages", json={"message": message, "acknowledge_synthetic": acknowledge})
+        assert result.status_code == 200
+        before = client.get(url).json()
+        capture = before["inference"]["diagnostics"].get("actual_ollama_request")
+        assert (capture is not None) is capture_expected
+        if capture:
+            assert capture["body"].encode("utf-8") == bodies[0]
+            body = json.loads(capture["body"])
+            assert body["messages"][0]["content"].endswith(capture["few_shot"])
+            assert body["messages"][-1] == {"role": "user", "content": message}
+            assert body["format"] == STRUCTURED_FORMAT
+            assert "private model trace" not in capture["body"]
+        failed = client.post(f"{url}/messages", json={"message": "hello again"})
+        assert failed.status_code == 504
+        failed_capture = failed.json()["diagnostics"].get("actual_ollama_request")
+        assert (failed_capture is not None) is capture_expected
+        if failed_capture:
+            assert failed_capture["body"].encode("utf-8") == bodies[1]
+            assert failed_capture["request_id"] != capture["request_id"]
+        assert client.get(url).json() == before
+
+
 @pytest.mark.parametrize(("message", "call", "content", "expected", "reply"), [
     ("موجودی کارت اصلی", native_call(**BALANCE), "", envelope(
         operation="CREATE_TASK", tool="balance", slots=BALANCE,
@@ -78,7 +126,7 @@ def session(client):
         operation="CREATE_TASK", tool="money_transfer", slots=TRANSFER,
         decision={"type": "TOOL_REQUEST", "tool": "money_transfer"},
     ), "money_transfer"),
-    ("سلام", None, json.dumps(compact_wire(envelope())), envelope(), SOCIAL_REPLIES["greeting"]),
+    ("سلام", None, json.dumps(semantic_wire(envelope())), envelope(), SOCIAL_REPLIES["greeting"]),
 ])
 def test_local_chat_contract_and_diagnostics(local_app, message, call, content, expected, reply):
     requests = []
@@ -90,8 +138,11 @@ def test_local_chat_contract_and_diagnostics(local_app, message, call, content, 
     with TestClient(local_app(chat)) as client:
         url, initial = session(client)
         result = client.post(f"{url}/messages", json={"message": message}).json()
+        expected_entities = native_slot_evidence(expected["state_update"]["slots"], message) if call else []
+        if call and (proof := call["function"]["arguments"].get("transfer_method_evidence")):
+            expected_entities.append(current_evidence("transfer_method", proof, message))
         assert result["inference"]["output"] == {
-            **expected, "entities": native_slot_evidence(expected["state_update"]["slots"], message) if call else [],
+            **expected, "entities": expected_entities,
         }
         assert len(requests) == 1
         request = requests[0]
@@ -279,7 +330,7 @@ def test_timeout_reports_pre_inference_sizes_and_preserves_session(monkeypatch, 
                 raise exception("private exception details", request=request)
             return httpx.Response(200, json={"models": [{"name": MODEL}]})
         if len(requests) == 2:
-            return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(selected), ensure_ascii=False)))
+            return httpx.Response(200, json=native_response(content=json.dumps(semantic_wire(selected), ensure_ascii=False)))
         raise exception("private exception details", request=request)
 
     with TestClient(create_app(transport=httpx.MockTransport(handle))) as client:
@@ -396,7 +447,7 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         format_schema = body["format"]
         assert "$ref" not in json.dumps(format_schema) and "discriminator" not in json.dumps(format_schema)
         assert format_schema == STRUCTURED_FORMAT
-        return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(decision), ensure_ascii=False)))
+        return httpx.Response(200, json=native_response(content=json.dumps(semantic_wire(decision), ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
@@ -404,7 +455,7 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         assert result.status_code == 200
         payload = result.json()
         assert payload["inference"]["output"]["decision"] == decision["decision"]
-        assert payload["inference"]["compact_proposal"] == compact_wire(decision)
+        assert payload["inference"]["semantic_proposal"] == semantic_wire(decision)
         assert payload["messages"][-1]["content"] == reply
         state = payload["planner_input"]["state"]
         history, = payload["full_tools_history"]
@@ -433,23 +484,22 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
 
 @pytest.mark.parametrize(("message", "example"), STRUCTURED_EXAMPLES)
 def test_structured_examples_pass_canonical_and_task_validation(message, example):
-    output = derive_output(CompactProposal.model_validate(example), synthetic_context(message))
+    output = derive_output(validate_semantic_proposal(example), synthetic_context(message))
     assert output.model_dump() == example
     apply_proposal(State(), output, "REQ_example", message, {tool.name for tool in TOOLS_CATALOG})
 
 
 def test_structured_follow_up_example_matches_its_prior_task():
     catalog = {tool.name for tool in TOOLS_CATALOG}
-    prior, message, example = STRUCTURED_FOLLOW_UP
+    _, message, example = STRUCTURED_FOLLOW_UP
     original_message, original = next(
         (text, output) for text, output in STRUCTURED_EXAMPLES
-        if output.get("target") == "amount.scale"
+        if output.get("tool") == "money_transfer"
     )
-    state, _, _ = apply_proposal(State(), derive_output(CompactProposal.model_validate(original), synthetic_context(original_message)),
+    state, _, _ = apply_proposal(State(), derive_output(validate_semantic_proposal(original), synthetic_context(original_message)),
                                  "REQ_first", original_message, catalog)
-    state.tasks[0].task_id = prior["task_id"]
     context = synthetic_context(message).model_copy(update={"state": state})
-    updated, _, selected = apply_proposal(state, derive_output(CompactProposal.model_validate(example), context),
+    updated, _, selected = apply_proposal(state, derive_output(validate_semantic_proposal(example), context),
                                          "REQ_followup", message, catalog)
     assert selected is None
     assert updated.tasks[0].awaiting_clarification_slot == "destination_reference"
@@ -476,7 +526,7 @@ def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, mon
             assert sum(follow_up in message["content"] for message in messages) == 1
             assert "Selected tools were never executed" in messages[0]["content"]
             output = proposal
-        return httpx.Response(200, json=native_response(content=json.dumps(compact_wire(output), ensure_ascii=False)))
+        return httpx.Response(200, json=native_response(content=json.dumps(semantic_wire(output), ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
@@ -492,10 +542,9 @@ def test_structured_follow_up_keeps_final_request_and_prior_roles(local_app, mon
 @pytest.mark.parametrize(("content", "finish"), [
     ("{", "stop"),
     ('{"type":"FINAL_ANSWER","message":"سلام"}', "stop"),
-    ('{"action":"CALL_TOOL","tool":"unknown"}', "stop"),
-    ('{"action":"CALL_TOOL","tool":"balance","slots":{"source_reference":12}}', "stop"),
-    ('{"action":"CALL_TOOL","tool":"balance","slots":{"extra":"hidden-value"}}', "stop"),
-    ('{"action":"CALL_TOOL","tool":"balance","slots":{}}', "stop"),
+    ('{"kind":"START","tool":"unknown"}', "stop"),
+    ('{"kind":"START","tool":"balance","slots":{"source_reference":12}}', "stop"),
+    ('{"kind":"START","tool":"balance","slots":{"extra":"hidden-value"}}', "stop"),
     ('{"state_update":{"operation":"NO_CHANGE","expected_version":0},"decision":{},"decision":{}}', "stop"),
     (json.dumps(envelope()), "length"),
 ])
@@ -512,31 +561,28 @@ def test_invalid_structured_decisions_remain_atomic(local_app, monkeypatch, cont
         assert client.get(url).json() == initial
 
 
-def test_rejects_response_on_amount_follow_up_without_changing_commit(local_app, monkeypatch):
+def test_rejects_retired_action_fields_without_changing_commit(local_app, monkeypatch):
     monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured", context_mode="compact"))
-    proposal = {"action": "ASK_USER", "tool": "money_transfer", "slots": {"amount": "20 تومن"},
-                "target": "amount.scale"}
+    proposal = {"kind": "START", "tool": "money_transfer", "slots": {"amount": "20 تومن"}}
 
     def infer(_):
         return httpx.Response(200, json=native_response(content=json.dumps(proposal, ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
-        first = client.post(f"{url}/messages", json={"message": "20 تومن منتقل کن"})
-        assert first.status_code == 200
+        assert client.post(f"{url}/messages", json={"message": "20 تومن منتقل کن"}).status_code == 200
         before = client.get(url).json()
-        task, = before["planner_input"]["state"]["tasks"]
-        proposal = {"action": "ASK_USER", "task_id": task["task_id"], "slots": {"amount": "20 هزار تومن"},
-                    "target": "destination_reference", "response": "greeting"}
+        proposal = {"kind": "CONTINUE", "tool": "money_transfer", "slots": {"amount": "20 هزار تومن"},
+                    "action": "CALL_TOOL"}
         result = client.post(f"{url}/messages", json={"message": "20 هزار تومن"})
         assert result.status_code == 502
         diagnostics = result.json()["diagnostics"]
         assert diagnostics["context_mode"] == "compact"
         attempt = diagnostics["attempted_decision"]
         assert (attempt["status"], attempt["stage"], attempt["category"], attempt["field_path"]) == (
-            "rejected", "output_validation", "extra_forbidden", ["response"],
+            "rejected", "output_validation", "extra_forbidden", ["action"],
         )
-        assert attempt["action"] == "ASK_USER" and attempt["open_task_match"] is True
+        assert attempt["kind"] == "CONTINUE" and attempt["action"] == "CALL_TOOL"
         assert client.get(url).json() == before
 
 
@@ -552,14 +598,14 @@ def test_destination_follow_up_and_latest_attempt(local_app, monkeypatch, mode):
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
-        responses.append({"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
+        responses.append({"kind": "START", "tool": "money_transfer",
                           "slots": {"amount": "20 تومن"}})
         first = client.post(f"{url}/messages", json={"message": "20 تومن منتقل کن"}).json()
         task, = first["planner_input"]["state"]["tasks"]
         task_id = task["task_id"]
         assert first["messages"][-1]["content"] == SCALE_REPLY
 
-        responses.append({"action": "ASK_USER", "task_id": task_id, "target": "destination_reference",
+        responses.append({"kind": "CONTINUE", "tool": "money_transfer",
                           "slots": {"amount": "20 هزار تومن"}})
         second = client.post(f"{url}/messages", json={"message": "20 هزار تومن"}).json()
         assert second["messages"][-1]["content"] == "به چه کسی؟"
@@ -570,20 +616,19 @@ def test_destination_follow_up_and_latest_attempt(local_app, monkeypatch, mode):
         assert pending_task["ambiguous_slots"] == ["amount.scale"]
         assert pending_task["awaiting_clarification_slot"] == "amount.scale"
 
-        responses.append({"action": "ASK_USER", "task_id": task_id, "target": "transfer_method",
-                          "slots": {"transfer_method": "account", "destination_reference": "حساب علی"}})
-        rejection = client.post(f"{url}/messages", json={"message": "به حساب علی بزن"})
+        responses.append({"kind": "CONTINUE", "task_id": task_id,
+                          "slots": {"transfer_method": "account"}})
+        rejection = client.post(f"{url}/messages", json={"message": "20 هزار تومن"})
         assert rejection.status_code == 502
         diagnostics = rejection.json()["diagnostics"]
         attempt = diagnostics["attempted_decision"]
         assert attempt["status"] == "rejected" and attempt["proposal_validated"] is False
         assert attempt["request_id"] != second["planner_input"]["user_request"]["request_id"]
         assert attempt["stage"] == "proposal_validation"
-        assert attempt["category"] == "invalid_clarification_target" and attempt["field_path"] == ["target"]
+        assert attempt["category"] == "ungrounded_transfer_method" and attempt["field_path"] == ["slots", "transfer_method"]
         assert attempt["task_reference"] == task_id and attempt["open_task_match"] is True
-        assert attempt["slot_values"] == {"transfer_method": "account", "destination_reference": "حساب علی"}
-        assert attempt["target"] == "transfer_method"
-        assert attempt["missing_slots"] == attempt["ambiguous_slots"] == attempt["expected_targets"] == []
+        assert attempt["slot_values"] == {"transfer_method": "account"}
+        assert attempt["kind"] == "CONTINUE"
         committed = client.get(url).json()
         assert committed["planner_input"] == second["planner_input"]
         assert committed["inference"]["output"] == second["inference"]["output"]
@@ -602,20 +647,25 @@ def test_destination_follow_up_and_latest_attempt(local_app, monkeypatch, mode):
         else:
             assert active["amount_evidence"] and projection["context"]["tools_history"]
 
-        responses.append({"action": "CALL_TOOL", "task_id": task_id,
-                          "slots": {"transfer_method": "account", "destination_reference": "حساب علی"}})
-        final = client.post(f"{url}/messages", json={"message": "به حساب علی بزن"}).json()
+        responses.append({"kind": "CONTINUE", "tool": "money_transfer",
+                          "slots": {"transfer_method": "card", "transfer_method_evidence": "به کارت",
+                                    "destination_reference": "کارت علی"}})
+        final = client.post(f"{url}/messages", json={"message": "به کارت علی بزن"}).json()
         assert final["inference"]["diagnostics"]["attempted_decision"]["status"] == "committed"
         updated, = final["planner_input"]["state"]["tasks"]
         assert updated["task_id"] == task_id and updated["slots"]["amount"]["amount_rial"] == 200000
+        assert updated["slots"]["transfer_method"] == "card"
+        assert final["inference"]["diagnostics"]["task_resolution"] == {
+            "outcome": "unique_open_task", "task_id": task_id,
+        }
         call, = final["full_tools_history"][-1]["tool_calls"]
         assert call["result"] is None and call["status"] == "selected"
 
 
 @pytest.mark.parametrize(("proposal", "message", "stage", "category", "path"), [
-    ({"action": "CALL_TOOL", "tool": "balance", "slots": {"source_reference": 42}},
+    ({"kind": "START", "tool": "balance", "slots": {"source_reference": 42}},
      "موجودی کارتم", "output_validation", "string_type", ["slots", "source_reference"]),
-    ({"action": "CALL_TOOL", "tool": "balance", "slots": {"source_type": "card", "source_reference": "null"}},
+    ({"kind": "START", "tool": "balance", "slots": {"source_type": "card", "source_reference": "null"}},
      "موجودی کارت null", "session_validation", "ungrounded_slot", ["slots", "source_reference"]),
 ])
 def test_attempt_retains_only_bounded_information(local_app, monkeypatch, proposal, message, stage, category, path):

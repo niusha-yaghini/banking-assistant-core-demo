@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from app.amount_policy import interpret_amount
 from app.contracts import MoneyTransferSlots
 from app.task_policy import clarification_reply
-from conftest import compact_wire, completion, envelope
+from conftest import semantic_wire, completion, envelope
 
 
 AMBIGUOUS = {
@@ -141,7 +141,7 @@ def test_scale_clarification_keeps_the_same_task(provider_app, answer, resolved)
 
 @pytest.mark.parametrize("fault", ["evidence", "normalization", "target", "capability", "question"])
 def test_invalid_amount_proposal_rolls_back(provider_app, fault):
-    proposal = compact_wire(transfer(AMBIGUOUS, "amount.scale", entities=[evidence("amount", "20 تومن")]))
+    proposal = semantic_wire(transfer(AMBIGUOUS, "amount.scale", entities=[evidence("amount", "20 تومن")]))
     if fault == "evidence":
         proposal["slots"]["amount"] = "25 تومن"
     elif fault == "normalization":

@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationInfo, field_serializer, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StrictStr, ValidationInfo, field_validator
 
 
 def require_nonblank(value: str) -> str:
@@ -265,27 +265,6 @@ class PlannerOutput(StrictContract):
     ]
 
 
-class SparseSlots(StrictContract):
-    source_type: Literal["account", "card"] | None = None
-    source_reference: MessageText | None = None
-    loan_reference: MessageText | None = None
-    installment_reference: MessageText | None = None
-    amount: MessageText | None = None
-    transfer_method: Literal["card", "account", "recipient"] | None = None
-    recipient_name: MessageText | None = None
-    destination_reference: MessageText | None = None
-
-
-class CompactProposal(StrictContract):
-    action: Literal["CALL_TOOL", "ASK_USER", "RESPOND", "CANCEL_TASK"]
-    tool: ToolName | None = None
-    task_id: MessageText | None = None
-    slots: SparseSlots | None = None
-    target: ClarificationTarget | None = None
-    question: Annotated[MessageText, Field(max_length=160)] | None = None
-    response: Literal["greeting", "thanks", "goodbye", "unsupported"] | None = None
-
-
 class ToolDefinition(BaseModel):
     name: ToolName
     description: str
@@ -330,6 +309,7 @@ class SessionResponse(BaseModel):
     inference: "InferenceInspection | None" = None
     synthetic_development_mode: bool = False
     acknowledgement_required: bool = False
+    inspection_acknowledgement_available: bool = False
 
 
 class InferenceInspection(BaseModel):

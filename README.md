@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.1.6 — Action-Specific Planner Output Schema
+Phase 06.1.7 — Semantic Planner and Deterministic Task Progression
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -63,11 +63,34 @@ OLLAMA_FEW_SHOT=true
 
 The smoke CLI defaults to balance and accepts `--case balance`, `--case installment`, `--case transfer`, or `--case no-tool`. It compares decision type and tool and shows argument values for manual comparison.
 
+### Exact Ollama request inspection and manual replay
+
+Run the playground on `127.0.0.1` with `LLM_PROVIDER=ollama`, `LLM_DATA_COLLECTION=deny`, and `LLM_SYNTHETIC_DEVELOPMENT_MODE=true`. Use a fresh session, check the synthetic-data acknowledgement, and submit only fictitious, non-confidential data. The acknowledgement is retained after a successful turn and cleared by reset. An unacknowledged turn can still use the Planner without capturing a replay payload.
+
+Open **Actual LLM Request — Before Inference**. It shows the exact system message (including appended examples), the examples separately, ordered messages, projected context message, format and schema, model, inference options, thinking flag, stream flag, and keep-alive value. **Copy Complete Request JSON** copies the serialized body handed to the Ollama HTTP client. **Planner Inputs** still shows the separate canonical six-field context. The inspector labels a failed attempt with its own request ID while the committed Planner panels retain the last successful turn. Failed captures live in the current browser view until the next operation or page reload. A failure before the chat attempt, such as an inventory failure, produces no chat capture.
+
+The capture contains only the request body and local inspection metadata. It excludes headers and model response data. If the body triggers credential, banking identifier, or internal-markup checks, or a contextual message mentions a private field, the app withholds the complete capture. The checks are limited, so use only synthetic inputs and keep copied requests local.
+
+For a controlled comparison, capture the amount follow-up in structured mode with `OLLAMA_FEW_SHOT=true` and save the copied UTF-8 body as `A.json`. Create three copies of that same body so every variant starts with the same projected context, message order, model, and options.
+
+| Variant | Edits to the copied body |
+| --- | --- |
+| A | Keep the captured schema and examples exactly as sent. |
+| B | Change only the top-level `format` value to the JSON string `"json"`. |
+| C | Keep the schema and remove only the exact **Few-shot Examples** suffix from `messages[0].content`, including its leading newline. |
+| D | Apply both edits from B and C. |
+
+When ready, run one variant at a time against local Ollama, replacing `A.json` with the desired filename. Inspect `message.content` locally for a verbatim `slots.amount`. Compare the same input across variants and keep any model thinking or raw output private. These manual calls do not update the playground session.
+
+```powershell
+curl.exe --silent --show-error -H "Content-Type: application/json" --data-binary "@A.json" http://127.0.0.1:11434/api/chat
+```
+
 ### Model-facing context and local rejection inspection
 
 Set `LLM_CONTEXT_MODE=compact` to compare a smaller projection with the default `full` mode. Both providers support the setting. Restart the backend after changing it. The **Model-facing Context** panel shows the data and catalog presented to the provider separately from the canonical six-field PlannerInput. Compact mode keeps recent chat, the final user message, open task IDs, semantic slots, unresolved fields, clarification targets, relevant results present in PlannerInput, and experiment data when present. It omits closed tasks, internal versions, repeated evidence, and empty history. Native tool definitions and structured output validation remain in place.
 
-**Latest Attempted Decision** is available for local Ollama turns. It reports `request_id`, `status`, `proposal_validated`, `stage`, `category`, `field_path`, `action`, `tool`, `task_reference`, `open_task_match`, `slot_names`, `slot_values`, `missing_slots`, `ambiguous_slots`, `target`, and `expected_targets`. Unknown values remain null or empty. Only allowlisted categorical values and bounded, screened verbatim user text can appear as proposed slot values. The error response carries a rejected attempt without altering the committed session. The inspector keeps it visible until the next request or reload. **Last Committed Compact Proposal** preserves its previous value across rejection. Timeout responses retain bounded failure and size diagnostics.
+**Latest Attempted Decision** is available for local Ollama turns. It reports `request_id`, `status`, `proposal_validated`, `stage`, `category`, `field_path`, `kind`, `tool`, `task_reference`, `open_task_match`, `slot_names`, `slot_values`, `missing_slots`, `ambiguous_slots`, `target`, and `expected_targets`. Unknown values remain null or empty. Only allowlisted categorical values and bounded, screened verbatim user text can appear as proposed slot values. The error response carries a rejected attempt without altering the committed session. The inspector keeps it visible until the next request or reload. **Last Committed Semantic Proposal** preserves its previous value across rejection. Timeout responses retain bounded failure and size diagnostics.
 
 Clarification questions come from the backend. Optional model wording is discarded after protected-text checks. «۲۰ هزار تومان یا ۲۰ میلیون تومان؟» presents the common scale choices. A different explicit valid amount still works.
 
@@ -91,7 +114,7 @@ Historical Phase 05.5.3 checks used Qwen3 1.7B and the previous decision contrac
 
 Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
 
-`OLLAMA_OUTPUT_MODE=native` keeps native tool support. Structured mode sends the compact proposal schema in Ollama format. The backend validates the compact proposal and builds the internal decision with state and amount metadata. Few-shot examples remain optional.
+`OLLAMA_OUTPUT_MODE=native` keeps native tool support. Structured mode sends the semantic proposal schema in Ollama format. The backend validates the proposal and derives the internal decision with state and amount metadata. Few-shot examples remain optional.
 
 Omit `OLLAMA_NUM_GPU` for automatic placement. `0` requests CPU-only inference. Omit `OLLAMA_NUM_THREAD` to use the daemon default. The inspector reports the options sent. Check `ollama ps` for actual placement.
 
@@ -205,23 +228,30 @@ The initial product policy treats literal digits followed by bare «تومن» a
 
 `COLLECTING_SLOTS` denotes pending requirements. `READY` means semantically complete. The current flow validates readiness and records `SELECTED` in the same commit when the next decision requests the matching tool. `CANCELLED` closes an open task. Selection grants no authorization and produces no banking result.
 
-### Compact proposal and internal validation
+### Semantic proposal and backend progression
 
-The model returns one flat JSON object. Ollama structured mode uses six closed `anyOf` branches. `CALL_TOOL` and `ASK_USER` each have a new-task branch requiring `tool` and an existing-task branch requiring `task_id`. The existing-task branch allows a redundant `tool` only if it matches the resolved task. Both banking actions allow sparse `slots`. `ASK_USER` requires `target`. `RESPOND` requires a bounded `response` of greeting, thanks, goodbye, or unsupported. `CANCEL_TASK` requires the open task ID. Omit unused fields and nulls. Amounts remain verbatim strings.
+Both providers accept the same closed semantic JSON forms. Ollama structured mode sends the schema from `app/structured_proposal.py` as `format`.
 
-Structured mode omits the `question` field. Native Ollama and OpenRouter retain the existing compact JSON compatibility path, including its protected-text checks and backend clarification templates. Both paths still validate task references, slots, and completeness against canonical State. The installed Ollama version must be checked for enforcement of the inlined root `anyOf` and closed branches. The adapter rejects incompatible output without a fallback. [Exact old and new wire schemas](docs/planner-wire-schemas.md)
+| Kind | Required beyond kind | Optional |
+| --- | --- | --- |
+| `START` | Catalog `tool` | Sparse `slots` |
+| `CONTINUE`, `CORRECT` | Nothing | `tool`, `task_id`, sparse `slots` |
+| `CANCEL` | Nothing | `tool`, `task_id` |
+| `RESPOND` | `response` of greeting, thanks, goodbye, or unsupported | Nothing |
 
-For «20 هزار تومن» after the scale question, the expected proposal is:
+Slots remain verbatim, and unused values are omitted. A new transfer method requires `slots.transfer_method_evidence` from the current message. For example, use «به کارت» for card transfer, «به حساب» for account transfer, or the verbatim destination name for recipient transfer. Method evidence validates the proposed category. It does not route requests. An amount alone supplies no transfer method, and an existing validated method is kept when omitted.
+
+For «20 هزار تومن» during an open transfer, a valid proposal is:
 
 ```json
-{"action":"ASK_USER","task_id":"TASK_example","slots":{"amount":"20 هزار تومن"},"target":"destination_reference"}
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"amount":"20 هزار تومن"}}
 ```
 
-The backend resolves the amount to 20,000 toman and 200,000 rials, retains the initial amount phrase and clarification with their request IDs, and keeps the same task. It derives spans for unique verbatim mentions and leaves offsets null when a mention repeats. Inferred categorical slots are marked separately. Task IDs, versions, lifecycle, completeness, and monetary arithmetic remain backend-owned. The internal validation envelope remains `understanding`, `entities`, `state_update`, and `decision`.
+The backend resolves an explicit reference against the open tasks and the optional capability. Without an ID it resolves exactly one matching open task. Zero or multiple candidates yield `ASK_TASK_REFERENCE` without a State mutation. An invalid explicit reference is rejected. `START` uses the existing new-task policy and never merges into an open task. The backend merges sparse updates, normalizes amounts, derives pending fields and the next action, validates the internal envelope, and commits atomically. The internal `understanding`, `entities`, `state_update`, and `decision` structure remains in place. `ASK_TASK_REFERENCE` is the added bounded decision for unresolved task identity.
 
-The inspector shows the compact proposal, internal decision and evidence, committed task change, and before/after State separately. Rejected proposals report a sanitized category and field path. Native function submissions use the existing catalog capabilities with literal amount arguments, then derive their internal slots on the backend. Compact JSON handles follow-ups. The native function channel does not provide a compact JSON object for inspection.
+Native tool calls on both providers remain new-task proposals only. The tool name identifies the capability. Native transfer calls retain their existing slot fields and can send the added evidence field, which is required when a transfer method is supplied. The same backend derives clarification or selection. Follow-ups, corrections, cancellations, and other non-tool turns use semantic JSON. The native tool protocol is not a fallback for rejected responses. Ollama grammar support for the inlined semantic union needs runtime verification.
 
-This phase permits one open task per capability. A follow-up includes that task ID. A supported standalone amount with no open transfer task cannot create one. Clarification wording is bounded by approved target-specific phrases. Free-form banking replies and real banking execution remain outside this phase.
+The inspector separates the last validated semantic JSON, task resolution, normalized updates, pending fields, backend decision, failure diagnostics, and committed task. Native function calls have no raw semantic JSON object. Rich State, request evidence, and the six canonical PlannerInput fields remain intact.
 
 ### Tools History contract
 
@@ -339,15 +369,15 @@ Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` a
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
-## Manual verification for Phase 06.1.6
+## Manual verification for Phase 06.1.7
 
 When runtime verification is authorized, run the automated suite and start a local instance with `qwen3:4b`, structured output, and few-shot examples enabled. Check both the decision envelope and the committed State. A schema-valid farewell can still be a semantic error. Try the examples in fresh sessions, then repeat them after a prior tool selection in one session.
 
-Send «20 تومن منتقل کن», then «20 هزار تومن» in the same session. Check that the compact follow-up references the original task, the internal amount resolves to 200,000 rials, both phrases appear in amount evidence, and the next question asks for the destination. Check that Tools History contains no selection for either turn. In a fresh session, «20 تومن» alone should create no transfer. Compare prompt and completion sizes and latency with the previous phase only after measuring the same inputs and settings.
+Send «20 تومن منتقل کن», then «20 هزار تومن» in the same session. Check that the backend resolves the semantic follow-up to the original task, the internal amount resolves to 200,000 rials, both phrases appear in amount evidence, and the next question asks for the destination. Check that Tools History contains no selection for either turn. In a fresh session, «20 تومن» alone should create no transfer. Compare prompt and completion sizes and latency with the previous phase only after measuring the same inputs and settings.
 
-Continue with «به حساب علی بزن». Check that a successful selection uses the same task ID, keeps the amount, and records a null result. If the backend rejects the proposal, compare the new attempt’s request ID, path, and expected targets with the prior committed proposal, then confirm that the session snapshot stayed unchanged. Repeat under `LLM_CONTEXT_MODE=compact` in a fresh session with the same synthetic inputs and model settings.
+Continue with «به کارت علی بزن». Check that a successful selection uses the same task ID, keeps the amount, and records a null result. If the backend rejects the proposal, compare the new attempt’s request ID, path, and expected targets with the prior committed proposal, then confirm that the session snapshot stayed unchanged. Repeat under `LLM_CONTEXT_MODE=compact` in a fresh session with the same synthetic inputs and model settings.
 
-Confirm that the installed Ollama accepts the structured schema. Inspect the amount follow-up for `ASK_USER` with a target and the destination follow-up for `CALL_TOOL` with neither a response identifier nor a clarification target. Check a greeting and cancellation of an open task for their restricted fields. The diagnostics show `context_mode` even when there is no projected context to display. Compare actual completion tokens and timings only after a matched runtime measurement.
+Confirm that the installed Ollama accepts the semantic schema. For «20 تومن منتقل کن» expect «۲۰ هزار تومان یا ۲۰ میلیون تومان؟». For «20 هزار تومن» check that semantic `CONTINUE` can omit the task ID and that the backend resolves the same task, clears the amount ambiguity, keeps method and destination unresolved, and asks «به چه کسی؟». Then send «به کارت علی بزن» and check for verbatim card evidence, the same task ID, and selection with a null result. Check a greeting, an explicit correction, cancellation, and ambiguous continuation with multiple open capabilities. Compare actual completion tokens and timings only after a matched runtime measurement.
 
 | Example | Expected observation |
 | --- | --- |

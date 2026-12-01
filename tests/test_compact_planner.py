@@ -6,7 +6,7 @@ from conftest import completion
 
 def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(provider_app):
     proposal = {
-        "action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
+        "kind": "START", "tool": "money_transfer",
         "slots": {"amount": "20 تومن"},
     }
     with TestClient(provider_app(lambda _: completion(None, None, output=proposal))) as client:
@@ -20,7 +20,7 @@ def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(prov
         assert task["slots"]["amount"]["digit"] == 20
         assert before["messages"][-1]["content"] == "۲۰ هزار تومان یا ۲۰ میلیون تومان؟"
         proposal = {
-            "action": "ASK_USER", "tool": "money_transfer", "target": "destination_reference",
+            "kind": "START", "tool": "money_transfer",
             "slots": {"amount": "20 هزار تومن"},
         }
         rejected = client.post(url, json={"message": "20 هزار تومن"})
@@ -28,8 +28,7 @@ def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(prov
         assert rejected.json()["diagnostics"]["validation_failure"]["category"] == "open_task_reference_required"
         assert client.get(url.removesuffix("/messages")).json()["planner_input"] == before["planner_input"]
         proposal = {
-            "action": "ASK_USER", "task_id": task["task_id"], "target": "destination_reference",
-            "slots": {"amount": "20 هزار تومن"}, "question": "پول را به کدام مقصد بفرستم؟",
+            "kind": "CONTINUE", "tool": "money_transfer", "slots": {"amount": "20 هزار تومن"},
         }
         second = client.post(url, json={"message": "20 هزار تومن"})
         assert second.status_code == 200
@@ -42,21 +41,22 @@ def test_explicit_colloquial_scale_updates_same_task_and_preserves_evidence(prov
         assert updated["awaiting_clarification_slot"] == "destination_reference"
         assert after["messages"][-1]["content"] == "به چه کسی؟"
         assert after["inference"]["committed_task"] == updated
-        assert after["inference"]["compact_proposal"] == {key: value for key, value in proposal.items() if key != "question"}
+        assert after["inference"]["semantic_proposal"] == proposal
+        assert updated["slots"]["transfer_method"] is updated["slots"]["destination_reference"] is None
         assert after["inference"]["output"]["entities"][0]["end"] == len("20 هزار تومن")
         assert after["inference"]["pre_inference"]["state"] == before["planner_input"]["state"]
         assert all(not record["tool_calls"] for record in after["full_tools_history"])
 
 
 @pytest.mark.parametrize(("message", "proposal", "category", "path"), [
-    ("20 تومن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
+    ("20 تومن", {"kind": "START", "tool": "money_transfer",
                 "slots": {"amount": "20 تومن"}}, "isolated_amount_without_task", ["task_id"]),
-    ("20 تومن منتقل کن", {"action": "CALL_TOOL", "tool": "money_transfer", "slots": {"amount": "20 تومن"}},
-     "incomplete_or_conflicting_action", ["action"]),
-    ("20 تومن منتقل کن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
-                         "slots": {"amount": "20 تومن"}, "question": "Bearer mock-test-value"},
-     "protected_text", ["question"]),
-    ("20 تومن منتقل کن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount.scale",
+    ("20 تومن منتقل کن", {"kind": "START", "tool": "money_transfer", "action": "CALL_TOOL"},
+     "extra_forbidden", ["action"]),
+    ("20 تومن منتقل کن", {"kind": "START", "tool": "money_transfer",
+                         "slots": {"amount": "Bearer mock-test-value"}},
+     "protected_text", []),
+    ("20 تومن منتقل کن", {"kind": "START", "tool": "money_transfer",
                          "slots": {"amount": {"amount_rial": 200000}}},
      "string_type", ["slots", "amount"]),
 ])
@@ -70,3 +70,29 @@ def test_invalid_compact_proposals_report_safe_paths_and_do_not_commit(provider_
         assert failure["category"] == category and failure["field_path"] == path
         assert "mock-test-value" not in result.text
         assert client.get(url).json() == initial
+
+
+def test_ambiguous_continuation_and_explicit_correction(provider_app):
+    proposal = {"kind": "START", "tool": "money_transfer", "slots": {"amount": "20 تومن"}}
+    with TestClient(provider_app(lambda _: completion(None, None, output=proposal))) as client:
+        initial = client.post("/api/sessions").json()
+        url = f"/api/sessions/{initial['session_id']}/messages"
+        first = client.post(url, json={"message": "20 تومن منتقل کن"}).json()
+        transfer, = first["planner_input"]["state"]["tasks"]
+        proposal = {"kind": "START", "tool": "balance"}
+        second = client.post(url, json={"message": "موجودی را بگو"}).json()
+        proposal = {"kind": "CONTINUE", "slots": {"amount": "20 هزار تومن"}}
+        ambiguous = client.post(url, json={"message": "20 هزار تومن"}).json()
+        assert ambiguous["inference"]["output"]["decision"]["type"] == "ASK_TASK_REFERENCE"
+        assert ambiguous["inference"]["diagnostics"]["task_resolution"]["outcome"] == "ambiguous"
+        assert ambiguous["planner_input"]["state"] == second["planner_input"]["state"]
+        assert not ambiguous["full_tools_history"][-1]["tool_calls"]
+        proposal = {"kind": "CORRECT", "task_id": transfer["task_id"], "slots": {"amount": "30 هزار تومن"}}
+        corrected = client.post(url, json={"message": "اصلاحش کن 30 هزار تومن"}).json()
+        revised, balance = corrected["planner_input"]["state"]["tasks"]
+        assert revised["task_id"] == transfer["task_id"] and revised["slots"]["amount"]["amount_rial"] == 300000
+        assert balance == second["planner_input"]["state"]["tasks"][1]
+        proposal = {"kind": "CANCEL", "tool": "money_transfer"}
+        cancelled = client.post(url, json={"message": "انتقال رو لغو کن"}).json()
+        assert cancelled["planner_input"]["state"]["tasks"][0]["status"] == "CANCELLED"
+        assert cancelled["inference"]["output"]["decision"]["type"] == "CANCEL_TASK"

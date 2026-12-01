@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=attempt-inspection" defer></script>
+  <script src="/static/app.js?v=actual-llm-request" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -99,7 +99,7 @@
             <button type="button" id="copy-output" disabled>Copy Planner Output JSON</button>
             <pre id="planner-output" tabindex="0">null</pre>
               <details>
-                <summary>Last Committed Compact Proposal</summary>
+                <summary>Last Committed Semantic Proposal</summary>
                 <pre id="compact-proposal" tabindex="0">null</pre>
               </details>
               <details>
@@ -114,6 +114,20 @@
           <details>
             <summary>Model-facing Context</summary>
             <pre id="model-context" tabindex="0">null</pre>
+          </details>
+          <details id="actual-request">
+            <summary>Actual LLM Request — Before Inference</summary>
+            <p id="actual-request-status" class="history-note">No request captured.</p>
+            <div id="actual-request-content" hidden>
+              <button type="button" id="copy-actual-request" disabled>Copy Complete Request JSON</button>
+              <details><summary>System Prompt</summary><pre id="actual-system" tabindex="0"></pre></details>
+              <details><summary>Few-shot Examples</summary><pre id="actual-examples" tabindex="0"></pre></details>
+              <details><summary>Model Messages</summary><pre id="actual-messages" tabindex="0"></pre></details>
+              <details><summary>Projected Context Message</summary><pre id="actual-context" tabindex="0"></pre></details>
+              <details><summary>Structured Output Schema</summary><pre id="actual-schema" tabindex="0"></pre></details>
+              <details><summary>Inference Options</summary><pre id="actual-options" tabindex="0"></pre></details>
+              <details><summary>Complete Ollama Request JSON</summary><pre id="actual-body" tabindex="0"></pre></details>
+            </div>
           </details>
           <details id="inference-diagnostics">
             <summary>Inference Diagnostics</summary>

@@ -50,14 +50,14 @@ def test_explicit_follow_up_preserves_task_identity(provider_app, follow_up):
 
 
 @pytest.mark.parametrize(("message", "proposed"), [
-    ("موجودی", {"action": "RESPOND", "response": "greeting", "expected_version": 1}),
-    ("موجودی", create_proposal("balance", BALANCE_EMPTY, {"type": "TOOL_REQUEST", "tool": "balance"})),
-    ("موجودی", create_proposal("balance", BALANCE_EMPTY, {"type": "ASK_CLARIFICATION", "slot": "amount"})),
+    ("موجودی", {"kind": "RESPOND", "response": "greeting", "expected_version": 1}),
+    ("موجودی", {"kind": "START", "tool": "balance", "action": "CALL_TOOL"}),
+    ("موجودی", {"kind": "START", "tool": "balance", "target": "amount"}),
     ("موجودی", create_proposal("balance", BALANCE, {"type": "TOOL_REQUEST", "tool": "balance"})),
     ("لغو کن", envelope(operation="CANCEL_TASK", task_id="TASK_other", decision={"type": "CANCEL_TASK"})),
-    ("۵۰۰۰۰ تومان منتقل علی", {"action": "CALL_TOOL", "tool": "money_transfer",
+    ("۵۰۰۰۰ تومان منتقل علی", {"kind": "START", "tool": "money_transfer",
                                "slots": {"amount": {"amount_rial": 1}}}),
-    ("۵۰۰۰۰ تومان منتقل علی", {"action": "CALL_TOOL", "tool": "money_transfer",
+    ("۵۰۰۰۰ تومان منتقل علی", {"kind": "START", "tool": "money_transfer",
                                "slots": {"amount": "۵۰۰۰۰ تومان", "transfer_method": "card"}}),
 ])
 def test_invalid_semantic_proposal_leaves_session_unchanged(provider_app, message, proposed):

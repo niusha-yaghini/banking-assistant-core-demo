@@ -3,7 +3,7 @@ from pathlib import Path
 from time import perf_counter
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -46,6 +46,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         config = None
         config_error = str(error)
     requires_acknowledgement = config is not None and config.data_collection == "allow"
+    local_inspection = isinstance(config, OllamaConfig) and config.synthetic_development_mode
     runtime = None
 
     @asynccontextmanager
@@ -84,7 +85,8 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         report: dict = {"timings_ms": timings}
         try:
             output = (
-                runtime.plan(pre, report) if isinstance(runtime, OllamaRuntime)
+                runtime.plan(pre, report, inspect_request=local_inspection and staged.acknowledged_synthetic)
+                if isinstance(runtime, OllamaRuntime)
                 else run_smoke(pre, config, report, runtime=runtime)
             )
         except SmokeError as error:
@@ -118,7 +120,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         return InferenceInspection(
             pre_inference=pre,
             output=output,
-            compact_proposal=report.get("compact_proposal"),
+            semantic_proposal=report.get("semantic_proposal"),
             diagnostics=inspection_diagnostics(
                 report, config, decision_type=output.decision.type,
                 selected_tool=output.decision.tool if isinstance(output.decision, SelectTool) else None,
@@ -136,6 +138,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             inference=state.inference,
             synthetic_development_mode=bool(config and config.synthetic_development_mode),
             acknowledgement_required=requires_acknowledgement and not state.acknowledged_synthetic,
+            inspection_acknowledgement_available=local_inspection and not state.acknowledged_synthetic,
         )
 
     @app.exception_handler(SessionNotFound)
@@ -144,7 +147,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
 
     @app.exception_handler(TurnFailure)
     async def failed_turn(request: Request, error: TurnFailure) -> JSONResponse:
-        return JSONResponse(status_code=error.status, content={
+        return JSONResponse(status_code=error.status, headers={"Cache-Control": "no-store"}, content={
             "detail": error.message, "turn_committed": False, "diagnostics": error.diagnostics,
         })
 
@@ -173,7 +176,8 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         return session_response(store.create())
 
     @app.get("/api/sessions/{session_id}")
-    def get_session(session_id: str) -> SessionResponse:
+    def get_session(session_id: str, response: Response) -> SessionResponse:
+        response.headers["Cache-Control"] = "no-store"
         return session_response(store.get(session_id))
 
     @app.get("/api/sessions/{session_id}/context")
@@ -207,7 +211,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             payload = session_response(state, context).model_dump(mode="json")
         timings["total_backend"] = elapsed_ms(started)
         payload["inference"]["diagnostics"]["timings_ms"].update(timings)
-        return JSONResponse(payload)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sessions/{session_id}/reset")
     def reset_session(session_id: str) -> SessionResponse:
@@ -249,7 +253,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
         **({"ollama": report["ollama"]} if "ollama" in report else {}),
         **({"ollama_execution": report["ollama_execution"]} if "ollama_execution" in report else {}),
         **{key: report[key] for key in ("ollama_timeout_seconds", "ollama_timeout", "ollama_request_size",
-                                        "attempted_decision", "model_context")
+                                        "attempted_decision", "model_context", "task_resolution",
+                                        "normalized_slot_updates", "derived_decision", "actual_ollama_request")
            if key in report},
         **extra,
     }, config.api_key)

@@ -18,11 +18,11 @@ from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 from pydantic import TypeAdapter, ValidationError
 
 from .amount_policy import interpret_amount
-from .attempt_inspection import SENSITIVE, capture_attempt
+from .attempt_inspection import capture_attempt
 from .compact_planner import current_evidence, derive_output
 from .model_context import project_model_data
 from .structured_proposal import SemanticSlots, validate_semantic_proposal
-from .contracts import CompactProposal, CreateTask, PlannerInput, PlannerOutput, SparseSlots, TASK_SLOT_MODELS, TaskSlotsProposal
+from .contracts import CreateTask, PlannerInput, PlannerOutput, TASK_SLOT_MODELS, TaskSlotsProposal
 from .profiling import elapsed_ms, measure
 from .task_policy import TaskProposalError, next_task_decision, validate_transfer_method
 
@@ -51,7 +51,8 @@ PLANNER_INSTRUCTIONS = (
     "use destination_reference. For a named recipient use recipient_name. "
     "Supply transfer_method only with transfer_method_evidence copied from the current message: "
     "a destination phrase such as به کارت or به حساب, or the verbatim named recipient for recipient. "
-    "An amount alone does not specify a transfer method. Omit unknown values. "
+    "An amount alone does not specify a transfer method. Without an open transfer, an isolated amount is unsupported. "
+    "Omit unknown values. "
     "The backend calculates amounts, completeness, and next steps. Never claim a banking result."
 )
 SYSTEM_PROMPT = PLANNER_INSTRUCTIONS + (
@@ -73,7 +74,7 @@ def parse_semantic(data, context, failure, report, api_key="") -> PlannerOutput:
         capture_attempt(attempt, data, context, protected)
     try:
         proposal = validate_semantic_proposal(data)
-        if protected(json.dumps(proposal, ensure_ascii=False)):
+        if redact_diagnostic(proposal, api_key) != proposal or INTERNAL_MARKUP.search(json.dumps(proposal, ensure_ascii=False)):
             raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
         output = derive_output(proposal, context, attempt, report)
     except ValidationError as error:
@@ -230,6 +231,9 @@ def native_tools(context: PlannerInput) -> list[dict]:
         if function["name"] == "money_transfer":
             function["parameters"]["properties"]["amount"] = {
                 "type": ["string", "null"], "description": "Verbatim amount phrase or null.",
+            }
+            function["parameters"]["properties"]["transfer_method_evidence"] = {
+                "type": ["string", "null"], "description": "Verbatim destination phrase proving the transfer method.",
             }
     return tools
 
@@ -406,6 +410,13 @@ def _parse_output(response: dict, context: PlannerInput, details: dict, attempt:
         if attempt is not None:
             capture_attempt(attempt, {"tool": name, "slots": arguments}, context,
                             lambda text: redact_diagnostic(text, "") != text or bool(INTERNAL_MARKUP.search(text)))
+        method_evidence = arguments.pop("transfer_method_evidence", None) if (
+            name == "money_transfer" and isinstance(arguments, dict)
+        ) else None
+        if method_evidence is not None and (
+            not isinstance(method_evidence, str) or not method_evidence.strip() or arguments.get("transfer_method") is None
+        ):
+            raise DecisionFailure("Expected verbatim evidence for a supplied transfer method.", "invalid_argument_type")
         if isinstance(arguments, dict) and name in TASK_SLOT_MODELS:
             fields = TASK_SLOT_MODELS[name].model_fields
             details["argument_names"] = [_diagnostic_name(key) for key in sorted(arguments)[:30]]
@@ -420,9 +431,13 @@ def _parse_output(response: dict, context: PlannerInput, details: dict, attempt:
             if not isinstance(raw, str) or not raw.strip():
                 raise DecisionFailure("Expected a verbatim native amount.", "invalid_argument_type")
             arguments["amount"] = interpret_amount(raw).model_dump()
+        text = context.user_request.message if context.user_request else ""
+        entities = native_slot_evidence(arguments, text)
+        if method_evidence is not None:
+            entities.append(current_evidence("transfer_method", method_evidence, text))
         decision = {
             "understanding": {"classification": "BANKING", "banking_intent": name},
-            "entities": native_slot_evidence(arguments, context.user_request.message if context.user_request else ""),
+            "entities": entities,
             "state_update": {"operation": "CREATE_TASK", "expected_version": context.state.version,
                              "tool": name, "slots": arguments},
             "decision": {"type": "TOOL_REQUEST", "tool": name},
@@ -457,8 +472,8 @@ def parse_decision(
     try:
         with measure(timings, "output_validation"):
             if not details.get("native_tool_call_count"):
-                return parse_compact(decision, context, failure if failure is not None else {},
-                                     report if report is not None else {}, api_key)
+                return parse_semantic(decision, context, failure if failure is not None else {},
+                                      report if report is not None else {}, api_key)
             output = _OUTPUT.validate_python(decision)
             if INTERNAL_MARKUP.search(output.model_dump_json()):
                 if failure is not None:
@@ -470,18 +485,24 @@ def parse_decision(
                     failure.update(stage="output_validation", category="unknown_tool")
                 raise SmokeError("The model selected a tool outside the supplied catalog.")
             if details.get("native_tool_call_count") and isinstance(update, CreateTask):
-                _, missing, ambiguous = slot_requirements(update.tool, update.slots)
-                pending = [*ambiguous, *missing]
+                text = context.user_request.message if context.user_request else ""
+                validate_transfer_method(update.slots, None, [
+                    entity.text for entity in output.entities
+                    if entity.slot == "transfer_method" and entity.text is not None
+                ], text)
+                derived = next_task_decision(update.tool, update.slots, attempt)
                 if attempt is not None:
-                    attempt.update(status="validated", proposal_validated=True, missing_slots=missing,
-                                   ambiguous_slots=ambiguous,
-                                   expected_targets=pending[:1] if update.tool == "money_transfer" else pending)
-                if pending:
-                    output = PlannerOutput.model_validate({
-                        **output.model_dump(),
-                        "decision": {"type": "ASK_CLARIFICATION", "slot": pending[0]},
-                    })
+                    attempt.update(status="validated", proposal_validated=True)
+                if report is not None:
+                    report.update(task_resolution={"outcome": "native_new_task", "task_id": None},
+                                  normalized_slot_updates=update.slots.model_dump(exclude_none=True),
+                                  derived_decision=derived)
+                output = PlannerOutput.model_validate({**output.model_dump(), "decision": derived})
             return output
+    except TaskProposalError as error:
+        if failure is not None:
+            failure.update(stage="proposal_validation", category=error.category, field_path=list(error.path))
+        raise SmokeError(str(error)) from None
     except ValidationError as error:
         if failure is not None:
             errors = error.errors(include_input=False, include_context=False, include_url=False)[:30]

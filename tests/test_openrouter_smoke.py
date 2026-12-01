@@ -14,7 +14,7 @@ from app.openrouter_smoke import (
     load_config, parse_decision, run_smoke, select_endpoint,
 )
 from scripts.smoke_test_openrouter import CASES, compare_output, main, synthetic_context
-from conftest import compact_wire, envelope, wire_slots
+from conftest import semantic_wire, envelope, wire_slots
 
 
 TEST_KEY = "mock-test-credential"
@@ -366,15 +366,15 @@ def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, c
 @pytest.mark.parametrize("case, tool", [
     ("balance", "balance"), ("installment", "installment_payment"), ("transfer", "money_transfer"),
 ])
-def test_valid_native_tool_calls(context, case, tool):
-    _, expected = CASES[case]
+def test_valid_native_tool_calls(case, tool):
+    message, expected = CASES[case]
     reply = completion(calls=[native_call(tool, json.dumps(wire_slots(expected["slots"])))])
-    assert all(compare_output(parse_decision(reply, context).model_dump(), expected))
+    assert all(compare_output(parse_decision(reply, synthetic_context(message)).model_dump(), expected))
 
 
 def test_bounded_social_response_and_explicit_null(context):
     social = envelope()
-    assert parse_decision(completion(content=json.dumps(compact_wire(social)), finish="stop"), context).model_dump() == social
+    assert parse_decision(completion(content=json.dumps(semantic_wire(social)), finish="stop"), context).model_dump() == social
     assert parse_decision(completion(calls=[native_call()]), context).state_update.slots.source_reference is None
 
 

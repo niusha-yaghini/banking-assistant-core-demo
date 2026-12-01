@@ -10,38 +10,37 @@ from time import perf_counter
 
 import httpx
 
-from .attempt_inspection import new_attempt
+from .attempt_inspection import PRIVATE_MENTION, SENSITIVE, new_attempt
 from .contracts import PlannerInput, PlannerOutput
 from .openrouter_smoke import (
-    PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
+    INTERNAL_MARKUP, PLANNER_INSTRUCTIONS, OpenRouterConfig, SmokeError, _unique_keys,
     load_config as load_openrouter_config,
-    native_tools, parse_compact, parse_decision, planner_messages, read_environment, redact_diagnostic,
+    native_tools, parse_semantic, parse_decision, planner_messages, read_environment, redact_diagnostic,
 )
 from .profiling import elapsed_ms, measure
 from .structured_proposal import STRUCTURED_FORMAT
 
 
+_GENERATED_CONTEXT_ID = re.compile(
+    r'"(?:task_id|request_id|call_id)"\s*:\s*"(?:TASK|REQ|CALL)_[0-9a-f]{32}"'
+)
+
+
 STRUCTURED_EXAMPLES = (
-    ("20 تومن منتقل کن", {"action": "ASK_USER", "tool": "money_transfer",
-                         "slots": {"amount": "20 تومن"}, "target": "amount.scale"}),
-    ("موجودی حساب سپهر رو بگو", {"action": "CALL_TOOL", "tool": "balance",
-                                  "slots": {"source_type": "account", "source_reference": "حساب سپهر"}}),
-    ("برای سارا پول بزن", {"action": "ASK_USER", "tool": "money_transfer", "target": "amount",
-                           "slots": {"transfer_method": "recipient", "recipient_name": "سارا"}}),
-    ("صبح بخیر", {"action": "RESPOND", "response": "greeting"}),
-    ("یه شعر برام بگو", {"action": "RESPOND", "response": "unsupported"}),
+    ("20 تومن منتقل کن", {"kind": "START", "tool": "money_transfer", "slots": {"amount": "20 تومن"}}),
+    ("صبح بخیر", {"kind": "RESPOND", "response": "greeting"}),
+    ("یه شعر برام بگو", {"kind": "RESPOND", "response": "unsupported"}),
 )
 STRUCTURED_FOLLOW_UP = (
-    {"task_id": "TASK_example", "tool": "money_transfer", "awaiting_clarification_slot": "amount.scale"},
+    {"tool": "money_transfer", "awaiting_clarification_slot": "amount.scale"},
     "20 هزار تومن",
-    {"action": "ASK_USER", "task_id": "TASK_example", "slots": {"amount": "20 هزار تومن"},
-     "target": "destination_reference"},
+    {"kind": "CONTINUE", "tool": "money_transfer", "slots": {"amount": "20 هزار تومن"}},
 )
 DESTINATION_FOLLOW_UP = (
-    {"task_id": "TASK_example", "tool": "money_transfer", "awaiting_clarification_slot": "destination_reference"},
+    {"tool": "money_transfer", "awaiting_clarification_slot": "destination_reference"},
     "به حساب مینا بفرست",
-    {"action": "CALL_TOOL", "task_id": "TASK_example",
-     "slots": {"transfer_method": "account", "destination_reference": "حساب مینا"}},
+    {"kind": "CONTINUE", "tool": "money_transfer",
+     "slots": {"transfer_method": "account", "transfer_method_evidence": "به حساب", "destination_reference": "حساب مینا"}},
 )
 
 
@@ -190,8 +189,8 @@ class OllamaRuntime:
     def close(self) -> None:
         self.http.close()
 
-    def plan(self, context: PlannerInput, report: dict) -> PlannerOutput:
-        return self._plan(context, report)
+    def plan(self, context: PlannerInput, report: dict, *, inspect_request: bool = False) -> PlannerOutput:
+        return self._plan(context, report, inspect_request=inspect_request)
 
     def diagnose_balance(
         self, context: PlannerInput, report: dict, *, balance_only: bool,
@@ -201,7 +200,7 @@ class OllamaRuntime:
 
     def _plan(
         self, context: PlannerInput, report: dict, *, balance_only: bool = False,
-        inspect: Callable[[object], None] | None = None,
+        inspect: Callable[[object], None] | None = None, inspect_request: bool = False,
     ) -> PlannerOutput:
         config = self.config
         if balance_only and config.output_mode != "native":
@@ -301,6 +300,20 @@ class OllamaRuntime:
                     external[stage]["count"] = 1
                     report["external_http_request_count"] += 1
                     report["reasoning_configuration_sent"] = True
+                    if inspect_request and config.synthetic_development_mode:
+                        body = chat_request.content.decode("utf-8")
+                        # Ignore generated IDs when checking for banking identifiers in the context message.
+                        contextual_text = _GENERATED_CONTEXT_ID.sub("", messages[1]["content"])
+                        dynamic_text = [contextual_text, *(message["content"] for message in messages[2:])]
+                        if (redact_diagnostic(body, config.api_key) == body
+                                and not INTERNAL_MARKUP.search(body)
+                                and not any(SENSITIVE.search(text) or PRIVATE_MENTION.search(text)
+                                            for text in dynamic_text)):
+                            report["actual_ollama_request"] = {
+                                "request_id": context.user_request.request_id,
+                                "body": body,
+                                "few_shot": few_shot,
+                            }
                     response = self.http.send(chat_request)
                     response.raise_for_status()
                 with measure(timings, "completion_json_decode"):
@@ -379,7 +392,7 @@ class OllamaRuntime:
                 if re.search(r"</?think\b", content, re.IGNORECASE):
                     category = "internal_markup"
                 elif re.search(r"</?tool_call\b", content, re.IGNORECASE) or (
-                    not calls and '"action"' not in content
+                    not calls and '"kind"' not in content
                     and re.search(r'(?:^|\n)\s*(?:```(?:json)?\s*)?\{\s*"', content)
                     and re.search(r'"(?:name|tool|arguments|tool_calls)"\s*:', content)
                 ):
@@ -441,4 +454,4 @@ def _parse_structured(message, finish, context: PlannerInput, timings: dict, fai
             raise SmokeError("Ollama did not return valid structured JSON.") from None
     failure["stage"] = "output_validation"
     with measure(timings, "output_validation"):
-        return parse_compact(decision, context, failure, report, structured=True)
+        return parse_semantic(decision, context, failure, report)

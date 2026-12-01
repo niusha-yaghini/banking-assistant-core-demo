@@ -3,7 +3,8 @@
 import re
 from typing import get_args
 
-from .contracts import CompactProposal, PlannerInput, SlotName, SparseSlots, ToolName
+from .contracts import PlannerInput, SlotName, ToolName
+from .structured_proposal import SemanticSlots
 
 
 SENSITIVE = re.compile(
@@ -18,7 +19,7 @@ def new_attempt(context: PlannerInput) -> dict:
     return {
         "request_id": context.user_request.request_id if context.user_request else None,
         "status": "attempted", "proposal_validated": False, "stage": None, "category": None, "field_path": [],
-        "action": None, "tool": None, "task_reference": None, "open_task_match": None,
+        "kind": None, "action": None, "tool": None, "task_reference": None, "open_task_match": None,
         "slot_names": [], "slot_values": {}, "missing_slots": None, "ambiguous_slots": None,
         "target": None, "expected_targets": None,
     }
@@ -30,7 +31,8 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
     message = context.user_request.message if context.user_request else ""
     allow_text = not (PRIVATE_MENTION.search(message) or SENSITIVE.search(message) or protected(message))
     for key, choices in (
-        ("action", get_args(CompactProposal.model_fields["action"].annotation)),
+        ("kind", ("START", "CONTINUE", "CORRECT", "CANCEL", "RESPOND")),
+        ("action", ("CALL_TOOL", "ASK_USER", "RESPOND", "CANCEL_TASK")),
         ("tool", get_args(ToolName)),
         ("target", (*get_args(SlotName), "amount.scale", "amount.unit", "amount.number")),
     ):
@@ -47,7 +49,7 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
     slots = data.get("slots")
     if not isinstance(slots, dict):
         return
-    for key in SparseSlots.model_fields:
+    for key in SemanticSlots.__annotations__:
         if key not in slots:
             continue
         attempt["slot_names"].append(key)
@@ -64,7 +66,7 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
 def reject_attempt(diagnostics: dict, failure: dict) -> None:
     if (attempt := diagnostics.get("attempted_decision")) is not None:
         paths = failure.get("pydantic_locations", [])
-        known = SparseSlots.model_fields.keys() | {"state_update", "CREATE_TASK", "slots"}
+        known = SemanticSlots.__annotations__.keys() | {"state_update", "CREATE_TASK", "slots"}
         native_path = [part if part in known else "[redacted]" for part in paths[0]] if paths else []
         attempt.update(status="rejected", stage=failure.get("stage"), category=failure.get("category"),
                        field_path=failure.get("field_path", native_path))
