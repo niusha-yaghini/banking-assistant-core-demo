@@ -142,11 +142,15 @@ function renderDiagnostics(diagnostics) {
   const total = diagnostics?.timings_ms?.total_backend;
   const count = diagnostics?.external_http_request_count;
   const reasoning = diagnostics?.reasoning_tokens;
-  timingSummary.hidden = total == null && count == null && reasoning == null;
+  const cache = diagnostics?.provider_metadata_cache?.status;
+  const reused = diagnostics?.http_client_reused;
+  timingSummary.hidden = total == null && count == null && reasoning == null && cache == null && reused == null;
   timingSummary.textContent = [
     total == null ? "" : `Backend: ${total} ms`,
     count == null ? "" : `External HTTP requests: ${count}`,
     reasoning == null ? "" : `Reasoning tokens: ${reasoning}`,
+    cache == null ? "" : `Metadata cache: ${cache}`,
+    reused == null ? "" : `HTTP client: ${reused ? "shared" : "new"}`,
   ].filter(Boolean).join(" · ");
 }
 

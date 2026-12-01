@@ -27,11 +27,13 @@ flowchart LR
     API --> Store[Stage session turn]
     Store --> Builder[Pre-inference Context Builder]
     Builder --> Adapter[Shared OpenRouter inference]
+    Adapter --> Cache[Bounded endpoint metadata cache]
+    Cache -->|Miss or expiry: endpoint GET| OR
     Adapter --> Commit[Validate and commit decision]
     Commit --> API
     API --> UI
     CLI[Standalone smoke CLI] --> Adapter
-    Adapter -->|Verified free route and native tools| OR[OpenRouter]
+    Adapter -->|Completion POST through lifespan-owned pool| OR[OpenRouter]
     OR -->|One native call or direct answer| Adapter
     Adapter -->|Validated decision and diagnostics| CLI
     Shared[Canonical PlannerInput, PlannerOutput, and Tools Catalog] --> Store
@@ -117,7 +119,9 @@ Use synthetic development data. The playground must avoid real banking API calls
 
 ## Performance Baseline
 
-The app loads configuration at creation. Each inference opens its own HTTP client and SDK client. The endpoint catalog GET verifies pricing and capability before the completion POST. The two requests can share a connection within the turn. Record external attempts and measure the route stages with a monotonic clock. Keep inclusive totals and compatibility `latency_ms` separate from the individual stages. Handler time covers the response model dump, with framework validation, final JSON encoding, and browser transfer outside that boundary. README defines the stages and the manual Chrome baseline procedure.
+The app loads configuration at creation. FastAPI's lifespan owns and closes one HTTP pool and SDK client per app. Sync calls run in worker threads outside the session lock. The standalone path closes its own clients. Cache one technical endpoint record per immutable runtime configuration using `LLM_PROVIDER_METADATA_TTL_SECONDS` (default 300, zero disables). Serialize cold refreshes, recheck route eligibility on hits, discard expired records on failed refresh, and invalidate the used record on compatibility or pricing errors without retrying. Keep credentials and request, response, and banking data out of the cache. Preserve request-level routing, free pricing, and privacy controls on every completion.
+
+Report cold GET and POST attempts separately from warm POST-only calls. Report absent network timing as null on a hit, and keep startup costs outside message timings. A shared client flag describes pool use. It does not establish socket reuse. README defines measurements and the manual cold, warm, expired, and disabled-cache comparison.
 
 Report reasoning tokens only when supplied in completion usage details. Exclude reasoning traces. Flag textual placeholders by argument while preserving model output values. Compare repeated live baseline measurements manually before choosing the next optimization.
 

@@ -4,11 +4,13 @@ import json
 import math
 import os
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from time import perf_counter
+from threading import Lock
+from time import monotonic, perf_counter
 
 import httpx
 from dotenv import dotenv_values
@@ -22,6 +24,7 @@ from .profiling import elapsed_ms, measure
 BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "google/gemma-4-26b-a4b-it:free"
 _REQUIRED_PARAMETERS = {"tools", "tool_choice", "temperature", "max_tokens"}
+_STALE_METADATA_STATUSES = {400, 402, 404, 422, 503}
 _OUTPUT = TypeAdapter(PlannerOutput)
 _SECRET_PATTERN = re.compile(r"(?i)\bBearer +[a-z0-9._~-]+|\bsk-or-v1-[a-z0-9_-]+")
 _RATE_HEADERS = ("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")
@@ -73,8 +76,11 @@ class OpenRouterConfig:
     data_collection: str = "deny"
     synthetic_development_mode: bool = False
     reasoning_enabled: bool | None = None
+    provider_metadata_ttl_seconds: float = 300
 
     def __post_init__(self):
+        if not math.isfinite(self.provider_metadata_ttl_seconds) or self.provider_metadata_ttl_seconds < 0:
+            raise SmokeError("LLM_PROVIDER_METADATA_TTL_SECONDS must be non-negative and finite.")
         if self.reasoning_enabled is not None and type(self.reasoning_enabled) is not bool:
             raise SmokeError("LLM_REASONING_ENABLED must be true or false.")
         if type(self.synthetic_development_mode) is not bool:
@@ -102,6 +108,9 @@ class EligibleEndpoint:
     tag: str
     supported_parameters: frozenset[str]
     data_collection: str
+    max_completion_tokens: int | None
+    prompt_price: str | int | float
+    completion_price: str | int | float
 
 
 def load_config(env_file: Path | None = None) -> OpenRouterConfig:
@@ -115,6 +124,10 @@ def load_config(env_file: Path | None = None) -> OpenRouterConfig:
     def get(name: str, default: str = "") -> str:
         return (values.get(name, default) or "").strip()
 
+    try:
+        metadata_ttl = float(get("LLM_PROVIDER_METADATA_TTL_SECONDS", "300"))
+    except ValueError:
+        raise SmokeError("LLM_PROVIDER_METADATA_TTL_SECONDS must be numeric.") from None
     try:
         reasoning = get("LLM_REASONING_ENABLED") if "LLM_REASONING_ENABLED" in values else None
         if reasoning not in (None, "true", "false"):
@@ -132,6 +145,7 @@ def load_config(env_file: Path | None = None) -> OpenRouterConfig:
             data_collection=get("LLM_DATA_COLLECTION", "deny"),
             synthetic_development_mode=synthetic_mode == "true",
             reasoning_enabled=None if reasoning is None else reasoning == "true",
+            provider_metadata_ttl_seconds=metadata_ttl,
         )
     except ValueError:
         raise SmokeError("LLM temperature, timeout, and max token settings must be numeric.") from None
@@ -235,7 +249,10 @@ def select_endpoint(payload: object, config: OpenRouterConfig) -> EligibleEndpoi
         ):
             # The public catalog verifies capabilities and pricing. OpenRouter
             # applies the bound data policy and account restrictions at routing.
-            return EligibleEndpoint(tag, frozenset(supported), config.data_collection)
+            return EligibleEndpoint(
+                tag, frozenset(supported), config.data_collection, limit,
+                endpoint["pricing"]["prompt"], endpoint["pricing"]["completion"],
+            )
     detail = ", ".join(sorted(missing))
     suffix = f" Missing advertised parameters: {detail}." if detail else ""
     raise SmokeError("No verified free endpoint meets the required tool-calling settings." + suffix)
@@ -488,9 +505,132 @@ def _response_fragment(response: dict) -> dict:
     }
 
 
+class OpenRouterRuntime:
+    """One immutable configuration, connection pool, and bounded catalog entry."""
+
+    def __init__(
+        self, config: OpenRouterConfig, transport: httpx.BaseTransport | None = None,
+        timings: dict | None = None,
+    ):
+        self.config = config
+        self._cache_lock = Lock()
+        self._cached_metadata: tuple[float, dict] | None = None
+        self._diagnostics: ContextVar[dict] = ContextVar("openrouter_request_diagnostics")
+        if timings is None:
+            timings = {}
+        with measure(timings, "http_client_setup"):
+            self.http = httpx.Client(
+                timeout=config.timeout, transport=transport, trust_env=False, follow_redirects=False,
+                event_hooks={"request": [self._prepare_request]},
+            )
+        try:
+            with measure(timings, "sdk_client_setup"):
+                self.sdk = OpenAI(
+                    api_key=config.api_key, base_url=config.base_url, timeout=config.timeout,
+                    max_retries=0, http_client=self.http, organization="", project="",
+                )
+        except BaseException:
+            self.http.close()
+            raise
+
+    def close(self) -> None:
+        self.sdk.close()
+
+    def _prepare_request(self, request: httpx.Request) -> None:
+        report = self._diagnostics.get()
+        stage = "completion_request" if request.method == "POST" else "endpoint_catalog_request"
+        report["external_http"][stage]["count"] += 1
+        report["external_http_request_count"] += 1
+        # Discard OpenAI-specific header overrides inherited from the process.
+        request.headers = httpx.Headers({"Host": request.url.host, "Accept": "application/json"})
+        if request.method == "POST":
+            report["reasoning_configuration_sent"] = self.config.reasoning_enabled is not None
+            request.headers.update({
+                "Authorization": f"Bearer {self.config.api_key}",
+                "Content-Type": "application/json",
+                "Content-Length": str(len(request.content)),
+                "X-Stainless-Raw-Response": "true",
+            })
+
+    def _fetch_endpoint(self, report: dict) -> EligibleEndpoint:
+        timings = report["timings_ms"]
+        request = report["external_http"]["endpoint_catalog_request"]
+        try:
+            with measure(timings, "endpoint_catalog_request"):
+                response = self.http.get(f"{self.config.base_url}/models/{self.config.model}/endpoints")
+        finally:
+            if request["count"]:
+                request["duration_ms"] = timings["endpoint_catalog_request"]
+        with measure(timings, "provider_validation"):
+            response.raise_for_status()
+            return select_endpoint(response.json(), self.config)
+
+    def endpoint(self, report: dict) -> tuple[EligibleEndpoint, dict | None]:
+        cache = report["provider_metadata_cache"]
+        ttl = self.config.provider_metadata_ttl_seconds
+        if ttl == 0:
+            cache["status"] = "disabled"
+            return self._fetch_endpoint(report), None
+
+        with measure(report["timings_ms"], "metadata_cache_lock_wait"):
+            self._cache_lock.acquire()
+        try:
+            if self._cached_metadata:
+                checked_at, metadata = self._cached_metadata
+                age = monotonic() - checked_at
+                cache["age_seconds"] = round(age, 3)
+                if age < ttl:
+                    cache["status"] = "hit"
+                    report["timings_ms"]["endpoint_catalog_request"] = None
+                    with measure(report["timings_ms"], "provider_validation"):
+                        return select_endpoint(metadata, self.config), metadata
+                cache["status"] = "expired"
+                self._cached_metadata = None
+            else:
+                cache["status"] = "miss"
+
+            endpoint = self._fetch_endpoint(report)
+            # Keep only the technical fields needed to re-check this pinned route.
+            metadata = {"data": {"id": self.config.model, "endpoints": [{
+                "tag": endpoint.tag,
+                "model_id": self.config.model,
+                "pricing": {"prompt": endpoint.prompt_price, "completion": endpoint.completion_price},
+                "supported_parameters": sorted(endpoint.supported_parameters),
+                "supports_tool_choice": {"auto": True},
+                "max_completion_tokens": endpoint.max_completion_tokens,
+            }]}}
+            self._cached_metadata = (monotonic(), metadata)
+            return endpoint, metadata
+        finally:
+            self._cache_lock.release()
+
+    def invalidate(self, metadata: dict | None) -> None:
+        with self._cache_lock:
+            if self._cached_metadata and self._cached_metadata[1] is metadata:
+                self._cached_metadata = None
+
+
 def run_smoke(
     context: PlannerInput, config: OpenRouterConfig, diagnostics: dict,
-    *, transport: httpx.BaseTransport | None = None,
+    *, transport: httpx.BaseTransport | None = None, runtime: OpenRouterRuntime | None = None,
+) -> PlannerOutput:
+    owned = runtime is None
+    if owned:
+        runtime = OpenRouterRuntime(config, transport, diagnostics.setdefault("timings_ms", {}))
+    elif runtime.config != config or transport is not None:
+        raise SmokeError("OpenRouter runtime configuration does not match this request.")
+    diagnostics["http_client_reused"] = not owned
+    token = runtime._diagnostics.set(diagnostics)
+    try:
+        return _run_smoke(context, config, diagnostics, runtime)
+    finally:
+        runtime._diagnostics.reset(token)
+        if owned:
+            runtime.close()
+
+
+def _run_smoke(
+    context: PlannerInput, config: OpenRouterConfig, diagnostics: dict, runtime: OpenRouterRuntime,
 ) -> PlannerOutput:
     timings = diagnostics.setdefault("timings_ms", {})
     external = {
@@ -512,92 +652,67 @@ def run_smoke(
         validation_failure=None,
         external_http=external,
         external_http_request_count=0,
+        provider_metadata_cache={
+            "status": None, "age_seconds": None, "ttl_seconds": config.provider_metadata_ttl_seconds,
+        },
     )
 
-    def restrict_headers(request: httpx.Request) -> None:
-        stage = "completion_request" if request.method == "POST" else "endpoint_catalog_request"
-        external[stage]["count"] += 1
-        diagnostics["external_http_request_count"] += 1
-        # The SDK also reads OpenAI-specific header overrides from the process environment.
-        request.headers = httpx.Headers({"Host": request.url.host, "Accept": "application/json"})
-        if request.method == "POST":
-            diagnostics["reasoning_configuration_sent"] = config.reasoning_enabled is not None
-            request.headers.update({
-                "Authorization": f"Bearer {config.api_key}",
-                "Content-Type": "application/json",
-                "Content-Length": str(len(request.content)),
-                # Keep the SDK's raw-response marker while discarding environment overrides.
-                "X-Stainless-Raw-Response": "true",
-            })
+    try:
+        endpoint, metadata = runtime.endpoint(diagnostics)
+    except httpx.HTTPStatusError as error:
+        diagnostics["provider_error"] = _error_details(error.response, config.api_key)
+        raise _status_failure(error.response.status_code) from None
+    except httpx.TimeoutException:
+        raise SmokeError("OpenRouter catalog verification timed out.") from None
+    except httpx.RequestError:
+        raise SmokeError("OpenRouter catalog verification failed because of a network error.") from None
+    except ValueError:
+        raise SmokeError("OpenRouter returned an invalid catalog response.") from None
 
-    with measure(timings, "http_client_setup"):
-        http = httpx.Client(
-            timeout=config.timeout, transport=transport, trust_env=False, follow_redirects=False,
-            event_hooks={"request": [restrict_headers]},
-        )
-    with http:
-        try:
-            try:
-                with measure(timings, "endpoint_catalog_request"):
-                    response = http.get(f"{config.base_url}/models/{config.model}/endpoints")
-            finally:
-                if external["endpoint_catalog_request"]["count"]:
-                    external["endpoint_catalog_request"]["duration_ms"] = timings["endpoint_catalog_request"]
-            with measure(timings, "provider_validation"):
-                response.raise_for_status()
-                endpoint = select_endpoint(response.json(), config)
-        except httpx.HTTPStatusError as error:
-            diagnostics["provider_error"] = _error_details(error.response, config.api_key)
-            raise _status_failure(error.response.status_code) from None
-        except httpx.TimeoutException:
-            raise SmokeError("OpenRouter catalog verification timed out.") from None
-        except httpx.RequestError:
-            raise SmokeError("OpenRouter catalog verification failed because of a network error.") from None
-        except ValueError:
-            raise SmokeError("OpenRouter returned an invalid catalog response.") from None
-
-        with measure(timings, "input_adapter"):
-            request = build_request(context, config, endpoint)
-        diagnostics["endpoint"] = endpoint.tag
-        diagnostics["supported_parameters"] = sorted(endpoint.supported_parameters)
-        diagnostics["parallel_tool_calls"] = "included as false" if "parallel_tool_calls" in request else "omitted"
-        diagnostics["native_request"] = request
-        extra_body = {key: request[key] for key in ("provider", "reasoning") if key in request}
-        sdk_body = {key: value for key, value in request.items() if key not in extra_body}
-        started = perf_counter()
-        try:
-            with measure(timings, "sdk_client_setup"):
-                client = OpenAI(
-                    api_key=config.api_key, base_url=config.base_url, timeout=config.timeout,
-                    max_retries=0, http_client=http, organization="", project="",
-                )
-            with measure(timings, "completion_request"):
-                raw = client.chat.completions.with_raw_response.create(
-                    **sdk_body, extra_body=extra_body,
-                )
-            with measure(timings, "completion_json_decode"):
-                payload = raw.http_response.json()
-        except APITimeoutError:
-            raise SmokeError("OpenRouter inference timed out.") from None
-        except APIConnectionError:
-            raise SmokeError("OpenRouter inference failed because of a network error.") from None
-        except APIStatusError as error:
-            diagnostics["provider_error"] = _error_details(error.response, config.api_key)
-            message = diagnostics["provider_error"].get("provider_message", "")
-            if config.reasoning_enabled is not None and error.status_code in {400, 422} and "reasoning" in message.casefold():
-                raise SmokeError("OpenRouter rejected the requested reasoning configuration.") from None
-            raise _status_failure(error.status_code) from None
-        except (APIError, ValueError):
-            diagnostics["validation_failure"] = {
-                "stage": "completion_json_decode", "category": "other_schema_validation_error",
-            }
-            raise SmokeError("OpenRouter returned a malformed completion.") from None
-        finally:
-            diagnostics["latency_ms"] = elapsed_ms(started)
-            if external["completion_request"]["count"]:
-                external["completion_request"]["duration_ms"] = timings["completion_request"]
+    with measure(timings, "input_adapter"):
+        request = build_request(context, config, endpoint)
+    diagnostics["endpoint"] = endpoint.tag
+    diagnostics["supported_parameters"] = sorted(endpoint.supported_parameters)
+    diagnostics["parallel_tool_calls"] = "included as false" if "parallel_tool_calls" in request else "omitted"
+    diagnostics["native_request"] = request
+    extra_body = {key: request[key] for key in ("provider", "reasoning") if key in request}
+    sdk_body = {key: value for key, value in request.items() if key not in extra_body}
+    started = perf_counter()
+    try:
+        with measure(timings, "completion_request"):
+            raw = runtime.sdk.chat.completions.with_raw_response.create(
+                **sdk_body, extra_body=extra_body,
+            )
+        with measure(timings, "completion_json_decode"):
+            payload = raw.http_response.json()
+    except APITimeoutError:
+        raise SmokeError("OpenRouter inference timed out.") from None
+    except APIConnectionError:
+        raise SmokeError("OpenRouter inference failed because of a network error.") from None
+    except APIStatusError as error:
+        if error.status_code in _STALE_METADATA_STATUSES:
+            runtime.invalidate(metadata)
+        diagnostics["provider_error"] = _error_details(error.response, config.api_key)
+        message = diagnostics["provider_error"].get("provider_message", "")
+        if config.reasoning_enabled is not None and error.status_code in {400, 422} and "reasoning" in message.casefold():
+            raise SmokeError("OpenRouter rejected the requested reasoning configuration.") from None
+        raise _status_failure(error.status_code) from None
+    except (APIError, ValueError):
+        diagnostics["validation_failure"] = {
+            "stage": "completion_json_decode", "category": "other_schema_validation_error",
+        }
+        raise SmokeError("OpenRouter returned a malformed completion.") from None
+    finally:
+        diagnostics["latency_ms"] = elapsed_ms(started)
+        if external["completion_request"]["count"]:
+            external["completion_request"]["duration_ms"] = timings["completion_request"]
     if isinstance(payload, dict) and payload.get("error"):
         diagnostics["provider_error"] = _error_details(raw.http_response, config.api_key, payload)
+        code = diagnostics["provider_error"].get("error_code")
+        if isinstance(code, str) and code.isdecimal():
+            code = int(code)
+        if code in _STALE_METADATA_STATUSES:
+            runtime.invalidate(metadata)
         raise SmokeError("OpenRouter returned an embedded provider error.")
     if not isinstance(payload, dict):
         diagnostics["validation_failure"] = {

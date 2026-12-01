@@ -85,7 +85,9 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         assert diagnostics["completion_token_budget_reached"] is False
         assert diagnostics["validation_failure"] is None
         assert diagnostics["timings_ms"]["total_backend"] >= 0
-        expect(page.locator("#timing-summary")).to_contain_text("External HTTP requests: 2")
+        expect(page.locator("#timing-summary")).to_contain_text(f"External HTTP requests: {2 if number == 1 else 1}")
+        expect(page.locator("#timing-summary")).to_contain_text(f"Metadata cache: {'miss' if number == 1 else 'hit'}")
+        expect(page.locator("#timing-summary")).to_contain_text("HTTP client: shared")
         page.select_option("#context-view", "after")
         assert_snapshot(page, planner)
         tasks = planner["state"]["tasks"]

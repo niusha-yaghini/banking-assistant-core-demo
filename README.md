@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 05.4.2 — Reasoning Configuration and Validation Diagnostics
+Phase 05.4.3 — Provider Metadata Cache and Client Reuse
 
 The local playground uses OpenRouter native tool calling to select a banking tool or return a direct answer. It displays the exact six-field pre-inference context, the validated decision, and the committed session snapshot. Model-derived arguments are unverified development data.
 
@@ -60,11 +60,13 @@ flowchart LR
     API --> Store[Stage session turn]
     Store --> Builder[Pre-inference Context Builder]
     Builder --> Adapter[Shared OpenRouter inference]
+    Adapter --> Cache[Bounded endpoint metadata cache]
+    Cache -->|Miss or expiry: endpoint GET| OR
     Adapter --> Commit[Validate and commit decision]
     Commit --> API
     API --> UI
     CLI[Standalone smoke CLI] --> Adapter
-    Adapter -->|Verified free route and native tools| OR[OpenRouter]
+    Adapter -->|Completion POST through lifespan-owned pool| OR[OpenRouter]
     OR -->|One native call or direct answer| Adapter
     Adapter -->|Validated decision and diagnostics| CLI
     Shared[Canonical PlannerInput, PlannerOutput, and Tools Catalog] --> Store
@@ -146,21 +148,26 @@ Interactive `allow` requires `LLM_SYNTHETIC_DEVELOPMENT_MODE=true` and explicit 
 
 ## Planner performance baseline
 
-Configuration is loaded when the application is created. After FastAPI validates the message, the handler stages the session, constructs pre-inference context, sets up an HTTP client, fetches the model's endpoint catalog, checks route eligibility, adapts the input, creates the SDK client, and submits one completion request. It decodes the completion JSON, parses the native decision, validates PlannerOutput, revalidates the inspection bundle, maps and commits the session update, builds post-processing context, and dumps the response model.
+Configuration loads when the application is created. FastAPI's lifespan opens one HTTP client and one OpenAI SDK client and closes the owned pool at shutdown. The message handler runs synchronous network I/O in a worker thread outside the session lock. It stages the request, builds pre-inference context, checks endpoint eligibility from technical metadata, submits one completion, validates the output, and commits the turn atomically.
 
-On success there are two external HTTP requests: one GET to the model-specific endpoints catalog and one POST for chat completion. There is no separate general models-catalog request. The SDK and HTTP client are created for each inference. The GET and POST share that turn's HTTP client and can reuse a connection if the connection remains open. The HTTP pool closes at the end of inference, so connections are not pooled across turns. Counted requests are client dispatch attempts, including failed attempts. An error before completion dispatch can leave the count at one or zero.
+Set `LLM_PROVIDER_METADATA_TTL_SECONDS=300` in local `.env` to specify a five-minute monotonic TTL, which is also the default. Use `0` to disable metadata caching while keeping the shared clients. The one-entry, process-local cache stores technical metadata for the selected endpoint. A lock serializes cold refreshes across sessions; completion calls can run concurrently. The cache is scoped to the immutable app configuration and discarded at shutdown. Each hit rechecks local pricing and capabilities. No credentials, request or response payloads, banking data, or authorization decisions enter the cache.
+
+On a miss, expiry, or disabled cache, a successful turn dispatches the endpoint-catalog GET and completion POST. On a hit it dispatches only the POST. There is no general models-catalog request. Expired or failed catalog responses cannot supply a route. HTTP or embedded errors with compatibility or pricing statuses (400, 402, 404, 422, 503) invalidate the entry used by that request, without retrying. Request-level zero pricing caps, pinned routing, privacy settings, and provider restrictions apply even on hits.
+
+`provider_metadata_cache` reports the status (`miss`, `hit`, `expired`, or `disabled`), cache age when known, and TTL. `http_client_reused` reports whether the app's lifespan-owned client served the request, including the first turn. It does not measure reuse of a particular TCP connection. The HTTP pool can reuse connections when available. The standalone smoke invocation owns and closes its own clients.
 
 | Diagnostic | Measurement |
 | --- | --- |
 | `timings_ms.session_staging`, `context_building` | Session lock and staging, then construction of the six-field context |
-| `http_client_setup`, `endpoint_catalog_request`, `provider_validation` | HTTP client creation, endpoint GET through body receipt, then catalog JSON decode and route checks |
-| `input_adapter`, `sdk_client_setup` | Native payload construction and SDK construction |
+| `metadata_cache_lock_wait`, `endpoint_catalog_request`, `provider_validation` | Cache-lock wait when enabled, endpoint GET through body receipt when dispatched, then route checks |
+| `input_adapter` | Native payload construction |
+| `http_client_setup`, `sdk_client_setup` | Client construction on the standalone path. Interactive clients initialize before message handling |
 | `completion_request`, `completion_json_decode` | SDK completion round trip through body receipt, then JSON decode |
 | `output_parsing`, `output_validation` | Native decision and argument JSON parsing, then Pydantic PlannerOutput validation |
 | `session_validation`, `session_commit` | Inspection bundle validation, then task/history mapping, lock wait, and atomic publication |
 | `post_processing_context`, `response_model_serialization` | Committed context building and response model construction plus JSON-compatible dump |
 | `total_backend` | Inclusive elapsed time inside the message handler through the response model dump. Excludes framework request validation, final JSON encoding, and transfer to the browser |
-| `latency_ms` | Compatibility metric spanning SDK setup through completion JSON decode on success, or through completion error handling on failure |
+| `latency_ms` | Completion submission through JSON decode on success, or through completion error handling on failure. Client setup has its own scope |
 
 Timings use a monotonic clock in milliseconds. The stage durations are individual scopes. The total and compatibility latency overlap those stages, and external HTTP durations repeat the corresponding GET/POST stage values. Do not sum them together. The measured stages need not sum exactly to the handler total. The per-handler timings appear on the submission response. Reloading a session retains the inference timings but lacks the original submission handler timings.
 
@@ -168,7 +175,7 @@ Timings use a monotonic clock in milliseconds. The stage durations are individua
 
 To collect a live baseline manually, start the app as above, open Chrome DevTools **Network**, and send the same synthetic balance question across several fresh sessions. Record the browser request duration, `total_backend`, `completion_request`, endpoint GET duration, and token counts for each turn. Run a separate sequence in one session to see how the full State and recent Chat History affect the prompt. Keep the model and data policy constant for comparison. Report the first turn separately from subsequent turns. No live calls are made by the automated suite.
 
-The developer reported about 5,790 ms browser time and 4,281 ms compatibility latency for one Nemotron balance turn. The roughly 1,509 ms difference was unmeasured and cannot be attributed from that sample. Provider wait, endpoint GET, client setup, browser transit, and growing context are candidates to measure. The next phase should target the largest repeatable cost first. If client setup or endpoint preflight dominates, evaluate connection reuse or metadata reuse separately. If the completion dominates, compare provider and token timings before optimizing reasoning or context.
+For the cache comparison, send the same synthetic input in fresh sessions after backend startup, again within the TTL, and after the TTL expires. Restart with `LLM_PROVIDER_METADATA_TTL_SECONDS=0` and repeat. Hold the model, reasoning mode, and policy constant. Record cache status, client reuse, external counts, endpoint and completion durations, backend and Chrome Network durations, schema validity, tool selection, and token counts. A cache hit has a null endpoint request duration. The developer's pre-change sample reported about 938 ms combined for client setup and endpoint lookup. Live savings and the remaining completion cost require manual measurement.
 
 ## Reasoning and validation diagnostics
 

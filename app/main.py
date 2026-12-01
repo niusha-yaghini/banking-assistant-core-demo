@@ -1,4 +1,5 @@
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
 
@@ -10,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .context_builder import ContextBuilder
 from .contracts import InferenceInspection, InteractiveSubmission, PlannerInput, SessionResponse, ToolRequest
-from .openrouter_smoke import OpenRouterConfig, SmokeError, load_config, redact_diagnostic, run_smoke
+from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, load_config, redact_diagnostic, run_smoke
 from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 
@@ -31,7 +32,6 @@ class TurnFailure(Exception):
 
 
 def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
-    app = FastAPI(title="Niusha Planner Playground")
     builder = ContextBuilder()
     config_error = None
     try:
@@ -40,9 +40,23 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         config = None
         config_error = str(error)
     requires_acknowledgement = config is not None and config.data_collection == "allow"
+    runtime = None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        nonlocal runtime
+        runtime = OpenRouterRuntime(config, transport) if config is not None else None
+        try:
+            yield
+        finally:
+            if runtime is not None:
+                runtime.close()
+                runtime = None
+
+    app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
 
     def plan(staged: SessionState) -> InferenceInspection:
-        if config is None:
+        if config is None or runtime is None:
             raise TurnFailure(503, "پیکربندی برنامه‌ریز آماده نیست.", {"configuration_error": config_error})
         if requires_acknowledgement and not config.synthetic_development_mode:
             raise TurnFailure(503, "برای ارسال با سیاست allow، حالت توسعهٔ ساختگی را فعال کنید.", {
@@ -60,7 +74,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ ساختگی استفاده کنید.", {})
         report: dict = {"timings_ms": timings}
         try:
-            output = run_smoke(pre, config, report, transport=transport)
+            output = run_smoke(pre, config, report, runtime=runtime)
         except SmokeError as error:
             provider_status = report.get("provider_error", {}).get("http_status")
             raise TurnFailure(
@@ -187,6 +201,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig, **extra) -> d
         "timings_ms": report.get("timings_ms", {}),
         "external_http": report.get("external_http"),
         "external_http_request_count": report.get("external_http_request_count", 0),
+        "provider_metadata_cache": report.get("provider_metadata_cache"),
+        "http_client_reused": report.get("http_client_reused"),
         "cost_usd": native.get("cost_usd"),
         "finish_reason": choices[0].get("finish_reason") if choices else None,
         "data_collection": config.data_collection,

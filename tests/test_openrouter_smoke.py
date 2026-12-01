@@ -1,11 +1,16 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app.contracts import ChatMessage, RequestToolHistory
+from app.main import create_app
 from app.openrouter_smoke import (
-    DEFAULT_MODEL, OpenRouterConfig, SmokeError, build_request,
+    DEFAULT_MODEL, OpenRouterConfig, OpenRouterRuntime, SmokeError, build_request,
     load_config, parse_decision, run_smoke, select_endpoint,
 )
 from scripts.smoke_test_openrouter import CASES, main, synthetic_context
@@ -34,6 +39,139 @@ def native_call(tool="balance", arguments='{"source": null}'):
 def completion(*, content=None, calls=None, finish="tool_calls"):
     message = {"role": "assistant", "content": content, "tool_calls": calls}
     return {"choices": [{"message": message, "finish_reason": finish}]}
+
+
+@pytest.mark.parametrize("value, expected", [(None, 300), ("0", 0), ("5.5", 5.5), ("-1", None), ("nan", None), ("bad", None)])
+def test_metadata_ttl_environment(tmp_path, monkeypatch, value, expected):
+    monkeypatch.delenv("LLM_PROVIDER_METADATA_TTL_SECONDS", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", TEST_KEY)
+    path = tmp_path / ".env"
+    if value is not None:
+        path.write_text(f"LLM_PROVIDER_METADATA_TTL_SECONDS={value}\n")
+    if expected is None:
+        with pytest.raises(SmokeError, match="LLM_PROVIDER_METADATA_TTL_SECONDS"):
+            load_config(path)
+    else:
+        assert load_config(path).provider_metadata_ttl_seconds == expected
+
+
+@pytest.mark.parametrize("ttl", [0, 10])
+def test_cache_expiry_and_failed_refresh(context, monkeypatch, ttl):
+    clock = [100]
+    monkeypatch.setattr("app.openrouter_smoke.monotonic", lambda: clock[0])
+    config = OpenRouterConfig(api_key=TEST_KEY, provider_metadata_ttl_seconds=ttl)
+    calls = []
+    fail_refresh = False
+
+    def handle(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(503) if fail_refresh else httpx.Response(200, json=catalog())
+        return httpx.Response(200, json=completion(calls=[native_call()]))
+
+    runtime = OpenRouterRuntime(config, httpx.MockTransport(handle))
+    try:
+        first, second = {}, {}
+        run_smoke(context, config, first, runtime=runtime)
+        clock[0] += 1
+        run_smoke(context, config, second, runtime=runtime)
+        assert first["provider_metadata_cache"]["status"] == ("miss" if ttl else "disabled")
+        assert second["provider_metadata_cache"]["status"] == ("hit" if ttl else "disabled")
+        assert second["external_http_request_count"] == (1 if ttl else 2)
+        assert "http_client_setup" not in second["timings_ms"]
+        if ttl:
+            assert second["provider_metadata_cache"]["age_seconds"] == 1
+            assert second["timings_ms"]["endpoint_catalog_request"] is None
+        clock[0] += ttl
+        refreshed = {}
+        run_smoke(context, config, refreshed, runtime=runtime)
+        assert refreshed["provider_metadata_cache"]["status"] == ("expired" if ttl else "disabled")
+        assert refreshed["external_http_request_count"] == 2
+        clock[0] += ttl
+        fail_refresh = True
+        failed = {}
+        with pytest.raises(SmokeError):
+            run_smoke(context, config, failed, runtime=runtime)
+        assert failed["provider_metadata_cache"]["status"] == ("expired" if ttl else "disabled")
+        assert calls[-1] == "GET" and failed["external_http_request_count"] == 1
+        fail_refresh = False
+        recovered = {}
+        run_smoke(context, config, recovered, runtime=runtime)
+        assert recovered["provider_metadata_cache"]["status"] == ("miss" if ttl else "disabled")
+    finally:
+        runtime.close()
+    assert runtime.http.is_closed
+
+
+@pytest.mark.parametrize("status", [402, 404, 429])
+def test_route_error_invalidation_does_not_retry(context, config, status):
+    calls = []
+    fail = False
+
+    def handle(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        return httpx.Response(status) if fail else httpx.Response(200, json=completion(calls=[native_call()]))
+
+    runtime = OpenRouterRuntime(config, httpx.MockTransport(handle))
+    try:
+        run_smoke(context, config, {}, runtime=runtime)
+        fail = True
+        with pytest.raises(SmokeError):
+            run_smoke(context, config, {}, runtime=runtime)
+        assert calls == ["GET", "POST", "POST"]
+        fail = False
+        run_smoke(context, config, {}, runtime=runtime)
+        assert calls[3:] == (["POST"] if status == 429 else ["GET", "POST"])
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("changes", [
+    {"api_key": "different-test-credential"}, {"data_collection": "allow"},
+    {"model": "other/model:free"}, {"reasoning_enabled": True}, {"max_tokens": 2048},
+])
+def test_runtime_rejects_other_configurations(context, config, changes):
+    runtime = OpenRouterRuntime(config, httpx.MockTransport(lambda request: pytest.fail("Unexpected network call")))
+    try:
+        with pytest.raises(SmokeError, match="configuration does not match"):
+            run_smoke(context, replace(config, **changes), {}, runtime=runtime)
+    finally:
+        runtime.close()
+
+
+def test_app_shares_one_client_and_cold_refresh_across_sessions(monkeypatch, config):
+    completions = Barrier(2, timeout=5)
+    methods = []
+    close_count = 0
+
+    class TrackedTransport(httpx.MockTransport):
+        def close(self):
+            nonlocal close_count
+            close_count += 1
+            super().close()
+
+    def handle(request):
+        methods.append(request.method)
+        if request.method == "GET":
+            return httpx.Response(200, json=catalog())
+        completions.wait()
+        return httpx.Response(200, json=completion(calls=[native_call()]))
+
+    monkeypatch.setattr("app.main.load_config", lambda: config)
+    with TestClient(create_app(transport=TrackedTransport(handle))) as client, ThreadPoolExecutor() as executor:
+        urls = [f"/api/sessions/{client.post('/api/sessions').json()['session_id']}/messages" for _ in range(2)]
+        pending = [executor.submit(client.post, url, json={"message": "Synthetic balance"}) for url in urls]
+        results = [future.result(timeout=10) for future in pending]
+        assert all(result.status_code == 200 for result in results)
+        reports = [result.json()["inference"]["diagnostics"] for result in results]
+        assert sorted(report["provider_metadata_cache"]["status"] for report in reports) == ["hit", "miss"]
+        assert sorted(report["external_http_request_count"] for report in reports) == [1, 2]
+        assert all(report["http_client_reused"] for report in reports)
+        assert methods == ["GET", "POST", "POST"]
+        assert close_count == 0
+    assert close_count == 1
 
 
 @pytest.fixture

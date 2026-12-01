@@ -72,8 +72,8 @@ def test_argument_profiling_preserves_provider_values(provider_app, source, warn
     assert "mock-test-credential" not in response.text
     timings = diagnostics["timings_ms"]
     assert {
-        "context_building", "http_client_setup", "endpoint_catalog_request", "provider_validation",
-        "input_adapter", "sdk_client_setup", "completion_request", "completion_json_decode",
+        "context_building", "metadata_cache_lock_wait", "endpoint_catalog_request", "provider_validation",
+        "input_adapter", "completion_request", "completion_json_decode",
         "output_parsing", "output_validation", "session_staging", "session_validation",
         "session_commit", "post_processing_context", "response_model_serialization", "total_backend",
     } == timings.keys()
