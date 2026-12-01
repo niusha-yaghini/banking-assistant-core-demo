@@ -7,10 +7,12 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.ollama import OllamaConfig, OllamaRuntime, load_planner_config
 from app.openrouter_smoke import SmokeError
+from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES
+from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE, envelope
 from scripts.smoke_test_ollama import BALANCE_REPRO, _diagnose_balance, _inspect_message
 
 
-MODEL = "qwen3:1.7b"
+MODEL = "qwen3:4b"
 
 
 def native_call(name="balance", **arguments):
@@ -53,18 +55,26 @@ def session(client):
     return f"/api/sessions/{initial['session_id']}", initial
 
 
-@pytest.mark.parametrize(("call", "content", "expected"), [
-    (native_call(source="حساب اصلی"), "", {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": "حساب اصلی"}}),
-    (native_call(source=None), "", {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": None}}),
-    (native_call("installment_payment", destination="وام ازدواج"), "", {
-        "type": "TOOL_REQUEST", "tool": "installment_payment", "arguments": {"destination": "وام ازدواج"},
-    }),
-    (native_call("money_transfer", amount=None, destination="علی"), "", {
-        "type": "TOOL_REQUEST", "tool": "money_transfer", "arguments": {"amount": None, "destination": "علی"},
-    }),
-    (None, "سلام، چطور کمکتان کنم؟", {"type": "FINAL_ANSWER", "message": "سلام، چطور کمکتان کنم؟"}),
+@pytest.mark.parametrize(("message", "call", "content", "expected", "reply"), [
+    ("موجودی کارت اصلی", native_call(**BALANCE), "", envelope(
+        operation="CREATE_TASK", tool="balance", slots=BALANCE,
+        decision={"type": "TOOL_REQUEST", "tool": "balance"},
+    ), "balance"),
+    ("موجودی چقدره؟", native_call(**BALANCE_EMPTY), "", envelope(
+        operation="CREATE_TASK", tool="balance", slots=BALANCE_EMPTY,
+        decision={"type": "ASK_CLARIFICATION", "slot": "source_type"},
+    ), CLARIFICATIONS["source_type"]),
+    ("پرداخت قسط ازدواج", native_call("installment_payment", **INSTALLMENT), "", envelope(
+        operation="CREATE_TASK", tool="installment_payment", slots=INSTALLMENT,
+        decision={"type": "TOOL_REQUEST", "tool": "installment_payment"},
+    ), "installment_payment"),
+    (TRANSFER_MESSAGE, native_call("money_transfer", **TRANSFER), "", envelope(
+        operation="CREATE_TASK", tool="money_transfer", slots=TRANSFER,
+        decision={"type": "TOOL_REQUEST", "tool": "money_transfer"},
+    ), "money_transfer"),
+    ("سلام", None, json.dumps(envelope()), envelope(), SOCIAL_REPLIES["greeting"]),
 ])
-def test_local_chat_contract_and_diagnostics(local_app, call, content, expected):
+def test_local_chat_contract_and_diagnostics(local_app, message, call, content, expected, reply):
     requests = []
 
     def chat(body):
@@ -73,7 +83,7 @@ def test_local_chat_contract_and_diagnostics(local_app, call, content, expected)
 
     with TestClient(local_app(chat)) as client:
         url, initial = session(client)
-        result = client.post(f"{url}/messages", json={"message": "پیام ساختگی"}).json()
+        result = client.post(f"{url}/messages", json={"message": message}).json()
         assert result["inference"]["output"] == expected
         assert len(requests) == 1
         request = requests[0]
@@ -83,9 +93,9 @@ def test_local_chat_contract_and_diagnostics(local_app, call, content, expected)
         assert request["options"] == {"temperature": 0, "num_ctx": 4096, "num_predict": 1024}
         before = result["inference"]["pre_inference"]
         assert len(before) == 6 and before["state"] == initial["planner_input"]["state"]
-        assert request["messages"][-1] == {"role": "user", "content": "پیام ساختگی"}
+        assert request["messages"][-1] == {"role": "user", "content": message}
         assert request["tools"] == [{"type": "function", "function": item} for item in before["tools_catalog"]]
-        assert result["messages"][-1]["content"] == expected.get("tool", content)
+        assert result["messages"][-1]["content"] == reply
         diagnostics = result["inference"]["diagnostics"]
         assert diagnostics["model"] == MODEL and diagnostics["provider"] == "ollama"
         assert diagnostics["schema_validation"] == "passed"
@@ -162,7 +172,7 @@ def test_standalone_balance_diagnostic_changes_only_wire_tools(capsys, inspect_n
         requests.append(body)
         payload = (
             native_response(content='{"name":"balance","arguments":{"source":"حساب اصلیم"}}')
-            if len(requests) == 1 else native_response(native_call(source="حساب اصلیم"))
+            if len(requests) == 1 else native_response(native_call(source_type="account", source_reference="حساب اصلیم"))
         )
         return httpx.Response(200, json=payload)
 
@@ -190,7 +200,7 @@ def test_standalone_balance_diagnostic_changes_only_wire_tools(capsys, inspect_n
 def test_native_inspection_redacts_thought_markup_and_credentials():
     message = {
         "content": "<think>hidden reasoning</think>",
-        "tool_calls": [native_call(source="Bearer private-token")],
+        "tool_calls": [native_call(source_type="account", source_reference="Bearer private-token")],
         "thinking": "also hidden",
     }
     displayed = json.dumps(_inspect_message(message))
@@ -247,14 +257,15 @@ def test_environment_preserves_explicit_zero(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("decision", [
-    {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": None}},
-    {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": "کارتم"}},
-    {"type": "TOOL_REQUEST", "tool": "installment_payment", "arguments": {"destination": "وام ازدواج"}},
-    {"type": "TOOL_REQUEST", "tool": "money_transfer", "arguments": {"amount": "پنجاه هزار تومان", "destination": "علی"}},
-    {"type": "FINAL_ANSWER", "message": "سلام"},
+@pytest.mark.parametrize(("message", "decision", "reply"), [
+    ("موجودی کارتم چقدره", envelope(
+        operation="CREATE_TASK", tool="balance",
+        slots={"source_type": "card", "source_reference": "کارتم"},
+        decision={"type": "TOOL_REQUEST", "tool": "balance"},
+    ), "balance"),
+    ("سلام", envelope(), SOCIAL_REPLIES["greeting"]),
 ])
-def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, decision):
+def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, message, decision, reply):
     monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(
         num_gpu=0, num_thread=8, output_mode="structured", few_shot=True,
     ))
@@ -268,26 +279,24 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
         assert [item["name"] for item in catalog] == ["balance", "installment_payment", "money_transfer"]
         format_schema = body["format"]
         assert "$ref" not in json.dumps(format_schema) and "discriminator" not in json.dumps(format_schema)
-        branches = format_schema["anyOf"]
-        assert len(branches) == 4
-        assert all(branch["additionalProperties"] is False for branch in branches)
-        assert branches[-1]["properties"]["type"]["const"] == "FINAL_ANSWER"
-        for branch, tool in zip(branches[:-1], catalog, strict=True):
-            assert branch["properties"]["tool"]["const"] == tool["name"]
-            args = branch["properties"]["arguments"]
-            assert args["additionalProperties"] is False
-            assert args["required"] == tool["parameters"]["required"]
-            assert all({"type": "null"} in schema["anyOf"] for schema in args["properties"].values())
+        assert set(format_schema["required"]) == {"state_update", "decision"}
+        updates = format_schema["properties"]["state_update"]["anyOf"]
+        tools = [branch["properties"]["tool"]["const"] for branch in updates if "tool" in branch["properties"]]
+        assert tools == [tool["name"] for tool in catalog] * 2
+        assert all(branch["additionalProperties"] is False for branch in updates)
+        decisions = format_schema["properties"]["decision"]["anyOf"]
+        assert {branch["properties"]["type"]["const"] for branch in decisions} == {
+            "TOOL_REQUEST", "ASK_CLARIFICATION", "SOCIAL_RESPONSE", "UNSUPPORTED_REQUEST", "CANCEL_TASK",
+        }
         return httpx.Response(200, json=native_response(content=json.dumps(decision, ensure_ascii=False)))
 
     with TestClient(local_app(infer)) as client:
         url, _ = session(client)
-        message = "موجودی کارتم چقدره" if decision.get("arguments") == {"source": "کارتم"} else "پیام ساختگی"
         result = client.post(f"{url}/messages", json={"message": message})
         assert result.status_code == 200
         payload = result.json()
         assert payload["inference"]["output"] == decision
-        assert payload["messages"][-1]["content"] == (decision.get("tool") or decision["message"])
+        assert payload["messages"][-1]["content"] == reply
         assert len(payload["inference"]["pre_inference"]) == 6
         assert payload["inference"]["diagnostics"]["ollama_execution"] == {
             "requested_num_gpu": 0, "requested_num_thread": 8, "output_mode": "structured", "few_shot": True,
@@ -297,14 +306,19 @@ def test_structured_adapter_commits_canonical_decisions(local_app, monkeypatch, 
 
 @pytest.mark.parametrize(("content", "finish"), [
     ("{", "stop"),
-    ('{"type":"TOOL_REQUEST","tool":"unknown","arguments":{"source":null}}', "stop"),
-    ('{"type":"TOOL_REQUEST","tool":"balance","arguments":{"source":12}}', "stop"),
-    ('{"type":"TOOL_REQUEST","tool":"balance","arguments":{"source":null,"extra":"hidden-value"}}', "stop"),
-    ('{"type":"TOOL_REQUEST","tool":"balance","arguments":{}}', "stop"),
-    ('{"type":"TOOL_REQUEST","tool":"balance","arguments":{"destination":"علی"}}', "stop"),
-    ('{"type":"FINAL_ANSWER","message":"سلام","extra":null}', "stop"),
-    ('{"type":"FINAL_ANSWER","message":"سلام","message":"duplicate"}', "stop"),
-    ('{"type":"FINAL_ANSWER","message":"سلام"}', "length"),
+    ('{"type":"FINAL_ANSWER","message":"سلام"}', "stop"),
+    (json.dumps(envelope(operation="CREATE_TASK", tool="unknown", slots={}, decision={
+        "type": "TOOL_REQUEST", "tool": "balance",
+    })), "stop"),
+    (json.dumps(envelope(operation="CREATE_TASK", tool="balance", slots={
+        **BALANCE_EMPTY, "source_reference": 12,
+    })), "stop"),
+    (json.dumps(envelope(operation="CREATE_TASK", tool="balance", slots={
+        **BALANCE_EMPTY, "extra": "hidden-value",
+    })), "stop"),
+    (json.dumps(envelope(operation="CREATE_TASK", tool="balance", slots={})), "stop"),
+    ('{"state_update":{"operation":"NO_CHANGE","expected_version":0},"decision":{},"decision":{}}', "stop"),
+    (json.dumps(envelope()), "length"),
 ])
 def test_invalid_structured_decisions_remain_atomic(local_app, monkeypatch, content, finish):
     monkeypatch.setattr("app.main.load_config", lambda: OllamaConfig(output_mode="structured"))

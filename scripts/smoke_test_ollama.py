@@ -10,11 +10,12 @@ from app.contracts import UserRequest
 from app.ollama import OllamaConfig, OllamaRuntime, load_planner_config
 from app.openrouter_smoke import SmokeError, redact_diagnostic
 from app.state import SessionState
-from scripts.smoke_test_openrouter import CASES, synthetic_context
+from scripts.smoke_test_openrouter import CASES, compare_output, synthetic_context
 
 
 BALANCE_REPRO = "موجودی حساب اصلیم رو بگو"
-BALANCE_EXPECTED = {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": "حساب اصلیم"}}
+BALANCE_EXPECTED = {"type": "TOOL_REQUEST", "tool": "balance",
+                    "slots": {"source_type": "account", "source_reference": "حساب اصلیم"}}
 
 
 def _inspect_message(message: object) -> dict:
@@ -49,7 +50,7 @@ def _inspect_message(message: object) -> dict:
                     "arguments": {
                         key: safe_text(value) if isinstance(value, str) else
                         None if value is None else {"type": type(value).__name__}
-                        for key, value in arguments.items() if key in {"source", "amount", "destination"}
+                        for key, value in arguments.items() if key in {"source_type", "source_reference"}
                     } if isinstance(arguments, dict) else None,
                 },
             })
@@ -71,7 +72,7 @@ def _diagnose_balance(runtime: OllamaRuntime, inspect_native: bool) -> int:
             ).model_dump()
         except SmokeError as error:
             report["error"] = str(error)
-        matches = output == BALANCE_EXPECTED
+        matches = output is not None and all(compare_output(output, BALANCE_EXPECTED))
         all_match = all_match and matches
         print(json.dumps({
             "case": "balance-reproduction",
@@ -115,16 +116,11 @@ def main() -> int:
                 output = runtime.plan(synthetic_context(text), report).model_dump()
             except SmokeError as error:
                 report["error"] = str(error)
-            matches = output is not None and output["type"] == expected["type"] and (
-                output.get("tool") == expected.get("tool")
-            )
-            success = success and matches
+            matches, slots_match = compare_output(output, expected) if output is not None else (False, None)
+            success = success and matches and slots_match is not False
             print(json.dumps({
                 "case": name, "expected": expected, "decision_matches": matches,
-                "argument_exact_match": (
-                    output.get("arguments") == expected["arguments"]
-                    if matches and "arguments" in expected else None
-                ),
+                "slots_exact_match": slots_match,
                 "output": output, "diagnostics": report,
             }, ensure_ascii=False))
     finally:

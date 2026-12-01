@@ -1,72 +1,59 @@
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from app.contracts import PlannerOutput, ToolCallRecord
 from app.tools_catalog import TOOLS_CATALOG
+from conftest import BALANCE, INSTALLMENT, TRANSFER, envelope
 
 
-ADAPTER = TypeAdapter(PlannerOutput)
-
-
-def test_catalog_contains_exactly_the_three_primary_tools():
-    assert [tool.name for tool in TOOLS_CATALOG] == [
-        "balance", "installment_payment", "money_transfer",
-    ]
-
-
-@pytest.mark.parametrize("definition, fields", tuple(zip(
-    TOOLS_CATALOG, [("source",), ("destination",), ("amount", "destination")], strict=True
+@pytest.mark.parametrize("definition, slots", tuple(zip(
+    TOOLS_CATALOG, [BALANCE, INSTALLMENT, TRANSFER], strict=True,
 )))
-def test_catalog_schema_matches_decision_and_history_validation(definition, fields):
+def test_catalog_schema_matches_proposal_and_history(definition, slots):
     schema = definition.parameters
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
-    assert schema["required"] == list(fields)
-    assert set(schema["properties"]) == set(fields)
-    for prop in schema["properties"].values():
-        assert prop["type"] == ["string", "null"]
-        assert prop["description"]
+    assert schema["required"] == list(slots)
+    assert set(schema["properties"]) == set(slots)
 
-    def decision(arguments):
-        return ADAPTER.validate_python({
-            "type": "TOOL_REQUEST", "tool": definition.name, "arguments": arguments,
-        })
+    def proposal(values):
+        return PlannerOutput.model_validate(envelope(
+            operation="CREATE_TASK", tool=definition.name, slots=values,
+            decision={"type": "TOOL_REQUEST", "tool": definition.name},
+        ))
 
-    def call(arguments):
+    def call(values):
         return ToolCallRecord.model_validate({
-            "tool": definition.name, "arguments": arguments, "call_id": "CALL_001",
+            "tool": definition.name, "arguments": values, "call_id": "CALL_001",
             "step": 1, "status": "selected", "result": None,
         })
 
-    nullable = dict.fromkeys(fields)
-    for arguments in (nullable, dict.fromkeys(fields, "۵۰ هزار تومان")):
-        assert decision(arguments).arguments.model_dump() == call(arguments).arguments.model_dump() == arguments
-    for invalid in (
-        {field: None for field in fields[1:]},
-        {**nullable, "unexpected": None},
-        {**nullable, fields[0]: 50},
-    ):
+    nullable = dict.fromkeys(slots)
+    for values in (nullable, slots):
+        assert proposal(values).state_update.slots.model_dump() == call(values).arguments.model_dump() == values
+    first = next(iter(slots))
+    for invalid in ({}, {**nullable, "unexpected": None}, {**nullable, first: 50}):
         with pytest.raises(ValidationError):
-            decision(invalid)
+            proposal(invalid)
         with pytest.raises(ValidationError):
             call(invalid)
 
 
-def test_final_answer_preserves_original_message():
-    payload = {"type": "FINAL_ANSWER", "message": "سلام، چطور می‌توانم کمکتان کنم؟"}
-    assert ADAPTER.validate_python(payload).model_dump() == payload
+def test_social_response_is_a_bounded_identifier():
+    assert PlannerOutput.model_validate(envelope()).model_dump() == envelope()
 
 
 @pytest.mark.parametrize("payload", [
-    {"type": "FINAL_ANSWER", "message": " \t"},
-    {"type": "FINAL_ANSWER", "message": 123},
-    {"type": "FINAL_ANSWER", "message": "سلام", "tool": "balance"},
-    {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": None}, "message": "سلام"},
-    {"type": "TOOL_REQUEST", "tool": "unknown", "arguments": {}},
-    {"type": "TOOL_REQUEST", "tool": "balance", "arguments": {"destination": None}},
-    {"type": "TOOL_REQUEST", "tool": "balance", "arguments": [{"source": None}]},
-    {"type": "ANSWER", "message": "سلام"},
+    {"type": "FINAL_ANSWER", "message": "سلام"},
+    envelope(decision={"type": "SOCIAL_RESPONSE", "response_id": "balance"}),
+    envelope(decision={"type": "UNSUPPORTED_REQUEST", "message": "سلام"}),
+    envelope(decision={"type": "ASK_CLARIFICATION", "slot": "unknown"}),
+    envelope(version="0"),
+    envelope(version=True),
+    envelope(operation="CANCEL_TASK"),
+    envelope(operation="UPDATE_TASK", tool="balance", slots=BALANCE),
+    envelope(operation="CREATE_TASK", tool="balance", slots=INSTALLMENT),
 ])
 def test_rejects_invalid_or_mixed_decisions(payload):
     with pytest.raises(ValidationError):
-        ADAPTER.validate_python(payload)
+        PlannerOutput.model_validate(payload)

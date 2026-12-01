@@ -29,24 +29,34 @@ class ChatMessage(BaseModel):
 ToolName = Literal["balance", "installment_payment", "money_transfer"]
 
 
-class BalanceSlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    source: str | None
+class StrictContract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
 
 
-class InstallmentPaymentSlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    destination: str | None
+class BalanceSlots(StrictContract):
+    source_type: Literal["account", "card"] | None
+    source_reference: MessageText | None
 
 
-class MoneyTransferSlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    amount: str | None
-    destination: str | None
+class InstallmentPaymentSlots(StrictContract):
+    loan_reference: MessageText | None
+    installment_reference: MessageText | None
+    source_reference: MessageText | None
 
 
-class EmptySlots(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class TransferAmount(StrictContract):
+    raw_text: MessageText | None
+    digit: int | None = Field(gt=0)
+    unit: Literal["rial", "toman"] | None
+    rial: int | None = Field(gt=0)
+
+
+class MoneyTransferSlots(StrictContract):
+    amount: TransferAmount | None
+    transfer_method: Literal["card", "account", "recipient"] | None
+    source_reference: MessageText | None
+    recipient_name: MessageText | None
+    destination_reference: MessageText | None
 
 
 class BalanceArguments(BaseModel):
@@ -103,50 +113,120 @@ class ToolRequest(BaseModel):
     _validate_arguments = field_validator("arguments", mode="before")(validate_tool_arguments)
 
 
-PlannerOutput = Annotated[FinalAnswer | ToolRequest, Field(discriminator="type")]
+LegacyDecision = Annotated[FinalAnswer | ToolRequest, Field(discriminator="type")]
+
+SlotName = Literal[
+    "source_type", "source_reference", "loan_reference", "installment_reference",
+    "amount", "transfer_method", "recipient_name", "destination_reference",
+]
+TaskStatus = Literal["COLLECTING_SLOTS", "READY", "SELECTED", "CANCELLED"]
+TaskSlots = BalanceSlots | InstallmentPaymentSlots | MoneyTransferSlots
+TASK_SLOT_MODELS = {
+    "balance": BalanceSlots,
+    "installment_payment": InstallmentPaymentSlots,
+    "money_transfer": MoneyTransferSlots,
+}
 
 
-class TaskRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+def validate_task_slots(value: object, info: ValidationInfo) -> object:
+    tool = info.data.get("tool")
+    return TASK_SLOT_MODELS[tool].model_validate(value) if tool is not None else value
 
+
+class TaskRecord(StrictContract):
     task_id: str
     request_id: str
+    status: TaskStatus
+    required_slots: list[SlotName]
+    missing_slots: list[SlotName]
+    awaiting_clarification_slot: SlotName | None
+    state_version: int = Field(ge=1)
 
 
 class BalanceTask(TaskRecord):
     tool: Literal["balance"]
-    status: Literal["selected"]
     slots: BalanceSlots
 
 
 class InstallmentPaymentTask(TaskRecord):
     tool: Literal["installment_payment"]
-    status: Literal["selected"]
     slots: InstallmentPaymentSlots
 
 
 class MoneyTransferTask(TaskRecord):
     tool: Literal["money_transfer"]
-    status: Literal["selected"]
     slots: MoneyTransferSlots
 
 
-class FailedTask(TaskRecord):
-    tool: Literal[None]
-    status: Literal["failed"]
-    slots: EmptySlots
-
-
 Task = Annotated[
-    BalanceTask | InstallmentPaymentTask | MoneyTransferTask | FailedTask,
+    BalanceTask | InstallmentPaymentTask | MoneyTransferTask,
     Field(discriminator="tool"),
 ]
 
 
-class State(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class State(StrictContract):
+    version: int = Field(default=0, ge=0)
     tasks: list[Task] = Field(default_factory=list)
+
+
+class StateProposal(StrictContract):
+    expected_version: int = Field(ge=0)
+
+
+class TaskSlotsProposal(StateProposal):
+    tool: ToolName
+    slots: TaskSlots
+
+    _validate_slots = field_validator("slots", mode="before")(validate_task_slots)
+
+
+class CreateTask(TaskSlotsProposal):
+    operation: Literal["CREATE_TASK"]
+
+
+class UpdateTask(TaskSlotsProposal):
+    operation: Literal["UPDATE_TASK"]
+    task_id: MessageText
+
+
+class CancelTask(StateProposal):
+    operation: Literal["CANCEL_TASK"]
+    task_id: MessageText
+
+
+class NoChange(StateProposal):
+    operation: Literal["NO_CHANGE"]
+
+
+class SelectTool(StrictContract):
+    type: Literal["TOOL_REQUEST"]
+    tool: ToolName
+
+
+class AskClarification(StrictContract):
+    type: Literal["ASK_CLARIFICATION"]
+    slot: SlotName
+
+
+class SocialResponse(StrictContract):
+    type: Literal["SOCIAL_RESPONSE"]
+    response_id: Literal["greeting", "thanks", "goodbye"]
+
+
+class UnsupportedRequest(StrictContract):
+    type: Literal["UNSUPPORTED_REQUEST"]
+
+
+class CancelDecision(StrictContract):
+    type: Literal["CANCEL_TASK"]
+
+
+class PlannerOutput(StrictContract):
+    state_update: Annotated[CreateTask | UpdateTask | CancelTask | NoChange, Field(discriminator="operation")]
+    decision: Annotated[
+        SelectTool | AskClarification | SocialResponse | UnsupportedRequest | CancelDecision,
+        Field(discriminator="type"),
+    ]
 
 
 class ToolDefinition(BaseModel):
@@ -155,17 +235,15 @@ class ToolDefinition(BaseModel):
     parameters: dict[str, JsonValue]
 
 
-class ToolCallRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ToolCallRecord(StrictContract):
     call_id: str
     step: int = Field(gt=0, strict=True)
     tool: ToolName
-    arguments: ToolArguments
+    arguments: TaskSlots
     status: Literal["selected", "running", "success", "failed", "skipped"]
     result: dict[str, JsonValue] | None
 
-    _validate_arguments = field_validator("arguments", mode="before")(validate_tool_arguments)
+    _validate_arguments = field_validator("arguments", mode="before")(validate_task_slots)
 
 
 class RequestToolHistory(BaseModel):

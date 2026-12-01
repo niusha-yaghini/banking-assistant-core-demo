@@ -5,16 +5,15 @@ from threading import Lock
 from time import perf_counter
 from uuid import uuid4
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import JsonValue, ValidationError
 
 from .contracts import (
-    ChatMessage, InferenceInspection, MessageSubmission, RequestToolHistory, State, Task,
-    ToolCallRecord, ToolName, ToolRequest, UserRequest,
+    ChatMessage, InferenceInspection, MessageSubmission, RequestToolHistory, State,
+    ToolCallRecord, ToolName, UserRequest,
 )
 from .profiling import elapsed_ms, measure
-
-
-TASK_ADAPTER = TypeAdapter(Task)
+from .task_policy import TaskProposalError, apply_proposal
+from .tools_catalog import TOOLS_CATALOG
 
 
 @dataclass
@@ -133,28 +132,23 @@ class SessionStore:
         try:
             planned = self._plan(staged)
             with measure(timings, "session_validation"):
-                inference = InferenceInspection.model_validate(planned.model_dump())
-            started = perf_counter()
-            decision = inference.output
-            task_ids = {"task_id": f"TASK_{uuid4().hex}", "request_id": request.request_id}
-            if isinstance(decision, ToolRequest):
-                arguments = decision.arguments.model_dump()
-                task = TASK_ADAPTER.validate_python({
-                    **task_ids, "tool": decision.tool, "status": "selected", "slots": arguments,
-                })
-                staged.tools_history[-1] = append_call(
-                    staged.tools_history[-1], decision.tool, arguments
+                try:
+                    inference = InferenceInspection.model_validate(planned.model_dump())
+                except ValidationError:
+                    raise TaskProposalError("The proposed decision failed validation.") from None
+                next_state, reply, selected = apply_proposal(
+                    current.state, inference.output, request.request_id, request.message,
+                    {tool.name for tool in TOOLS_CATALOG},
                 )
-                reply = decision.tool
-            else:
-                task = TASK_ADAPTER.validate_python({
-                    **task_ids, "tool": None, "status": "failed", "slots": {},
-                })
-                reply = decision.message
+            started = perf_counter()
+            if selected is not None:
+                staged.tools_history[-1] = append_call(
+                    staged.tools_history[-1], selected.tool, selected.slots.model_dump()
+                )
             staged.messages.append(ChatMessage(role="assistant", content=reply))
             state = replace(
                 staged,
-                state=State(tasks=[*current.state.tasks, task]),
+                state=next_state,
                 inference=inference,
             )
             with self._lock:

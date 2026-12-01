@@ -1,8 +1,9 @@
-from .contracts import TOOL_ARGUMENT_MODELS, ToolDefinition, ToolName
+from .contracts import TASK_SLOT_MODELS, ToolDefinition, ToolName
+from .planner_schema import inline_schema
 
 
 def define_tool(name: ToolName, description: str) -> ToolDefinition:
-    schema = TOOL_ARGUMENT_MODELS[name].model_json_schema()
+    schema = inline_schema(TASK_SLOT_MODELS[name].model_json_schema())
     schema.pop("title", None)
     for property_schema in schema["properties"].values():
         property_schema.pop("title", None)
@@ -14,7 +15,7 @@ def define_tool(name: ToolName, description: str) -> ToolDefinition:
 
 
 TOOLS_CATALOG = (
-    define_tool("balance", "Retrieve the user's account or card balance."),
-    define_tool("installment_payment", "Handle a user's request to pay a loan installment."),
-    define_tool("money_transfer", "Handle a user's request to transfer money."),
+    define_tool("balance", "Select a balance inquiry. References are verbatim user mentions, such as کارتم."),
+    define_tool("installment_payment", "Select loan installment payment. Copy any mentioned loan, installment and source."),
+    define_tool("money_transfer", "Select a transfer. Copy the amount expression and any mentioned source or recipient."),
 )

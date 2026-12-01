@@ -13,7 +13,8 @@ from app.openrouter_smoke import (
     DEFAULT_MODEL, OpenRouterConfig, OpenRouterRuntime, SmokeError, build_request,
     load_config, parse_decision, run_smoke, select_endpoint,
 )
-from scripts.smoke_test_openrouter import CASES, main, synthetic_context
+from scripts.smoke_test_openrouter import CASES, compare_output, main, synthetic_context
+from conftest import envelope
 
 
 TEST_KEY = "mock-test-credential"
@@ -29,7 +30,7 @@ def catalog(**endpoint_changes):
     return {"data": {"id": DEFAULT_MODEL, "endpoints": [{**endpoint, **endpoint_changes}]}}
 
 
-def native_call(tool="balance", arguments='{"source": null}'):
+def native_call(tool="balance", arguments='{"source_type": null, "source_reference": null}'):
     return {
         "id": "call_mock", "type": "function",
         "function": {"name": tool, "arguments": arguments},
@@ -273,8 +274,8 @@ def test_explicit_reasoning_on_unsupported_route_stops_before_post(context):
 @pytest.mark.parametrize("payload, category", [
     (completion(calls=[native_call(arguments="{")]), "malformed_arguments_json"),
     (completion(calls=[native_call(arguments="{}")]), "missing_required_argument"),
-    (completion(calls=[native_call(arguments='{"source":null,"extra":"PRIVATE_VALUE"}')]), "unexpected_argument"),
-    (completion(calls=[native_call(arguments='{"source":{"value":"PRIVATE_VALUE"}}')]), "invalid_argument_type"),
+    (completion(calls=[native_call(arguments='{"source_type":null,"source_reference":null,"extra":"PRIVATE_VALUE"}')]), "unexpected_argument"),
+    (completion(calls=[native_call(arguments='{"source_type":null,"source_reference":{"value":"PRIVATE_VALUE"}}')]), "invalid_argument_type"),
     (completion(calls=[native_call(tool="not_a_tool")]), "unknown_tool"),
     (completion(calls=[native_call(), native_call()]), "multiple_tool_calls"),
     (completion(content="", finish="stop"), "empty_response"),
@@ -298,13 +299,13 @@ def test_decision_failure_reports_structure_without_raw_values(context, config, 
         assert "pydantic_locations" not in failure
     if category == "missing_required_argument":
         assert failure["argument_json_parsed"] is True
-        assert failure["missing_required_arguments"] == ["source"]
-        assert ["TOOL_REQUEST", "arguments", "source"] in failure["pydantic_locations"]
+        assert failure["missing_required_arguments"] == ["source_type", "source_reference"]
+        assert ["state_update", "CREATE_TASK", "slots", "source_reference"] in failure["pydantic_locations"]
         assert failure["finish_reason"] == "tool_calls"
     if category == "unexpected_argument":
         assert failure["unexpected_arguments"] == ["extra"]
     if category == "invalid_argument_type":
-        assert failure["invalid_argument_types"] == [{"argument": "source", "expected_type": "string_or_null"}]
+        assert failure["invalid_argument_types"] == [{"argument": "source_reference", "expected_type": "string_or_null"}]
     assert "PRIVATE_VALUE" not in repr(diagnostics)
     assert TEST_KEY not in repr(diagnostics)
 
@@ -361,18 +362,19 @@ def test_native_request_keeps_context_untrusted_and_schemas_unchanged(context, c
     assert TEST_KEY not in json.dumps(request)
 
 
-@pytest.mark.parametrize("case", ["balance", "installment", "transfer"])
-def test_valid_native_tool_calls(context, case):
+@pytest.mark.parametrize("case, tool", [
+    ("balance", "balance"), ("installment", "installment_payment"), ("transfer", "money_transfer"),
+])
+def test_valid_native_tool_calls(context, case, tool):
     _, expected = CASES[case]
-    reply = completion(calls=[native_call(expected["tool"], json.dumps(expected["arguments"]))])
-    assert parse_decision(reply, context).model_dump() == expected
+    reply = completion(calls=[native_call(tool, json.dumps(expected["slots"]))])
+    assert all(compare_output(parse_decision(reply, context).model_dump(), expected))
 
 
-def test_direct_answer_and_explicit_null(context):
-    assert parse_decision(completion(content="سلام", finish="stop"), context).model_dump() == {
-        "type": "FINAL_ANSWER", "message": "سلام",
-    }
-    assert parse_decision(completion(calls=[native_call()]), context).arguments.source is None
+def test_bounded_social_response_and_explicit_null(context):
+    social = envelope()
+    assert parse_decision(completion(content=json.dumps(social), finish="stop"), context).model_dump() == social
+    assert parse_decision(completion(calls=[native_call()]), context).state_update.slots.source_reference is None
 
 
 @pytest.mark.parametrize("reply, error", [
@@ -383,7 +385,7 @@ def test_direct_answer_and_explicit_null(context):
     (completion(calls=[native_call(arguments='{"source":null,"unexpected":0}')]), "schema"),
     (completion(calls=[native_call(), native_call()]), "Multiple"),
     (completion(content="hello", calls=[native_call()]), "Conflicting"),
-    (completion(content=" ", finish="stop"), "schema"),
+    (completion(content=" ", finish="stop"), "envelope"),
     (completion(content="incomplete", finish="length"), "truncated"),
     ({"choices": []}, "exactly one"),
 ])
@@ -433,7 +435,7 @@ def test_sdk_integration_uses_verified_model_and_no_fallback(context, monkeypatc
 
     diagnostics = {}
     result = run_smoke(context, config, diagnostics, transport=httpx.MockTransport(handle))
-    assert result.type == "TOOL_REQUEST"
+    assert result.decision.type == "ASK_CLARIFICATION"
     assert context.model_dump() == before
     assert [request.method for request in requests] == ["GET", "POST"]
     assert diagnostics["schema_validation"] == "passed"
@@ -543,7 +545,7 @@ def test_another_explicit_free_model_can_be_loaded_from_dotenv(context, tmp_path
         assert json.loads(request.content)["model"] == "example/other:free"
         return httpx.Response(200, json=completion(calls=[native_call()]))
 
-    assert run_smoke(context, config, {}, transport=httpx.MockTransport(handle)).tool == "balance"
+    assert run_smoke(context, config, {}, transport=httpx.MockTransport(handle)).state_update.tool == "balance"
 
 
 def test_incompatible_endpoint_never_sends_inference(context, config):
@@ -577,7 +579,9 @@ def test_echoed_credential_is_redacted_from_diagnostics(context, config):
     def handle(request):
         if request.method == "GET":
             return httpx.Response(200, json=catalog())
-        return httpx.Response(200, json=completion(content=TEST_KEY, finish="stop"))
+        return httpx.Response(200, json=completion(calls=[native_call(arguments=json.dumps({
+            "source_type": "account", "source_reference": TEST_KEY,
+        }))]))
 
     diagnostics = {}
     with pytest.raises(SmokeError, match="credential-like"):

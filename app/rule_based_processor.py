@@ -5,7 +5,7 @@ from .contracts import (
     FinalAnswer,
     InstallmentPaymentArguments,
     MoneyTransferArguments,
-    PlannerOutput,
+    LegacyDecision,
     ToolRequest,
     UserRequest,
 )
@@ -14,7 +14,7 @@ from .contracts import (
 FAILED_REPLY = "عملکرد ناموفق"
 
 
-def process_request(request: UserRequest) -> PlannerOutput:
+def process_request(request: UserRequest) -> LegacyDecision:
     words = request.message.split()
     third_word = words[2] if len(words) >= 3 else None
 

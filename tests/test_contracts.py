@@ -2,6 +2,7 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from app.contracts import ChatMessage, MessageSubmission, State, Task, ToolCallRecord, UserRequest
+from conftest import BALANCE_EMPTY
 
 
 @pytest.mark.parametrize("model, fields", [(MessageSubmission, {}), (UserRequest, {"request_id": "REQ_001"})])
@@ -39,8 +40,11 @@ def test_task_discriminator_rejects_invalid_fields(tool, fields):
     with pytest.raises(ValidationError):
         TypeAdapter(Task).validate_python({
             "task_id": "TASK_001", "request_id": "REQ_001",
-            "tool": tool, "status": "failed" if tool is None else "selected",
-            "slots": {"source": None},
+            "tool": tool, "status": "COLLECTING_SLOTS",
+            "slots": BALANCE_EMPTY, "state_version": 1,
+            "required_slots": ["source_type", "source_reference"],
+            "missing_slots": ["source_type", "source_reference"],
+            "awaiting_clarification_slot": "source_type",
         } | fields)
 
 
@@ -59,7 +63,7 @@ def test_task_discriminator_rejects_invalid_fields(tool, fields):
 def test_tool_call_rejects_invalid_fields(fields):
     record = {
         "call_id": "CALL_001", "step": 1, "tool": "balance",
-        "arguments": {"source": None}, "status": "selected", "result": None,
+        "arguments": BALANCE_EMPTY, "status": "selected", "result": None,
     }
     with pytest.raises(ValidationError):
         ToolCallRecord.model_validate({**record, **fields})

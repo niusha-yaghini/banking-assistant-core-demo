@@ -2,6 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.contracts import PlannerInput, SessionResponse
+from app.task_policy import CLARIFICATIONS, SOCIAL_REPLIES
+from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE
 
 
 @pytest.fixture
@@ -36,11 +38,11 @@ def test_session_lifecycle_and_response_contracts(client):
     past_selections = []
     call_ids = set()
     examples = [
-        ("موجودی کارت اصلی", "balance", {"source": "اصلی"}),
-        ("پرداخت قسط ازدواج", "installment_payment", {"destination": "ازدواج"}),
-        ("۵۰۰۰۰ منتقل علی", "money_transfer", {"amount": "۵۰۰۰۰", "destination": "علی"}),
-        ("سلام", None, {}),
-        ("کارت", "balance", {"source": None}),
+        ("موجودی کارت اصلی", "balance", BALANCE),
+        ("پرداخت قسط ازدواج", "installment_payment", INSTALLMENT),
+        (TRANSFER_MESSAGE, "money_transfer", TRANSFER),
+        ("سلام", None, None),
+        ("کارت", "balance", BALANCE_EMPTY),
     ]
     for index, (message, tool, task_fields) in enumerate(examples, start=1):
         response = client.post(f"{url}/messages", json={"message": message})
@@ -49,25 +51,29 @@ def test_session_lifecycle_and_response_contracts(client):
         context = updated.planner_input
         assert updated.session_id == initial.session_id
         assert [(item.role, item.content) for item in context.chat_history] == expected_messages[-3:]
-        expected_messages.extend([("user", message), ("assistant", tool or "سلام! چطور می‌توانم کمک کنم؟")])
+        collecting = task_fields == BALANCE_EMPTY
+        reply = CLARIFICATIONS["source_type"] if collecting else tool or SOCIAL_REPLIES["greeting"]
+        expected_messages.extend([("user", message), ("assistant", reply)])
         assert [(item.role, item.content) for item in updated.messages] == expected_messages
         assert context.user_request.message == message
         request_ids.add(context.user_request.request_id)
-        task = context.state.tasks[-1]
-        task_id = task.task_id
-        assert task_id.startswith("TASK_")
-        assert task.model_dump() == {
-            "task_id": task_id, "request_id": context.user_request.request_id,
-            "tool": tool, "status": "failed" if tool is None else "selected", "slots": task_fields,
-        }
-        past_tasks.append(task)
-        assert len(context.state.tasks) == index
+        pre_tasks = list(past_tasks)
+        if tool is not None:
+            task = context.state.tasks[-1]
+            assert task.task_id.startswith("TASK_")
+            assert task.request_id == context.user_request.request_id
+            assert task.tool == tool
+            assert task.status == ("COLLECTING_SLOTS" if collecting else "SELECTED")
+            assert task.slots.model_dump() == task_fields
+            assert task.state_version == len(past_tasks) + 1
+            past_tasks.append(task)
         assert context.state.tasks == past_tasks
+        assert context.state.version == len(past_tasks)
         assert context.tools_catalog == initial.planner_input.tools_catalog
         selection = context.tools_history[-1]
-        assert selection.request_id == task.request_id
+        assert selection.request_id == context.user_request.request_id
         assert selection.text == message
-        if tool is None:
+        if tool is None or collecting:
             assert selection.tool_calls == []
         else:
             call, = selection.tool_calls
@@ -81,13 +87,14 @@ def test_session_lifecycle_and_response_contracts(client):
         assert context.tools_history == [selection]
         assert updated.full_tools_history == past_selections
         before = updated.inference.pre_inference
-        assert before.state.tasks == past_tasks[:-1]
+        assert before.state.tasks == pre_tasks
         assert before.user_request == context.user_request
         assert before.chat_history == context.chat_history
         assert before.tools_history[0].tool_calls == []
         assert len(before.model_dump()) == 6
         if index == 4:
-            assert len(context.state.tasks) == len(updated.full_tools_history) == 4
+            assert len(context.state.tasks) == 3
+            assert len(updated.full_tools_history) == 4
             assert sum(len(record.tool_calls) for record in updated.full_tools_history) == 3
             assert len(updated.messages) == 8
         fetched = client.get(f"{url}/context")
@@ -104,8 +111,8 @@ def test_session_lifecycle_and_response_contracts(client):
         assert client.get(url).json() == submitted
 
     assert len(request_ids) == len(examples)
-    assert len(call_ids) == sum(tool is not None for _, tool, _ in examples)
-    assert len({task.task_id for task in past_tasks}) == len(examples)
+    assert len(call_ids) == 3
+    assert len({task.task_id for task in past_tasks}) == 4
     other_url = f"/api/sessions/{other.session_id}"
     other_update = client.post(f"{other_url}/messages", json={"message": "سلام"})
     assert other_update.status_code == 200

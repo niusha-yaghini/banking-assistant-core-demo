@@ -1,6 +1,7 @@
 import pytest
 
 from app.contracts import MessageSubmission, State
+from app.task_policy import SOCIAL_REPLIES
 
 
 def test_initial_sessions_are_isolated(legacy_store):
@@ -25,10 +26,12 @@ def test_submission_preserves_messages_and_appends_each_request(legacy_store):
 
     assert first.latest_request.request_id != second.latest_request.request_id
     assert [message.content for message in second.messages] == [
-        "سلام", "عملکرد ناموفق", "سلام", "عملکرد ناموفق",
+        "سلام", SOCIAL_REPLIES["greeting"], "سلام", SOCIAL_REPLIES["greeting"],
     ]
-    assert len(first.state.tasks) == len(first.tools_history) == 1
-    assert len(second.state.tasks) == len(second.tools_history) == 2
+    assert first.state.tasks == second.state.tasks == []
+    assert first.state.version == second.state.version == 0
+    assert len(first.tools_history) == 1
+    assert len(second.tools_history) == 2
     assert initial.messages == []
 
 
@@ -47,7 +50,7 @@ def test_reset_clears_selected_session(legacy_store):
     assert reset.state == State()
     assert reset.messages == reset.tools_history == []
     assert reset.latest_request is reset.experiment is None
-    assert len(store.get(second_id).state.tasks) == 1
+    assert len(store.get(second_id).messages) == 2
 
 
 def test_processing_failure_preserves_previous_session(legacy_store, monkeypatch):

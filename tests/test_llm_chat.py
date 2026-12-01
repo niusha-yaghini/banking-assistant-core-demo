@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.openrouter_smoke import SmokeError
-from conftest import completion
+from conftest import BALANCE_EMPTY, completion, envelope
 
 
 def create_session(client):
@@ -25,7 +25,7 @@ def test_semantic_tool_decision_is_the_only_source_of_task_values(provider_app, 
         calls.append(body)
         assert body["tool_choice"] == "auto"
         assert body["messages"][-1]["content"] == "میشه بگی چقدر پول دارم؟"
-        return completion("balance", {"source": None})
+        return completion("balance", BALANCE_EMPTY)
 
     monkeypatch.setattr("app.rule_based_processor.process_request", no_rules)
     with TestClient(provider_app(infer)) as client:
@@ -35,38 +35,44 @@ def test_semantic_tool_decision_is_the_only_source_of_task_values(provider_app, 
     assert len(calls) == 1
     payload = result.json()
     assert payload["inference"]["pre_inference"]["state"] == initial["planner_input"]["state"]
-    assert payload["inference"]["output"] == {
-        "type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": None},
-    }
-    assert payload["messages"][-1]["content"] == "balance"
-    assert payload["planner_input"]["state"]["tasks"][0]["slots"] == {"source": None}
-    assert payload["planner_input"]["tools_history"][0]["tool_calls"][0]["result"] is None
+    assert payload["inference"]["output"] == envelope(
+        operation="CREATE_TASK", tool="balance", slots=BALANCE_EMPTY,
+        decision={"type": "ASK_CLARIFICATION", "slot": "source_type"},
+    )
+    task, = payload["planner_input"]["state"]["tasks"]
+    assert task["slots"] == BALANCE_EMPTY
+    assert task["status"] == "COLLECTING_SLOTS"
+    assert task["missing_slots"] == ["source_type", "source_reference"]
+    assert task["awaiting_clarification_slot"] == "source_type"
+    assert payload["planner_input"]["tools_history"][0]["tool_calls"] == []
 
 
-@pytest.mark.parametrize("source, warnings", [
-    (None, []),
-    ("None", [{"argument": "source", "code": "textual_null_placeholder"}]),
-    ("null", [{"argument": "source", "code": "textual_null_placeholder"}]),
-    ("حساب اصلی", []),
+@pytest.mark.parametrize("source, status", [
+    (None, 200), ("None", 502), ("null", 502), ("حساب اصلی", 502),
 ])
-def test_argument_profiling_preserves_provider_values(provider_app, source, warnings):
+def test_argument_evidence_and_reasoning_diagnostics(provider_app, source, status):
+    slots = {**BALANCE_EMPTY, "source_reference": source}
+
     def infer(body):
-        payload = completion("balance", {"source": source}).json()
+        payload = completion("balance", slots).json()
         payload["usage"]["completion_tokens_details"] = {"reasoning_tokens": 2}
         payload["choices"][0]["message"]["reasoning"] = "hidden model trace"
         return httpx.Response(200, json=payload)
 
     with TestClient(provider_app(infer)) as client:
-        url, _ = create_session(client)
+        url, initial = create_session(client)
         response = client.post(f"{url}/messages", json={"message": "چقدر پول دارم؟"})
-    assert response.status_code == 200
+        assert response.status_code == status
+        if status == 502:
+            assert response.json()["turn_committed"] is False
+            assert client.get(url).json() == initial
+            return
     payload = response.json()
     inspection = payload["inference"]
-    assert inspection["output"]["arguments"]["source"] == source
-    assert payload["planner_input"]["state"]["tasks"][0]["slots"]["source"] == source
-    assert payload["full_tools_history"][0]["tool_calls"][0]["arguments"]["source"] == source
+    assert inspection["output"]["state_update"]["slots"] == slots
+    assert payload["planner_input"]["state"]["tasks"][0]["slots"] == slots
+    assert payload["full_tools_history"][0]["tool_calls"] == []
     diagnostics = inspection["diagnostics"]
-    assert diagnostics["argument_quality_warnings"] == warnings
     assert diagnostics["reasoning_tokens"] == 2
     assert "hidden model trace" not in response.text
     assert "mock-test-credential" not in response.text
@@ -138,7 +144,7 @@ def test_provider_failure_rolls_back_and_manual_retry_commits_once(provider_app,
     def infer(body):
         attempts.append(body)
         if len(attempts) > 1:
-            return completion("balance", {"source": None})
+            return completion("balance", BALANCE_EMPTY)
         if failure == "timeout":
             raise httpx.ReadTimeout("private transport error")
         if failure in {"rate", "routing"}:
@@ -146,7 +152,7 @@ def test_provider_failure_rolls_back_and_manual_retry_commits_once(provider_app,
                 "code": 429 if failure == "rate" else 404,
                 "metadata": {"raw": "private provider payload", "limit_source": "test_limit"},
             }})
-        response = completion("balance", {"source": None}).json()
+        response = completion("balance", BALANCE_EMPTY).json()
         calls = response["choices"][0]["message"]["tool_calls"]
         calls.append(calls[0])
         return httpx.Response(200, json=response)

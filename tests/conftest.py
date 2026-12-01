@@ -6,18 +6,44 @@ import pytest
 from app.context_builder import ContextBuilder
 from app.contracts import InferenceInspection
 from app.main import create_app
-from app.openrouter_smoke import OpenRouterConfig
-from app.rule_based_processor import process_request
+from app.openrouter_smoke import OpenRouterConfig, parse_decision
 from app.state import SessionStore
+
+
+BALANCE = {"source_type": "card", "source_reference": "کارت اصلی"}
+BALANCE_EMPTY = {"source_type": None, "source_reference": None}
+INSTALLMENT = {"loan_reference": "ازدواج", "installment_reference": None, "source_reference": None}
+TRANSFER_MESSAGE = "۵۰۰۰۰ تومان منتقل علی"
+TRANSFER = {
+    "amount": {"raw_text": "۵۰۰۰۰ تومان", "digit": 50000, "unit": "toman", "rial": 500000},
+    "transfer_method": "recipient", "source_reference": None, "recipient_name": "علی",
+    "destination_reference": None,
+}
+ANSWERS = {
+    "موجودی کارت اصلی": ("balance", BALANCE),
+    "پرداخت قسط ازدواج": ("installment_payment", INSTALLMENT),
+    "پرداخت قسط دوم": ("installment_payment", {**INSTALLMENT, "loan_reference": "دوم"}),
+    TRANSFER_MESSAGE: ("money_transfer", TRANSFER),
+    "کارت": ("balance", BALANCE_EMPTY),
+    "سلام": (None, None),
+}
+
+
+def envelope(version=0, *, operation="NO_CHANGE", decision=None, **fields):
+    return {
+        "state_update": {"operation": operation, "expected_version": version, **fields},
+        "decision": {"type": "SOCIAL_RESPONSE", "response_id": "greeting"} if decision is None else decision,
+    }
 
 
 @pytest.fixture
 def legacy_store():
-    return SessionStore(lambda staged: InferenceInspection(
-        pre_inference=ContextBuilder().build(staged),
-        output=process_request(staged.latest_request),
-        diagnostics={},
-    ))
+    def plan(staged):
+        context = ContextBuilder().build(staged)
+        native = completion(*ANSWERS[staged.latest_request.message], version=staged.state.version)
+        return InferenceInspection(pre_inference=context, output=parse_decision(native.json(), context), diagnostics={})
+
+    return SessionStore(plan)
 
 
 @pytest.fixture
@@ -39,22 +65,15 @@ def provider_app(monkeypatch):
             assert body["provider"]["data_collection"] == config.data_collection
             if infer is not None:
                 return infer(body)
-            answers = {
-                "موجودی کارت اصلی": ("balance", {"source": "اصلی"}),
-                "پرداخت قسط ازدواج": ("installment_payment", {"destination": "ازدواج"}),
-                "پرداخت قسط دوم": ("installment_payment", {"destination": "دوم"}),
-                "۵۰۰۰۰ منتقل علی": ("money_transfer", {"amount": "۵۰۰۰۰", "destination": "علی"}),
-                "کارت": ("balance", {"source": None}),
-                "سلام": (None, None),
-            }
-            return completion(*answers[body["messages"][-1]["content"]])
+            context_data = json.loads(body["messages"][1]["content"].split("Context data (JSON): ", 1)[1])
+            return completion(*ANSWERS[body["messages"][-1]["content"]], version=context_data["state"]["version"])
 
         return create_app(transport=httpx.MockTransport(handle))
 
     return make_app
 
 
-def completion(tool, arguments):
+def completion(tool, arguments, *, version=0, output=None):
     message = {"role": "assistant"}
     if tool:
         message["tool_calls"] = [{
@@ -62,7 +81,7 @@ def completion(tool, arguments):
             "function": {"name": tool, "arguments": json.dumps(arguments)},
         }]
     else:
-        message["content"] = "سلام! چطور می‌توانم کمک کنم؟"
+        message["content"] = json.dumps(envelope(version) if output is None else output, ensure_ascii=False)
     return httpx.Response(200, json={
         "choices": [{"message": message, "finish_reason": "tool_calls" if tool else "stop"}],
         "usage": {"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7, "cost": 0},

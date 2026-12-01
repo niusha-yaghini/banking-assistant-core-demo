@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from app.contracts import MessageSubmission
 from app.context_builder import ContextBuilder
+from conftest import BALANCE, BALANCE_EMPTY, INSTALLMENT, TRANSFER_MESSAGE
 
 
 def test_multiple_calls_share_one_request_and_steps_are_independent(legacy_store):
@@ -10,14 +11,14 @@ def test_multiple_calls_share_one_request_and_steps_are_independent(legacy_store
     session_id = store.create().session_id
     other_id = store.create().session_id
     assert store.get_tools_history(session_id) == []
-    first = store.submit(session_id, MessageSubmission(message="۵۰۰۰۰ منتقل علی"))
+    first = store.submit(session_id, MessageSubmission(message=TRANSFER_MESSAGE))
     second = store.submit(session_id, MessageSubmission(message="پرداخت قسط ازدواج"))
     first_id = first.latest_request.request_id
     second_id = second.latest_request.request_id
 
-    extra_call = store.append_tool_call(session_id, first_id, "balance", {"source": "اصلی"})
+    extra_call = store.append_tool_call(session_id, first_id, "balance", BALANCE)
     third_call = store.append_tool_call(
-        session_id, first_id, "installment_payment", {"destination": None}
+        session_id, first_id, "installment_payment", INSTALLMENT
     )
     records = store.get_tools_history(session_id)
     assert [record.request_id for record in records] == [first_id, second_id]
@@ -33,7 +34,7 @@ def test_multiple_calls_share_one_request_and_steps_are_independent(legacy_store
     assert store.get(session_id).state == second.state
     assert store.get_tools_history(other_id) == []
     with pytest.raises(KeyError):
-        store.append_tool_call(other_id, first_id, "balance", {"source": None})
+        store.append_tool_call(other_id, first_id, "balance", BALANCE_EMPTY)
 
     with pytest.raises(ValidationError):
         store.append_tool_call(session_id, first_id, "balance", {"destination": None})
@@ -42,7 +43,7 @@ def test_multiple_calls_share_one_request_and_steps_are_independent(legacy_store
     assert snapshot.tools_history == [records[1]]
     snapshot.tools_history[0].tool_calls.clear()
     assert builder.build(store.get(session_id)).tools_history == [records[1]]
-    current_call = store.append_tool_call(session_id, second_id, "balance", {"source": None})
+    current_call = store.append_tool_call(session_id, second_id, "balance", BALANCE_EMPTY)
     assert builder.build(store.get(session_id)).tools_history[0].tool_calls == [
         *second_calls, current_call,
     ]

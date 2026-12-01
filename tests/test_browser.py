@@ -4,6 +4,7 @@ from threading import Thread
 
 import pytest
 import uvicorn
+from conftest import BALANCE, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE
 
 @pytest.fixture
 def browser_page(provider_app, request):
@@ -47,8 +48,8 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
     assert_snapshot(page, initial["planner_input"])
     assert len(initial["planner_input"]["tools_catalog"]) == 3
     catalog = json.loads(page.locator('[data-field="tools_catalog"] pre').text_content())
-    assert catalog[0]["parameters"]["properties"]["source"]["type"] == ["string", "null"]
-    assert catalog[2]["parameters"]["required"] == ["amount", "destination"]
+    assert catalog[0]["parameters"]["properties"]["source_reference"]["type"] == ["string", "null"]
+    assert catalog[2]["parameters"]["required"] == list(TRANSFER)
     tools_count = page.locator("#stored-count")
     current_count = page.locator("#current-calls")
     expect(tools_count).to_have_text("Requests: 0 · Tool Calls: 0")
@@ -62,9 +63,9 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
     page.get_by_role("button", name="Expand All").click()
     textarea = page.get_by_label("User message")
     turns = [
-        ("موجودی کارت اصلی", "balance", {"source": "اصلی"}),
-        ("پرداخت قسط ازدواج", "installment_payment", {"destination": "ازدواج"}),
-        ("۵۰۰۰۰ منتقل علی", "money_transfer", {"amount": "۵۰۰۰۰", "destination": "علی"}),
+        ("موجودی کارت اصلی", "balance", BALANCE),
+        ("پرداخت قسط ازدواج", "installment_payment", INSTALLMENT),
+        (TRANSFER_MESSAGE, "money_transfer", TRANSFER),
     ]
     for number, (text, tool, fields) in enumerate(turns, 1):
         textarea.fill(text)
@@ -99,10 +100,12 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         assert len({task["task_id"] for task in tasks}) == number
         assert len({entry["request_id"] for entry in stored}) == number
         assert tasks[-1]["tool"] == tool
-        assert tasks[-1] == {
-            "task_id": tasks[-1]["task_id"], "request_id": records[-1]["request_id"],
-            "tool": tool, "status": "selected", "slots": fields,
-        }
+        assert tasks[-1]["status"] == "SELECTED"
+        assert tasks[-1]["slots"] == fields
+        assert tasks[-1]["missing_slots"] == []
+        assert tasks[-1]["awaiting_clarification_slot"] is None
+        assert tasks[-1]["state_version"] == number
+        assert planner["state"]["version"] == number
         call, = records[-1]["tool_calls"]
         assert records[-1]["request_id"] == tasks[-1]["request_id"]
         assert records[-1]["text"] == text

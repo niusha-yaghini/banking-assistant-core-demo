@@ -13,17 +13,29 @@ from app.tools_catalog import TOOLS_CATALOG
 
 CASES = {
     "balance": ("میشه بگی چقدر تو حساب اصلی پول دارم؟", {
-        "type": "TOOL_REQUEST", "tool": "balance", "arguments": {"source": "حساب اصلی"},
+        "type": "TOOL_REQUEST", "tool": "balance",
+        "slots": {"source_type": "account", "source_reference": "حساب اصلی"},
     }),
     "installment": ("قسط وام ازدواجم رو پرداخت کن", {
-        "type": "TOOL_REQUEST", "tool": "installment_payment", "arguments": {"destination": "وام ازدواج"},
+        "type": "TOOL_REQUEST", "tool": "installment_payment",
+        "slots": {"loan_reference": "وام ازدواجم", "installment_reference": None, "source_reference": None},
     }),
     "transfer": ("پنجاه هزار تومان بزن به علی", {
-        "type": "TOOL_REQUEST", "tool": "money_transfer",
-        "arguments": {"amount": "پنجاه هزار تومان", "destination": "علی"},
+        "type": "ASK_CLARIFICATION", "slot": "amount",
+        "slots": {"amount": {"raw_text": "پنجاه هزار تومان", "digit": None, "unit": None, "rial": None},
+                  "transfer_method": "recipient", "source_reference": None, "recipient_name": "علی",
+                  "destination_reference": None},
     }),
-    "no-tool": ("سلام، خوبی؟", {"type": "FINAL_ANSWER"}),
+    "no-tool": ("سلام، خوبی؟", {"type": "SOCIAL_RESPONSE", "response_id": "greeting"}),
 }
+
+
+def compare_output(output: dict, expected: dict) -> tuple[bool, bool | None]:
+    decision = {key: value for key, value in expected.items() if key != "slots"}
+    return (
+        output["decision"] == decision,
+        output["state_update"].get("slots") == expected["slots"] if "slots" in expected else None,
+    )
 
 
 def synthetic_context(message: str) -> PlannerInput:
@@ -77,7 +89,7 @@ def main() -> int:
     for label, (message, expected) in cases:
         report = {
             "case": label, "synthetic_user_request": message, "expected_decision": expected,
-            "tool_selection_correct": None, "argument_comparison": None,
+            "decision_matches": None, "slots_exact_match": None,
         }
         try:
             decision = run_smoke(synthetic_context(message), config, report)
@@ -88,16 +100,9 @@ def main() -> int:
         actual = decision.model_dump()
         report["planner_output"] = actual
         if expected:
-            report["tool_selection_correct"] = (
-                actual["type"] == expected["type"] and actual.get("tool") == expected.get("tool")
-            )
-            if "arguments" in expected:
-                report["argument_comparison"] = {
-                    "expected": expected["arguments"],
-                    "actual": actual.get("arguments"),
-                    "exact_match": actual.get("arguments") == expected["arguments"],
-                    "semantic_equivalence": "manual review",
-                }
+            matches, slots_match = compare_output(actual, expected)
+            report["decision_matches"] = matches
+            report["slots_exact_match"] = slots_match
         print(sanitized_json(report, config.api_key))
     return 0
 

@@ -1,8 +1,8 @@
 # Niusha Planner Playground
 
-Phase 05.5.3 — Planner Decision Boundary and Tool Selection
+Phase 06.1 — Task, Slot and Planner Decision Contracts
 
-The local playground uses native tool calling through explicitly selected OpenRouter or local Ollama. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
+The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the exact six-field pre-inference context, validated decision, and committed session snapshot. Model-derived arguments are unverified development data.
 
 ## Run locally on Windows PowerShell
 
@@ -37,11 +37,11 @@ The browser regression tests use Playwright and an installed Chrome browser. Ins
 
 ## Local Ollama on Windows
 
-With Ollama running and `qwen3:1.7b` installed, set these values in your local `.env` and restart the app. Process environment overrides take precedence. Switch back by setting `LLM_PROVIDER=openrouter` and restoring the corresponding model and URL.
+With Ollama running and `qwen3:4b` installed, set these values in your local `.env` and restart the app. Process environment overrides take precedence. Switch back by setting `LLM_PROVIDER=openrouter` and restoring the corresponding model and URL.
 
 ```dotenv
 LLM_PROVIDER=ollama
-LLM_MODEL=qwen3:1.7b
+LLM_MODEL=qwen3:4b
 LLM_BASE_URL=http://127.0.0.1:11434
 LLM_REASONING_ENABLED=false
 LLM_DATA_COLLECTION=deny
@@ -65,13 +65,13 @@ The adapter permits literal HTTP loopback origins, disables proxy inheritance an
 
 A successful local turn makes one loopback inventory GET and one native chat POST through the lifespan-owned pool. Qwen3 receives `think: false` by default. The app validates native arguments, preserves returned Persian text and JSON null, and rejects tool-shaped assistant text. Model output can still choose the wrong intent or omit or translate a supplied argument. [Ollama native chat API](https://docs.ollama.com/api/chat)
 
-The Planner selects a catalog tool and extracts arguments for supported banking requests, including requests with missing details. Missing arguments use JSON null. It reserves direct replies for requests that need no catalog tool. The conversation shows the selected tool name, and Planner Output shows the full validated decision. State and Tools History record the selection with status `selected`, and the tool call's result stays null. The playground never executes banking tools. Schema validation checks the decision's shape and allowed values. Tool choice and argument accuracy still depend on the model.
+The Planner proposes a state update and a next decision. The backend checks evidence and required slots before committing either. The conversation shows only the tool name for a valid selection and uses fixed Persian templates for clarification, social replies, unsupported requests, and cancellation.
 
-The Phase 05.5.3 CPU benchmark adds «موجودی کارتم چقدره» to the Phase 05.5.2 cases. Run `python -m scripts.benchmark_ollama_planner` with the local configuration above. Each arm reports schema validity, decision type, tool match, exact arguments including nulls, token counts, and cold and warm timings. With Qwen3 1.7B and eight CPU threads, structured mode with examples produced 10/10 schema-valid decisions and selected the correct tool on 7/8 banking attempts. Only 4/8 banking attempts had exact arguments. One banking request received a direct answer. A live Chrome check of the added card prompt showed `balance` with source `کارتم` in the inspector and a null tool result in history. The model remains experimental because it can invent missing values, change Persian wording, or miss a supported request.
+Historical Phase 05.5.3 checks used Qwen3 1.7B and the previous decision contract. Structured mode with examples produced 10/10 schema-valid decisions, selected the correct tool on 7/8 banking attempts, and provided exact arguments on 4/8. A live Chrome check showed the selected `balance` tool for «موجودی کارتم چقدره». Phase 06.1 has no runtime measurements.
 
 Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
 
-`OLLAMA_OUTPUT_MODE=native` is the default and keeps native tool calling. `structured` uses `/api/chat` with a JSON Schema in `format` and includes the complete tool catalog in the prompt. The wire schema inlines four disjoint alternatives, one for a direct answer and one per tool. It derives object properties from the canonical models, uses constant decision/tool tags and closed objects, and keeps required nullable arguments. It avoids schema references and discriminator metadata in Ollama's grammar. The canonical Pydantic validator still checks the returned JSON before commit. `OLLAMA_FEW_SHOT=true` adds six synthetic examples to the system prompt in structured mode. The six-field PlannerInput stays the same. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
+`OLLAMA_OUTPUT_MODE=native` keeps native tool calling available. `structured` sends the envelope schema in `/api/chat` `format` and includes the catalog in the prompt. The wire schema inlines references and encodes tool-specific slot objects. Both paths validate the canonical Pydantic envelope. `OLLAMA_FEW_SHOT=true` adds synthetic examples to the structured system prompt. [Ollama structured outputs](https://docs.ollama.com/capabilities/structured-outputs)
 
 Omit `OLLAMA_NUM_GPU` for automatic placement. `0` requests CPU-only inference. Omit `OLLAMA_NUM_THREAD` to use the daemon default. The inspector reports the options sent. Check `ollama ps` for actual placement.
 
@@ -83,9 +83,9 @@ With the configured model installed and no other active traffic for that model, 
 .\.venv\Scripts\python.exe -m scripts.benchmark_ollama_planner
 ```
 
-The script fixes zero GPUs, eight threads, and thinking off across all arms. It keeps the configured temperature, token limits, model, and context window. It reuses the same canonical inputs, including a seeded State/reference case, and prints per-turn token/cache counts, durations, validation, expected tool, argument values, exact-match flags, placeholders, and loaded VRAM. Timings cover the standalone backend adapter path. The interactive inspector continues to report full FastAPI handler time separately.
+The script fixes zero GPUs, eight threads, and thinking off across all arms. It keeps the configured temperature, token limits, model, and context window. Each arm uses the same synthetic inputs and reports decision type, proposed tool and slots, exact-match flags, token and cache counts, durations, and loaded VRAM. Timings cover the standalone adapter. The interactive inspector also reports full FastAPI handler time.
 
-Local run on Ollama 0.40.19 with `qwen3:1.7b`, context 4096, temperature zero, and a 1024-token completion cap. Ollama reported zero loaded VRAM for all 27 trials. Each arm used one cold balance turn, its warm repeat, and seven varying warm inputs.
+Historical Phase 05.5.2 run on Ollama 0.40.19 with `qwen3:1.7b`, context 4096, temperature zero, and a 1024-token completion cap. Ollama reported zero loaded VRAM for all 27 trials. Each arm used one cold balance turn, its warm repeat, and seven varying warm inputs.
 
 | Mode | Valid schema | Intended decision | Cold ms | Warm identical ms | Warm varying median ms | Cached tokens on warm varying inputs |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -122,6 +122,7 @@ The original browser session's full context was unavailable. The fresh-session p
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |
 | `app/contracts.py` | Pydantic request, State, task, selection, and context schemas |
+| `app/task_policy.py` | Semantic requirements, evidence checks, and state transitions |
 | `app/state.py` | In-memory sessions and atomic turn updates |
 | `app/rule_based_processor.py` | Legacy baseline exercised by isolated tests |
 | `app/context_builder.py` | Read-only inspection snapshots and bounded history |
@@ -150,7 +151,7 @@ flowchart LR
     API --> UI
     CLI[Standalone smoke CLI] --> Adapter
     Adapter -->|Completion POST through lifespan-owned pool| OR[OpenRouter]
-    OR -->|One native call or direct answer| Adapter
+    OR -->|One native call or Planner envelope| Adapter
     Adapter -->|Validated decision and diagnostics| CLI
     Shared[Canonical PlannerInput, PlannerOutput, and Tools Catalog] --> Store
     Shared --> Builder
@@ -163,48 +164,48 @@ flowchart LR
 | --- | --- |
 | `user_request` | Latest request with request ID, original text, and locale, or null |
 | `chat_history` | Up to three individual user and assistant messages before the latest request, in chronological order |
-| `state` | Cumulative typed tasks in chronological order, initially `{"tasks": []}` |
+| `state` | Cumulative typed tasks in chronological order, initially `{"version": 0, "tasks": []}` |
 | `tools_catalog` | Three backend-managed definitions with `name`, `description`, and JSON Schema `parameters` |
 | `tools_history` | History for the current request ID, including all of its calls in order. Empty before the first request |
 | `experiment` | Reserved JSON value, initialized to null |
 
-## Selection and task schemas
+## Task and slot contracts
 
-The LLM selects tools semantically and supplies arguments. Missing values remain `null`. The prompt asks the model to preserve original wording and monetary units.
+State starts at version 0. Each task has a stable `task_id`, its originating `request_id`, a `tool`, typed `slots`, a lifecycle `status`, `required_slots`, `missing_slots`, `awaiting_clarification_slot`, and `state_version` for its most recent change. The backend assigns IDs and increments the State version once per task mutation. Social and unsupported turns leave the version and task list intact.
 
-| Tool | Task-specific slots |
-| --- | --- |
-| `balance` | `{"source": null}` |
-| `installment_payment` | `{"destination": null}` |
-| `money_transfer` | `{"amount": null, "destination": null}` |
+| Tool | Slots | Semantic requirements in this phase |
+| --- | --- | --- |
+| `balance` | `source_type`, `source_reference` | Account or card type and the user's source phrase |
+| `installment_payment` | `loan_reference`, `installment_reference`, `source_reference` | Loan reference |
+| `money_transfer` | `amount`, `transfer_method`, `source_reference`, `recipient_name`, `destination_reference` | Amount resolved in rials and a method. Card and account methods require a destination reference. The recipient method requires a name. |
 
-Every task has `task_id`, `request_id`, `tool`, `status`, and object-valued `slots`. A tool request uses `selected`. A validated direct answer displays the model's message and uses the legacy no-tool record with `tool: null`, `status: "failed"`, and `slots: {}`. This status reflects the existing State schema. The Planner decision succeeded. A provider failure creates no task.
+References are user-mentioned phrases. They confer no identity verification or authorization and must preserve the original wording. All unresolved fields use JSON null. A transfer amount is null or an object with nullable `raw_text`, `digit` (positive integer), `unit` (`rial` or `toman`), and `rial` (positive integer). The backend checks numeric values against literal digits and an explicit unit. Written-out Persian numbers, grouped numerals, and richer normalization are deferred. Retain the raw phrase and ask for clarification when the amount cannot be resolved.
 
-### Tools History contract
-
-`RequestToolHistory` stores the request ID, unchanged user text, and a list of `ToolCallRecord` objects. Each call has a UUID-based `call_id`, a positive integer `step`, a supported `tool`, typed `arguments` matching that tool, a `status` of `selected`, `running`, `success`, `failed`, or `skipped`, and a `result` object or null. Argument values are strings or null and use the same fields as the task schemas above. The temporary processor records at most one call per request, with `status: "selected"` and `result: null`.
-
-The session store assigns steps starting at 1 independently for every request and retains the entire session history. The Context Builder selects the relevant record by current request ID. A future ongoing-task context may include relevant calls from earlier requests. The current implementation scopes Planner history to one request.
-
-Session responses carry complete stored history in `full_tools_history`, alongside `planner_input`. The Tools History accordion independently expands **Current Request History** and **Full Session History**, shows scoped counters, and identifies stored history as inspection metadata. **Copy JSON** copies the six-field PlannerInput only.
+`COLLECTING_SLOTS` denotes pending requirements. `READY` means semantically complete. The current flow validates readiness and records `SELECTED` in the same commit when the next decision requests the matching tool. `CANCELLED` closes an open task. Selection grants no authorization and produces no banking result.
 
 ### PlannerOutput contract
 
-`PlannerOutput` is an internal Pydantic union discriminated by `type`. A `FINAL_ANSWER` contains only that tag and a non-blank string `message`. It ends the current turn and can later carry a clarification. A `TOOL_REQUEST` contains the tag, one supported `tool`, and its validated `arguments` object. Arguments use required keys with nullable string values. Unknown tools, unexpected keys, and fields mixed between decision types are rejected.
+The strict envelope has two fields. `state_update` is tagged by `operation` and includes `expected_version`. `CREATE_TASK` supplies the tool and full slot object. `UPDATE_TASK` also targets an open task ID in the current session and keeps its original request reference. `CANCEL_TASK` targets an open task ID. `NO_CHANGE` leaves tasks intact.
 
-Valid decisions:
-
-```json
-{"type":"FINAL_ANSWER","message":"سلام، چطور می‌توانم کمکتان کنم؟"}
-```
+The `decision` is tagged by `type`. `TOOL_REQUEST` names the matching tool and requires all semantic slots. `ASK_CLARIFICATION` names a missing slot. `SOCIAL_RESPONSE` selects `greeting`, `thanks`, or `goodbye`. `UNSUPPORTED_REQUEST` uses a fixed template and creates no task. `CANCEL_TASK` pairs with the cancellation operation. The previous `FINAL_ANSWER` and free-text message field were removed from the active contract.
 
 ```json
-{"type":"TOOL_REQUEST","tool":"money_transfer","arguments":{"amount":"۵۰ هزار تومان","destination":"علی"}}
+{
+  "state_update": {
+    "operation": "CREATE_TASK",
+    "expected_version": 0,
+    "tool": "balance",
+    "slots": {"source_type": "card", "source_reference": "کارتم"}
+  },
+  "decision": {"type": "TOOL_REQUEST", "tool": "balance"}
+}
 ```
 
-Invalid decisions include a blank final message, a final answer with a `tool` field, an unsupported tool, and balance arguments containing `destination` in place of `source`.
+In native mode, both adapters can receive a single native call containing typed slots. They translate it into a creation proposal and use the centralized requirements to choose selection or a missing-slot clarification. A complete JSON envelope in assistant content can express all supported operations. Raw assistant prose and bare tool-shaped text are rejected.
 
-Argument models define the catalog's provider-independent JSON Schemas and validate both tool requests and history arguments. State slots describe known task information and use separate Pydantic models, allowing their schemas to evolve independently. The store currently copies the validated argument values into State slots.
+### Tools History contract
+
+The current request has an empty call list while collecting slots. For a validated selection, History records the typed slot snapshot with `status: "selected"` and `result: null`. Steps start at 1 per request, including after a follow-up that selects an existing task. The Planner context scopes history to the current request. The inspector separately exposes `full_tools_history` and lets users switch between captured pre-inference and committed snapshots.
 
 ## API and message flow
 
@@ -219,7 +220,7 @@ Argument models define the catalog's provider-independent JSON Schemas and valid
 
 1. FastAPI validates the message body and returns HTTP 422 for blank or invalid input. Valid operations on unknown sessions return HTTP 404.
 2. Under a short lock, the store stages the new request and an empty history record. The read-only Context Builder constructs the exact pre-inference context from this staged snapshot.
-3. Outside the lock, the selected adapter verifies its route, sends one completion request, and validates the decision. The store maps it to a task and reply, records any selected call with a null result, and commits the whole turn together.
+3. Outside the lock, the selected adapter verifies its route, sends one completion request, and validates the decision. The store checks task applicability, version, and slot evidence, records any selected call with a null result, and commits the whole turn together.
 4. After processing, the read-only Context Builder takes at most three prior messages, includes all State tasks, and matches Tools History by current request ID. The current message and its reply stay outside `chat_history`. The updated snapshot contains the new task and any selected call.
 5. The browser defaults to **Actual Planner Input — Before Inference** and can switch to **Current Session Snapshot — After Processing**. Output and allowlisted diagnostics are separate. Copy JSON copies the selected input view. Planner Output has a separate copy action.
 
@@ -318,497 +319,18 @@ Phase 05.2.1 live verification passed catalog preflight for `google-ai-studio` a
 
 The adapter places the trusted instructions in the system role, passes contextual JSON as user-role data, retains prior chat roles, and sends the current request once as the final user message. The native `tools` array wraps each canonical catalog entry in `{"type":"function","function": ...}` and preserves the generated schema.
 
-### Illustrative native exchange
+## Manual verification for Phase 06.1
 
-A request excerpt showing the routing controls. The CLI includes the constructed messages and all three native tool definitions.
+When runtime verification is authorized, run the automated suite and browser regressions, then start a local instance using the Ollama settings above. Use synthetic data and a fresh session for each independent example.
 
-```json
-{
-  "model": "google/gemma-4-26b-a4b-it:free",
-  "tools": [{
-    "type": "function",
-    "function": {
-      "name": "money_transfer",
-      "description": "Handle a user's request to transfer money.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "amount": {
-            "type": ["string", "null"],
-            "description": "The raw monetary amount expressed by the user, including its unit when provided."
-          },
-          "destination": {
-            "type": ["string", "null"],
-            "description": "The intended recipient or destination."
-          }
-        },
-        "required": ["amount", "destination"],
-        "additionalProperties": false
-      }
-    }
-  }],
-  "tool_choice": "auto",
-  "stream": false,
-  "temperature": 0,
-  "max_tokens": 1024,
-  "provider": {
-    "only": ["verified-provider-slug"],
-    "require_parameters": true,
-    "allow_fallbacks": false,
-    "data_collection": "deny",
-    "max_price": {"prompt": 0, "completion": 0, "request": 0}
-  }
-}
-```
-
-Illustrative response fragment:
-
-```json
-{
-  "choices": [{
-    "finish_reason": "tool_calls",
-    "message": {
-      "role": "assistant",
-      "content": null,
-      "tool_calls": [{
-        "id": "call_example",
-        "type": "function",
-        "function": {
-          "name": "money_transfer",
-          "arguments": "{\"amount\":\"پنجاه هزار تومان\",\"destination\":\"علی\"}"
-        }
-      }]
-    }
-  }]
-}
-```
-
-Validated PlannerOutput:
-
-```json
-{"type":"TOOL_REQUEST","tool":"money_transfer","arguments":{"amount":"پنجاه هزار تومان","destination":"علی"}}
-```
-
-The CLI reports schema validity, expected decision and tool selection, exact argument comparison, and latency and token counts when available. Semantic wording differences require manual review.
-
-For HTTP errors, look for `provider_error` in the JSON report. It includes the HTTP status and, when supplied and safe to display, the OpenRouter error code, sanitized message, `limit_source`, provider name, request ID, and the four allowlisted rate-limit headers. HTTP header values take precedence over copies in error metadata. Use the reported `limit_source` to distinguish OpenRouter free-tier limits from upstream shared capacity. If that field is absent, the HTTP status alone cannot identify the source. Provider error bodies, arbitrary headers, credentials, and reasoning are excluded. [OpenRouter rate-limit diagnostics](https://openrouter.ai/blog/tutorials/llm-api-rate-limits/)
-
-To test another compatible free model manually, set `LLM_MODEL` in `.env` to its exact `:free` ID. Clear any conflicting process-level override first. The same price, capabilities, privacy, and strict routing checks apply. Errors stop the command. Offline tests mock HTTP responses and use no inference quota.
-
-The standalone command and interactive app share the OpenRouter adapter. The standalone command continues to limit `allow` to built-in synthetic cases.
-
-## Manual browser evaluation
-
-Open `http://127.0.0.1:8000`, acknowledge the synthetic-data warning if prompted, and send one example per freshly reset session to test independent intent recognition. Then run two examples in sequence and compare the inspector views. The pre-inference view for the second message should contain prior State and up to three preceding messages, with an empty current call list. The post-processing view should show the appended task and any selected call.
-
-| Synthetic message | Expected decision or argument |
+| Example | Expected observation |
 | --- | --- |
-| چقد پول تو کارتمه | `balance`, source refers to the card |
-| چقد پول دارم | `balance`, source null |
-| چقدر پول دارم | `balance`, source null |
-| چقدر توی کارتم پول دارم | `balance`, source refers to the card |
-| چقد توی حسابم پول دارم | `balance`, source refers to the account |
-| موجودی حساب اصلی رو بگو | `balance`, source حساب اصلی |
-| قسط وام ازدواجم رو بده | `installment_payment`, destination وام ازدواج |
-| پنجاه هزار تومان بزن به علی | `money_transfer`, amount پنجاه هزار تومان and destination علی |
-| پول بزن به کارت رضا | `money_transfer`, amount null and destination refers to Reza |
-| سلام، خوبی؟ | `FINAL_ANSWER` |
-| امروز هوا چطوره؟ | `FINAL_ANSWER` |
+| موجودی کارتم چقدره | `balance` selection with the verbatim card reference |
+| موجودی چقدره؟ | Clarification and a collecting task with an empty call list |
+| قسط وام خودرو رو بده | Installment selection with a loan reference |
+| ۵۰۰۰۰ تومان بزن به علی | Transfer selection only with the supported literal amount and correct rial value |
+| برای علی پول بفرست | Clarification for an unresolved amount |
+| سلام | Bounded social reply and no task |
+| امروز هوا چطوره؟ | Unsupported reply and no task |
 
-These are expectations for manual comparison. Equivalent Persian wording may differ from the examples. Phase 05.3 regression tests use mocked provider responses. The developer reported a previous standalone Nemotron balance call with source `main`, 8,563 ms latency, 1,621 tokens, and zero reported cost. This phase used offline verification.
-
-## First-turn pre-inference example
-
-This illustrative canonical input uses a shortened request ID. The matching mocked decision is `{"type":"TOOL_REQUEST","tool":"balance","arguments":{"source":null}}`.
-
-```json
-{
-  "user_request": {
-    "message": "چقدر پول دارم؟",
-    "request_id": "REQ_001",
-    "locale": "fa-IR"
-  },
-  "chat_history": [],
-  "state": {
-    "tasks": []
-  },
-  "tools_catalog": [
-    {
-      "name": "balance",
-      "description": "Retrieve the user's account or card balance.",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "source": {
-            "description": "The account or card referred to by the user. Use null when unspecified.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "source"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "installment_payment",
-      "description": "Handle a user's request to pay a loan installment.",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "destination": {
-            "description": "The loan or installment referred to by the user. Use null when unspecified.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "destination"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "money_transfer",
-      "description": "Handle a user's request to transfer money.",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "amount": {
-            "description": "The raw monetary amount expressed by the user, including its unit when provided.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "destination": {
-            "description": "The intended recipient or destination.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "amount",
-          "destination"
-        ],
-        "type": "object"
-      }
-    }
-  ],
-  "tools_history": [
-    {
-      "request_id": "REQ_001",
-      "text": "چقدر پول دارم؟",
-      "tool_calls": []
-    }
-  ],
-  "experiment": null
-}
-```
-
-## Post-processing PlannerInput example
-
-IDs are shortened for readability. After the four messages «موجودی کارت اصلی», «پرداخت قسط ازدواج», «۵۰۰۰۰ منتقل علی», and «سلام», the snapshot is:
-
-```json
-{
-  "user_request": {
-    "request_id": "REQ_004",
-    "message": "سلام",
-    "locale": "fa-IR"
-  },
-  "chat_history": [
-    {
-      "role": "assistant",
-      "content": "installment_payment"
-    },
-    {
-      "role": "user",
-      "content": "۵۰۰۰۰ منتقل علی"
-    },
-    {
-      "role": "assistant",
-      "content": "money_transfer"
-    }
-  ],
-  "state": {
-    "tasks": [
-      {
-        "task_id": "TASK_001",
-        "request_id": "REQ_001",
-        "tool": "balance",
-        "status": "selected",
-        "slots": {
-          "source": "اصلی"
-        }
-      },
-      {
-        "task_id": "TASK_002",
-        "request_id": "REQ_002",
-        "tool": "installment_payment",
-        "status": "selected",
-        "slots": {
-          "destination": "ازدواج"
-        }
-      },
-      {
-        "task_id": "TASK_003",
-        "request_id": "REQ_003",
-        "tool": "money_transfer",
-        "status": "selected",
-        "slots": {
-          "amount": "۵۰۰۰۰",
-          "destination": "علی"
-        }
-      },
-      {
-        "task_id": "TASK_004",
-        "request_id": "REQ_004",
-        "tool": null,
-        "status": "failed",
-        "slots": {}
-      }
-    ]
-  },
-  "tools_catalog": [
-    {
-      "name": "balance",
-      "description": "Retrieve the user's account or card balance.",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "source": {
-            "description": "The account or card referred to by the user. Use null when unspecified.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "source"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "installment_payment",
-      "description": "Handle a user's request to pay a loan installment.",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "destination": {
-            "description": "The loan or installment referred to by the user. Use null when unspecified.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "destination"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "name": "money_transfer",
-      "description": "Handle a user's request to transfer money.",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {
-          "amount": {
-            "description": "The raw monetary amount expressed by the user, including its unit when provided.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "destination": {
-            "description": "The intended recipient or destination.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "amount",
-          "destination"
-        ],
-        "type": "object"
-      }
-    }
-  ],
-  "tools_history": [
-    {
-      "request_id": "REQ_004",
-      "text": "سلام",
-      "tool_calls": []
-    }
-  ],
-  "experiment": null
-}
-```
-
-### Full stored Tools History
-
-The same session response exposes these four records separately as inspection metadata.
-
-```json
-[
-  {
-    "request_id": "REQ_001",
-    "text": "موجودی کارت اصلی",
-    "tool_calls": [
-      {
-        "call_id": "CALL_001",
-        "step": 1,
-        "tool": "balance",
-        "arguments": {
-          "source": "اصلی"
-        },
-        "status": "selected",
-        "result": null
-      }
-    ]
-  },
-  {
-    "request_id": "REQ_002",
-    "text": "پرداخت قسط ازدواج",
-    "tool_calls": [
-      {
-        "call_id": "CALL_002",
-        "step": 1,
-        "tool": "installment_payment",
-        "arguments": {
-          "destination": "ازدواج"
-        },
-        "status": "selected",
-        "result": null
-      }
-    ]
-  },
-  {
-    "request_id": "REQ_003",
-    "text": "۵۰۰۰۰ منتقل علی",
-    "tool_calls": [
-      {
-        "call_id": "CALL_003",
-        "step": 1,
-        "tool": "money_transfer",
-        "arguments": {
-          "amount": "۵۰۰۰۰",
-          "destination": "علی"
-        },
-        "status": "selected",
-        "result": null
-      }
-    ]
-  },
-  {
-    "request_id": "REQ_004",
-    "text": "سلام",
-    "tool_calls": []
-  }
-]
-```
-
-### Multiple calls for one request
-
-This grouping is exercised by the internal history tests.
-
-```json
-[
-  {
-    "request_id": "REQ_001",
-    "text": "۵۰۰۰۰ منتقل علی",
-    "tool_calls": [
-      {"call_id": "CALL_001", "step": 1, "tool": "money_transfer", "arguments": {"amount": "۵۰۰۰۰", "destination": "علی"}, "status": "selected", "result": null},
-      {"call_id": "CALL_002", "step": 2, "tool": "balance", "arguments": {"source": "اصلی"}, "status": "selected", "result": null}
-    ]
-  }
-]
-```
-
-## Complete Tools Catalog JSON
-
-```json
-[
-  {
-    "name": "balance",
-    "description": "Retrieve the user's account or card balance.",
-    "parameters": {
-      "additionalProperties": false,
-      "properties": {
-        "source": {
-          "description": "The account or card referred to by the user. Use null when unspecified.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "source"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "installment_payment",
-    "description": "Handle a user's request to pay a loan installment.",
-    "parameters": {
-      "additionalProperties": false,
-      "properties": {
-        "destination": {
-          "description": "The loan or installment referred to by the user. Use null when unspecified.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "destination"
-      ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "money_transfer",
-    "description": "Handle a user's request to transfer money.",
-    "parameters": {
-      "additionalProperties": false,
-      "properties": {
-        "amount": {
-          "description": "The raw monetary amount expressed by the user, including its unit when provided.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "destination": {
-          "description": "The intended recipient or destination.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "amount",
-        "destination"
-      ],
-      "type": "object"
-    }
-  }
-]
-```
+For a follow-up, check that a valid explicit update keeps the same task ID and original request ID. Check that cancellation closes an open task without a call. Compare both inspector snapshots and confirm that rejected proposals leave the prior snapshot and transcript intact. Model decisions and the structured grammar still require runtime verification.

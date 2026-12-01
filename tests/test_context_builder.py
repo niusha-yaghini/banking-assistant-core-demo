@@ -11,7 +11,7 @@ def test_exactly_six_fields_are_present_at_initialization(legacy_store):
     assert context.model_dump() == {
         "user_request": None,
         "chat_history": [],
-        "state": {"tasks": []},
+        "state": {"version": 0, "tasks": []},
         "tools_catalog": [tool.model_dump() for tool in TOOLS_CATALOG],
         "tools_history": [],
         "experiment": None,
