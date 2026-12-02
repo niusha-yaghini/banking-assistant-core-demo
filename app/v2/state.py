@@ -1,0 +1,142 @@
+"""Authoritative conversation and task records, separate from banking data."""
+
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import AwareDatetime, ConfigDict, Field, model_validator
+
+from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
+from .contracts import BankingTool, Contract, Identifier, ResponseOption, SourceType, Text, TransferMethod
+
+
+TaskRevision = Annotated[int, Field(ge=1)]
+SessionVersion = Annotated[int, Field(ge=0)]
+
+
+class TaskStatus(StrEnum):
+    CREATED = "CREATED"
+    COLLECTING_INFORMATION = "COLLECTING_INFORMATION"
+    VALIDATING = "VALIDATING"
+    AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION"
+    EXECUTING = "EXECUTING"
+    COMPLETED = "COMPLETED"
+    CANCELLED = "CANCELLED"
+    FAILED = "FAILED"
+    RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED"
+
+
+class PendingInput(Contract):
+    field: Identifier
+    reason: Identifier
+    options: list[ResponseOption] = Field(default_factory=list)
+
+
+class TaskFocus(Contract):
+    task_id: Identifier
+    task_revision: TaskRevision
+    awaiting_field: Identifier
+    assistant_message_id: Identifier
+
+
+class ConfirmationState(Contract):
+    """A binding to a rendered summary. Authorization is a runtime responsibility."""
+
+    model_config = ConfigDict(frozen=True)
+
+    confirmation_id: Identifier
+    customer_id: Identifier
+    session_id: Identifier
+    task_id: Identifier
+    task_revision: TaskRevision
+    assistant_message_id: Identifier
+    prepared_operation: PreparedOperation
+    presented_at: AwareDatetime
+    expires_at: AwareDatetime
+    consumed_at: AwareDatetime | None = None
+
+
+class BalanceTaskData(Contract):
+    tool: Literal["balance"] = "balance"
+    source_type: SourceType | None = None
+    source_reference: Text | None = None
+    resolved_account_id: Identifier | None = None
+
+
+class TransferTaskData(Contract):
+    tool: Literal["money_transfer"] = "money_transfer"
+    amount: Text | None = None
+    amount_rial: int | None = Field(default=None, gt=0)
+    recipient: Text | None = None
+    transfer_method: TransferMethod | None = None
+    source: Text | None = None
+    resolved_source_account_id: Identifier | None = None
+    resolved_destination_id: Identifier | None = None
+
+
+class InstallmentTaskData(Contract):
+    tool: Literal["installment_payment"] = "installment_payment"
+    loan_reference: Text | None = None
+    installment_reference: Text | None = None
+    source_reference: Text | None = None
+    resolved_loan_id: Identifier | None = None
+    resolved_installment_id: Identifier | None = None
+    resolved_source_account_id: Identifier | None = None
+
+
+TaskData = Annotated[BalanceTaskData | TransferTaskData | InstallmentTaskData, Field(discriminator="tool")]
+
+
+class TaskState(Contract):
+    task_id: Identifier
+    origin_request_id: Identifier
+    session_id: Identifier
+    customer_id: Identifier
+    tool: BankingTool
+    status: TaskStatus
+    revision: TaskRevision
+    data: TaskData
+    pending_inputs: list[PendingInput] = Field(default_factory=list)
+    confirmation: ConfirmationState | None = None
+    execution: ExecutionOutcome | None = None
+
+    @model_validator(mode="after")
+    def check_binding(self):
+        if self.data.tool != self.tool:
+            raise ValueError("Task data must match the banking tool.")
+        if self.execution is not None and (
+            self.execution.status == ExecutionStatus.UNKNOWN and self.status != TaskStatus.RECONCILIATION_REQUIRED
+            or self.execution.status == ExecutionStatus.PENDING
+            and self.status not in (TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED)
+        ):
+            raise ValueError("An unresolved financial operation cannot have a terminal task status.")
+        binding = self.confirmation
+        if binding is not None:
+            if (binding.task_id, binding.task_revision, binding.session_id, binding.customer_id,
+                binding.prepared_operation.arguments.tool) != (
+                self.task_id, self.revision, self.session_id, self.customer_id, self.tool,
+            ):
+                raise ValueError("Confirmation must bind to this task revision and owner.")
+            if self.execution is not None and self.execution.operation_id != binding.prepared_operation.operation_id:
+                raise ValueError("Execution must reference the prepared operation.")
+        return self
+
+
+class SessionState(Contract):
+    session_id: Identifier
+    customer_id: Identifier
+    version: SessionVersion = 0
+    tasks: list[TaskState] = Field(default_factory=list)
+    focus: TaskFocus | None = None
+
+    @model_validator(mode="after")
+    def check_task_scope(self):
+        tasks = {task.task_id: task for task in self.tasks}
+        if len(tasks) != len(self.tasks):
+            raise ValueError("Task IDs must be unique within a session.")
+        if any((task.session_id, task.customer_id) != (self.session_id, self.customer_id) for task in self.tasks):
+            raise ValueError("Tasks must belong to the session owner.")
+        if self.focus is not None:
+            task = tasks.get(self.focus.task_id)
+            if task is None or task.revision != self.focus.task_revision:
+                raise ValueError("Focus must refer to a task in this snapshot at the same revision.")
+        return self

@@ -80,6 +80,10 @@ Identify the current intent before checking slot completeness. A supported banki
 
 ## Coding Conventions
 
+V2.1 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate native tool definitions from the six strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
+
+Omitted or null model inputs supply no new value, and amendments require a non-null editable field. The backend owns customer identity, task/revision binding, confirmation, and execution. Keep call processing, tool result, task lifecycle, and banking outcome separate. V2.1 has declarations only. Keep V1 wiring intact and defer simulator, dispatch, concrete stores, provider integration, and V2 activation to their approved phases.
+
 Use Python 3.12, typed Pydantic v2 contracts, and explicit validation for tool-specific shapes. Keep request handling, mutation, processing, and context reads separate. Represent missing positions as null and preserve original Persian Unicode and whitespace. Keep IDs unique and scope all reads and writes to the selected session. Render API text using DOM text APIs, preserve stable response contracts, and keep inspector metadata out of copied PlannerInput.
 
 ## Testing and Verification

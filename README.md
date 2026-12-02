@@ -287,6 +287,33 @@ The original browser session's full context was unavailable. The fresh-session p
 
 ## Project structure
 
+### V2.1 foundation
+
+The active playground still runs V1. The parallel V2 package lives in `app/v2/` and uses the [approved architecture](docs/architecture/NIUSHA_ARCHITECTURE_V2.md). V2.1 supplies contracts and declaration infrastructure. There is no V2 endpoint, provider adapter, simulator, executable workflow, or runtime dispatcher in this phase.
+
+| V2 module | Responsibility |
+| --- | --- |
+| `contracts.py` | Trusted request scope, agent messages, choices, and public error categories |
+| `intelligence.py`, `context.py` | Six-field logical context, provider-independent requests, optional answer plus native calls, and provider protocol |
+| `tools.py` | Strict model arguments, generated definitions, registry, and typed tool results |
+| `state.py`, `banking.py` | Task and session versions, focus, confirmation binding, trusted execution arguments, and financial outcomes |
+| `workflows.py`, `storage.py` | Workflow capabilities, version-aware state boundary, history records, and local trace interface |
+
+The registry contains six tool declarations.
+
+| Tool | Model inputs |
+| --- | --- |
+| `balance` | Optional `task_id`, `source_type`, `source_reference` |
+| `money_transfer` | Optional `task_id`, raw `amount`, `recipient`, `transfer_method`, `source` |
+| `installment_payment` | Optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` |
+| `update_task` | Required `task_id` and a banking-tool-tagged object of editable field values |
+| `confirm_task` | Required `task_id` |
+| `cancel_task` | Required `task_id` |
+
+For optional inputs, omission and null supply no new value. Amendments require at least one non-null editable value. Clearing fields is deferred. `update_task.changes.tool` identifies the amendment schema. The runtime must later validate it against the target task. Balance source types are `account` and `card`. Transfer rails are `CARD_TO_CARD`, `PAYA`, `SATNA`, and `INTERNAL_TRANSFER`. The model supplies raw references and amount text. The backend supplies customer identity, resolved banking IDs, integer-rial execution arguments, operation snapshots, and approval evidence.
+
+Tool result status, call processing status, task status, and financial outcome are separate. `RECONCILIATION_REQUIRED` represents a pending or unknown financial outcome in the tool envelope. An accepted `confirm_task` proposal still needs independent authorization. Concrete store behavior, enum evidence, written-number coverage, native schema compatibility, confirmation policies, and the explicit V2 activation mechanism remain open. V2.2 must define simulator fixtures, service signatures, and financial consistency policies before execution is implemented.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |
