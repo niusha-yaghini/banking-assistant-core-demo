@@ -1,10 +1,19 @@
 """Provider-neutral native tool calling and provider interface."""
 
-from typing import Literal, Protocol
+from typing import Callable, Literal, Protocol
 
 from pydantic import Field, JsonValue, model_validator
 
-from .contracts import Contract, Identifier, Text
+from .contracts import Contract, Identifier, StructuredError, Text
+
+
+class ProviderError(Exception):
+    def __init__(self, error: StructuredError):
+        super().__init__(error.message)
+        self.error = error
+
+
+TransportCapture = Callable[[Literal["request", "response"], bytes | None], None]
 
 
 class ToolDefinition(Contract):
@@ -55,6 +64,10 @@ class InferenceMetadata(Contract):
     completion_tokens: int | None = Field(default=None, ge=0)
     latency_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     finish_reason: Text | None = None
+    total_duration_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    load_duration_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    prompt_eval_duration_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    generation_duration_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class LLMRequest(Contract):

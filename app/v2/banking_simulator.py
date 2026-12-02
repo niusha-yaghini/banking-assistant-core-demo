@@ -213,7 +213,8 @@ class BankingSimulator:
         if loan.status != "ACTIVE":
             raise _error("LOAN_RESTRICTED", "The loan is unavailable for payment.")
         if args.amount_rial != installment.amount_rial:
-            raise _error("INVALID_AMOUNT", "The amount must match the unpaid installment.", ErrorCategory.INVALID_ARGUMENTS)
+            raise _error("INSTALLMENT_AMOUNT_CHANGED", "The amount must match the unpaid installment.",
+                         ErrorCategory.CONFIRMATION_FAILURE)
         quote = ExecutionQuote(amount_rial=installment.amount_rial, fee_rial=0)
         self._require_funds(source, quote)
         return quote

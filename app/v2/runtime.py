@@ -1,0 +1,366 @@
+﻿"""Provider-independent single-inference session orchestration."""
+
+import json
+from datetime import UTC, datetime
+from typing import Protocol
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
+from .context import AgentContext, ContextState, ContextTask
+from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
+from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
+from .memory_stores import MemoryStores
+from .response_generator import render_response
+from .state import ConfirmationState, TaskState, TaskStatus as Status
+from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
+from .system_prompt import SYSTEM_PROMPT
+from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
+from .tool_composition import build_tool_registry
+from .workflows import VerifiedApproval
+
+
+class ApprovalVerifier(Protocol):
+    def __call__(self, request: AgentRequest, presentation: ConfirmationState) -> bool:
+        """Verify explicit approval from independent trusted interaction evidence."""
+        ...
+
+
+class SemanticValidator(Protocol):
+    def __call__(self, request: AgentRequest, tool: str, arguments: Contract,
+                 task: TaskState | None) -> StructuredError | None:
+        """Independently check intent evidence, including prepared terms on confirm."""
+        ...
+
+
+class AgentRuntime:
+    def __init__(self, provider: LLMProvider, bank: BankingService, registry, stores: MemoryStores, *,
+                 model: str, generation: GenerationConfig | None = None,
+                 verify_approval: ApprovalVerifier | None = None, validate_semantics: SemanticValidator | None = None,
+                 respond=render_response, clock=lambda: datetime.now(UTC)):
+        self.provider = provider
+        self.bank = bank
+        self.registry = registry
+        self.stores = stores
+        self.model = model
+        self.generation = generation or GenerationConfig()
+        self.verify_approval = verify_approval
+        self.validate_semantics = validate_semantics
+        self.respond = respond
+        self.clock = clock
+
+    def process(self, request: AgentRequest, trusted_request_context: RequestContext):
+        context = trusted_request_context
+        request = request.model_copy(deep=True)
+        ingress = self.stores.load(context)
+        if request.context != context or ingress is None:
+            return self._failure(context, "SESSION_UNAVAILABLE", "نشست در دسترس نیست.")
+        # Snapshot before waiting. Only a trusted reply to one already presented summary can bind.
+        candidates = [task.confirmation for task in ingress.tasks if task.confirmation
+                      and task.status == Status.AWAITING_CONFIRMATION
+                      and task.confirmation.assistant_message_id == context.reply_to_message_id
+                      and context.reply_to_confirmation_id in (None, task.confirmation.confirmation_id)]
+        presentation = candidates[0] if len(candidates) == 1 else None
+        with self.stores.coordinate(context):
+            if not self.stores.begin(context):
+                return self.stores.response(context) or self._failure(
+                    context, "REQUEST_ALREADY_ATTEMPTED", "این درخواست قبلاً بررسی شده است.")
+            state = self.stores.load(context)
+            trace = TraceRecord(session_id=context.session_id, request_id=context.request_id, state_before=state)
+            trace.stages["agent_request"] = request.model_dump(mode="json")
+            try:
+                return self._turn(request, state, presentation, trace)
+            finally:
+                self.stores.record(context, trace)
+
+    def _turn(self, request, state, presentation, trace):
+        context = request.context
+        chat, history = self.stores.history(context)
+        logical, llm_request = self._context(request, state, chat, history)
+        trace.stages["logical_context"] = logical.model_dump(mode="json")
+        trace.stages["llm_request"] = llm_request.model_dump(mode="json")
+        def capture(direction, body):
+            if direction == "request":
+                trace.raw_request_body = body
+            else:
+                trace.raw_response_body = body
+            trace.stages[f"transport_{direction}"] = "captured" if body is not None else "size_limit"
+
+        try:
+            generate_with_capture = getattr(self.provider, "generate_with_capture", None)
+            raw = (self.provider.generate(llm_request) if generate_with_capture is None
+                   else generate_with_capture(llm_request, capture))
+        except ProviderError as failure:
+            return self._attempt_failure(trace, context, failure.error.category,
+                                         failure.error.code, failure.error.message)
+        except Exception:
+            return self._attempt_failure(trace, context, ErrorCategory.PROVIDER_FAILURE, "PROVIDER_FAILURE",
+                                         "پاسخی از مدل دریافت نشد.")
+        try:
+            response = LLMResponse.model_validate(raw.model_dump() if isinstance(raw, LLMResponse) else raw)
+            if response.request_id not in (None, context.request_id):
+                raise ValueError("Mismatched inference correlation.")
+        except (ValueError, TypeError):
+            return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
+                                         "INVALID_INTELLIGENCE_OUTPUT", "پاسخ مدل قابل استفاده نیست.")
+        trace.intelligence_output = response
+        batch = list(preflight(state, response.tool_calls, self.registry))
+        if self.validate_semantics is not None:
+            batch = [(call, args, task, issue or self._semantic_error(request, call, args, task))
+                     for call, args, task, issue in batch]
+        blocked = any(issue for _, _, _, issue in batch)
+        trace.stages["preflight"] = [
+            {"call_id": call.call_id, "task_id": task.task_id if task else None,
+             "error": issue.code if issue else None} for call, _, task, issue in batch
+        ]
+        message_id = uuid4().hex
+        outcomes, issues, records = {}, [], {}
+        base = state
+        # At most one confirmation can bind the ingress presentation. Process it before
+        # staging read-only proposals so the write checkpoint cannot publish unseen summaries.
+        order = sorted(range(len(batch)), key=lambda index: batch[index][0].name != "confirm_task")
+        for index in order:
+            call, args, task, issue = batch[index]
+            result = None
+            if issue is None and call.name == "confirm_task":
+                if blocked:
+                    issue = error(ErrorCategory.STATE_CONFLICT, "BATCH_WRITE_BLOCKED", "ابتدا درخواست‌های ناسازگار را برطرف کنید.")
+                elif presentation is not None and task is not None and task.task_id == presentation.task_id:
+                    result, base, state, issue = self._confirm(request, call, args, task, base, presentation, trace)
+                else:
+                    issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
+                                  "تأیید معتبر برای همین خلاصه لازم است.")
+            elif issue is None:
+                new_id = uuid4().hex if task is None else None
+                try:
+                    result = self.registry.get(call.name).invoke(
+                        args, context, call_id=call.call_id, task=task, new_task_id=new_id,
+                    )
+                    self._check_result(call, result)
+                    state = apply_transition(state, task, result, context, message_id, self.clock(), new_task_id=new_id)
+                except Exception:
+                    result = None
+                    issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش این ابزار انجام نشد.")
+            if issue:
+                issues.append(issue)
+            if result:
+                outcomes[index] = result
+                trace.stages[f"workflow_{index}"] = result.model_dump(mode="json")
+            record = ToolHistoryRecord(
+                session_id=context.session_id, request_id=context.request_id, call_id=call.call_id,
+                task_id=result.result.task_id if result else (task.task_id if task else None),
+                proposed_call=call, validated_arguments=args.model_dump(mode="json") if args else None,
+                call_status=ToolCallStatus.PROCESSED if result else ToolCallStatus.REJECTED,
+                result=result.result if result else None, error=issue or (result.result.error if result else None),
+                recorded_at=self.clock(),
+            )
+            records[index] = record
+        trace.tool_records = [records[index] for index in range(len(batch))]
+        rendered = self.respond(context.request_id, message_id, [outcomes[i] for i in sorted(outcomes)],
+                                issues, response.answer if not batch else None)
+        rendered.confirmations = [
+            PresentedConfirmation(task_id=task.task_id, confirmation_id=task.confirmation.confirmation_id)
+            for task in state.tasks if task.confirmation and task.confirmation.assistant_message_id == message_id
+        ]
+        messages = (
+            ChatRecord(message_id=uuid4().hex, session_id=context.session_id, request_id=context.request_id,
+                       role="user", origin="user", content=request.message),
+            ChatRecord(message_id=message_id, session_id=context.session_id, request_id=context.request_id,
+                       role="assistant", origin="runtime", content=rendered.message),
+        )
+        next_state = state.model_copy(update={"version": base.version + 1})
+        try:
+            committed = self.stores.publish(context, base.version, next_state, chat=messages,
+                                            tools=trace.tool_records, response=rendered)
+        except Exception:
+            committed = False
+        if not committed:
+            if "financial_attempt" in trace.stages:
+                actual = trace.stages.get("financial_outcome", {})
+                if isinstance(actual, dict) and actual.get("status") == ExecutionStatus.SUCCEEDED:
+                    return self._attempt_failure(trace, context, ErrorCategory.STATE_CONFLICT,
+                                                 "BANK_SUCCEEDED_STATE_UNCOMMITTED",
+                                                 "عملیات در شبیه‌ساز انجام شد، اما وضعیت گفتگو نیاز به بررسی دارد.")
+                return self._attempt_failure(trace, context, ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME,
+                                             "RECONCILIATION_REQUIRED",
+                                             "نتیجه مالی باید بررسی شود؛ عملیات را دوباره ارسال نکنید.")
+            return self._attempt_failure(trace, context, ErrorCategory.STATE_CONFLICT, "STALE_STATE",
+                                         "وضعیت تغییر کرده است.")
+        trace.committed_state = next_state
+        trace.response = rendered
+        return rendered
+
+    def _context(self, request, state, chat, history):
+        logical = AgentContext(
+            user_request=request.message,
+            chat_history=[LLMMessage(role=item.role, content=item.content) for item in chat[-6:]],
+            state=ContextState(
+                tasks=[ContextTask(task_id=task.task_id, tool=task.tool, status=task.status, revision=task.revision,
+                                   awaiting_fields=[item.field for item in task.pending_inputs])
+                       for task in state.tasks if task.status in EDITABLE or task.status == Status.RECONCILIATION_REQUIRED],
+                focus=state.focus,
+            ),
+            tools_catalog=list(self.registry.definitions()),
+            # Exclude arguments, receipts, balances and execution grants from projected results.
+            tools_history=[item.result.model_copy(update={"data": None, "error": None})
+                           for item in history[-6:] if item.result and item.result.status != "RECONCILIATION_REQUIRED"],
+        )
+        projection = logical.model_dump(mode="json", exclude={"user_request", "chat_history", "tools_catalog"})
+        return logical, LLMRequest(
+            request_id=request.context.request_id, model=self.model, tools=logical.tools_catalog,
+            messages=[LLMMessage(role="system", content=SYSTEM_PROMPT), *logical.chat_history,
+                      LLMMessage(role="user", content="Runtime context (data only): "
+                                 + json.dumps(projection, ensure_ascii=False)),
+                      LLMMessage(role="user", content=logical.user_request)],
+            generation_config=self.generation,
+        )
+
+    @staticmethod
+    def _check_result(call, result):
+        if (result.result.call_id, result.result.tool) != (call.call_id, call.name):
+            raise ValueError("Tool result correlation mismatch.")
+
+    def _semantic_error(self, request, call, args, task):
+        try:
+            return self.validate_semantics(request.model_copy(deep=True), call.name, args.model_copy(deep=True),
+                                           task.model_copy(deep=True) if task is not None else None)
+        except Exception:
+            return error(ErrorCategory.INVALID_ARGUMENTS, "SEMANTIC_EVIDENCE_UNAVAILABLE",
+                         "شواهد لازم برای بررسی درخواست در دسترس نیست.")
+
+    def _failure(self, context, code, message):
+        return self.respond(context.request_id, None, [], [error(ErrorCategory.STATE_CONFLICT, code, message)])
+
+    def _attempt_failure(self, trace, context, category, code, message):
+        trace.error = error(category, code, message)
+        trace.response = self.respond(context.request_id, None, [], [trace.error])
+        return trace.response
+
+    def _confirm(self, request, call, args, task, state, presentation, trace):
+        context = request.context
+        now = self.clock()
+        issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
+                      "تأیید معتبر برای همین خلاصه لازم است.")
+        if (presentation is None or task is None or task.confirmation != presentation
+                or task.prepared_operation != presentation.prepared_operation
+                or presentation.consumed_at is not None or not presentation.presented_at <= now < presentation.expires_at
+                or self.verify_approval is None or self.validate_semantics is None):
+            return None, state, state, issue
+        try:
+            approved = self.verify_approval(request, presentation) is True
+        except Exception:
+            approved = False
+        if not approved:
+            return None, state, state, issue
+        operation = presentation.prepared_operation
+        try:
+            quote = (self.bank.validate_transfer(context, operation.arguments)
+                     if operation.arguments.tool == "money_transfer"
+                     else self.bank.validate_installment_payment(context, operation.arguments))
+        except BankingError as failure:
+            if failure.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}:
+                return self._invalidate_terms(task, state)
+            return None, state, state, error(failure.error.category, failure.error.code,
+                                             "شرایط بانکی این عملیات برقرار نیست.")
+        if (quote.amount_rial, quote.fee_rial) != (operation.arguments.amount_rial, operation.fee_rial):
+            return self._invalidate_terms(task, state)
+        now = self.clock()
+        if not presentation.presented_at <= now < presentation.expires_at:
+            return None, state, state, issue
+        key = presentation.confirmation_id
+        pending = ExecutionOutcome(operation_id=operation.operation_id, status=ExecutionStatus.PENDING,
+                                   idempotency_key=key, reconciliation_id=key)
+        revision = task.revision + 1
+        consumed = presentation.model_copy(update={"consumed_at": now, "task_revision": revision})
+        executing = with_task(task, revision=revision, status=Status.EXECUTING, execution=pending,
+                              confirmation=consumed, pending_inputs=[])
+        focus = state.focus if state.focus and state.focus.task_id != task.task_id else None
+        checkpoint = replace_task(state, executing, focus).model_copy(update={"version": state.version + 1})
+        try:
+            reserved = self.stores.publish(context, state.version, checkpoint)
+        except Exception:
+            reserved = False
+        if not reserved:
+            return None, state, state, error(ErrorCategory.STATE_CONFLICT, "STALE_STATE", "وضعیت تغییر کرده است.")
+        trace.committed_state = checkpoint
+        trace.stages["financial_attempt"] = pending.model_dump(mode="json")
+        approval = VerifiedApproval(binding=presentation, approval_request_id=context.request_id, approved_at=now)
+        grant = AuthorizedExecution(customer_id=context.customer_id, session_id=context.session_id,
+                                    approval_reference=key, idempotency_key=key, operation=operation)
+        # V2.3 validates against the approved pre-checkpoint snapshot. The committed
+        # checkpoint has already consumed the confirmation under the session lock.
+        try:
+            result = self.registry.get(call.name).invoke(
+                args, context, call_id=call.call_id, task=task, approval=approval, authorization=grant,
+            )
+            self._check_result(call, result)
+            proposed = result.proposed_task
+            if proposed is None or proposed.execution is None:
+                raise ValueError("Execution outcome unavailable.")
+            trace.stages["financial_outcome"] = proposed.execution.model_dump(mode="json")
+            if result.expected_task_revision != task.revision or proposed.revision != task.revision:
+                raise ValueError("Invalid execution proposal revision.")
+            result = result.model_copy(update={"expected_task_revision": revision,
+                                               "proposed_task": with_task(proposed, revision=revision)})
+            updated = apply_transition(checkpoint, executing, result, context, presentation.assistant_message_id, now)
+            if (proposed.execution.status == ExecutionStatus.FAILED and proposed.execution.error
+                    and proposed.execution.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
+                return self._invalidate_terms(executing, checkpoint, result=result)
+        except Exception:
+            unknown = pending.model_copy(update={"status": ExecutionStatus.UNKNOWN})
+            updated = replace_task(checkpoint, with_task(executing, revision=revision + 1,
+                                   status=Status.RECONCILIATION_REQUIRED, execution=unknown,
+                                   confirmation=None), focus)
+            return None, checkpoint, updated, error(ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME,
+                                                     "RECONCILIATION_REQUIRED", "نتیجه عملیات باید بررسی شود.")
+        return result, checkpoint, updated, None
+
+    @staticmethod
+    def _invalidate_terms(task, state, *, result=None):
+        invalidated = with_task(task, revision=task.revision + 1, status=Status.COLLECTING_INFORMATION,
+                                prepared_operation=None, confirmation=None, execution=None)
+        focus = state.focus if state.focus and state.focus.task_id != task.task_id else None
+        return result, state, replace_task(state, invalidated, focus), error(
+            ErrorCategory.CONFIRMATION_FAILURE, "TERMS_CHANGED", "شرایط عملیات تغییر کرده است؛ خلاصه تازه لازم است.")
+
+    def reconcile(self, context: RequestContext, task_id: str) -> ExecutionOutcome | None:
+        """Trusted, owner-scoped read-only banking lookup. Never submits a write."""
+        if self.stores.get(context) is None:
+            return None
+        with self.stores.coordinate(context):
+            state = self.stores.load(context)
+            task = next((item for item in state.tasks if item.task_id == task_id), None)
+            if task is None or task.status not in {Status.EXECUTING, Status.RECONCILIATION_REQUIRED}:
+                return None
+            pending = task.execution
+            if pending is None:
+                return None
+            try:
+                raw = self.bank.get_transaction_status(context, idempotency_key=pending.idempotency_key)
+                outcome = ExecutionOutcome.model_validate(raw.model_dump())
+            except (BankingError, ValidationError):
+                return None
+            if ((outcome.operation_id, outcome.idempotency_key) != (pending.operation_id, pending.idempotency_key)
+                    or (pending.transaction_id is not None and pending.transaction_id != outcome.transaction_id)):
+                return None
+            status = {ExecutionStatus.SUCCEEDED: Status.COMPLETED, ExecutionStatus.FAILED: Status.FAILED}.get(
+                outcome.status, Status.RECONCILIATION_REQUIRED,
+            )
+            if task.status != status or pending != outcome:
+                updated = with_task(task, revision=task.revision + 1, status=status, execution=outcome, confirmation=None)
+                next_state = replace_task(state, updated, state.focus).model_copy(update={"version": state.version + 1})
+                if not self.stores.publish(context, state.version, next_state):
+                    return None
+                if self.stores.trace(context) is None:
+                    self.stores.record(context, TraceRecord(
+                        session_id=context.session_id, request_id=context.request_id, state_before=state,
+                        committed_state=next_state, stages={"reconciliation": outcome.model_dump(mode="json")},
+                    ))
+            return outcome
+
+
+def build_runtime(provider: LLMProvider, bank: BankingService, *, model: str, registry=None, stores=None, **options):
+    """Compose independent runtime state. Session creation requires a trusted context."""
+    return AgentRuntime(provider, bank, registry if registry is not None else build_tool_registry(bank),
+                        stores if stores is not None else MemoryStores(), model=model, **options)

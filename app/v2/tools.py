@@ -3,13 +3,17 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Generic, Literal, TypeVar
+from typing import TYPE_CHECKING
 
 from pydantic import Field, model_validator
 
-from .banking import ExecutionOutcome, ExecutionStatus
+from .banking import AuthorizedExecution, ExecutionOutcome, ExecutionStatus
 from .contracts import Contract, Identifier, RequestContext, SourceType, StructuredError, Text, TransferMethod
 from .intelligence import ToolDefinition
-from .state import PendingInput, TaskRevision
+from .state import PendingInput, TaskRevision, TaskState
+
+if TYPE_CHECKING:
+    from .workflows import VerifiedApproval, WorkflowResult
 
 
 class BalanceFields(Contract):
@@ -102,6 +106,7 @@ class InstallmentResultData(Contract):
 class TaskActionResultData(Contract):
     kind: Literal["task_action"] = "task_action"
     execution: ExecutionOutcome | None = None
+    balance: BalanceResultData | None = None
 
 
 ToolResultData = Annotated[
@@ -112,8 +117,17 @@ OutputT = TypeVar("OutputT", bound=Contract)
 
 
 class ConfirmationRequirement(Contract):
-    confirmation_id: Identifier
-    task_revision: TaskRevision
+    confirmation_id: Identifier | None = None
+    task_revision: TaskRevision | None = None
+    prepared_operation_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_reference(self):
+        if (self.confirmation_id is None) != (self.task_revision is None):
+            raise ValueError("A presented confirmation requires its revision.")
+        if self.confirmation_id is None and self.prepared_operation_id is None:
+            raise ValueError("A preparation requires an operation reference.")
+        return self
 
 
 class ToolResult(Contract, Generic[OutputT]):
@@ -162,8 +176,12 @@ class BaseTool(Generic[InputT, OutputT]):
     def validate_arguments(self, arguments: object) -> InputT:
         return self.input_model.model_validate(arguments)
 
-    def invoke(self, arguments: InputT, context: RequestContext, *, call_id: Identifier) -> ToolResult[OutputT]:
-        raise NotImplementedError("V2.1 supplies declarations only. Runtime and workflows are required.")
+    def invoke(
+        self, arguments: InputT, context: RequestContext, *, call_id: Identifier,
+        task: TaskState | None = None, new_task_id: Identifier | None = None,
+        approval: "VerifiedApproval | None" = None, authorization: AuthorizedExecution | None = None,
+    ) -> "WorkflowResult":
+        raise NotImplementedError("A tool declaration requires an executable workflow binding.")
 
 
 class ToolRegistry:

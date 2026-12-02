@@ -1,0 +1,355 @@
+"""Banking workflows propose task changes and delegate financial effects to BankingService."""
+
+from .amount_normalization import normalize_amount, resolves_pending_amount, scale_options
+from .banking import (
+    AuthorizedExecution, BankingError, BankingService, ExecutionStatus, InstallmentExecutionArguments,
+    PreparedOperation, TransferExecutionArguments,
+)
+from .banking_models import Account, Card, Installment
+from .contracts import ErrorCategory, ResponseOption, StructuredError
+from .reference_resolution import NeedInput, Reference, require_reference
+from .state import BalanceTaskData, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData
+from .tools import (
+    BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
+    MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
+)
+from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
+
+
+_COLLECTING = (TaskStatus.CREATED, TaskStatus.COLLECTING_INFORMATION, TaskStatus.VALIDATING)
+_EDITABLE = (*_COLLECTING, TaskStatus.AWAITING_CONFIRMATION)
+
+
+def _error(category: ErrorCategory, code: str, message: str) -> BankingError:
+    return BankingError(StructuredError(category=category, code=code, message=message))
+
+
+def _result(
+    context: WorkflowContext, tool: str, status: ToolResultStatus, *,
+    task: TaskState | None = None, original: TaskState | None = None, data: ToolResultData | None = None,
+    error: StructuredError | None = None, summary: PreparedSummary | None = None,
+) -> WorkflowResult:
+    referenced = task if task is not None else original
+    return WorkflowResult(
+        result=ToolResult[ToolResultData](
+            call_id=context.call_id, tool=tool, task_id=referenced.task_id if referenced is not None else None,
+            status=status, data=data, error=error, required_inputs=task.pending_inputs if task is not None else [],
+            confirmation=ConfirmationRequirement(prepared_operation_id=summary.operation.operation_id) if summary else None,
+        ),
+        proposed_task=task, expected_task_revision=original.revision if original is not None and task is not None else None,
+        prepared_summary=summary,
+    )
+
+
+def rejected(context: WorkflowContext, tool: str, error: StructuredError) -> WorkflowResult:
+    status = (ToolResultStatus.FAILED if error.category == ErrorCategory.FINANCIAL_EXECUTION_ERROR
+              else ToolResultStatus.REJECTED)
+    return _result(context, tool, status, error=error)
+
+
+class _BankingWorkflow:
+    tool: str
+    input_model: type[BalanceInput] | type[MoneyTransferInput] | type[InstallmentPaymentInput]
+    data_model: type[BalanceTaskData] | type[TransferTaskData] | type[InstallmentTaskData]
+    derived_by_field: dict[str, tuple[str, ...]]
+
+    def __init__(self, banking: BankingService) -> None:
+        self._bank = banking
+
+    def _check_task(self, context: WorkflowContext, task: TaskState) -> None:
+        if (task.tool, task.customer_id, task.session_id) != (
+            self.tool, context.request.customer_id, context.request.session_id,
+        ):
+            raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
+
+    def _require_editable(self, task: TaskState, *, resume: bool = False) -> None:
+        if task.status not in (_COLLECTING if resume else _EDITABLE) or task.execution is not None:
+            raise _error(ErrorCategory.STATE_CONFLICT, "INVALID_TASK_STATUS", "This task cannot be changed now.")
+
+    def _changes(self, arguments: BankingInput) -> dict:
+        if not isinstance(arguments, self.input_model):
+            raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_TOOL_INPUT", "The arguments do not match this workflow.")
+        return arguments.model_dump(exclude={"task_id"}, exclude_none=True)
+
+    def start(self, context: WorkflowContext, arguments: BankingInput) -> WorkflowResult:
+        try:
+            changes = self._changes(arguments)
+            if arguments.task_id is not None or context.new_task_id is None:
+                raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "NEW_TASK_BINDING_REQUIRED",
+                             "Starting a workflow requires a new backend task reference.")
+            draft = TaskState(
+                task_id=context.new_task_id, origin_request_id=context.request.request_id,
+                session_id=context.request.session_id, customer_id=context.request.customer_id,
+                tool=self.tool, revision=1, status=TaskStatus.CREATED, data=self.data_model(**changes),
+            )
+            return self._advance(context, draft, None)
+        except BankingError as error:
+            return rejected(context, self.tool, error.error)
+
+    def resume(self, context: WorkflowContext, task: TaskState, arguments: BankingInput) -> WorkflowResult:
+        try:
+            self._check_task(context, task)
+            self._require_editable(task, resume=True)
+            changes = self._changes(arguments)
+            if arguments.task_id is not None and arguments.task_id != task.task_id:
+                raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
+            for field, value in changes.items():
+                previous = getattr(task.data, field)
+                if previous is not None and previous != value and not self._can_fill(task, field, previous, value):
+                    raise _error(ErrorCategory.STATE_CONFLICT, "AMENDMENT_REQUIRED",
+                                 "Use an explicit amendment to replace existing information.")
+            return self._advance(context, self._merge(task, changes), task)
+        except BankingError as error:
+            return rejected(context, self.tool, error.error)
+
+    def _can_fill(self, task: TaskState, field: str, previous: str, value: str) -> bool:
+        if field == "amount":
+            return (
+                isinstance(task.data, TransferTaskData)
+                and task.data.amount_rial is None
+                and any(item.field == field for item in task.pending_inputs)
+                and resolves_pending_amount(previous, value)
+            )
+        return (
+            field in self.derived_by_field
+            and any(item.field == field for item in task.pending_inputs)
+            and all(getattr(task.data, item) is None for item in self.derived_by_field.get(field, ()))
+        )
+
+    def _merge(self, task: TaskState, changes: dict) -> TaskState:
+        changed = {field: value for field, value in changes.items() if getattr(task.data, field) != value}
+        derived = {item: None for field in changed for item in self.derived_by_field.get(field, ())}
+        data = task.data.model_copy(update={**changed, **derived})
+        return task.model_copy(update={
+            "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
+            "pending_inputs": [], "prepared_operation": None, "confirmation": None,
+        })
+
+    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges) -> WorkflowResult:
+        try:
+            self._check_task(context, task)
+            self._require_editable(task)
+            if changes.tool != task.tool:
+                raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMENDMENT", "The amendment does not match this task.")
+            values = changes.model_dump(exclude={"tool"}, exclude_none=True)
+            if not any(getattr(task.data, field) != value for field, value in values.items()):
+                raise _error(ErrorCategory.INVALID_ARGUMENTS, "NO_MATERIAL_CHANGE", "Supply an editable value to change.")
+            return self._advance(context, self._merge(task, values), task)
+        except BankingError as error:
+            return rejected(context, self.tool, error.error)
+
+    def cancel(self, context: WorkflowContext, task: TaskState) -> WorkflowResult:
+        try:
+            self._check_task(context, task)
+            self._require_editable(task)
+            draft = task.model_copy(update={
+                "status": TaskStatus.CANCELLED, "pending_inputs": [], "prepared_operation": None,
+                "confirmation": None,
+            })
+            return _result(context, self.tool, ToolResultStatus.CANCELLED, task=draft, original=task)
+        except BankingError as error:
+            return rejected(context, self.tool, error.error)
+
+    def _advance(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
+        try:
+            return self._evaluate(context, draft, original)
+        except NeedInput as need:
+            draft = draft.model_copy(update={
+                "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [need.pending],
+            })
+            return _result(context, self.tool, need.status, task=draft, original=original)
+        except BankingError as error:
+            status = (ToolResultStatus.FAILED if error.error.category == ErrorCategory.FINANCIAL_EXECUTION_ERROR
+                      else ToolResultStatus.REJECTED)
+            if status == ToolResultStatus.REJECTED and error.error.category == ErrorCategory.BUSINESS_ERROR:
+                draft = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION})
+                return _result(context, self.tool, status, task=draft, original=original, error=error.error)
+            return rejected(context, self.tool, error.error)
+
+    def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
+        raise NotImplementedError
+
+    def _source(
+        self, context: WorkflowContext, field: str, reference: str | None, source_type: str | None = None,
+    ) -> Account | Card:
+        candidates: list[Reference[Account | Card]] = []
+        if source_type in (None, "account"):
+            candidates.extend(Reference(item.account_id, item.alias, item, selectable=item.status == "ACTIVE")
+                              for item in self._bank.get_customer_accounts(context.request))
+        if source_type in (None, "card"):
+            candidates.extend(Reference(item.card_id, item.alias, item, (item.masked_reference,), item.status == "ACTIVE")
+                              for item in self._bank.get_customer_cards(context.request))
+        return require_reference(field, reference, candidates)
+
+
+class BalanceWorkflow(_BankingWorkflow):
+    tool = "balance"
+    input_model = BalanceInput
+    data_model = BalanceTaskData
+    derived_by_field = {"source_reference": ("resolved_account_id",), "source_type": ("resolved_account_id",)}
+
+    def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
+        data = draft.data
+        assert isinstance(data, BalanceTaskData)
+        source = self._source(context, "source_reference", data.source_reference, data.source_type)
+        if isinstance(source, Card):
+            balance = self._bank.get_card_balance(context.request, source.card_id)
+        else:
+            balance = self._bank.get_account_balance(context.request, source.account_id)
+        data = data.model_copy(update={
+            "resolved_account_id": source.account_id, "source_type": "card" if isinstance(source, Card) else "account",
+        })
+        completed = draft.model_copy(update={"data": data, "status": TaskStatus.COMPLETED})
+        return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
+                       data=BalanceResultData(source_label=source.alias, balance_rial=balance))
+
+
+class _FinancialWorkflow(_BankingWorkflow):
+    def _prepared(
+        self, context: WorkflowContext, draft: TaskState, original: TaskState | None,
+        args: TransferExecutionArguments | InstallmentExecutionArguments, fee: int, source_label: str, destination_label: str,
+    ) -> WorkflowResult:
+        operation = PreparedOperation(
+            operation_id=f"OP:{draft.task_id}:{context.request.request_id}:{context.call_id}", arguments=args, fee_rial=fee,
+        )
+        waiting = draft.model_copy(update={"status": TaskStatus.AWAITING_CONFIRMATION, "prepared_operation": operation})
+        return _result(context, self.tool, ToolResultStatus.NEEDS_CONFIRMATION, task=waiting, original=original,
+                       summary=PreparedSummary(operation=operation, source_label=source_label, destination_label=destination_label))
+
+    def confirm(
+        self, context: WorkflowContext, task: TaskState,
+        approval: VerifiedApproval | None, authorization: AuthorizedExecution | None = None,
+    ) -> WorkflowResult:
+        try:
+            self._check_task(context, task)
+            binding = task.confirmation
+            if (task.status != TaskStatus.AWAITING_CONFIRMATION or task.execution is not None
+                    or binding is None or task.prepared_operation is None
+                    or not isinstance(approval, VerifiedApproval) or not isinstance(authorization, AuthorizedExecution)
+                    or binding.task_revision != task.revision or binding.task_id != task.task_id
+                    or (binding.customer_id, binding.session_id) != (task.customer_id, task.session_id)
+                    or binding.consumed_at is not None or binding != approval.binding
+                    or approval.approval_request_id != context.request.request_id
+                    or not binding.presented_at <= approval.approved_at < binding.expires_at
+                    or context.request.reply_to_message_id not in (None, binding.assistant_message_id)
+                    or (authorization.customer_id, authorization.session_id) != (task.customer_id, task.session_id)
+                    or authorization.approval_reference != binding.confirmation_id
+                    or authorization.operation != task.prepared_operation
+                    or authorization.operation != binding.prepared_operation):
+                raise _error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
+                             "A matching backend-verified approval and execution grant are required.")
+            # The service looks up a replay before atomically revalidating new debits.
+            if self.tool == "money_transfer":
+                outcome = self._bank.execute_transfer(context.request, authorization)
+                data = TransferResultData(execution=outcome)
+            else:
+                outcome = self._bank.pay_installment(context.request, authorization)
+                data = InstallmentResultData(execution=outcome)
+            statuses = {
+                ExecutionStatus.SUCCEEDED: (TaskStatus.COMPLETED, ToolResultStatus.COMPLETED),
+                ExecutionStatus.FAILED: (TaskStatus.FAILED, ToolResultStatus.FAILED),
+                ExecutionStatus.PENDING: (TaskStatus.RECONCILIATION_REQUIRED, ToolResultStatus.RECONCILIATION_REQUIRED),
+                ExecutionStatus.UNKNOWN: (TaskStatus.RECONCILIATION_REQUIRED, ToolResultStatus.RECONCILIATION_REQUIRED),
+            }
+            task_status, result_status = statuses[outcome.status]
+            next_task = task.model_copy(update={
+                "status": task_status, "execution": outcome, "pending_inputs": [],
+                "confirmation": None,
+            })
+            return _result(context, self.tool, result_status, task=next_task, original=task, data=data, error=outcome.error)
+        except BankingError as error:
+            return rejected(context, self.tool, error.error)
+
+
+class MoneyTransferWorkflow(_FinancialWorkflow):
+    tool = "money_transfer"
+    input_model = MoneyTransferInput
+    data_model = TransferTaskData
+    derived_by_field = {
+        "amount": ("amount_rial",), "recipient": ("resolved_destination_id",), "source": ("resolved_source_account_id",),
+    }
+
+    def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
+        data = draft.data
+        assert isinstance(data, TransferTaskData)
+        if data.amount is None:
+            raise NeedInput(PendingInput(field="amount", reason="MISSING_AMOUNT"), ToolResultStatus.NEEDS_INPUT)
+        amount = normalize_amount(data.amount)
+        if amount.status == "AMBIGUOUS_SCALE":
+            raise NeedInput(PendingInput(field="amount", reason="AMBIGUOUS_SCALE", options=scale_options(amount)),
+                            ToolResultStatus.NEEDS_CLARIFICATION)
+        if amount.status in ("MISSING_UNIT", "MISSING_NUMBER"):
+            raise NeedInput(PendingInput(field="amount", reason=amount.status), ToolResultStatus.NEEDS_CLARIFICATION)
+        if amount.amount_rial is None:
+            raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
+        recipient = require_reference("recipient", data.recipient, [
+            Reference(item.recipient_id, item.name, item, selectable=item.active)
+            for item in self._bank.get_customer_recipients(context.request)
+        ])
+        if not recipient.active:
+            raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
+        if data.transfer_method is None:
+            options = [ResponseOption(label=label, value=method) for label, method in (
+                ("کارت به کارت", "CARD_TO_CARD"), ("پایا", "PAYA"),
+                ("ساتنا", "SATNA"), ("انتقال داخلی", "INTERNAL_TRANSFER"),
+            )]
+            raise NeedInput(PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options),
+                            ToolResultStatus.NEEDS_INPUT)
+        source = self._source(context, "source", data.source)
+        args = TransferExecutionArguments(
+            source_account_id=source.account_id, source_card_id=source.card_id if isinstance(source, Card) else None,
+            destination_id=recipient.recipient_id, amount_rial=amount.amount_rial, method=data.transfer_method,
+        )
+        quote = self._bank.validate_transfer(context.request, args)
+        draft = draft.model_copy(update={"data": data.model_copy(update={
+            "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
+            "resolved_source_account_id": source.account_id,
+        })})
+        return self._prepared(context, draft, original, args, quote.fee_rial, source.alias, recipient.name)
+
+
+def _installment_label(item: Installment) -> str:
+    return f"{item.due_date.isoformat()} · {item.amount_rial:,} ریال"
+
+
+class InstallmentPaymentWorkflow(_FinancialWorkflow):
+    tool = "installment_payment"
+    input_model = InstallmentPaymentInput
+    data_model = InstallmentTaskData
+    derived_by_field = {
+        "loan_reference": ("resolved_loan_id", "resolved_installment_id"),
+        "installment_reference": ("resolved_installment_id",), "source_reference": ("resolved_source_account_id",),
+    }
+
+    def _merge(self, task: TaskState, changes: dict) -> TaskState:
+        if (task.data.loan_reference is not None and "loan_reference" in changes
+                and changes["loan_reference"] != task.data.loan_reference):
+            changes = {"installment_reference": None, **changes}
+        return super()._merge(task, changes)
+
+    def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
+        data = draft.data
+        assert isinstance(data, InstallmentTaskData)
+        loan = require_reference("loan_reference", data.loan_reference, [
+            Reference(item.loan_id, item.alias, item, selectable=item.status == "ACTIVE")
+            for item in self._bank.get_customer_loans(context.request)
+        ])
+        installment = require_reference("installment_reference", data.installment_reference, [
+            Reference(item.installment_id, _installment_label(item), item, (item.due_date.isoformat(),),
+                      item.status == "UNPAID")
+            for item in self._bank.get_loan_installments(context.request, loan.loan_id)
+        ])
+        if installment.status == "PAID":
+            raise _error(ErrorCategory.BUSINESS_ERROR, "INSTALLMENT_ALREADY_PAID", "This installment has already been paid.")
+        source = self._source(context, "source_reference", data.source_reference)
+        args = InstallmentExecutionArguments(
+            source_account_id=source.account_id, source_card_id=source.card_id if isinstance(source, Card) else None,
+            loan_id=loan.loan_id, installment_id=installment.installment_id, amount_rial=installment.amount_rial,
+        )
+        quote = self._bank.validate_installment_payment(context.request, args)
+        draft = draft.model_copy(update={"data": data.model_copy(update={
+            "resolved_loan_id": loan.loan_id, "resolved_installment_id": installment.installment_id,
+            "resolved_source_account_id": source.account_id,
+        })})
+        return self._prepared(context, draft, original, args, quote.fee_rial, source.alias,
+                              f"{loan.alias} · {_installment_label(installment)}")

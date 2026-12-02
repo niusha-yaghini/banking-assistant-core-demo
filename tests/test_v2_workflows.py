@@ -1,0 +1,217 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from app.v2.amount_normalization import normalize_amount
+from app.v2.banking import AuthorizedExecution, ExecutionStatus
+from app.v2.banking_fixtures import (
+    ALI, HOUSING_LOAN, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN, PAID_INSTALLMENT,
+    PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario, make_bank_seed,
+)
+from app.v2.banking_simulator import BankingSimulator
+from app.v2.banking_store import BankingDataStore
+from app.v2.contracts import RequestContext
+from app.v2.state import ConfirmationState, TaskState, TaskStatus
+from app.v2.tool_composition import (
+    BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, MoneyTransferTool, UpdateTaskTool,
+    build_tool_registry,
+)
+from app.v2.tools import ToolResultStatus, initial_registry
+from app.v2.workflows import VerifiedApproval
+
+
+def request(number=1, *, session="SYN-SESSION-1", customer=PRIMARY_CUSTOMER, reply=None):
+    return RequestContext(request_id=f"SYN-REQUEST-{number}", session_id=session, customer_id=customer,
+                          reply_to_message_id=reply)
+
+
+def invoke(registry, name, payload, *, number=1, task=None, scope=None, **trusted):
+    tool = registry.get(name)
+    return tool.invoke(payload, scope or request(number), call_id=f"SYN-CALL-{number}", task=task, **trusted)
+
+
+def bank_and_tools(scenario=Scenario.NORMAL):
+    store = BankingDataStore(make_bank_seed(scenario))
+    bank = BankingSimulator(store, scenario=scenario)
+    return bank, store, build_tool_registry(bank)
+
+
+def prepare_transfer(registry, **changes):
+    fields = {"amount": "۲۰ هزار تومان", "recipient": "علی", "source": "حساب اصلی",
+              "transfer_method": "INTERNAL_TRANSFER"}
+    return invoke(registry, "money_transfer", fields | changes, new_task_id="SYN-TASK-1")
+
+
+def issue_test_approval(prepared, *, number=2):
+    """Test-only example of the trusted presentation/approval boundary deferred to V2.4."""
+    task = prepared.proposed_task
+    at = datetime(2026, 1, 2, tzinfo=UTC)
+    scope = request(number, reply="SYN-SUMMARY-1")
+    binding = ConfirmationState(
+        confirmation_id=f"SYN-APPROVAL-{number}", customer_id=task.customer_id, session_id=task.session_id,
+        task_id=task.task_id, task_revision=task.revision + 1, assistant_message_id="SYN-SUMMARY-1",
+        prepared_operation=task.prepared_operation, presented_at=at, expires_at=at + timedelta(minutes=5),
+    )
+    committed = TaskState.model_validate({**task.model_dump(), "revision": binding.task_revision, "confirmation": binding})
+    approval = VerifiedApproval(binding=binding, approval_request_id=scope.request_id, approved_at=at + timedelta(seconds=1))
+    grant = AuthorizedExecution(
+        customer_id=scope.customer_id, session_id=scope.session_id, approval_reference=binding.confirmation_id,
+        idempotency_key=f"SYN-EXECUTION-{number}", operation=binding.prepared_operation,
+    )
+    return committed, scope, approval, grant
+
+
+# Keep the fixture helper out of pytest collection.
+
+
+@pytest.mark.parametrize(("raw", "status", "rial"), [
+    ("۲۰ هزار تومان", "RESOLVED", 200000), ("20 میلیون تومان", "RESOLVED", 200000000),
+    ("٢٠ هزار ریال", "RESOLVED", 20000), ("20 تومن", "AMBIGUOUS_SCALE", None),
+    ("20", "MISSING_UNIT", None), ("-20 تومان", "INVALID", None),
+    ("بیست هزار تومان", "MENTIONED", None), ("۲۰ هزار تومان یا ۳۰ هزار تومان", "MENTIONED", None),
+])
+def test_amount_normalization(raw, status, rial):
+    amount = normalize_amount(raw)
+    assert (amount.raw, amount.status, amount.amount_rial) == (raw, status, rial)
+
+
+def test_registry_reuses_definitions_and_does_not_touch_banking_state():
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    assert [type(tool) for tool in registry.tools()] == [
+        BalanceTool, MoneyTransferTool, InstallmentPaymentTool, UpdateTaskTool, ConfirmTaskTool, CancelTaskTool,
+    ]
+    assert registry.definitions() == initial_registry().definitions()
+    assert store.snapshot() == before
+
+
+@pytest.mark.parametrize("reference", ["حساب اصلی", "كارت اصلي", MAIN_CARD])
+def test_balance_resolution_and_actual_read(reference):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    missing = invoke(registry, "balance", {}, new_task_id="SYN-BALANCE")
+    assert missing.result.status == ToolResultStatus.NEEDS_INPUT
+    result = invoke(registry, "balance", {"source_reference": reference}, number=2, task=missing.proposed_task)
+    assert result.result.data.balance_rial == 250_000_000
+    assert result.proposed_task.status == TaskStatus.COMPLETED
+    assert result.expected_task_revision == missing.proposed_task.revision
+    assert store.snapshot() == before
+
+
+def test_transfer_ambiguous_amount_and_recipient_require_choices():
+    _, store, registry = bank_and_tools(Scenario.AMBIGUOUS_DATA)
+    before = store.snapshot()
+    first = prepare_transfer(registry, amount="20 تومن")
+    assert first.result.status == ToolResultStatus.NEEDS_CLARIFICATION
+    assert [option.label for option in first.result.required_inputs[0].options] == [
+        "۲۰ هزار تومان", "۲۰ میلیون تومان",
+    ]
+    rejected = invoke(registry, "money_transfer", {"amount": "30 هزار تومان"}, number=2, task=first.proposed_task)
+    assert rejected.result.error.code == "AMENDMENT_REQUIRED" and rejected.proposed_task is None
+    second = invoke(registry, "money_transfer", {"amount": "۲۰ هزار تومان", "source": None}, number=3,
+                    task=first.proposed_task)
+    assert second.result.required_inputs[0].reason == "AMBIGUOUS_REFERENCE"
+    assert len(second.result.required_inputs[0].options) == 2
+    chosen = invoke(registry, "money_transfer", {"recipient": ALI}, number=4, task=second.proposed_task)
+    assert chosen.result.status == ToolResultStatus.NEEDS_CONFIRMATION
+    assert chosen.proposed_task.data.source == "حساب اصلی"
+    assert chosen.prepared_summary.operation.arguments.amount_rial == 200000
+    assert chosen.result.confirmation.confirmation_id is None
+    assert chosen.proposed_task.confirmation is None
+    assert store.snapshot() == before
+
+
+def test_ambiguous_loan_alias_offers_customer_scoped_choices():
+    seed = make_bank_seed(Scenario.NORMAL)
+    seed.loans[HOUSING_LOAN] = seed.loans[HOUSING_LOAN].model_copy(
+        update={"alias": seed.loans[MARRIAGE_LOAN].alias},
+    )
+    store = BankingDataStore(seed)
+    registry = build_tool_registry(BankingSimulator(store))
+    before = store.snapshot()
+    result = invoke(registry, "installment_payment", {"loan_reference": seed.loans[MARRIAGE_LOAN].alias},
+                    new_task_id="SYN-LOAN-TASK")
+    pending = result.result.required_inputs[0]
+    assert pending.field == "loan_reference"
+    assert {choice.value for choice in pending.options} == {MARRIAGE_LOAN, HOUSING_LOAN}
+    assert store.snapshot() == before
+
+
+def test_installment_uses_authoritative_amount_and_prepares_without_mutation():
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    first = invoke(registry, "installment_payment", {"loan_reference": "وام ازدواج"}, new_task_id="SYN-INSTALLMENT-TASK")
+    assert first.result.required_inputs[0].field == "installment_reference"
+    assert PAID_INSTALLMENT not in {choice.value for choice in first.result.required_inputs[0].options}
+    paid = invoke(registry, "installment_payment", {"installment_reference": PAID_INSTALLMENT}, number=2,
+                  task=first.proposed_task)
+    assert paid.result.error.code == "INSTALLMENT_ALREADY_PAID"
+    prepared = invoke(registry, "installment_payment", {
+        "installment_reference": MARRIAGE_INSTALLMENT, "source_reference": "حساب اصلی",
+    }, number=3, task=first.proposed_task)
+    assert prepared.result.status == ToolResultStatus.NEEDS_CONFIRMATION
+    assert prepared.prepared_summary.operation.arguments.amount_rial == 30_000_000
+    assert store.snapshot() == before
+    task, scope, approval, grant = issue_test_approval(prepared, number=4)
+    result = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=4,
+                    task=task, scope=scope, approval=approval, authorization=grant)
+    assert result.result.data.execution.status == ExecutionStatus.SUCCEEDED
+    assert store.snapshot().installments[MARRIAGE_INSTALLMENT].status == "PAID"
+    assert store.snapshot().loans[MARRIAGE_LOAN].remaining_debt_rial == 1_170_000_000
+
+
+def test_confirmation_requires_both_matching_trusted_inputs():
+    bank, store, registry = bank_and_tools()
+    prepared = prepare_transfer(registry)
+    task, scope, approval, grant = issue_test_approval(prepared)
+    before = store.snapshot()
+    for trusted in ({}, {"approval": approval}, {"authorization": grant},
+                    {"approval": approval, "authorization": grant.model_copy(update={"approval_reference": "OTHER"})}):
+        result = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=2, task=task, scope=scope, **trusted)
+        assert result.result.error.code == "CONFIRMATION_REQUIRED"
+    assert store.snapshot() == before
+    authorized = {"approval": approval, "authorization": grant}
+    complete = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=2, task=task, scope=scope, **authorized)
+    assert complete.result.tool == "confirm_task" and complete.proposed_task.status == TaskStatus.COMPLETED
+    assert bank.get_account_balance(request(), MAIN_ACCOUNT) == 249_800_000
+    replay = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=2, task=task, scope=scope, **authorized)
+    assert replay.result.data.execution == complete.result.data.execution
+    assert len(store.snapshot().transactions) == len(before.transactions) + 1
+
+
+def test_material_amendment_invalidates_old_approval_and_cancel_is_safe():
+    _, store, registry = bank_and_tools()
+    task, scope, approval, grant = issue_test_approval(prepare_transfer(registry))
+    amended = invoke(registry, "update_task", {"task_id": task.task_id, "changes": {
+        "tool": "money_transfer", "amount": "۳۰ هزار تومان",
+    }}, number=3, task=task)
+    draft = amended.proposed_task
+    assert draft.confirmation is None and draft.prepared_operation != task.prepared_operation
+    assert draft.data.recipient == task.data.recipient and draft.data.source == task.data.source
+    assert amended.expected_task_revision == task.revision
+    before = store.snapshot()
+    stale = invoke(registry, "confirm_task", {"task_id": draft.task_id}, number=2,
+                   task=draft, scope=scope, approval=approval, authorization=grant)
+    assert stale.result.error.code == "CONFIRMATION_REQUIRED"
+    cancelled = invoke(registry, "cancel_task", {"task_id": draft.task_id}, number=4, task=draft)
+    assert cancelled.proposed_task.status == TaskStatus.CANCELLED and cancelled.proposed_task.prepared_operation is None
+    repeated = invoke(registry, "cancel_task", {"task_id": draft.task_id}, number=5, task=cancelled.proposed_task)
+    assert repeated.result.error.code == "INVALID_TASK_STATUS"
+    assert store.snapshot() == before
+
+
+def test_unknown_execution_and_foreign_task_are_not_changed_or_cancelled():
+    _, store, registry = bank_and_tools(Scenario.TRANSACTION_TIMEOUT)
+    task, scope, approval, grant = issue_test_approval(prepare_transfer(registry))
+    foreign = invoke(registry, "cancel_task", {"task_id": task.task_id}, task=task,
+                     scope=request(customer=SECOND_CUSTOMER))
+    assert foreign.result.error.code == "TASK_UNAVAILABLE" and foreign.result.task_id is None
+    unknown = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=2,
+                     task=task, scope=scope, approval=approval, authorization=grant)
+    assert unknown.result.data.execution.status == ExecutionStatus.UNKNOWN
+    assert unknown.result.status == ToolResultStatus.RECONCILIATION_REQUIRED
+    assert unknown.proposed_task.status == TaskStatus.RECONCILIATION_REQUIRED
+    before = store.snapshot()
+    refused = invoke(registry, "cancel_task", {"task_id": task.task_id}, number=3, task=unknown.proposed_task)
+    assert refused.result.error.code == "INVALID_TASK_STATUS"
+    assert store.snapshot() == before

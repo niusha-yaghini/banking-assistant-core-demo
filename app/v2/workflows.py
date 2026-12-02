@@ -4,7 +4,8 @@ from typing import Protocol
 
 from pydantic import AwareDatetime, ConfigDict
 
-from .contracts import Contract, Identifier, RequestContext
+from .banking import AuthorizedExecution, PreparedOperation
+from .contracts import Contract, Identifier, RequestContext, Text
 from .state import ConfirmationState, TaskRevision, TaskState
 from .tools import (
     BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TaskChanges, ToolResult, ToolResultData,
@@ -19,6 +20,7 @@ class WorkflowContext(Contract):
 
     request: RequestContext
     call_id: Identifier
+    new_task_id: Identifier | None = None
 
 
 class VerifiedApproval(Contract):
@@ -31,10 +33,17 @@ class VerifiedApproval(Contract):
     approved_at: AwareDatetime
 
 
+class PreparedSummary(Contract):
+    operation: PreparedOperation
+    source_label: Text
+    destination_label: Text
+
+
 class WorkflowResult(Contract):
     result: ToolResult[ToolResultData]
     proposed_task: TaskState | None = None
     expected_task_revision: TaskRevision | None = None
+    prepared_summary: PreparedSummary | None = None
 
 
 class BaseWorkflow(Protocol):
@@ -48,7 +57,10 @@ class AmendableWorkflow(Protocol):
 
 
 class ConfirmableWorkflow(Protocol):
-    def confirm(self, context: WorkflowContext, task: TaskState, approval: VerifiedApproval) -> WorkflowResult: ...
+    def confirm(
+        self, context: WorkflowContext, task: TaskState,
+        approval: VerifiedApproval | None, authorization: AuthorizedExecution | None = None,
+    ) -> WorkflowResult: ...
 
 
 class CancellableWorkflow(Protocol):

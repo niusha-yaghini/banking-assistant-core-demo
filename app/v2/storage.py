@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal, Protocol
 
-from pydantic import Field, JsonValue, model_validator
+from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from .contracts import AgentResponse, Contract, Identifier, RequestContext, StructuredError, Text
 from .intelligence import LLMResponse, LLMToolCall
@@ -41,6 +41,7 @@ class ToolHistoryRecord(Contract):
     call_status: ToolCallStatus
     result: ToolResult[ToolResultData] | None = None
     error: StructuredError | None = None
+    recorded_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def check_correlations(self):
@@ -66,6 +67,7 @@ class TraceRecord(Contract):
     committed_state: SessionState | None = None
     response: AgentResponse | None = None
     error: StructuredError | None = None
+    stages: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class SessionStore(Protocol):

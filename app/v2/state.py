@@ -96,6 +96,7 @@ class TaskState(Contract):
     revision: TaskRevision
     data: TaskData
     pending_inputs: list[PendingInput] = Field(default_factory=list)
+    prepared_operation: PreparedOperation | None = None
     confirmation: ConfirmationState | None = None
     execution: ExecutionOutcome | None = None
 
@@ -110,12 +111,16 @@ class TaskState(Contract):
         ):
             raise ValueError("An unresolved financial operation cannot have a terminal task status.")
         binding = self.confirmation
+        if self.prepared_operation is not None and self.prepared_operation.arguments.tool != self.tool:
+            raise ValueError("The prepared operation must match the task capability.")
         if binding is not None:
             if (binding.task_id, binding.task_revision, binding.session_id, binding.customer_id,
                 binding.prepared_operation.arguments.tool) != (
                 self.task_id, self.revision, self.session_id, self.customer_id, self.tool,
             ):
                 raise ValueError("Confirmation must bind to this task revision and owner.")
+            if self.prepared_operation is not None and binding.prepared_operation != self.prepared_operation:
+                raise ValueError("Confirmation must match the prepared operation.")
             if self.execution is not None and self.execution.operation_id != binding.prepared_operation.operation_id:
                 raise ValueError("Execution must reference the prepared operation.")
         return self

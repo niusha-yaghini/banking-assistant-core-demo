@@ -174,6 +174,14 @@ Phase 06.3 integrates the P2.1 Ollama profile for one Qwen3 4B Instruct inferenc
 
 ## Documentation Maintenance
 
+V2.3 is isolated under `app/v2/`. Assemble the six concrete tools through `tool_composition.build_tool_registry(bank)` with an injected `BankingService`. The three banking tools delegate to the workflows in `business_workflows.py`. Task update, cancellation, and confirmation tools delegate using an explicitly bound task. `reference_resolution.py` resolves exact IDs and scoped aliases. `amount_normalization.py` preserves raw numeric evidence and requires clarification of ambiguous scale.
+
+Keep workflow preparation read-only and return typed results with detached proposed task transitions. An amendment invalidates preparation and revalidates the affected inputs. Cancellation is limited to eligible unexecuted tasks. Preserve idempotency and reconciliation handling. Keep V2 disconnected from V1 until explicitly directed.
+
+V2.4 composes an injected provider, bank and registry in `app/v2/runtime.py`. Use `memory_stores.py` for owner-scoped session coordination, atomic agent-state/history publication and privileged attempt traces. Keep `task_manager.py` responsible for preflight and revision-aware task transitions. Require explicit references for ambiguous tasks. Keep `response_generator.py` deterministic for verified banking results and suppress mixed model answer text.
+
+Require trusted ingress presentation binding and independent verified approval before issuing execution grants. Publish the consumed confirmation and stable execution correlation before a banking write. Preserve verified banking outcomes across agent publication failures and reconcile by read-only lookup with no extra inference. Keep session coordination, idempotency and reconciliation claims scoped to the process-local stores. V2.5 owns live native tool transport and capability verification. Independent semantic grounding and the host approval interface require explicit integration.
+
 Keep exact Ollama capture limited to direct loopback development for both submission and read. Exclude forwarded requests and remote providers. Production embeddings must disable this feature with `create_app(local_development=False)`. Capture only the serialized chat request body and assistant message content. Exclude headers, environment secrets, separate thinking fields, and unrestricted provider payloads. Keep replay manual and performed against loopback only.
 
 The LLM Input / Output inspector pairs the latest attempt's exact request and assistant text under one request ID without acknowledgement or content screening. Capture assistant text before proposal parsing. Keep ordinary input checks and the separately acknowledged, screened historical trace API intact. Historical traces retain at most 12 attempts per session with a 32 KiB cap per section. Both views read stored observations without inference, and reset clears them.

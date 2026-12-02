@@ -60,6 +60,7 @@ class RequestContext(Contract):
     session_id: Identifier
     customer_id: Identifier
     reply_to_message_id: Identifier | None = None
+    reply_to_confirmation_id: Identifier | None = None
 
 
 class AgentRequest(Contract):
@@ -72,13 +73,21 @@ class AgentRequest(Contract):
 class ResponseOption(Contract):
     label: Text
     value: Text
+    task_id: Identifier | None = None
+
+
+class PresentedConfirmation(Contract):
+    task_id: Identifier
+    confirmation_id: Identifier
 
 
 class AgentResponse(Contract):
     request_id: Identifier
+    assistant_message_id: Identifier | None = None
     message: Text
     input_type: Literal["text", "choice_or_text"] = "text"
     options: list[ResponseOption] = Field(default_factory=list)
+    confirmations: list[PresentedConfirmation] = Field(default_factory=list)
     error: StructuredError | None = None
 
     @model_validator(mode="after")
