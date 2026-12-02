@@ -312,7 +312,28 @@ The registry contains six tool declarations.
 
 For optional inputs, omission and null supply no new value. Amendments require at least one non-null editable value. Clearing fields is deferred. `update_task.changes.tool` identifies the amendment schema. The runtime must later validate it against the target task. Balance source types are `account` and `card`. Transfer rails are `CARD_TO_CARD`, `PAYA`, `SATNA`, and `INTERNAL_TRANSFER`. The model supplies raw references and amount text. The backend supplies customer identity, resolved banking IDs, integer-rial execution arguments, operation snapshots, and approval evidence.
 
-Tool result status, call processing status, task status, and financial outcome are separate. `RECONCILIATION_REQUIRED` represents a pending or unknown financial outcome in the tool envelope. An accepted `confirm_task` proposal still needs independent authorization. Concrete store behavior, enum evidence, written-number coverage, native schema compatibility, confirmation policies, and the explicit V2 activation mechanism remain open. V2.2 must define simulator fixtures, service signatures, and financial consistency policies before execution is implemented.
+Tool result status, call processing status, task status, and financial outcome are separate. `RECONCILIATION_REQUIRED` represents a pending or unknown financial outcome in the tool envelope. An accepted `confirm_task` proposal still needs independent authorization. Concrete agent store behavior, enum evidence, written-number coverage, native schema compatibility, confirmation policies, and the explicit V2 activation mechanism remain open.
+
+### V2.2 banking simulator
+
+`app/v2/banking.py` defines the internal `BankingService` protocol, reuses the V2.1 prepared operation and outcome contracts, and adds a separate `AuthorizedExecution` grant. Future trusted workflow code can list accounts, cards, recipients, loans, and installments, look up account or card balances and transaction outcomes, validate transfer and installment inputs, quote transfer fees, and execute synthetic writes. Writes consume a matching customer- and session-bound grant supplied after independent approval. A prepared operation alone cannot execute. V1, model-facing tools, and public HTTP routes have no connection to this service.
+
+`banking_models.py` holds the synthetic entities, postings, and policy. `banking_fixtures.py` seeds two independent customers. The primary customer has 250,000,000, 120,000,000, and 800,000,000 rials across the main, salary, and savings accounts. The main and secondary cards share the main account. Ali has a saved internal destination at the second customer's account. Maryam and Reza have modeled external destinations. The marriage and housing loans carry 1,200,000,000 and 4,500,000,000 rials of unpaid principal. A seeded receipt backs the historical paid installment. The listed opening balances are snapshots after seed history. Fixture modes cover low funds, duplicate names, restricted access, service failure, and pre- or post-commit timeout.
+
+All money uses integer rials. Available balance is the posted balance on active accounts, without holds or overdraft. A supplied source card must be active and linked to the authorized debit account. Transfers debit principal plus fees, then credit the internal account or the external settlement ledger and any fee clearing. External settlement is a synthetic posting only. PAYA and SATNA use immediate synthetic postings. Installment payments debit the source, credit loan clearing, mark the installment paid with a receipt, and reduce debt by the full principal-only amount. Payments have zero fee and close a loan when its debt reaches zero.
+
+| Method | Demo amount limit (rial) | Demo fee (rial) |
+| --- | ---: | ---: |
+| `CARD_TO_CARD` | 100,000,000 | 10,000 |
+| `PAYA` | 500,000,000 | 20,000 |
+| `SATNA` | 1,000,000,000 | 50,000 |
+| `INTERNAL_TRANSFER` | 1,000,000,000 | 0 |
+
+These limits and fees are artificial, configurable per-method values. Internal transfer requires a saved internal destination. Missing and foreign private resources share one error code. Internal credits can reach another customer through an authorized saved destination without granting access to that customer's account.
+
+`banking_store.py` owns detached in-memory snapshots. `banking_simulator.py` rechecks funds, limits, fees, and installment status inside a single store lock. A validated draft publishes accounts, debt, installments, receipts, postings, and idempotency together. Replays with the same customer, key, and operation return the recorded result. A conflicting key or a second key for the same operation is rejected. Paid status independently prevents duplicate installment debits. A known pre-commit failure can retain an idempotency outcome with no financial changes. A post-commit timeout initially returns `UNKNOWN`. An authorized status lookup by key, transaction, or reconciliation ID returns the recorded outcome. There are no automatic retries.
+
+For development, construct `BankingDataStore(make_bank_seed(...))` and pass it to `BankingSimulator`, or use `BankingSimulator.from_scenario(...)`. The store's developer-only reset restores the seed and clears later receipts and idempotency records. Restart loses in-memory changes. This synchronization applies only to instances sharing one store in one process. V2.3 still needs workflow-level entity resolution, amount evidence and normalization, required input rules, and prepared-summary handling. Runtime confirmation acceptance and V2 activation remain deferred.
 
 | Path | Responsibility |
 | --- | --- |

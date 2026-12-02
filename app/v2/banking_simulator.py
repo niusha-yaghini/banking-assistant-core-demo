@@ -1,0 +1,333 @@
+"""Deterministic implementation of the internal synthetic BankingService."""
+
+from datetime import timedelta
+from typing import TypeVar
+
+from pydantic import ValidationError
+
+from .banking import (
+    AuthorizedExecution, BankingError, ExecutionOutcome, ExecutionQuote, ExecutionStatus,
+    InstallmentExecutionArguments, TransferExecutionArguments,
+)
+from .banking_fixtures import SEED_TIME, Scenario, TimeoutPhase, make_bank_seed
+from .banking_models import (
+    Account, Card, Installment, InternalDestination, Loan, Posting, Recipient, SimulatorPolicy, Transaction,
+)
+from .banking_store import BankingDataStore, BankingState, IdempotencyRecord
+from .contracts import Contract, ErrorCategory, RequestContext, StructuredError
+
+
+def _error(code: str, message: str, category: ErrorCategory = ErrorCategory.BUSINESS_ERROR) -> BankingError:
+    return BankingError(StructuredError(category=category, code=code, message=message))
+
+
+def _unavailable_resource() -> BankingError:
+    return _error("RESOURCE_UNAVAILABLE", "The banking resource is unavailable to this customer.")
+
+
+RecordT = TypeVar("RecordT", bound=Contract)
+
+
+def _validated_record(value: object, model: type[RecordT]) -> RecordT:
+    if isinstance(value, model):
+        try:
+            return model.model_validate(value.model_dump())
+        except ValidationError:
+            pass
+    raise _error("INVALID_BANKING_ARGUMENTS", "The internal banking arguments are invalid.", ErrorCategory.INVALID_ARGUMENTS)
+
+
+class BankingSimulator:
+    def __init__(
+        self, store: BankingDataStore, *, policy: SimulatorPolicy | None = None,
+        scenario: Scenario = Scenario.NORMAL, timeout_phase: TimeoutPhase = TimeoutPhase.AFTER_COMMIT,
+    ) -> None:
+        if not isinstance(scenario, Scenario) or not isinstance(timeout_phase, TimeoutPhase):
+            raise ValueError("Select a defined simulator scenario and timeout phase.")
+        self._store = store
+        self._policy = policy or SimulatorPolicy()
+        self._scenario = scenario
+        self._timeout_phase = timeout_phase
+
+    @classmethod
+    def from_scenario(
+        cls, scenario: Scenario = Scenario.NORMAL, *, policy: SimulatorPolicy | None = None,
+        timeout_phase: TimeoutPhase = TimeoutPhase.AFTER_COMMIT,
+    ) -> "BankingSimulator":
+        return cls(BankingDataStore(make_bank_seed(scenario)), scenario=scenario,
+                   policy=policy, timeout_phase=timeout_phase)
+
+    def _available(self) -> None:
+        if self._scenario == Scenario.API_FAILURE:
+            raise _error("SERVICE_UNAVAILABLE", "The synthetic banking service is unavailable.",
+                         ErrorCategory.FINANCIAL_EXECUTION_ERROR)
+
+    @staticmethod
+    def _check_customer(state: BankingState, context: RequestContext) -> None:
+        customer = state.customers.get(context.customer_id)
+        if customer is None:
+            raise _error("UNKNOWN_CUSTOMER", "The trusted banking customer is unavailable.")
+        if customer.status != "ACTIVE":
+            raise _error("CUSTOMER_RESTRICTED", "The customer is restricted.")
+
+    def _read(self, context: RequestContext) -> BankingState:
+        self._available()
+        state = self._store.snapshot()
+        self._check_customer(state, context)
+        return state
+
+    @staticmethod
+    def _account(state: BankingState, context: RequestContext, account_id: str) -> Account:
+        account = state.accounts.get(account_id)
+        if account is None or account.customer_id != context.customer_id:
+            raise _unavailable_resource()
+        if account.status != "ACTIVE":
+            raise _error("ACCOUNT_RESTRICTED", "The account is restricted.")
+        return account
+
+    @staticmethod
+    def _loan(state: BankingState, context: RequestContext, loan_id: str) -> Loan:
+        loan = state.loans.get(loan_id)
+        if loan is None or loan.customer_id != context.customer_id:
+            raise _unavailable_resource()
+        return loan
+
+    def get_customer_accounts(self, context: RequestContext) -> tuple[Account, ...]:
+        return tuple(item for item in self._read(context).accounts.values() if item.customer_id == context.customer_id)
+
+    def get_customer_cards(self, context: RequestContext) -> tuple[Card, ...]:
+        state = self._read(context)
+        return tuple(item for item in state.cards.values()
+                     if state.accounts[item.account_id].customer_id == context.customer_id)
+
+    def get_account_balance(self, context: RequestContext, account_id: str) -> int:
+        return self._account(self._read(context), context, account_id).available_balance_rial
+
+    def get_card_balance(self, context: RequestContext, card_id: str) -> int:
+        state = self._read(context)
+        return self._account(state, context, self._card(state, context, card_id).account_id).available_balance_rial
+
+    @staticmethod
+    def _card(state: BankingState, context: RequestContext, card_id: str) -> Card:
+        card = state.cards.get(card_id)
+        if card is None or state.accounts[card.account_id].customer_id != context.customer_id:
+            raise _unavailable_resource()
+        if card.status != "ACTIVE":
+            raise _error("CARD_BLOCKED", "The card is blocked.")
+        return card
+
+    def _debit_account(
+        self, state: BankingState, context: RequestContext, args: TransferExecutionArguments | InstallmentExecutionArguments,
+    ) -> Account:
+        account = self._account(state, context, args.source_account_id)
+        if args.source_card_id is not None and self._card(state, context, args.source_card_id).account_id != account.account_id:
+            raise _unavailable_resource()
+        return account
+
+    def get_customer_recipients(self, context: RequestContext) -> tuple[Recipient, ...]:
+        return tuple(item for item in self._read(context).recipients.values() if item.customer_id == context.customer_id)
+
+    def get_customer_loans(self, context: RequestContext) -> tuple[Loan, ...]:
+        return tuple(item for item in self._read(context).loans.values() if item.customer_id == context.customer_id)
+
+    def get_loan_installments(self, context: RequestContext, loan_id: str) -> tuple[Installment, ...]:
+        state = self._read(context)
+        self._loan(state, context, loan_id)
+        return tuple(sorted(
+            (item for item in state.installments.values() if item.loan_id == loan_id),
+            key=lambda item: (item.due_date, item.installment_id),
+        ))
+
+    def get_transaction_status(
+        self, context: RequestContext, *, transaction_id: str | None = None, idempotency_key: str | None = None,
+        reconciliation_id: str | None = None,
+    ) -> ExecutionOutcome:
+        if sum(value is not None for value in (transaction_id, idempotency_key, reconciliation_id)) != 1:
+            raise _error("INVALID_CORRELATION", "Supply exactly one execution reference.", ErrorCategory.INVALID_ARGUMENTS)
+        state = self._read(context)
+        if idempotency_key is not None:
+            record = state.idempotency.get((context.customer_id, idempotency_key))
+            if record is not None:
+                return record.outcome
+        for receipt in state.transactions.values():
+            if receipt.customer_id == context.customer_id and (
+                transaction_id is not None and receipt.transaction_id == transaction_id
+                or idempotency_key is not None and receipt.idempotency_key == idempotency_key
+                or reconciliation_id is not None and receipt.reconciliation_id == reconciliation_id
+            ):
+                return receipt.outcome()
+        raise _unavailable_resource()
+
+    @staticmethod
+    def _require_funds(account: Account, quote: ExecutionQuote) -> None:
+        if account.available_balance_rial < quote.debit_rial:
+            raise _error("INSUFFICIENT_FUNDS", "The available balance cannot cover the total debit.")
+
+    def _transfer_quote(
+        self, state: BankingState, context: RequestContext, args: TransferExecutionArguments, *, check_funds: bool,
+    ) -> tuple[ExecutionQuote, Posting]:
+        source = self._debit_account(state, context, args)
+        recipient = state.recipients.get(args.destination_id)
+        if recipient is None or recipient.customer_id != context.customer_id:
+            raise _unavailable_resource()
+        if not recipient.active:
+            raise _error("INVALID_DESTINATION", "The transfer destination is unavailable.")
+        if args.amount_rial <= 0:
+            raise _error("INVALID_AMOUNT", "The transfer amount must be positive.", ErrorCategory.INVALID_ARGUMENTS)
+        rule = self._policy.for_method(args.method)
+        if args.amount_rial > rule.limit_rial:
+            raise _error("TRANSFER_LIMIT", "The amount exceeds the synthetic method limit.")
+        destination = recipient.destination
+        if isinstance(destination, InternalDestination):
+            target = state.accounts[destination.account_id]
+            if target.account_id == source.account_id or target.status != "ACTIVE":
+                raise _error("INVALID_DESTINATION", "The transfer destination is unavailable.")
+            credit = Posting(kind="ACCOUNT", reference=target.account_id, delta_rial=args.amount_rial)
+        else:
+            if args.method == "INTERNAL_TRANSFER":
+                raise _error("UNSUPPORTED_METHOD", "This method requires an internal destination.")
+            credit = Posting(kind="EXTERNAL_SETTLEMENT", reference=destination.reference, delta_rial=args.amount_rial)
+        quote = ExecutionQuote(amount_rial=args.amount_rial, fee_rial=rule.fee_rial)
+        if check_funds:
+            self._require_funds(source, quote)
+        return quote, credit
+
+    def validate_transfer(self, context: RequestContext, arguments: TransferExecutionArguments) -> ExecutionQuote:
+        args = _validated_record(arguments, TransferExecutionArguments)
+        return self._transfer_quote(self._read(context), context, args, check_funds=True)[0]
+
+    def calculate_transfer_fee(self, context: RequestContext, arguments: TransferExecutionArguments) -> int:
+        args = _validated_record(arguments, TransferExecutionArguments)
+        return self._transfer_quote(self._read(context), context, args, check_funds=False)[0].fee_rial
+
+    def _installment_quote(
+        self, state: BankingState, context: RequestContext, args: InstallmentExecutionArguments,
+    ) -> ExecutionQuote:
+        source = self._debit_account(state, context, args)
+        loan = self._loan(state, context, args.loan_id)
+        installment = state.installments.get(args.installment_id)
+        if installment is None or installment.loan_id != loan.loan_id:
+            raise _unavailable_resource()
+        if installment.status == "PAID":
+            raise _error("INSTALLMENT_ALREADY_PAID", "This installment has already been paid.")
+        if loan.status != "ACTIVE":
+            raise _error("LOAN_RESTRICTED", "The loan is unavailable for payment.")
+        if args.amount_rial != installment.amount_rial:
+            raise _error("INVALID_AMOUNT", "The amount must match the unpaid installment.", ErrorCategory.INVALID_ARGUMENTS)
+        quote = ExecutionQuote(amount_rial=installment.amount_rial, fee_rial=0)
+        self._require_funds(source, quote)
+        return quote
+
+    def validate_installment_payment(
+        self, context: RequestContext, arguments: InstallmentExecutionArguments,
+    ) -> ExecutionQuote:
+        return self._installment_quote(self._read(context), context, _validated_record(arguments, InstallmentExecutionArguments))
+
+    def execute_transfer(self, context: RequestContext, authorization: AuthorizedExecution) -> ExecutionOutcome:
+        return self._execute(context, authorization, TransferExecutionArguments)
+
+    def pay_installment(self, context: RequestContext, authorization: AuthorizedExecution) -> ExecutionOutcome:
+        return self._execute(context, authorization, InstallmentExecutionArguments)
+
+    def _execute(
+        self, context: RequestContext, authorization: AuthorizedExecution,
+        argument_type: type[TransferExecutionArguments] | type[InstallmentExecutionArguments],
+    ) -> ExecutionOutcome:
+        if (not isinstance(authorization, AuthorizedExecution)
+                or (authorization.customer_id, authorization.session_id) != (context.customer_id, context.session_id)):
+            raise _error("AUTHORIZATION_MISMATCH", "A matching trusted execution grant is required.",
+                         ErrorCategory.CONFIRMATION_FAILURE)
+        authorization = _validated_record(authorization, AuthorizedExecution)
+        operation = authorization.operation
+        if not isinstance(operation.arguments, argument_type):
+            raise _error("AUTHORIZATION_MISMATCH", "The execution grant does not match this operation.",
+                         ErrorCategory.CONFIRMATION_FAILURE)
+        args = operation.arguments
+        key = (context.customer_id, authorization.idempotency_key)
+        self._available()
+        with self._store.transaction() as state:
+            self._check_customer(state, context)
+            record = state.idempotency.get(key)
+            if record is not None:
+                if record.operation != operation:
+                    raise _error("IDEMPOTENCY_CONFLICT", "The execution key is bound to another operation.",
+                                 ErrorCategory.STATE_CONFLICT)
+                return record.outcome
+            if any(
+                owner == context.customer_id and item.operation.operation_id == operation.operation_id
+                for (owner, _), item in state.idempotency.items()
+            ) or any(
+                receipt.customer_id == context.customer_id and (
+                    receipt.idempotency_key == authorization.idempotency_key
+                    or receipt.operation.operation_id == operation.operation_id
+                ) for receipt in state.transactions.values()
+            ):
+                raise _error("IDEMPOTENCY_CONFLICT", "The operation or execution key is already bound.",
+                             ErrorCategory.STATE_CONFLICT)
+            try:
+                if isinstance(args, TransferExecutionArguments):
+                    quote, credit = self._transfer_quote(state, context, args, check_funds=True)
+                else:
+                    quote = self._installment_quote(state, context, args)
+                    credit = Posting(kind="LOAN_CLEARING", reference=args.loan_id, delta_rial=args.amount_rial)
+                if quote.fee_rial != operation.fee_rial:
+                    raise _error("PREPARED_TERMS_CHANGED", "The prepared fee no longer matches the quoted fee.",
+                                 ErrorCategory.CONFIRMATION_FAILURE)
+                if self._scenario == Scenario.TRANSACTION_TIMEOUT and self._timeout_phase == TimeoutPhase.BEFORE_COMMIT:
+                    raise _error("TIMEOUT_BEFORE_COMMIT", "The operation stopped before any financial effect.",
+                                 ErrorCategory.FINANCIAL_EXECUTION_ERROR)
+            except BankingError as error:
+                outcome = ExecutionOutcome(
+                    operation_id=operation.operation_id, status=ExecutionStatus.FAILED,
+                    idempotency_key=authorization.idempotency_key, error=error.error,
+                )
+                state.idempotency[key] = IdempotencyRecord(operation=operation, outcome=outcome)
+                return outcome
+            number = state.next_transaction_number
+            timed_out = self._scenario == Scenario.TRANSACTION_TIMEOUT and self._timeout_phase == TimeoutPhase.AFTER_COMMIT
+            postings = (
+                Posting(kind="ACCOUNT", reference=args.source_account_id, delta_rial=-quote.debit_rial),
+                credit,
+            )
+            if quote.fee_rial:
+                postings += (Posting(kind="FEE_CLEARING", reference="SYN-FEE-CLEARING", delta_rial=quote.fee_rial),)
+            receipt = Transaction(
+                transaction_id=f"SYN-TXN-{number:06}", customer_id=context.customer_id, operation=operation,
+                idempotency_key=authorization.idempotency_key, committed_at=SEED_TIME + timedelta(seconds=number),
+                postings=postings, reconciliation_id=f"SYN-RECON-{number:06}" if timed_out else None,
+            )
+            if receipt.transaction_id in state.transactions:
+                raise _error("TRANSACTION_CONFLICT", "The receipt identifier is already in use.", ErrorCategory.STATE_CONFLICT)
+            self._apply_postings(state, receipt)
+            state.transactions[receipt.transaction_id] = receipt
+            state.next_transaction_number += 1
+            outcome = receipt.outcome()
+            state.idempotency[key] = IdempotencyRecord(operation=operation, outcome=outcome)
+        if timed_out:
+            return ExecutionOutcome(
+                operation_id=operation.operation_id, status=ExecutionStatus.UNKNOWN,
+                idempotency_key=authorization.idempotency_key, reconciliation_id=receipt.reconciliation_id,
+                error=_error("TIMEOUT_AFTER_COMMIT", "The response timed out. Look up the outcome before taking action.",
+                             ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME).error,
+            )
+        return outcome
+
+    @staticmethod
+    def _apply_postings(state: BankingState, receipt: Transaction) -> None:
+        for posting in receipt.postings:
+            if posting.kind == "ACCOUNT":
+                account = state.accounts[posting.reference]
+                state.accounts[posting.reference] = account.model_copy(
+                    update={"balance_rial": account.balance_rial + posting.delta_rial},
+                )
+        args = receipt.operation.arguments
+        if isinstance(args, InstallmentExecutionArguments):
+            installment = state.installments[args.installment_id]
+            state.installments[args.installment_id] = installment.model_copy(
+                update={"status": "PAID", "payment_transaction_id": receipt.transaction_id},
+            )
+            loan = state.loans[args.loan_id]
+            remaining = loan.remaining_debt_rial - args.amount_rial
+            state.loans[args.loan_id] = loan.model_copy(
+                update={"remaining_debt_rial": remaining, "status": "ACTIVE" if remaining else "CLOSED"},
+            )

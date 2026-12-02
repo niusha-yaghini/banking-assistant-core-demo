@@ -1,0 +1,128 @@
+"""Deterministic, exclusively synthetic banking fixtures."""
+
+from datetime import UTC, date, datetime
+from enum import StrEnum
+
+from .banking import InstallmentExecutionArguments, PreparedOperation
+from .banking_models import (
+    Account, Card, Customer, ExternalDestination, Installment, InternalDestination,
+    Loan, Posting, Recipient, Transaction,
+)
+from .banking_store import BankingState, IdempotencyRecord
+
+
+class Scenario(StrEnum):
+    NORMAL = "NORMAL"
+    LOW_BALANCE = "LOW_BALANCE"
+    AMBIGUOUS_DATA = "AMBIGUOUS_DATA"
+    RESTRICTED_ACCESS = "RESTRICTED_ACCESS"
+    API_FAILURE = "API_FAILURE"
+    TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT"
+
+
+class TimeoutPhase(StrEnum):
+    BEFORE_COMMIT = "BEFORE_COMMIT"
+    AFTER_COMMIT = "AFTER_COMMIT"
+
+
+PRIMARY_CUSTOMER = "SYN-CUSTOMER-1"
+SECOND_CUSTOMER = "SYN-CUSTOMER-2"
+MAIN_ACCOUNT = "SYN-ACCOUNT-MAIN"
+SALARY_ACCOUNT = "SYN-ACCOUNT-SALARY"
+SAVINGS_ACCOUNT = "SYN-ACCOUNT-SAVINGS"
+SECOND_ACCOUNT = "SYN-ACCOUNT-OTHER"
+MAIN_CARD = "SYN-CARD-MAIN"
+SALARY_CARD = "SYN-CARD-SALARY"
+SECONDARY_CARD = "SYN-CARD-SECONDARY"
+ALI = "SYN-RECIPIENT-ALI"
+MARYAM = "SYN-RECIPIENT-MARYAM"
+REZA = "SYN-RECIPIENT-REZA"
+MARRIAGE_LOAN = "SYN-LOAN-MARRIAGE"
+HOUSING_LOAN = "SYN-LOAN-HOUSING"
+PAID_INSTALLMENT = "SYN-INSTALLMENT-PAID"
+MARRIAGE_INSTALLMENT = "SYN-INSTALLMENT-MARRIAGE"
+HOUSING_INSTALLMENT = "SYN-INSTALLMENT-HOUSING"
+SEED_TIME = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
+    if not isinstance(scenario, Scenario):
+        raise ValueError("Select a defined simulator scenario.")
+    restricted = scenario == Scenario.RESTRICTED_ACCESS
+    accounts = (
+        Account(account_id=MAIN_ACCOUNT, customer_id=PRIMARY_CUSTOMER, alias="حساب اصلی",
+                balance_rial=1_000_000 if scenario == Scenario.LOW_BALANCE else 250_000_000),
+        Account(account_id=SALARY_ACCOUNT, customer_id=PRIMARY_CUSTOMER, alias="حساب حقوق",
+                balance_rial=120_000_000),
+        Account(account_id=SAVINGS_ACCOUNT, customer_id=PRIMARY_CUSTOMER, alias="حساب پس انداز",
+                balance_rial=800_000_000, status="RESTRICTED" if restricted else "ACTIVE"),
+        Account(account_id=SECOND_ACCOUNT, customer_id=SECOND_CUSTOMER, alias="حساب نمونه دوم",
+                balance_rial=80_000_000),
+    )
+    cards = (
+        Card(card_id=MAIN_CARD, account_id=MAIN_ACCOUNT, masked_reference="SYN-****-01", alias="کارت اصلی",
+             status="BLOCKED" if restricted else "ACTIVE"),
+        Card(card_id=SALARY_CARD, account_id=SALARY_ACCOUNT, masked_reference="SYN-****-02", alias="کارت حقوق"),
+        Card(card_id=SECONDARY_CARD, account_id=MAIN_ACCOUNT, masked_reference="SYN-****-03", alias="کارت دوم"),
+        Card(card_id="SYN-CARD-OTHER", account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
+    )
+    recipients = [
+        Recipient(recipient_id=ALI, customer_id=PRIMARY_CUSTOMER, name="علی",
+                  destination=InternalDestination(account_id=SECOND_ACCOUNT)),
+        Recipient(recipient_id=MARYAM, customer_id=PRIMARY_CUSTOMER, name="مریم",
+                  destination=ExternalDestination(reference="SYN-EXTERNAL-MARYAM")),
+        Recipient(recipient_id=REZA, customer_id=PRIMARY_CUSTOMER, name="رضا",
+                  destination=ExternalDestination(reference="SYN-EXTERNAL-REZA")),
+        Recipient(recipient_id="SYN-RECIPIENT-OTHER", customer_id=SECOND_CUSTOMER, name="گیرنده نمونه دوم",
+                  destination=ExternalDestination(reference="SYN-EXTERNAL-OTHER")),
+    ]
+    if scenario == Scenario.AMBIGUOUS_DATA:
+        recipients.append(Recipient(recipient_id="SYN-RECIPIENT-ALI-ALT", customer_id=PRIMARY_CUSTOMER,
+                                    name="علی", destination=ExternalDestination(reference="SYN-EXTERNAL-ALI")))
+    loans = (
+        Loan(loan_id=MARRIAGE_LOAN, customer_id=PRIMARY_CUSTOMER, alias="وام ازدواج", remaining_debt_rial=1_200_000_000),
+        Loan(loan_id=HOUSING_LOAN, customer_id=PRIMARY_CUSTOMER, alias="وام مسکن", remaining_debt_rial=4_500_000_000),
+        Loan(loan_id="SYN-LOAN-OTHER", customer_id=SECOND_CUSTOMER, alias="وام نمونه دوم", remaining_debt_rial=20_000_000),
+    )
+    receipt = Transaction(
+        transaction_id="SYN-TXN-SEED", customer_id=PRIMARY_CUSTOMER, idempotency_key="SYN-KEY-SEED",
+        operation=PreparedOperation(
+            operation_id="SYN-OP-SEED", fee_rial=0,
+            arguments=InstallmentExecutionArguments(source_account_id=MAIN_ACCOUNT, loan_id=MARRIAGE_LOAN,
+                                                    installment_id=PAID_INSTALLMENT, amount_rial=30_000_000),
+        ),
+        committed_at=SEED_TIME,
+        postings=(
+            Posting(kind="ACCOUNT", reference=MAIN_ACCOUNT, delta_rial=-30_000_000),
+            Posting(kind="LOAN_CLEARING", reference=MARRIAGE_LOAN, delta_rial=30_000_000),
+        ),
+    )
+    installments = (
+        Installment(installment_id=PAID_INSTALLMENT, loan_id=MARRIAGE_LOAN, amount_rial=30_000_000,
+                    due_date=date(2026, 1, 1), status="PAID", payment_transaction_id=receipt.transaction_id),
+        Installment(installment_id=MARRIAGE_INSTALLMENT, loan_id=MARRIAGE_LOAN, amount_rial=30_000_000,
+                    due_date=date(2026, 2, 1)),
+        Installment(installment_id="SYN-INSTALLMENT-MARRIAGE-REST", loan_id=MARRIAGE_LOAN, amount_rial=1_170_000_000,
+                    due_date=date(2026, 3, 1)),
+        Installment(installment_id=HOUSING_INSTALLMENT, loan_id=HOUSING_LOAN, amount_rial=70_000_000,
+                    due_date=date(2026, 2, 1)),
+        Installment(installment_id="SYN-INSTALLMENT-HOUSING-REST", loan_id=HOUSING_LOAN, amount_rial=4_430_000_000,
+                    due_date=date(2026, 3, 1)),
+        Installment(installment_id="SYN-INSTALLMENT-OTHER", loan_id="SYN-LOAN-OTHER", amount_rial=20_000_000,
+                    due_date=date(2026, 2, 1)),
+    )
+    return BankingState(
+        customers={
+            PRIMARY_CUSTOMER: Customer(customer_id=PRIMARY_CUSTOMER, name="مشتری نمونه یک"),
+            SECOND_CUSTOMER: Customer(customer_id=SECOND_CUSTOMER, name="مشتری نمونه دو"),
+        },
+        accounts={item.account_id: item for item in accounts},
+        cards={item.card_id: item for item in cards},
+        recipients={item.recipient_id: item for item in recipients},
+        loans={item.loan_id: item for item in loans},
+        installments={item.installment_id: item for item in installments},
+        transactions={receipt.transaction_id: receipt},
+        idempotency={(receipt.customer_id, receipt.idempotency_key): IdempotencyRecord(
+            operation=receipt.operation, outcome=receipt.outcome(),
+        )},
+    )

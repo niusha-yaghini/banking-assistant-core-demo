@@ -1,11 +1,16 @@
 """Trusted internal banking arguments and observed outcomes."""
 
+from __future__ import annotations
+
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import ConfigDict, Field, model_validator
 
-from .contracts import Contract, Identifier, StructuredError, TransferMethod
+from .contracts import Contract, Identifier, RequestContext, StructuredError, TransferMethod
+
+if TYPE_CHECKING:
+    from .banking_models import Account, Card, Installment, Loan, Recipient
 
 
 class TransferExecutionArguments(Contract):
@@ -13,6 +18,7 @@ class TransferExecutionArguments(Contract):
 
     tool: Literal["money_transfer"] = "money_transfer"
     source_account_id: Identifier
+    source_card_id: Identifier | None = None
     destination_id: Identifier
     amount_rial: int = Field(gt=0)
     method: TransferMethod
@@ -23,6 +29,7 @@ class InstallmentExecutionArguments(Contract):
 
     tool: Literal["installment_payment"] = "installment_payment"
     source_account_id: Identifier
+    source_card_id: Identifier | None = None
     loan_id: Identifier
     installment_id: Identifier
     amount_rial: int = Field(gt=0)
@@ -65,3 +72,51 @@ class ExecutionOutcome(Contract):
         if self.status in (ExecutionStatus.PENDING, ExecutionStatus.UNKNOWN) and self.reconciliation_id is None:
             raise ValueError("Unresolved financial outcomes require a reconciliation reference.")
         return self
+
+
+class AuthorizedExecution(Contract):
+    """Internal grant supplied only by trusted code after independent approval."""
+
+    model_config = ConfigDict(frozen=True)
+
+    customer_id: Identifier
+    session_id: Identifier
+    approval_reference: Identifier
+    idempotency_key: Identifier
+    operation: PreparedOperation
+
+
+class ExecutionQuote(Contract):
+    amount_rial: int = Field(gt=0)
+    fee_rial: int = Field(ge=0)
+
+    @property
+    def debit_rial(self) -> int:
+        return self.amount_rial + self.fee_rial
+
+
+class BankingError(Exception):
+    def __init__(self, error: StructuredError) -> None:
+        super().__init__(error.message)
+        self.error = error
+
+
+class BankingService(Protocol):
+    def get_customer_accounts(self, context: RequestContext) -> tuple[Account, ...]: ...
+    def get_customer_cards(self, context: RequestContext) -> tuple[Card, ...]: ...
+    def get_account_balance(self, context: RequestContext, account_id: Identifier) -> int: ...
+    def get_card_balance(self, context: RequestContext, card_id: Identifier) -> int: ...
+    def get_customer_recipients(self, context: RequestContext) -> tuple[Recipient, ...]: ...
+    def get_customer_loans(self, context: RequestContext) -> tuple[Loan, ...]: ...
+    def get_loan_installments(self, context: RequestContext, loan_id: Identifier) -> tuple[Installment, ...]: ...
+    def get_transaction_status(
+        self, context: RequestContext, *, transaction_id: Identifier | None = None,
+        idempotency_key: Identifier | None = None, reconciliation_id: Identifier | None = None,
+    ) -> ExecutionOutcome: ...
+    def validate_transfer(self, context: RequestContext, arguments: TransferExecutionArguments) -> ExecutionQuote: ...
+    def calculate_transfer_fee(self, context: RequestContext, arguments: TransferExecutionArguments) -> int: ...
+    def validate_installment_payment(
+        self, context: RequestContext, arguments: InstallmentExecutionArguments,
+    ) -> ExecutionQuote: ...
+    def execute_transfer(self, context: RequestContext, authorization: AuthorizedExecution) -> ExecutionOutcome: ...
+    def pay_installment(self, context: RequestContext, authorization: AuthorizedExecution) -> ExecutionOutcome: ...
