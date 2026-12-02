@@ -118,7 +118,7 @@ def provider_app(monkeypatch):
 
 @pytest.fixture
 def ollama_json_app(monkeypatch):
-    def make_app(infer, *, profile="p2.3", **settings):
+    def make_app(infer, *, profile="p2.3", local_development=True, **settings):
         config = OllamaConfig(prompt_profile=profile, context_mode="compact", output_mode="json", **settings)
         monkeypatch.setattr("app.main.load_config", lambda: config)
 
@@ -135,7 +135,7 @@ def ollama_json_app(monkeypatch):
                 "message": {"role": "assistant", "content": content},
             })
 
-        return create_app(transport=httpx.MockTransport(handle))
+        return create_app(transport=httpx.MockTransport(handle), local_development=local_development)
 
     return make_app
 

@@ -50,6 +50,8 @@ class TurnTrace:
     number: int
     sections: dict = field(default_factory=dict)
     exact_io: dict[str, str] = field(default_factory=dict)
+    local_io_enabled: bool = False
+    response_received: bool = False
     private_allowed: bool = False
     status: str = "rejected"
     stage: str | None = None
@@ -80,19 +82,13 @@ class TurnTrace:
         self.private_allowed = True
         for name in _PRIVATE_SECTIONS:
             self.unavailable(name, "not_reached")
-        self.record_exact("actual_input", request_body)
+        self.record("actual_input", request_body, screen=False)
         self.record("user_message", user_message)
 
-    def record_exact(self, name: str, text: str) -> None:
-        try:
-            text.encode("utf-8")
-        except UnicodeEncodeError:
-            self.unavailable(name, "unsupported_data")
-            return
-        self.exact_io[name] = text
-        self.record(name, text, screen=False)
-
     def capture_response(self, content, context) -> None:
+        self.response_received = True
+        if self.local_io_enabled and isinstance(content, str):
+            self.exact_io["raw_output"] = content
         if not self.private_allowed:
             return
         if not isinstance(content, str):
@@ -109,13 +105,13 @@ class TurnTrace:
                 safe = False
                 break
         if safe:
-            self.record_exact("raw_output", content)
+            self.record("raw_output", content, screen=False)
         else:
             self.unavailable("raw_output", "privacy_screen")
             self.unavailable("parsed_proposal", "privacy_screen")
 
     def capture_parsed(self, proposal) -> None:
-        if "raw_output" in self.exact_io:
+        if self.sections["raw_output"]["status"] == "available":
             self.record("parsed_proposal", proposal)
 
     def latest_io(self) -> dict:
@@ -126,8 +122,11 @@ class TurnTrace:
             "request_id": self.request_id,
             "status": self.status,
             "failure": {**failure, "http_status": http_status} if failure and http_status else failure,
-            **{name: {"status": "available", "value": self.exact_io[name]} if name in self.exact_io
-               else self.sections[name] for name in ("actual_input", "raw_output")},
+            **{name: {"status": "available", "value": self.exact_io[name]} if name in self.exact_io else {
+                "status": "unavailable",
+                "reason": ("local_capture_unavailable" if not self.local_io_enabled else
+                           "no_assistant_content" if name == "raw_output" and self.response_received else "not_reached"),
+            } for name in ("actual_input", "raw_output")},
         }
 
     def finish(self, before, after, *, inference=None, validated=None, reply=None, diagnostics=None, timings=None) -> None:

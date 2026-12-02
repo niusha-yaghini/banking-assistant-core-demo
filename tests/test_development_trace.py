@@ -15,7 +15,8 @@ def traced(ollama_json_app):
         sent.append(body)
         return queued.pop(0)
 
-    with TestClient(ollama_json_app(inference, profile="p2.5.1", synthetic_development_mode=True)) as client:
+    app = ollama_json_app(inference, profile="p2.5.1", synthetic_development_mode=True)
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         session_id = client.post("/api/sessions").json()["session_id"]
         url = f"/api/sessions/{session_id}"
 
@@ -178,15 +179,19 @@ def test_latest_io_preserves_complete_strings_above_historical_limit(traced):
     assert len(sent) == 1
 
 
-def test_latest_io_explains_privacy_and_provider_failures(traced):
-    client, url, submit, _, _, sent = traced
-    submit("سلام", {"kind": "RESPOND", "response": "greeting"}, acknowledge=False)
+def test_latest_io_keeps_unacknowledged_raw_output_and_explains_provider_failures(traced):
+    client, url, submit, _, trace, sent = traced
+    raw = ' \n{ "response" : "greeting", "kind":"RESPOND" }\n'
+    submit("سلام", raw, acknowledge=False)
     latest = client.get(f"{url}/llm-io").json()
-    assert latest["actual_input"]["reason"] == latest["raw_output"]["reason"] == "synthetic_capture_not_available"
-    submit("موجودی حساب اصلیم", '{"kind":"START","tool":"balance","slots":{"source_reference":"987654321012"}}', status=502)
+    assert json.loads(latest["actual_input"]["value"]) == sent[0]
+    assert latest["raw_output"]["value"] == raw
+    assert trace()["sections"]["raw_output"]["reason"] == "synthetic_capture_not_available"
+    rejected_raw = '{"kind":"START","tool":"balance","slots":{"source_reference":"987654321012"}}'
+    submit("موجودی حساب اصلیم", rejected_raw, status=502)
     latest = client.get(f"{url}/llm-io").json()
-    assert latest["raw_output"]["reason"] == "privacy_screen"
-    assert "987654321012" not in json.dumps(latest)
+    assert latest["raw_output"]["value"] == rejected_raw
+    assert trace()["sections"]["raw_output"]["reason"] == "privacy_screen"
     submit("سلام", httpx.Response(503, json={"error": "upstream unavailable"}), status=502)
     latest = client.get(f"{url}/llm-io").json()
     assert latest["actual_input"]["status"] == "available"
@@ -194,3 +199,38 @@ def test_latest_io_explains_privacy_and_provider_failures(traced):
     assert latest["failure"]["stage"] == "completion_request"
     assert latest["failure"]["http_status"] == 503
     assert len(sent) == 3
+
+
+def test_local_io_needs_no_synthetic_mode_or_content_screen(ollama_json_app):
+    raw = '  malformed: {"unknown": "\\u06cc"}\r\n'
+    app = ollama_json_app(lambda _: raw, profile="p2.5.1")
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        url = "/api/sessions/" + client.post("/api/sessions").json()["session_id"]
+        assert client.post(f"{url}/messages", json={"message": "رمز چیست"}).status_code == 502
+        latest = client.get(f"{url}/llm-io").json()
+        assert json.loads(latest["actual_input"]["value"])["messages"][-1]["content"] == "رمز چیست"
+        assert latest["raw_output"]["value"] == raw
+        assert latest["failure"]["category"] == "malformed_structured_json"
+
+
+@pytest.mark.parametrize(("peer", "headers", "development"), [
+    ("192.0.2.1", {}, True),
+    ("127.0.0.1", {"Host": "playground.example"}, True),
+    ("127.0.0.1", {"X-Forwarded-For": "192.0.2.1"}, True),
+    ("127.0.0.1", {}, False),
+])
+def test_exact_capture_denied_outside_direct_loopback_development(ollama_json_app, peer, headers, development):
+    app = ollama_json_app(lambda _: {"kind": "RESPOND", "response": "greeting"}, local_development=development)
+    with TestClient(app, base_url="http://127.0.0.1", client=(peer, 50000)) as client:
+        url = "/api/sessions/" + client.post("/api/sessions").json()["session_id"]
+        assert client.post(f"{url}/messages", json={"message": "سلام"}, headers=headers).status_code == 200
+        assert client.get(f"{url}/llm-io", headers=headers).status_code == 403
+        if headers:
+            latest = client.get(f"{url}/llm-io").json()
+            assert latest["actual_input"]["status"] == latest["raw_output"]["status"] == "unavailable"
+
+
+def test_openrouter_has_no_exact_local_io(provider_app):
+    with TestClient(provider_app(), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        url = "/api/sessions/" + client.post("/api/sessions").json()["session_id"]
+        assert client.get(f"{url}/llm-io").status_code == 403

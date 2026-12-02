@@ -377,6 +377,8 @@ class OllamaRuntime:
                     external[stage]["count"] = 1
                     report["external_http_request_count"] += 1
                     report["reasoning_configuration_sent"] = "think" in request
+                    if trace is not None and trace.local_io_enabled:
+                        trace.exact_io["actual_input"] = chat_request.content.decode("utf-8")
                     if inspect_request and config.synthetic_development_mode:
                         body = chat_request.content.decode("utf-8")
                         # Ignore generated IDs when checking for banking identifiers in the context message.

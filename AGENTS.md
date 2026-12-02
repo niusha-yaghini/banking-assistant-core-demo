@@ -168,8 +168,8 @@ Phase 06.3 integrates the P2.1 Ollama profile for one Qwen3 4B Instruct inferenc
 
 ## Documentation Maintenance
 
-The exact Ollama request inspector is limited to acknowledged synthetic local development. Capture only the privacy-screened serialized chat body at the send boundary and keep failed attempts separate from committed session data. Exclude headers, credentials, protected banking information, and model response traces. Keep replay manual and performed against loopback only. README documents the replay variants.
+Keep exact Ollama capture limited to direct loopback development for both submission and read. Exclude forwarded requests and remote providers. Production embeddings must disable this feature with `create_app(local_development=False)`. Capture only the serialized chat request body and assistant message content. Exclude headers, environment secrets, separate thinking fields, and unrestricted provider payloads. Keep replay manual and performed against loopback only.
 
-The LLM Input / Output inspector pairs the latest attempt's exact screened request and assistant text under one request ID. Keep those two strings complete. The separate historical development trace API retains at most 12 attempts per session with a 32 KiB cap per section. Capture assistant text before proposal parsing and exclude hidden reasoning and unrestricted provider bodies. Both views read stored observations without inference, and reset clears them.
+The LLM Input / Output inspector pairs the latest attempt's exact request and assistant text under one request ID without acknowledgement or content screening. Capture assistant text before proposal parsing. Keep ordinary input checks and the separately acknowledged, screened historical trace API intact. Historical traces retain at most 12 attempts per session with a 32 KiB cap per section. Both views read stored observations without inference, and reset clears them.
 
 Review and update this guide whenever architecture, data contracts, development commands, or project conventions change. Keep it focused on persistent instructions. Use README for setup, usage, and examples.

@@ -20,7 +20,7 @@ const llmIoPanels = {
   raw_output: { text: document.querySelector("#llm-output"), copy: document.querySelector("#copy-llm-output") },
 };
 const llmIoReasons = {
-  synthetic_capture_not_available: "Requires acknowledged synthetic local Ollama capture.",
+  local_capture_unavailable: "This attempt was outside direct loopback Ollama development.",
   request_privacy_screen: "The request was withheld by privacy screening.",
   privacy_screen: "The assistant text was withheld by privacy screening.",
   no_assistant_content: "Ollama returned no assistant text.",
@@ -87,8 +87,9 @@ async function refreshLlmIo() {
   try {
     const attempt = await request(`/api/sessions/${sessionId}/llm-io`, "GET");
     if (revision === llmIoRead) renderLlmIo(attempt);
-  } catch {
-    if (revision === llmIoRead) renderLlmIo(null, "Unable to load the latest attempt.");
+  } catch (error) {
+    if (revision === llmIoRead) renderLlmIo(null, error.status === 403
+      ? error.message : "Unable to load the latest attempt.");
   }
 }
 

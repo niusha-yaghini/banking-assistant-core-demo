@@ -1,4 +1,6 @@
+import json
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path
 from time import perf_counter
 
@@ -38,7 +40,16 @@ class TurnFailure(Exception):
         self.diagnostics = diagnostics
 
 
-def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
+def is_loopback(host: str | None) -> bool:
+    if host is None:
+        return False
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def create_app(*, transport: httpx.BaseTransport | None = None, local_development: bool = True) -> FastAPI:
     config_error = None
     try:
         config = load_config()
@@ -66,6 +77,20 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
                 runtime = None
 
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
+
+    def allows_local_io(request: Request) -> bool:
+        server = request.scope.get("server")
+        try:
+            host = request.url.hostname
+        except ValueError:
+            return False
+        return (
+            local_development and isinstance(config, OllamaConfig)
+            and request.client is not None and is_loopback(request.client.host)
+            and server is not None and (is_loopback(server[0]) or server[0] == "localhost")
+            and (host == "localhost" or is_loopback(host))
+            and not any(name == "forwarded" or name.startswith("x-forwarded-") for name in request.headers)
+        )
 
     def plan(staged: SessionState) -> InferenceInspection:
         trace = staged.development_trace
@@ -225,8 +250,12 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         return JSONResponse(store.list_traces(session_id), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/sessions/{session_id}/llm-io")
-    def latest_llm_io(session_id: str) -> JSONResponse:
-        return JSONResponse(store.latest_llm_io(session_id), headers={"Cache-Control": "no-store"})
+    def latest_llm_io(session_id: str, request: Request) -> Response:
+        headers = {"Cache-Control": "no-store"}
+        if not allows_local_io(request):
+            return JSONResponse({"detail": "Exact capture is available only in direct loopback Ollama development."},
+                                status_code=403, headers=headers)
+        return Response(json.dumps(store.latest_llm_io(session_id)), media_type="application/json", headers=headers)
 
     @app.get("/api/sessions/{session_id}/traces/{request_id}")
     def trace_detail(session_id: str, request_id: str) -> JSONResponse:
@@ -236,13 +265,13 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         return JSONResponse(trace, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sessions/{session_id}/messages", response_model=SessionResponse)
-    def submit_message(session_id: str, submission: InteractiveSubmission) -> JSONResponse:
+    def submit_message(session_id: str, submission: InteractiveSubmission, request: Request) -> JSONResponse:
         started = perf_counter()
         timings: dict[str, float] = {}
         try:
             state = store.submit(
                 session_id, submission, acknowledge_synthetic=submission.acknowledge_synthetic,
-                timings=timings,
+                timings=timings, local_io=allows_local_io(request),
             )
         except TurnFailure as error:
             error.diagnostics.setdefault("timings_ms", {}).update(timings, total_backend=elapsed_ms(started))

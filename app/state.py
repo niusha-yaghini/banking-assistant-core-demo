@@ -168,7 +168,7 @@ class SessionStore:
 
     def submit(
         self, session_id: str, submission: MessageSubmission, *, acknowledge_synthetic: bool = False,
-        timings: dict[str, float] | None = None,
+        timings: dict[str, float] | None = None, local_io: bool = False,
     ) -> SessionState:
         if timings is None:
             timings = {}
@@ -176,6 +176,7 @@ class SessionStore:
         with self._lock:
             current = self._get_session(session_id)
             trace = self._new_trace(session_id)
+            trace.local_io_enabled = local_io
             if session_id in self._in_flight:
                 reply = "درخواستی برای این گفت‌وگو در حال پردازش است."
                 trace.finish(current.state, current.state, reply=reply, diagnostics={

@@ -141,7 +141,7 @@ def test_llm_io_shows_latest_attempt_without_posting(browser_page):
     expect(page.locator("#llm-io-attempt")).to_contain_text(ids[-1])
     expect(page.locator("#llm-io-attempt")).not_to_contain_text(ids[0])
     page.get_by_text("LLM Output — After Inference", exact=True).click()
-    expect(page.get_by_role("button", name="Copy LLM Output")).to_be_disabled()
+    expect(page.get_by_role("button", name="Copy LLM Output")).to_be_enabled()
     assert len(posts) == 2
     with page.expect_response(lambda response: response.url.endswith("/reset")):
         page.get_by_role("button", name="Reset Conversation").click()
