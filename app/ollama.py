@@ -230,8 +230,11 @@ class OllamaRuntime:
     def close(self) -> None:
         self.http.close()
 
-    def plan(self, context: PlannerInput, report: dict, *, inspect_request: bool = False) -> PlannerOutput:
-        return self._plan(context, report, inspect_request=inspect_request)
+    def plan(
+        self, context: PlannerInput, report: dict, *, inspect_request: bool = False,
+        amount_scale_binding: tuple[str, int] | None = None,
+    ) -> PlannerOutput:
+        return self._plan(context, report, inspect_request=inspect_request, amount_scale_binding=amount_scale_binding)
 
     def diagnose_balance(
         self, context: PlannerInput, report: dict, *, balance_only: bool,
@@ -242,6 +245,7 @@ class OllamaRuntime:
     def _plan(
         self, context: PlannerInput, report: dict, *, balance_only: bool = False,
         inspect: Callable[[object], None] | None = None, inspect_request: bool = False,
+        amount_scale_binding: tuple[str, int] | None = None,
     ) -> PlannerOutput:
         config = self.config
         p2 = config.prompt_profile != "legacy"
@@ -445,6 +449,7 @@ class OllamaRuntime:
                     simplified_transfer=simplified_transfer,
                     robust_interaction=robust_interaction,
                     raw_methods=raw_methods,
+                    amount_scale_binding=amount_scale_binding,
                 )
             except SmokeError:
                 report.update(schema_validation="failed", validation_failure=failure)
@@ -509,7 +514,7 @@ class OllamaRuntime:
 def _parse_structured(
     message, finish, context: PlannerInput, timings: dict, failure: dict, report: dict,
     *, digit_equivalence=False, confirmation_enabled=False, simplified_transfer=False, robust_interaction=False,
-    raw_methods=False,
+    raw_methods=False, amount_scale_binding: tuple[str, int] | None = None,
 ) -> PlannerOutput:
     with measure(timings, "output_parsing"):
         if finish == "length":
@@ -538,4 +543,5 @@ def _parse_structured(
             simplified_transfer=simplified_transfer,
             robust_interaction=robust_interaction,
             raw_methods=raw_methods,
+            amount_scale_binding=amount_scale_binding,
         )

@@ -2,7 +2,10 @@ from hashlib import sha256
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import TypeAdapter
 
+from app.compact_planner import matches_offered_scale
+from app.contracts import Task
 from app.ollama_prompts import P2_5_1
 
 
@@ -197,4 +200,103 @@ def test_ambiguous_task_reference_blocks_all_slots(dialogue):
     assert result["inference"]["output"]["decision"]["type"] == "ASK_TASK_REFERENCE"
     assert report(result)["outcome"] == "clarification_without_update"
     assert "نام ساختگیِ پیشنهاد" not in str(result)
+    assert result["planner_input"]["state"] == before["planner_input"]["state"]
+
+
+@pytest.mark.parametrize(("digit", "reply", "model_amount", "rial", "complete"), [
+    (50, "۵۰ میلیون تومان", "۵۰ میلیون تومان", 500000000, True),
+    (50, "۵۰ هزار تومان", "۵۰ هزار تومان", 500000, True),
+    (72, "٧٢  هزار تومن", "۷۲ هزار تومان", 720000, True),
+    (18, "18 میلیون تومن", "۱۸ میلیون تومان", 180000000, False),
+])
+def test_reconciles_scale_choice_without_execution(dialogue, digit, reply, model_amount, rial, complete):
+    send, _, _ = dialogue
+    extra = {"recipient": "مریم", "transfer_method": "پایا"} if complete else {}
+    suffix = " با پایا برای مریم بفرست" if complete else " منتقل کن"
+    before = send(f"{digit} تومن" + suffix, proposal("START", amount=f"{digit} تومن", **extra))
+    response = send(reply, proposal("CORRECT", amount=model_amount), acknowledge=True)
+    inspection = response["inference"]
+    confirmation = inspection["committed_task"]
+    assert inspection["diagnostics"]["attempted_decision"]["kind"] == "CORRECT"
+    assert inspection["diagnostics"]["raw_semantic_proposal"]["kind"] == "CORRECT"
+    assert inspection["semantic_proposal"] == proposal("CONTINUE", amount=model_amount)
+    assert report(response)["original_kind"] == "CORRECT"
+    assert report(response)["validated_kind"] == "CONTINUE"
+    assert report(response)["reconciliation_applied"] and report(response)["execution_prevented"]
+    assert report(response)["reconciliation_reason"] == "amount_scale_clarification_reconciliation"
+    assert report(response)["accepted_slots"] == ["amount"] and report(response)["state_changed"]
+    before_task = before["inference"]["committed_task"]
+    assert confirmation["task_id"] == before_task["task_id"]
+    assert confirmation["state_version"] > before_task["state_version"]
+    assert confirmation["slots"]["amount"]["amount_rial"] == rial
+    assert confirmation["slots"]["amount"]["raw_text"] == reply
+    for slot in ("recipient", "source", "transfer_method"):
+        assert confirmation["slots"][slot] == before_task["slots"][slot]
+    assert not calls(response)
+    if complete:
+        assert confirmation["status"] == "AWAITING_CONFIRMATION"
+        assert inspection["output"]["decision"]["type"] == "ASK_CONFIRMATION"
+        approved = send("آره اوکیه", proposal("CONFIRM"))
+        assert calls(approved)[0]["result"]["amount_rial"] == rial
+        assert len(calls(send("آره اوکیه", proposal("CONFIRM")))) == 1
+    else:
+        assert confirmation["status"] == "COLLECTING_SLOTS"
+        assert inspection["output"]["decision"]["slot"] == "recipient"
+
+
+@pytest.mark.parametrize(("message", "candidate"), [
+    ("۵۰ میلیون تومان", proposal("CORRECT", amount="۶۰ میلیون تومان")),
+    ("۶۰ میلیون تومان", proposal("CORRECT", amount="۶۰ میلیون تومان")),
+    ("۵۰ میلیون ریال", proposal("CORRECT", amount="۵۰ میلیون ریال")),
+    ("۵۰ تومان", proposal("CORRECT", amount="۵۰ تومان")),
+    ("۵۰ هزار تومان یا ۵۰ میلیون تومان", proposal("CORRECT", amount="۵۰ میلیون تومان")),
+    ("نه ۵۰ میلیون تومان", proposal("CORRECT", amount="۵۰ میلیون تومان")),
+    ("۵۰ میلیون تومان ولی لغو کن", proposal("CORRECT", amount="۵۰ میلیون تومان")),
+    ("۵۰ میلیون تومانش کن", proposal("CORRECT", amount="۵۰ میلیون تومان")),
+    ("۵۰ میلیون تومان به علی", proposal("CORRECT", amount="۵۰ میلیون تومان", recipient="علی")),
+    ("۵۰ میلیون تومان", proposal("CORRECT", amount=50000000)),
+    ("۵۰ میلیون تومان", {**proposal("CORRECT", amount="۵۰ میلیون تومان"), "task_id": "unknown"}),
+    ("۵۰ میلیون تومان", proposal("START", amount="۵۰ میلیون تومان")),
+])
+def test_ineligible_scale_candidate_preserves_state(dialogue, message, candidate):
+    send, snapshot, _ = dialogue
+    send("50 تومن منتقل کن", proposal("START", amount="50 تومن"))
+    before = snapshot()
+    rejected = send(message, candidate, 502)
+    assert not report(rejected).get("reconciliation_applied")
+    assert not report(rejected)["state_changed"]
+    assert snapshot() == before
+
+
+def test_scale_binding_requires_latest_prompt_and_current_revision(dialogue):
+    send, snapshot, _ = dialogue
+    response = send("50 تومن منتقل کن", proposal("START", amount="50 تومن"))
+    task = TypeAdapter(Task).validate_python(response["inference"]["committed_task"])
+    reply = response["messages"][-1]["content"]
+    selected = "۵۰ میلیون تومان"
+    for binding in (None, ("other", task.state_version), (task.task_id, task.state_version + 1)):
+        assert not matches_offered_scale(task, binding, reply, selected, selected)
+    binding = (task.task_id, task.state_version)
+    assert matches_offered_scale(task, binding, reply, selected, selected)
+    for change in ({"status": "CANCELLED"}, {"awaiting_clarification_slot": "recipient"}):
+        assert not matches_offered_scale(task.model_copy(update=change), binding, reply, selected, selected)
+    send("ممنون", {"kind": "RESPOND", "response": "thanks"})
+    before = snapshot()
+    send(selected, proposal("CORRECT", amount=selected), 502)
+    assert snapshot() == before
+    continued = send(selected, proposal("CONTINUE", amount=selected))
+    assert not report(continued).get("reconciliation_applied")
+    corrected = send("نه مبلغش رو 60 هزار تومان کن", proposal("CORRECT", amount="60 هزار تومان"))
+    assert corrected["inference"]["semantic_proposal"]["kind"] == "CORRECT"
+    assert not report(corrected).get("reconciliation_applied")
+
+
+def test_ambiguous_task_binding_cannot_reconcile_scale(dialogue):
+    send, snapshot, _ = dialogue
+    send("قسط وام رو بده", proposal("START", "installment_payment"))
+    send("50 تومن منتقل کن", proposal("START", amount="50 تومن"))
+    before = snapshot()
+    result = send("۵۰ میلیون تومان", {"kind": "CORRECT", "slots": {"amount": "۵۰ میلیون تومان"}})
+    assert result["inference"]["output"]["decision"]["type"] == "ASK_TASK_REFERENCE"
+    assert not report(result).get("reconciliation_applied")
     assert result["planner_input"]["state"] == before["planner_input"]["state"]

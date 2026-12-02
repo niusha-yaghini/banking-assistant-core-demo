@@ -85,9 +85,19 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         if SENSITIVE.search(text) or redact_diagnostic(text, config.api_key) != text:
             raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ غیرواقعی و غیرمحرمانه استفاده کنید.", {})
         report: dict = {"timings_ms": timings}
+        amount_scale_binding = None
+        previous = staged.inference
+        if ollama_profile == "p2.5.1" and previous is not None and previous.committed_task is not None:
+            decision = previous.output.decision
+            if decision.type == "ASK_CLARIFICATION" and decision.slot == "amount.scale":
+                task = previous.committed_task
+                amount_scale_binding = (task.task_id, task.state_version)
         try:
             output = (
-                runtime.plan(pre, report, inspect_request=local_inspection and staged.acknowledged_synthetic)
+                runtime.plan(
+                    pre, report, inspect_request=local_inspection and staged.acknowledged_synthetic,
+                    amount_scale_binding=amount_scale_binding,
+                )
                 if isinstance(runtime, OllamaRuntime)
                 else run_smoke(pre, config, report, runtime=runtime)
             )

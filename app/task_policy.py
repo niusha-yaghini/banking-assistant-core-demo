@@ -13,7 +13,7 @@ from .contracts import (
     TaskSlots, ToolName, TransferMethod,
     UnsupportedRequest, UpdateTask,
 )
-from .amount_policy import LITERAL, UNITS, interpret_amount, scale_choice, whole_amount_mention
+from .amount_policy import LITERAL, SCALES, UNITS, interpret_amount, scale_choice, whole_amount_mention
 
 
 REQUIRED_SLOTS: dict[ToolName, tuple[SlotName, ...]] = {
@@ -261,14 +261,18 @@ def validate_transfer_method(slots: TaskSlots, previous: TaskSlots | None, evide
                             "ungrounded_transfer_method", ("slots", "transfer_method"))
 
 
+def amount_scale_choices(digit: int) -> dict[str, str]:
+    number = str(digit).translate(_PERSIAN_DIGITS)
+    return {key: f"{number} {scale} تومان" for key, scale in zip(("THOUSAND", "MILLION"), SCALES)}
+
+
 def clarification_reply(target: ClarificationTarget, slots: TaskSlots) -> str:
     reply = CLARIFICATIONS.get(target)
     if target == "transfer_method" and isinstance(slots, SimplifiedTransferSlots):
         return TRANSFER_METHOD_QUESTION
     if isinstance(slots, (MoneyTransferSlots, SimplifiedTransferSlots)) and slots.amount is not None:
         if target == "amount.scale":
-            number = str(slots.amount.digit).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
-            reply = f"{number} هزار تومان یا {number} میلیون تومان؟"
+            reply = " یا ".join(amount_scale_choices(slots.amount.digit).values()) + "؟"
         if target == "amount.number" and slots.amount.status == "INVALID":
             reply = "مبلغ باید بزرگ‌تر از صفر باشد. عدد درست را بگویید."
     if target == "destination_reference" and isinstance(slots, MoneyTransferSlots):
@@ -288,8 +292,7 @@ def selectable_reply(output: PlannerOutput, task: Task | None, text: str) -> Cho
         choices = {"CONFIRM": f"{operation} را تایید میکنم", "CANCEL": f"نه، {operation} را لغو کن"}
     elif isinstance(decision, AskClarification) and isinstance(slots, SimplifiedTransferSlots):
         if decision.slot == "amount.scale" and slots.amount is not None:
-            digit = str(slots.amount.digit).translate(_PERSIAN_DIGITS)
-            choices = {"THOUSAND": f"{digit} هزار تومان", "MILLION": f"{digit} میلیون تومان"}
+            choices = amount_scale_choices(slots.amount.digit)
         else:
             return None
     else:

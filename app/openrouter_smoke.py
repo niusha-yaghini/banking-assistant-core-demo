@@ -70,6 +70,7 @@ def parse_semantic(
     simplified_transfer=False,
     robust_interaction=False,
     raw_methods=False,
+    amount_scale_binding: tuple[str, int] | None = None,
 ) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
@@ -100,6 +101,7 @@ def parse_semantic(
             digit_equivalence=digit_equivalence, confirmation_enabled=confirmation_enabled,
             simplified_transfer=simplified_transfer,
             robust_interaction=robust_interaction, raw_methods=raw_methods,
+            amount_scale_binding=amount_scale_binding,
         )
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]

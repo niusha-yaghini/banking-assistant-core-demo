@@ -3,10 +3,11 @@
 import re
 
 from .amount_policy import UNITS, interpret_amount, whole_amount_mention
-from .contracts import PlannerInput, PlannerOutput, SimplifiedTransferSlots, TASK_SLOT_MODELS
+from .contracts import PlannerInput, PlannerOutput, SimplifiedTransferSlots, TASK_SLOT_MODELS, Task
 from .structured_proposal import SemanticProposal, validate_semantic_proposal
 from .task_policy import (
-    AMOUNT_TARGETS, OPEN_STATUSES, TRANSACTIONAL_TOOLS, TaskProposalError, explicit_confirmation,
+    AMOUNT_TARGETS, OPEN_STATUSES, TRANSACTIONAL_TOOLS, TaskProposalError, amount_scale_choices,
+    clarification_reply, explicit_confirmation,
     matches_confirmation, method_recovery_message_is_safe, next_task_decision, normalize_selected_method,
     transfer_method_evidence, validate_new_task, validate_transfer_method,
 )
@@ -73,10 +74,34 @@ def current_evidence(slot: str, text: str, message: str) -> dict:
             "end": start + len(text) if start is not None else None}
 
 
+def matches_offered_scale(
+    task: Task, binding: tuple[str, int] | None, latest_reply: str | None, message: str, grounded: str,
+) -> bool:
+    if (binding != (task.task_id, task.state_version) or task.status != "COLLECTING_SLOTS"
+            or task.awaiting_clarification_slot != "amount.scale" or not isinstance(task.slots, SimplifiedTransferSlots)):
+        return False
+    amount = task.slots.amount
+    if (amount is None or amount.status != "AMBIGUOUS_SCALE" or amount.digit is None
+            or latest_reply != clarification_reply("amount.scale", task.slots) or grounded.strip() != message.strip()):
+        return False
+    selection = interpret_amount(grounded)
+    if selection.status != "RESOLVED" or selection.digit != amount.digit or selection.unit != amount.unit:
+        return False
+    for label in amount_scale_choices(amount.digit).values():
+        offered = interpret_amount(label)
+        if selection.scale == offered.scale and selection.amount_rial == offered.amount_rial:
+            try:
+                match, _ = ground_amount_equivalent(label, message, None)
+            except TaskProposalError:
+                return False
+            return match.strip() == message.strip()
+    return False
+
+
 def derive_output(
     proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
     *, digit_equivalence: bool = False, confirmation_enabled: bool = False, simplified_transfer: bool = False,
-    robust_interaction: bool = False, raw_methods: bool = False,
+    robust_interaction: bool = False, raw_methods: bool = False, amount_scale_binding: tuple[str, int] | None = None,
 ) -> PlannerOutput:
     kind = proposal["kind"]
     request = context.user_request
@@ -212,6 +237,21 @@ def derive_output(
                 changes["amount"], amount_start = ground_amount_equivalent(changes["amount"], message, report)
             elif digit_equivalence:
                 changes["amount"] = ground_amount(changes["amount"], message, report)
+        if (raw_methods and confirmation_enabled and kind == "CORRECT" and intent == "money_transfer" and previous is not None
+                and changes.keys() == {"amount"} and matches_offered_scale(
+                    previous, amount_scale_binding,
+                    context.chat_history[-1].content if context.chat_history and context.chat_history[-1].role == "assistant" else None,
+                    message, changes["amount"],
+                )):
+            candidate = validate_semantic_proposal({**proposal, "kind": "CONTINUE"}, raw_methods=True)
+            kind = candidate["kind"]
+            if report is not None:
+                report["semantic_proposal"] = candidate
+                report["semantic_validation"].update(
+                    original_kind="CORRECT", validated_kind=kind,
+                    reconciliation_applied=True, reconciliation_reason="amount_scale_clarification_reconciliation",
+                    execution_prevented=True,
+                )
         isolated = message.strip().strip("؟?!،.").strip()
         if previous is None:
             validate_new_task(context.state, intent, message, changes.get("amount"))

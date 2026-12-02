@@ -142,6 +142,8 @@ P2.4 uses the simplified slot model to generate the active canonical transfer ca
 
 P2.5.1 is the opt-in Qwen2.5 14B Instruct JSON profile. Keep its exact prompt and map raw method phrases to operational enums only after proving explicit selection. Validate proposal structure and task binding before considering recovery. Recovery can discard one unsupported or ungrounded extra method on an eligible transfer START or CONTINUE during data collection. Revalidate the filtered proposal, preserve atomicity, and prevent same-turn confirmation or execution. Keep raw proposal inspection screened and limited to acknowledged synthetic loopback use.
 
+Reconcile P2.5.1 amount-only CORRECT to CONTINUE only for a grounded whole-message selection of an offered amount scale. Verify the latest committed clarification, task identity, task revision, original digit, currency, and selected scale. Revalidate a separate proposal and keep reconciliation independent of partial-method recovery and execution.
+
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
 
 ## Performance Baseline

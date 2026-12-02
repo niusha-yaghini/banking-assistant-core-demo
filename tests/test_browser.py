@@ -82,6 +82,43 @@ def test_typed_and_clicked_method_follow_the_same_pipeline(browser_page):
     assert results[0]["transfer_method"] == "PAYA"
 
 
+def _scale_inference(body):
+    if body["messages"][-1]["content"] == "۵۰ میلیون تومان":
+        return {"kind": "CORRECT", "tool": "money_transfer", "slots": {"amount": "۵۰ میلیون تومان"}}
+    return {"kind": "START", "tool": "money_transfer", "slots": {
+        "amount": "50 تومن", "recipient": "مریم", "transfer_method": "پایا",
+    }}
+
+
+@pytest.mark.parametrize("browser_page", [{"json_infer": _scale_inference, "profile": "p2.5.1"}], indirect=True)
+def test_typed_and_clicked_scale_choice_reconcile_identically(browser_page):
+    page, origin, expect = browser_page
+    page.goto(origin)
+    message = page.get_by_label("User message")
+    send = page.get_by_role("button", name="Send Message")
+    slots = []
+    for clicked in (False, True):
+        message.fill("50 تومن با پایا برای مریم بفرست")
+        with page.expect_response(lambda response: response.url.endswith("/messages")):
+            send.click()
+        option = page.get_by_role("button", name="۵۰ میلیون تومان", exact=True)
+        expect(option).to_be_enabled()
+        with page.expect_response(lambda response: response.url.endswith("/messages")) as submitted:
+            if clicked:
+                option.click()
+            else:
+                message.fill("۵۰ میلیون تومان")
+                send.click()
+        body = submitted.value.json()
+        assert submitted.value.request.post_data_json["message"] == "۵۰ میلیون تومان"
+        assert body["inference"]["semantic_proposal"]["kind"] == "CONTINUE"
+        assert not body["full_tools_history"][-1]["tool_calls"]
+        slots.append(body["inference"]["committed_task"]["slots"])
+        with page.expect_response(lambda response: response.url.endswith("/reset")):
+            page.get_by_role("button", name="Reset Conversation").click()
+    assert slots[0] == slots[1]
+
+
 def test_conversation_and_inspector_use_the_same_response(browser_page):
     page, origin, expect = browser_page
     errors = []
