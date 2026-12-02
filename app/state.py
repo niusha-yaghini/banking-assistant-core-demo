@@ -11,6 +11,7 @@ from .contracts import (
     ChatMessage, ConfirmTask, InferenceInspection, MessageSubmission, RequestToolHistory, SimplifiedTransferSlots, State,
     ToolCallRecord, ToolName, UserRequest,
 )
+from .development_trace import TRACE_LIMIT, TurnTrace
 from .profiling import elapsed_ms, measure
 from .simulated_executor import SimulationFailure, simulate
 from .task_policy import TaskProposalError, apply_proposal
@@ -27,6 +28,7 @@ class SessionState:
     experiment: JsonValue = None
     inference: InferenceInspection | None = None
     acknowledged_synthetic: bool = False
+    development_trace: TurnTrace | None = None
 
     def stage_request(self, request: UserRequest) -> "SessionState":
         return replace(
@@ -75,6 +77,8 @@ class SessionStore:
         self._method_recovery = method_recovery
         self._sessions: dict[str, SessionState] = {}
         self._in_flight: set[str] = set()
+        self._traces: dict[str, list[TurnTrace]] = {}
+        self._attempt_numbers: dict[str, int] = {}
         self._lock = Lock()
 
     def create(self) -> SessionState:
@@ -87,6 +91,40 @@ class SessionStore:
     def get(self, session_id: str) -> SessionState:
         with self._lock:
             return self._get_session(session_id)
+
+    def list_traces(self, session_id: str) -> list[dict]:
+        with self._lock:
+            self._get_session(session_id)
+            return [trace.summary() for trace in self._traces.get(session_id, ())]
+
+    def get_trace(self, session_id: str, request_id: str) -> dict | None:
+        with self._lock:
+            self._get_session(session_id)
+            for trace in self._traces.get(session_id, ()):
+                if trace.request_id == request_id:
+                    return {**trace.summary(), "sections": deepcopy(trace.sections)}
+        return None
+
+    def _new_trace(self, session_id: str) -> TurnTrace:
+        number = self._attempt_numbers.get(session_id, 0) + 1
+        self._attempt_numbers[session_id] = number
+        return TurnTrace(f"REQ_{uuid4().hex}", number)
+
+    def _retain_trace(self, session_id: str, trace: TurnTrace) -> None:
+        traces = self._traces.setdefault(session_id, [])
+        traces.append(trace)
+        traces.sort(key=lambda item: item.number)
+        del traces[:-TRACE_LIMIT]
+
+    def record_invalid_submission(self, session_id: str, reply: str) -> None:
+        with self._lock:
+            if (session := self._sessions.get(session_id)) is None:
+                return
+            trace = self._new_trace(session_id)
+            trace.finish(session.state, session.state, reply=reply, diagnostics={
+                "validation_failure": {"stage": "submission_validation", "category": "invalid_submission"},
+            })
+            self._retain_trace(session_id, trace)
 
     def get_tools_history(self, session_id: str) -> list[RequestToolHistory]:
         return deepcopy(self.get(session_id).tools_history)
@@ -129,10 +167,17 @@ class SessionStore:
         started = perf_counter()
         with self._lock:
             current = self._get_session(session_id)
+            trace = self._new_trace(session_id)
             if session_id in self._in_flight:
-                raise SessionConflict("درخواستی برای این گفت‌وگو در حال پردازش است.")
-            request = UserRequest(request_id=f"REQ_{uuid4().hex}", message=submission.message)
+                reply = "درخواستی برای این گفت‌وگو در حال پردازش است."
+                trace.finish(current.state, current.state, reply=reply, diagnostics={
+                    "validation_failure": {"stage": "session_staging", "category": "session_in_flight"},
+                })
+                self._retain_trace(session_id, trace)
+                raise SessionConflict(reply)
+            request = UserRequest(request_id=trace.request_id, message=submission.message)
             staged = current.stage_request(request)
+            staged.development_trace = trace
             staged.acknowledged_synthetic = current.acknowledged_synthetic or acknowledge_synthetic
             self._in_flight.add(session_id)
         timings["session_staging"] = elapsed_ms(started)
@@ -193,17 +238,41 @@ class SessionStore:
                         staged.tools_history[-1], selected.tool, selected.slots.model_dump(), result,
                     )
                 staged.messages.append(ChatMessage(role="assistant", content=reply))
-                state = replace(staged, state=next_state, inference=inference)
+                state = replace(staged, state=next_state, inference=inference, development_trace=None)
                 if (attempt := inference.diagnostics.get("attempted_decision")) is not None:
                     attempt["status"] = "committed"
                 if (validation := inference.diagnostics.get("semantic_validation")) is not None:
                     validation["state_changed"] = next_state.version != current.state.version
                 self._sessions[session_id] = state
                 timings["session_commit"] = elapsed_ms(started)
+                trace.finish(current.state, next_state, inference=inference, reply=reply,
+                             diagnostics=inference.diagnostics, timings=timings)
+                self._retain_trace(session_id, trace)
                 return state
-        except TaskProposalError as error:
-            if planned is not None:
+        except Exception as error:
+            if isinstance(error, TaskProposalError) and planned is not None:
                 error.diagnostics = planned.diagnostics
+            diagnostics = dict(getattr(error, "diagnostics", {}))
+            if isinstance(error, TaskProposalError):
+                diagnostics["validation_failure"] = {
+                    "stage": "session_validation", "category": error.category, "field_path": list(error.path),
+                }
+                if (validation := diagnostics.get("semantic_validation")) is not None:
+                    diagnostics["semantic_validation"] = {
+                        **validation, "outcome": "rejection", "category": error.category,
+                        "accepted_slots": [], "state_changed": False, "confirmation_or_execution_prevented": True,
+                    }
+            elif not diagnostics.get("validation_failure") and not (diagnostics.get("attempted_decision") or {}).get("stage"):
+                diagnostics["validation_failure"] = {
+                    "stage": "session_staging" if planned is None else "session_processing",
+                    "category": "turn_rejected",
+                }
+            with self._lock:
+                if self._get_session(session_id) is current:
+                    trace.finish(current.state, current.state, validated=planned,
+                                 reply=getattr(error, "message", "پیام ثبت نشد."),
+                                 diagnostics=diagnostics, timings=timings)
+                    self._retain_trace(session_id, trace)
             raise
         finally:
             with self._lock:
@@ -214,4 +283,6 @@ class SessionStore:
             self._get_session(session_id)
             state = SessionState(session_id=session_id)
             self._sessions[session_id] = state
+            self._traces.pop(session_id, None)
+            self._attempt_numbers.pop(session_id, None)
             return state

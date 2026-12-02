@@ -40,7 +40,11 @@ _METHOD_NON_SELECTION = re.compile(
     r"""به[ \u200c]+جای|نمی[\w\u200c]*|نکن\w*|نده\w*|نفرست\w*|"""
     r"""نزن\w*|نباش\w*|نش[وود]\w*)(?=\s|[،,.!]|$)"""
 )
-_TRANSFER_COMMAND = r"(?:بفرست|بزن|منتقل کن|انتقال بده|واریز کن|انجام بده)\s*$"
+_TRANSFER_COMMAND_WORDS = r"(?:بفرست|بزن|منتقل کن|انتقال بده|واریز کن|انجام بده)"
+_TRANSFER_COMMAND = _TRANSFER_COMMAND_WORDS + r"\s*$"
+_RECOVERY_COMMAND = r"(?<![\w\u200c])" + _TRANSFER_COMMAND_WORDS
+_DESTINATION_INTRO = r"[ \t]+(?:به|برای|واسه)[ \t]+(?:(?:کارت|حساب)[ \t]+)?"
+_DESTINATION_REFERENCE = re.compile(r"[\w\u200c-]+(?:[ \t]+[\w\u200c-]+)*")
 
 
 def _method_mentions(message: str) -> dict[TransferMethod, str]:
@@ -86,12 +90,16 @@ def normalize_selected_method(raw: str, message: str, *, correction: bool) -> tu
     return method, evidence
 
 
-def method_recovery_message_is_safe(message: str, *, new_task: bool) -> bool:
+def method_recovery_message_is_safe(message: str, *, new_task: bool, recipient: str | None = None) -> bool:
     text = message.strip().rstrip("!.").strip()
     if (_METHOD_NON_SELECTION.search(text)
             or re.search(r"(?:^|\s)(?:تغییر|عوض|قبلی|جایگزین|لغو|بیخیال)(?!\w)", text)):
         return False
-    return not new_task or bool(re.search(_TRANSFER_COMMAND, text))
+    if not new_task or re.search(_RECOVERY_COMMAND + r"\s*$", text):
+        return True
+    if recipient is None or not _DESTINATION_REFERENCE.fullmatch(recipient):
+        return False
+    return bool(re.search(_RECOVERY_COMMAND + _DESTINATION_INTRO + re.escape(recipient) + r"$", text))
 
 
 TASK_ADAPTER = TypeAdapter(Task)

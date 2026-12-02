@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=p2-5-1-validation" defer></script>
+  <script src="/static/app.js?v=per-turn-trace" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -91,6 +91,13 @@
           </details>
         </div>
         <div class="inference-inspector">
+          <details id="turn-trace">
+            <summary>Per-Turn Trace</summary>
+            <label for="trace-select">Attempt</label>
+            <select id="trace-select" disabled></select>
+            <p id="trace-status" class="history-note" aria-live="polite">No attempts recorded.</p>
+            <div id="trace-sections"></div>
+          </details>
           <details id="decision">
             <summary>Planner Output</summary>
             <button type="button" id="copy-output" disabled>Copy Planner Output JSON</button>

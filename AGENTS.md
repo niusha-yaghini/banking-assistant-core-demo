@@ -142,6 +142,8 @@ P2.4 uses the simplified slot model to generate the active canonical transfer ca
 
 P2.5.1 is the opt-in Qwen2.5 14B Instruct JSON profile. Keep its exact prompt and map raw method phrases to operational enums only after proving explicit selection. Validate proposal structure and task binding before considering recovery. Recovery can discard one unsupported or ungrounded extra method on an eligible transfer START or CONTINUE during data collection. Revalidate the filtered proposal, preserve atomicity, and prevent same-turn confirmation or execution. Keep raw proposal inspection screened and limited to acknowledged synthetic loopback use.
 
+Fresh START recovery accepts a recognized command at a token boundary at the end of the message, or before a bounded destination ending in the proposed recipient. This guard controls partial acceptance only. Keep explicit method selection and downstream evidence validation independent of it.
+
 Reconcile P2.5.1 amount-only CORRECT to CONTINUE only for a grounded whole-message selection of an offered amount scale. Verify the latest committed clarification, task identity, task revision, original digit, currency, and selected scale. Revalidate a separate proposal and keep reconciliation independent of partial-method recovery and execution.
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
@@ -167,5 +169,7 @@ Phase 06.3 integrates the P2.1 Ollama profile for one Qwen3 4B Instruct inferenc
 ## Documentation Maintenance
 
 The exact Ollama request inspector is limited to acknowledged synthetic local development. Capture only the privacy-screened serialized chat body at the send boundary and keep failed attempts separate from committed session data. Exclude headers, credentials, protected banking information, and model response traces. Keep replay manual and performed against loopback only. README documents the replay variants.
+
+Per-turn development traces retain at most 12 attempts per session and cap each serialized section at 32 KiB. Capture screened assistant text before parsing and exclude hidden reasoning and unrestricted provider bodies. Keep trace history separate from operational State, PlannerInput, and conversation history. Historical trace reads never invoke inference. Reset clears traces together with the session.
 
 Review and update this guide whenever architecture, data contracts, development commands, or project conventions change. Keep it focused on persistent instructions. Use README for setup, usage, and examples.

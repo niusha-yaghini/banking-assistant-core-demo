@@ -219,7 +219,9 @@ def derive_output(
                     and kind in ("START", "CONTINUE")
                     and (previous is None or previous.status == "COLLECTING_SLOTS"
                          and previous.slots.transfer_method is None)
-                    and method_recovery_message_is_safe(message, new_task=previous is None)
+                    and method_recovery_message_is_safe(
+                        message, new_task=previous is None, recipient=changes.get("recipient"),
+                    )
                     and not any(value in raw_method or raw_method in value
                                 for name, value in changes.items() if name != "transfer_method")
                 )

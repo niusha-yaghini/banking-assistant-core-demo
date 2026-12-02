@@ -119,6 +119,33 @@ def test_typed_and_clicked_scale_choice_reconcile_identically(browser_page):
     assert slots[0] == slots[1]
 
 
+def _trace_inference(body):
+    return {"kind": "RESPOND", "response": "greeting"}
+
+
+@pytest.mark.parametrize("browser_page", [{"json_infer": _trace_inference, "profile": "p2.5.1"}], indirect=True)
+def test_trace_selector_reads_historical_attempts_without_posting(browser_page):
+    page, origin, expect = browser_page
+    posts = []
+    page.on("request", lambda item: posts.append(item.url) if item.method == "POST" and item.url.endswith("/messages") else None)
+    page.goto(origin)
+    message = page.get_by_label("User message")
+    for text in ("سلام", "صبح بخیر"):
+        message.fill(text)
+        with page.expect_response(lambda response: response.url.endswith("/messages")):
+            page.get_by_role("button", name="Send Message").click()
+        expect(message).to_have_value("")
+    page.get_by_text("Per-Turn Trace", exact=True).click()
+    expect(page.locator("#trace-select option")).to_have_count(2)
+    expect(page.locator("#trace-status")).to_contain_text("Attempt 2")
+    page.select_option("#trace-select", index=0)
+    expect(page.locator("#trace-status")).to_contain_text("Attempt 1")
+    assert len(posts) == 2
+    with page.expect_response(lambda response: response.url.endswith("/reset")):
+        page.get_by_role("button", name="Reset Conversation").click()
+    expect(page.locator("#trace-select option")).to_have_count(0)
+
+
 def test_conversation_and_inspector_use_the_same_response(browser_page):
     page, origin, expect = browser_page
     errors = []

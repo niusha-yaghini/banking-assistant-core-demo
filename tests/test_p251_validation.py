@@ -122,6 +122,65 @@ def test_ambiguous_amount_recovers_and_method_only_preserves_state(dialogue):
     assert clarified["planner_input"]["state"] == prior["planner_input"]["state"]
 
 
+@pytest.mark.parametrize(("message", "amount", "recipient", "next_slot"), [
+    ("50 تومن به کارت علی بزن", "50 تومن", "علی", "amount.scale"),
+    ("50 تومن بزن به کارت علی", "50 تومن", "علی", "amount.scale"),
+    ("25 تومن بفرست برای مریم", "25 تومن", "مریم", "amount.scale"),
+    ("25 تومن برای مریم بفرست", "25 تومن", "مریم", "amount.scale"),
+    ("۳۵ هزار تومان منتقل کن به حساب رضا", "۳۵ هزار تومان", "رضا", "transfer_method"),
+    ("۷ هزار تومان بفرست واسه سارا احمدی", "۷ هزار تومان", "سارا احمدی", "transfer_method"),
+])
+def test_fresh_start_method_recovery_accepts_both_word_orders(dialogue, message, amount, recipient, next_slot):
+    send, _, _ = dialogue
+    response = send(message, proposal("START", amount=amount, recipient=recipient, transfer_method="کارت به کارت"))
+    validation = report(response)
+    assert validation["outcome"] == "partial_acceptance" and validation["state_changed"]
+    assert set(validation["accepted_slots"]) == {"amount", "recipient"}
+    assert validation["rejected_slots"] == {"transfer_method": "ungrounded_transfer_method"}
+    assert validation["confirmation_or_execution_prevented"]
+    task = response["inference"]["committed_task"]
+    assert task["slots"]["amount"]["raw_text"] == amount
+    assert task["slots"]["recipient"] == recipient and task["slots"]["transfer_method"] is None
+    assert task["status"] == "COLLECTING_SLOTS"
+    assert response["inference"]["output"]["decision"] == {"type": "ASK_CLARIFICATION", "slot": next_slot}
+    assert not calls(response)
+
+
+@pytest.mark.parametrize(("message", "amount", "recipient", "method", "category"), [
+    ("نه 50 تومن بزن به کارت علی", "50 تومن", "علی", "کارت به کارت", "ungrounded_transfer_method"),
+    ("اگر شد 50 تومن بفرست برای علی", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("50 تومن «بزن به کارت علی»", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("درباره 50 تومن بفرست برای علی توضیح بده", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("50 تومن پیشبزن به کارت علی", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("50 تومن به کارت علی پیشبزن", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("50 تومن بزن برایعلی", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("50 تومن بزن برای علی فردا", "50 تومن", "علی", "پایا", "ungrounded_transfer_method"),
+    ("50 تومن با پایا یا ساتنا بزن به علی", "50 تومن", "علی", "پایا", "conflicting_transfer_method"),
+    ("50 تومن بزن به داخلی", "50 تومن", "داخلی", "انتقال داخلی", "ungrounded_transfer_method"),
+    ("50 تومن بزن به علی", "60 تومن", "علی", "پایا", "ungrounded_slot"),
+    ("50 تومن به علی بزن", "50 تومن", "رضا", "پایا", "ungrounded_slot"),
+])
+def test_fresh_start_method_recovery_keeps_rejection_boundaries(dialogue, message, amount, recipient, method, category):
+    send, snapshot, _ = dialogue
+    before = snapshot()
+    rejected = send(message, proposal("START", amount=amount, recipient=recipient, transfer_method=method), 502)
+    assert report(rejected)["outcome"] == "rejection"
+    assert report(rejected)["category"] == category
+    assert snapshot() == before
+
+
+def test_fresh_start_recovery_can_be_followed_by_bound_scale_reconciliation(dialogue):
+    send, _, _ = dialogue
+    started = send("50 تومن بزن به کارت علی", proposal(
+        "START", amount="50 تومن", recipient="علی", transfer_method="کارت به کارت",
+    ))
+    clarified = send("۵۰ میلیون تومان", proposal("CORRECT", amount="۵۰ میلیون تومان"))
+    assert report(started)["outcome"] == "partial_acceptance"
+    assert report(clarified)["reconciliation_applied"]
+    assert clarified["inference"]["output"]["decision"]["slot"] == "transfer_method"
+    assert not calls(clarified)
+
+
 @pytest.mark.parametrize(("message", "output"), [
     ("با پایا نفرست", proposal("CONTINUE", transfer_method="پایا")),
     ("اگه با پایا بفرستی", proposal("CONTINUE", transfer_method="پایا")),

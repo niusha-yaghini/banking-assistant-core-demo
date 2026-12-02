@@ -68,14 +68,21 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
 
     def plan(staged: SessionState) -> InferenceInspection:
+        trace = staged.development_trace
         if config is None or runtime is None:
+            if trace is not None:
+                trace.stage, trace.category = "provider_configuration", "provider_unavailable"
             raise TurnFailure(503, "پیکربندی برنامه‌ریز آماده نیست.", {"configuration_error": config_error})
         if requires_acknowledgement and not config.synthetic_development_mode:
+            if trace is not None:
+                trace.stage, trace.category = "submission_privacy", "synthetic_mode_required"
             raise TurnFailure(503, "برای ارسال با سیاست allow، حالت آزمایشی را فعال کنید.", {
                 "configuration_error": "LLM_SYNTHETIC_DEVELOPMENT_MODE=true is required for allow.",
                 "data_collection": config.data_collection,
             })
         if requires_acknowledgement and not staged.acknowledged_synthetic:
+            if trace is not None:
+                trace.stage, trace.category = "submission_privacy", "acknowledgement_required"
             raise TurnFailure(403, "پیش از ارسال، استفاده از داده‌های غیرواقعی و غیرمحرمانه را تأیید کنید.", {})
 
         timings: dict[str, float] = {}
@@ -83,8 +90,13 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             pre = builder.build(staged)
         text = pre.user_request.message
         if SENSITIVE.search(text) or redact_diagnostic(text, config.api_key) != text:
+            if trace is not None:
+                trace.stage, trace.category = "submission_privacy", "protected_text"
+                trace.block_private("request_privacy_screen")
             raise TurnFailure(422, "پیام ممکن است حاوی شناسه یا اطلاعات حساس باشد. از دادهٔ غیرواقعی و غیرمحرمانه استفاده کنید.", {})
         report: dict = {"timings_ms": timings}
+        if trace is not None and isinstance(runtime, OllamaRuntime):
+            report["_development_trace"] = trace
         amount_scale_binding = None
         previous = staged.inference
         if ollama_profile == "p2.5.1" and previous is not None and previous.committed_task is not None:
@@ -177,6 +189,10 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_submission(request: Request, error: RequestValidationError) -> JSONResponse:
+        if request.method == "POST" and request.url.path.endswith("/messages"):
+            session_id = request.path_params.get("session_id")
+            if isinstance(session_id, str):
+                store.record_invalid_submission(session_id, "ساختار درخواست معتبر نیست.")
         return JSONResponse(status_code=422, content={
             "detail": "ساختار درخواست معتبر نیست.", "turn_committed": False,
         })
@@ -203,6 +219,17 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
     @app.get("/api/sessions/{session_id}/context")
     def get_context(session_id: str) -> PlannerInput:
         return builder.build(store.get(session_id))
+
+    @app.get("/api/sessions/{session_id}/traces")
+    def list_traces(session_id: str) -> JSONResponse:
+        return JSONResponse(store.list_traces(session_id), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/sessions/{session_id}/traces/{request_id}")
+    def trace_detail(session_id: str, request_id: str) -> JSONResponse:
+        trace = store.get_trace(session_id, request_id)
+        if trace is None:
+            return JSONResponse({"detail": "Trace not found"}, status_code=404, headers={"Cache-Control": "no-store"})
+        return JSONResponse(trace, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/sessions/{session_id}/messages", response_model=SessionResponse)
     def submit_message(session_id: str, submission: InteractiveSubmission) -> JSONResponse:

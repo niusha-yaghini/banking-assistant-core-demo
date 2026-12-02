@@ -281,6 +281,11 @@ class OllamaRuntime:
         }
         report["external_http"] = external
         stage = "input_adapter"
+        trace = report.get("_development_trace")
+        if trace is not None:
+            trace.stage = stage
+            if inspect_request and config.synthetic_development_mode:
+                trace.block_private("not_reached")
         try:
             with measure(timings, stage):
                 messages = planner_messages(
@@ -347,6 +352,8 @@ class OllamaRuntime:
                     "requested_num_predict": config.max_tokens,
                 }
             stage = "local_model_catalog_request"
+            if trace is not None:
+                trace.stage = stage
             with measure(timings, stage):
                 external[stage]["count"] = 1
                 report["external_http_request_count"] += 1
@@ -362,6 +369,8 @@ class OllamaRuntime:
                 raise SmokeError("The configured Ollama model must be installed locally and have no remote route.")
 
             stage = "completion_request"
+            if trace is not None:
+                trace.stage = stage
             started = perf_counter()
             try:
                 with measure(timings, stage):
@@ -383,10 +392,18 @@ class OllamaRuntime:
                                 "few_shot": few_shot,
                                 "prompt_profile": config.prompt_profile,
                             }
+                            if trace is not None:
+                                trace.request_screened(body, context.user_request.message)
+                        elif trace is not None:
+                            trace.block_private("request_privacy_screen")
                     response = self.http.send(chat_request)
                     response.raise_for_status()
                 with measure(timings, "completion_json_decode"):
                     payload = response.json(object_pairs_hook=_unique_keys)
+                    if trace is not None and isinstance(payload, dict):
+                        assistant = payload.get("message")
+                        content = assistant.get("content") if isinstance(assistant, dict) and assistant.get("role") == "assistant" else None
+                        trace.capture_response(content, context)
             finally:
                 report["latency_ms"] = elapsed_ms(started)
         except httpx.TimeoutException as error:
@@ -532,8 +549,12 @@ def _parse_structured(
         except (ValueError, RecursionError):
             failure["category"] = "malformed_structured_json"
             raise SmokeError("Ollama did not return valid structured JSON.") from None
+        if (trace := report.get("_development_trace")) is not None:
+            trace.capture_parsed(decision)
         if not isinstance(decision, dict):
             failure["category"] = "invalid_proposal_object"
+            if trace is not None:
+                trace.record("structural_validation", {"result": "failed", "category": failure["category"]})
             raise SmokeError("Ollama must return one JSON proposal object.")
     failure["stage"] = "output_validation"
     with measure(timings, "output_validation"):

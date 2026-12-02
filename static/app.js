@@ -15,6 +15,35 @@ const timingSummary = document.querySelector("#timing-summary");
 const log = document.querySelector("#conversation-log");
 const count = document.querySelector("#message-count");
 const statusLine = document.querySelector("#status");
+const traceSelect = document.querySelector("#trace-select");
+const traceStatus = document.querySelector("#trace-status");
+const traceSections = document.querySelector("#trace-sections");
+const traceLabels = {
+  user_message: "User Message",
+  actual_input: "Actual LLM Input",
+  raw_output: "Raw LLM Output",
+  parsed_proposal: "Parsed Semantic Proposal",
+  structural_validation: "Structural Validation",
+  task_resolution: "Task Resolution",
+  validation: "Validation Report",
+  validated_proposal: "Validated Semantic Proposal",
+  state_before: "State Before",
+  state_after: "State After",
+  planner_output: "Final PlannerOutput",
+  assistant_response: "Final Assistant Response",
+  inference_diagnostics: "Inference Diagnostics",
+};
+const unavailableTraceReasons = {
+  synthetic_capture_not_available: "Requires acknowledged synthetic local Ollama capture.",
+  request_privacy_screen: "The request was withheld by privacy screening.",
+  privacy_screen: "Withheld by privacy screening.",
+  not_reached: "This stage was not reached or has no captured value.",
+  not_available: "No result was recorded for this stage.",
+  no_assistant_content: "The response contained no assistant text.",
+  size_limit: "This section exceeded the capture limit.",
+  unsupported_data: "This section could not be stored safely.",
+};
+let traceRead = 0;
 const sections = [...document.querySelectorAll("#context > details")];
 const accordions = document.querySelectorAll(".inspector details");
 
@@ -52,6 +81,77 @@ async function request(path, method, body) {
     throw new Error("The server returned invalid JSON.");
   }
 }
+
+async function showTrace() {
+  const revision = ++traceRead;
+  const id = traceSelect.value;
+  traceSections.replaceChildren();
+  if (!id || !sessionId) return;
+  traceStatus.textContent = "Loading attempt…";
+  try {
+    const trace = await request(`/api/sessions/${sessionId}/traces/${id}`, "GET");
+    if (revision !== traceRead) return;
+    const failure = trace.sections.validation?.value?.failure;
+    traceStatus.textContent = failure
+      ? `Attempt ${trace.number} · ${trace.status} · ${failure.stage} / ${failure.category}`
+      : `Attempt ${trace.number} · ${trace.status}`;
+    traceSections.replaceChildren(...Object.entries(traceLabels).map(([key, label]) => {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      const pre = document.createElement("pre");
+      summary.textContent = label;
+      pre.tabIndex = 0;
+      const section = trace.sections[key];
+      details.append(summary);
+      if (section?.status === "available") {
+        const value = typeof section.value === "string" ? section.value : JSON.stringify(section.value, null, 2);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `Copy ${label}`;
+        button.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setStatus(`${label} copied.`);
+          } catch {
+            setStatus("Clipboard access is unavailable.", true);
+          }
+        });
+        details.append(button);
+        pre.textContent = value;
+      } else {
+        pre.textContent = unavailableTraceReasons[section?.reason] ?? "Unavailable.";
+      }
+      details.append(pre);
+      return details;
+    }));
+  } catch {
+    if (revision === traceRead) traceStatus.textContent = "Unable to load this attempt.";
+  }
+}
+
+async function refreshTraces() {
+  const revision = ++traceRead;
+  traceSelect.replaceChildren();
+  traceSelect.disabled = true;
+  traceSections.replaceChildren();
+  traceStatus.textContent = "No attempts recorded.";
+  if (!sessionId) return;
+  try {
+    const traces = await request(`/api/sessions/${sessionId}/traces`, "GET");
+    if (revision !== traceRead || !traces.length) return;
+    for (const trace of traces) {
+      const label = [`#${trace.number}`, trace.status, trace.preview, trace.request_id].filter(Boolean).join(" · ");
+      traceSelect.add(new Option(label, trace.request_id));
+    }
+    traceSelect.selectedIndex = traces.length - 1;
+    traceSelect.disabled = false;
+    await showTrace();
+  } catch {
+    if (revision === traceRead) traceStatus.textContent = "Unable to load attempts.";
+  }
+}
+
+traceSelect.addEventListener("change", showTrace);
 
 function validateSession(response) {
   const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -244,6 +344,7 @@ async function update(path, pendingText, body) {
     }
   } finally {
     setBusy(false);
+    void refreshTraces();
     if (sessionId) message.focus();
   }
 }
@@ -273,6 +374,7 @@ async function reloadSession() {
     }
   } finally {
     setBusy(false);
+    void refreshTraces();
   }
 }
 

@@ -79,6 +79,9 @@ def parse_semantic(
     if attempt is not None:
         capture_attempt(attempt, data, context, protected)
     validation = report.get("semantic_validation") if raw_methods else None
+    trace = report.get("_development_trace")
+    if trace is not None and trace.sections["parsed_proposal"].get("reason") == "not_reached":
+        trace.capture_parsed(data)
     if validation is not None and attempt is not None and isinstance(data, dict) and "actual_ollama_request" in report:
         screened_slots = dict(attempt["slot_values"])
         slots = data.get("slots")
@@ -92,6 +95,8 @@ def parse_semantic(
         }
     try:
         proposal = validate_semantic_proposal(data, simplified_transfer=simplified_transfer, raw_methods=raw_methods)
+        if trace is not None:
+            trace.record("structural_validation", {"result": "passed"})
         if redact_diagnostic(proposal, api_key) != proposal or INTERNAL_MARKUP.search(json.dumps(proposal, ensure_ascii=False)):
             raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
         if raw_methods and any(SENSITIVE.search(value) for value in proposal.get("slots", {}).values()):
@@ -105,6 +110,8 @@ def parse_semantic(
         )
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
+        if trace is not None and "structural_validation" not in trace.sections:
+            trace.record("structural_validation", {"result": "failed", "category": issue["type"]})
         allowed = ({"kind", "tool", "task_id", "response", "slots", "action", "target", "question"}
                    | SemanticSlots.__annotations__.keys() | P23Slots.__annotations__.keys())
         failure.update(stage="output_validation", category=issue["type"],
