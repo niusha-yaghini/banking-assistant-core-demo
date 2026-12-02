@@ -105,6 +105,12 @@ class SessionStore:
                     return {**trace.summary(), "sections": deepcopy(trace.sections)}
         return None
 
+    def latest_llm_io(self, session_id: str) -> dict | None:
+        with self._lock:
+            self._get_session(session_id)
+            traces = self._traces.get(session_id)
+            return traces[-1].latest_io() if traces else None
+
     def _new_trace(self, session_id: str) -> TurnTrace:
         number = self._attempt_numbers.get(session_id, 0) + 1
         self._attempt_numbers[session_id] = number
@@ -115,6 +121,8 @@ class SessionStore:
         traces.append(trace)
         traces.sort(key=lambda item: item.number)
         del traces[:-TRACE_LIMIT]
+        for previous in traces[:-1]:
+            previous.exact_io.clear()
 
     def record_invalid_submission(self, session_id: str, reply: str) -> None:
         with self._lock:

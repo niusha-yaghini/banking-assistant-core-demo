@@ -127,6 +127,8 @@ def ollama_json_app(monkeypatch):
                 return httpx.Response(200, json={"models": [{"name": config.model}]})
             assert request.url.path == "/api/chat"
             proposal = infer(json.loads(request.content))
+            if isinstance(proposal, httpx.Response):
+                return proposal
             content = proposal if isinstance(proposal, str) else json.dumps(proposal, ensure_ascii=False)
             return httpx.Response(200, json={
                 "model": config.model, "done": True, "done_reason": "stop",

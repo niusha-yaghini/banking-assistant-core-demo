@@ -170,6 +170,6 @@ Phase 06.3 integrates the P2.1 Ollama profile for one Qwen3 4B Instruct inferenc
 
 The exact Ollama request inspector is limited to acknowledged synthetic local development. Capture only the privacy-screened serialized chat body at the send boundary and keep failed attempts separate from committed session data. Exclude headers, credentials, protected banking information, and model response traces. Keep replay manual and performed against loopback only. README documents the replay variants.
 
-Per-turn development traces retain at most 12 attempts per session and cap each serialized section at 32 KiB. Capture screened assistant text before parsing and exclude hidden reasoning and unrestricted provider bodies. Keep trace history separate from operational State, PlannerInput, and conversation history. Historical trace reads never invoke inference. Reset clears traces together with the session.
+The LLM Input / Output inspector pairs the latest attempt's exact screened request and assistant text under one request ID. Keep those two strings complete. The separate historical development trace API retains at most 12 attempts per session with a 32 KiB cap per section. Capture assistant text before proposal parsing and exclude hidden reasoning and unrestricted provider bodies. Both views read stored observations without inference, and reset clears them.
 
 Review and update this guide whenever architecture, data contracts, development commands, or project conventions change. Keep it focused on persistent instructions. Use README for setup, usage, and examples.

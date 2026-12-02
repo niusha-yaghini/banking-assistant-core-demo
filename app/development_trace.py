@@ -49,6 +49,7 @@ class TurnTrace:
     request_id: str
     number: int
     sections: dict = field(default_factory=dict)
+    exact_io: dict[str, str] = field(default_factory=dict)
     private_allowed: bool = False
     status: str = "rejected"
     stage: str | None = None
@@ -79,18 +80,23 @@ class TurnTrace:
         self.private_allowed = True
         for name in _PRIVATE_SECTIONS:
             self.unavailable(name, "not_reached")
-        self.record("actual_input", request_body, screen=False)
+        self.record_exact("actual_input", request_body)
         self.record("user_message", user_message)
+
+    def record_exact(self, name: str, text: str) -> None:
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            self.unavailable(name, "unsupported_data")
+            return
+        self.exact_io[name] = text
+        self.record(name, text, screen=False)
 
     def capture_response(self, content, context) -> None:
         if not self.private_allowed:
             return
         if not isinstance(content, str):
             self.unavailable("raw_output", "no_assistant_content")
-            return
-        if len(content) > SECTION_BYTES:
-            self.unavailable("raw_output", "size_limit")
-            self.unavailable("parsed_proposal", "size_limit")
             return
         # A lexical screen also works on malformed JSON. Unknown generated strings,
         # escapes and free-form text are withheld rather than guessed to be synthetic.
@@ -103,14 +109,26 @@ class TurnTrace:
                 safe = False
                 break
         if safe:
-            self.record("raw_output", content, screen=False)
+            self.record_exact("raw_output", content)
         else:
             self.unavailable("raw_output", "privacy_screen")
             self.unavailable("parsed_proposal", "privacy_screen")
 
     def capture_parsed(self, proposal) -> None:
-        if self.sections["raw_output"]["status"] == "available":
+        if "raw_output" in self.exact_io:
             self.record("parsed_proposal", proposal)
+
+    def latest_io(self) -> dict:
+        failure = self.sections.get("validation", {}).get("value", {}).get("failure")
+        diagnostics = self.sections.get("inference_diagnostics", {}).get("value", {})
+        http_status = (diagnostics.get("provider_error") or {}).get("http_status")
+        return {
+            "request_id": self.request_id,
+            "status": self.status,
+            "failure": {**failure, "http_status": http_status} if failure and http_status else failure,
+            **{name: {"status": "available", "value": self.exact_io[name]} if name in self.exact_io
+               else self.sections[name] for name in ("actual_input", "raw_output")},
+        }
 
     def finish(self, before, after, *, inference=None, validated=None, reply=None, diagnostics=None, timings=None) -> None:
         diagnostics = diagnostics or {}

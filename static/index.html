@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=per-turn-trace" defer></script>
+  <script src="/static/app.js?v=llm-input-output" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -91,13 +91,20 @@
           </details>
         </div>
         <div class="inference-inspector">
-          <details id="turn-trace">
-            <summary>Per-Turn Trace</summary>
-            <label for="trace-select">Attempt</label>
-            <select id="trace-select" disabled></select>
-            <p id="trace-status" class="history-note" aria-live="polite">No attempts recorded.</p>
-            <div id="trace-sections"></div>
-          </details>
+          <section id="llm-io" aria-labelledby="llm-io-title">
+            <h3 id="llm-io-title">LLM Input / Output</h3>
+            <p id="llm-io-attempt" class="history-note" aria-live="polite">No attempt recorded.</p>
+            <details>
+              <summary>LLM Input — Before Inference</summary>
+              <button type="button" id="copy-llm-input" aria-label="Copy LLM Input" disabled>Copy</button>
+              <pre id="llm-input" tabindex="0"></pre>
+            </details>
+            <details>
+              <summary>LLM Output — After Inference</summary>
+              <button type="button" id="copy-llm-output" aria-label="Copy LLM Output" disabled>Copy</button>
+              <pre id="llm-output" tabindex="0"></pre>
+            </details>
+          </section>
           <details id="decision">
             <summary>Planner Output</summary>
             <button type="button" id="copy-output" disabled>Copy Planner Output JSON</button>
@@ -126,20 +133,6 @@
           <details>
             <summary>Model-facing Context</summary>
             <pre id="model-context" tabindex="0">null</pre>
-          </details>
-          <details id="actual-request">
-            <summary>Actual LLM Request — Before Inference</summary>
-            <p id="actual-request-status" class="history-note">No request captured.</p>
-            <div id="actual-request-content" hidden>
-              <button type="button" id="copy-actual-request" disabled>Copy Complete Request JSON</button>
-              <details><summary>System Prompt</summary><pre id="actual-system" tabindex="0"></pre></details>
-              <details><summary>Few-shot Examples</summary><pre id="actual-examples" tabindex="0"></pre></details>
-              <details><summary>Model Messages</summary><pre id="actual-messages" tabindex="0"></pre></details>
-              <details><summary>Projected Context Message</summary><pre id="actual-context" tabindex="0"></pre></details>
-              <details><summary>Structured Output Schema</summary><pre id="actual-schema" tabindex="0"></pre></details>
-              <details><summary>Inference Options</summary><pre id="actual-options" tabindex="0"></pre></details>
-              <details><summary>Complete Ollama Request JSON</summary><pre id="actual-body" tabindex="0"></pre></details>
-            </div>
           </details>
           <details id="inference-diagnostics">
             <summary>Inference Diagnostics</summary>

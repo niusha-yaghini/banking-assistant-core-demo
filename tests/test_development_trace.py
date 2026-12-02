@@ -1,9 +1,10 @@
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.development_trace import TRACE_LIMIT
+from app.development_trace import SECTION_BYTES, TRACE_LIMIT
 
 
 @pytest.fixture
@@ -141,3 +142,55 @@ def test_retention_session_scope_and_reset(traced):
     assert list_attempts() == []
     assert client.get(f"{url}/traces/{retained}").status_code == 404
     assert len(sent) == TRACE_LIMIT + 1
+
+
+@pytest.mark.parametrize(("raw", "category"), [
+    ('{ "kind": "RESPOND",', "malformed_structured_json"),
+    ('{"kind":"START","tool":"money_transfer","slots":{"amount":"30 هزار تومان"}}', "ungrounded_slot"),
+])
+def test_latest_io_pairs_failed_input_and_output_without_inference(traced, raw, category):
+    client, url, submit, _, _, sent = traced
+    first = submit("سلام", {"kind": "RESPOND", "response": "greeting"})
+    first_id = first["planner_input"]["user_request"]["request_id"]
+    failed = submit("20 هزار تومان بفرست", raw, status=502)
+    capture = failed["diagnostics"]["actual_ollama_request"]
+    response = client.get(f"{url}/llm-io")
+    assert response.headers["cache-control"] == "no-store"
+    attempt = response.json()
+    assert attempt["request_id"] == capture["request_id"] != first_id
+    assert attempt["failure"]["category"] == category
+    assert attempt["actual_input"]["value"] == capture["body"]
+    assert json.loads(attempt["actual_input"]["value"]) == sent[-1]
+    assert attempt["raw_output"]["value"] == raw
+    assert len(sent) == 2
+
+
+def test_latest_io_preserves_complete_strings_above_historical_limit(traced):
+    client, url, submit, _, trace, sent = traced
+    raw = " " * SECTION_BYTES + '{ "response": "greeting", "kind": "RESPOND" }\n'
+    message = "سلام" + " " * SECTION_BYTES
+    accepted = submit(message, raw)
+    latest = client.get(f"{url}/llm-io").json()
+    assert latest["request_id"] == accepted["planner_input"]["user_request"]["request_id"]
+    assert latest["raw_output"]["value"] == raw
+    assert json.loads(latest["actual_input"]["value"])["messages"][-1]["content"] == message
+    assert trace()["sections"]["raw_output"]["reason"] == "size_limit"
+    assert len(sent) == 1
+
+
+def test_latest_io_explains_privacy_and_provider_failures(traced):
+    client, url, submit, _, _, sent = traced
+    submit("سلام", {"kind": "RESPOND", "response": "greeting"}, acknowledge=False)
+    latest = client.get(f"{url}/llm-io").json()
+    assert latest["actual_input"]["reason"] == latest["raw_output"]["reason"] == "synthetic_capture_not_available"
+    submit("موجودی حساب اصلیم", '{"kind":"START","tool":"balance","slots":{"source_reference":"987654321012"}}', status=502)
+    latest = client.get(f"{url}/llm-io").json()
+    assert latest["raw_output"]["reason"] == "privacy_screen"
+    assert "987654321012" not in json.dumps(latest)
+    submit("سلام", httpx.Response(503, json={"error": "upstream unavailable"}), status=502)
+    latest = client.get(f"{url}/llm-io").json()
+    assert latest["actual_input"]["status"] == "available"
+    assert latest["raw_output"]["status"] == "unavailable"
+    assert latest["failure"]["stage"] == "completion_request"
+    assert latest["failure"]["http_status"] == 503
+    assert len(sent) == 3

@@ -179,21 +179,21 @@ If the remaining slots are complete, the backend issues a new confirmation summa
 
 For manual verification in P2.5.1, send «50 تومن با پایا برای مریم بفرست» and select or type «۵۰ میلیون تومان». If the model proposes CORRECT, check for validated CONTINUE, the original task identity and recipient/method, and 500,000,000 rial. Verify that the turn only presents confirmation. Approve the new summary separately, then repeat the approval and check that there is only one simulated result. In a fresh session, try an amount outside the offered alternatives and confirm that a misclassified CORRECT leaves the task unchanged. Standalone inference without a committed prior clarification cannot reconcile.
 
-### Per-turn development trace
+### LLM Input / Output
 
-Open **Per-Turn Trace** in the inspector to select recent attempts by number, status, or request ID. The view separates the exact outgoing body, original assistant text, parsed object, structural and semantic validation, task resolution, validated proposal, State before and after, final decision and reply, and inference metrics. A failed stage is shown with its category. Copy actions use the original request or assistant string when available. Selecting an earlier attempt reads the stored trace and does not submit a message.
+Open **LLM Input / Output** in the inspector. Its two panels show the serialized Ollama request and original assistant text for the same latest attempt, including rejected attempts. Use each panel's **Copy** button for the full original text. The request ID and any safe failure category are shown above both panels. Refreshing the view reads `GET /api/sessions/{session_id}/llm-io` and does not submit a message.
 
-The store keeps the latest 12 attempts per session in memory, with a 32 KiB serialized limit per section. Attempts are separate from conversation history and PlannerInput. Rejected submissions do not commit the transcript or State. Reset clears the traces and prevents a late response from recreating them.
+The latest attempt keeps the complete permitted input and output in memory. The separate development trace API retains up to 12 attempts per session with a 32 KiB limit per historical section. Rejected submissions do not commit the transcript or State. Reset clears these captures and prevents a late response from recreating them.
 
 To see detailed content, run the playground on loopback with Ollama and synthetic development mode enabled. Submit a first synthetic message through `POST /api/sessions/{session_id}/messages` with `acknowledge_synthetic: true`. After a successful acknowledged turn you can continue from the same session in the UI. Unacknowledged sessions retain safe attempt metadata. Exact output captures only assistant `message.content` after decoding the provider envelope. It excludes thinking fields, tool payloads, headers, and provider error bodies. A conservative privacy screen can withhold unknown generated text, escaped output, sensitive strings, and some malformed responses. Unavailable sections state the reason.
 
-For manual verification, submit a successful synthetic message and an invalid model proposal from a controlled fixture, then compare both entries in the selector. Confirm that rejection leaves State unchanged. Compare raw, parsed, and validated proposals on a P2.5.1 recovery or reconciliation turn. Selecting either historical entry should issue only trace GETs. Reset and verify that the selector is empty.
+For manual verification with an acknowledged session and a controlled mock, submit one valid response followed by malformed assistant JSON that passes privacy screening. The displayed request ID, outgoing body, and raw output should all switch to the failed attempt. Confirm that copying either panel preserves whitespace and that the previous committed State remains intact. Reset and verify that both panels clear.
 
 ### Exact Ollama request inspection and manual replay
 
 Run the playground on `127.0.0.1` with `LLM_PROVIDER=ollama`, `LLM_DATA_COLLECTION=deny`, and `LLM_SYNTHETIC_DEVELOPMENT_MODE=true`. To capture a request, submit a fictitious, non-confidential message through `POST /api/sessions/{session_id}/messages` with `acknowledge_synthetic: true`. The acknowledgement is retained after a successful turn and cleared by reset. Ordinary local chat uses the Planner without requiring capture.
 
-Open **Actual LLM Request — Before Inference**. It shows the exact system message (including appended examples), the examples separately, ordered messages, projected context message, format and schema, model, inference options, thinking flag, stream flag, and keep-alive value. **Copy Complete Request JSON** copies the serialized body handed to the Ollama HTTP client. **Planner Inputs** still shows the separate canonical six-field context. The inspector labels a failed attempt with its own request ID while the committed Planner panels retain the last successful turn. Failed captures live in the current browser view until the next operation or page reload. A failure before the chat attempt, such as an inventory failure, produces no chat capture.
+Expand **LLM Input — Before Inference** and use **Copy** to copy the serialized body handed to the Ollama HTTP client. Its ordered messages contain the full system prompt, examples, projected context, prior chat, and current request. The body includes the selected model and inference options. A failure before the chat attempt, such as an inventory failure, produces no chat capture.
 
 The capture contains only the request body and local inspection metadata. It excludes headers and model response data. If the body triggers credential, banking identifier, or internal-markup checks, or a contextual message mentions a private field, the app withholds the complete capture. The checks are limited, so use only synthetic inputs and keep copied requests local.
 
@@ -203,7 +203,7 @@ For a controlled comparison, capture the amount follow-up in structured mode wit
 | --- | --- |
 | A | Keep the captured schema and examples exactly as sent. |
 | B | Change only the top-level `format` value to the JSON string `"json"`. |
-| C | Keep the schema and remove only the exact **Few-shot Examples** suffix from `messages[0].content`, including its leading newline. |
+| C | Keep the schema and remove only the appended few-shot suffix from `messages[0].content`, including its leading newline. |
 | D | Apply both edits from B and C. |
 
 When ready, run one variant at a time against local Ollama, replacing `A.json` with the desired filename. Inspect `message.content` locally for a verbatim `slots.amount`. Compare the same input across variants and keep any model thinking or raw output private. These manual calls do not update the playground session.

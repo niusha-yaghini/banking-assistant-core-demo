@@ -224,6 +224,10 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
     def list_traces(session_id: str) -> JSONResponse:
         return JSONResponse(store.list_traces(session_id), headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/sessions/{session_id}/llm-io")
+    def latest_llm_io(session_id: str) -> JSONResponse:
+        return JSONResponse(store.latest_llm_io(session_id), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/sessions/{session_id}/traces/{request_id}")
     def trace_detail(session_id: str, request_id: str) -> JSONResponse:
         trace = store.get_trace(session_id, request_id)

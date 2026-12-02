@@ -6,7 +6,6 @@ const reset = document.querySelector("#reset");
 const retry = document.querySelector("#retry");
 const copy = document.querySelector("#copy");
 const copyOutput = document.querySelector("#copy-output");
-const copyActualRequest = document.querySelector("#copy-actual-request");
 const acknowledgement = document.querySelector("#acknowledgement");
 const acknowledgementLabel = document.querySelector("#acknowledgement-label");
 const developmentWarning = document.querySelector("#development-warning");
@@ -15,35 +14,19 @@ const timingSummary = document.querySelector("#timing-summary");
 const log = document.querySelector("#conversation-log");
 const count = document.querySelector("#message-count");
 const statusLine = document.querySelector("#status");
-const traceSelect = document.querySelector("#trace-select");
-const traceStatus = document.querySelector("#trace-status");
-const traceSections = document.querySelector("#trace-sections");
-const traceLabels = {
-  user_message: "User Message",
-  actual_input: "Actual LLM Input",
-  raw_output: "Raw LLM Output",
-  parsed_proposal: "Parsed Semantic Proposal",
-  structural_validation: "Structural Validation",
-  task_resolution: "Task Resolution",
-  validation: "Validation Report",
-  validated_proposal: "Validated Semantic Proposal",
-  state_before: "State Before",
-  state_after: "State After",
-  planner_output: "Final PlannerOutput",
-  assistant_response: "Final Assistant Response",
-  inference_diagnostics: "Inference Diagnostics",
+const llmIoAttempt = document.querySelector("#llm-io-attempt");
+const llmIoPanels = {
+  actual_input: { text: document.querySelector("#llm-input"), copy: document.querySelector("#copy-llm-input") },
+  raw_output: { text: document.querySelector("#llm-output"), copy: document.querySelector("#copy-llm-output") },
 };
-const unavailableTraceReasons = {
+const llmIoReasons = {
   synthetic_capture_not_available: "Requires acknowledged synthetic local Ollama capture.",
   request_privacy_screen: "The request was withheld by privacy screening.",
-  privacy_screen: "Withheld by privacy screening.",
-  not_reached: "This stage was not reached or has no captured value.",
-  not_available: "No result was recorded for this stage.",
-  no_assistant_content: "The response contained no assistant text.",
-  size_limit: "This section exceeded the capture limit.",
-  unsupported_data: "This section could not be stored safely.",
+  privacy_screen: "The assistant text was withheld by privacy screening.",
+  no_assistant_content: "Ollama returned no assistant text.",
+  unsupported_data: "The exact text could not be represented safely.",
 };
-let traceRead = 0;
+let llmIoRead = 0;
 const sections = [...document.querySelectorAll("#context > details")];
 const accordions = document.querySelectorAll(".inspector details");
 
@@ -52,7 +35,6 @@ let plannerInput;
 let busy = false;
 let pendingRecovery;
 let snapshot;
-let actualRequest;
 
 function setStatus(text, error = false) {
   statusLine.textContent = text;
@@ -82,76 +64,45 @@ async function request(path, method, body) {
   }
 }
 
-async function showTrace() {
-  const revision = ++traceRead;
-  const id = traceSelect.value;
-  traceSections.replaceChildren();
-  if (!id || !sessionId) return;
-  traceStatus.textContent = "Loading attempt…";
-  try {
-    const trace = await request(`/api/sessions/${sessionId}/traces/${id}`, "GET");
-    if (revision !== traceRead) return;
-    const failure = trace.sections.validation?.value?.failure;
-    traceStatus.textContent = failure
-      ? `Attempt ${trace.number} · ${trace.status} · ${failure.stage} / ${failure.category}`
-      : `Attempt ${trace.number} · ${trace.status}`;
-    traceSections.replaceChildren(...Object.entries(traceLabels).map(([key, label]) => {
-      const details = document.createElement("details");
-      const summary = document.createElement("summary");
-      const pre = document.createElement("pre");
-      summary.textContent = label;
-      pre.tabIndex = 0;
-      const section = trace.sections[key];
-      details.append(summary);
-      if (section?.status === "available") {
-        const value = typeof section.value === "string" ? section.value : JSON.stringify(section.value, null, 2);
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = `Copy ${label}`;
-        button.addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(value);
-            setStatus(`${label} copied.`);
-          } catch {
-            setStatus("Clipboard access is unavailable.", true);
-          }
-        });
-        details.append(button);
-        pre.textContent = value;
-      } else {
-        pre.textContent = unavailableTraceReasons[section?.reason] ?? "Unavailable.";
-      }
-      details.append(pre);
-      return details;
-    }));
-  } catch {
-    if (revision === traceRead) traceStatus.textContent = "Unable to load this attempt.";
+function renderLlmIo(attempt, status = "No attempt recorded.") {
+  const failure = attempt?.failure;
+  const reason = failure?.http_status ? `Ollama returned HTTP ${failure.http_status}.`
+    : failure ? `Unavailable: ${failure.stage} / ${failure.category}.` : null;
+  llmIoAttempt.textContent = attempt
+    ? [attempt.request_id, attempt.status, failure && `${failure.stage} / ${failure.category}`].filter(Boolean).join(" · ")
+    : status;
+  for (const [key, panel] of Object.entries(llmIoPanels)) {
+    const capture = attempt?.[key];
+    const available = capture?.status === "available";
+    panel.copy.disabled = !available;
+    panel.text.textContent = available ? capture.value
+      : llmIoReasons[capture?.reason] ?? reason ?? (attempt ? "No capture was recorded for this stage." : status);
   }
 }
 
-async function refreshTraces() {
-  const revision = ++traceRead;
-  traceSelect.replaceChildren();
-  traceSelect.disabled = true;
-  traceSections.replaceChildren();
-  traceStatus.textContent = "No attempts recorded.";
+async function refreshLlmIo() {
+  const revision = ++llmIoRead;
+  renderLlmIo(null, sessionId ? "Loading latest attempt…" : undefined);
   if (!sessionId) return;
   try {
-    const traces = await request(`/api/sessions/${sessionId}/traces`, "GET");
-    if (revision !== traceRead || !traces.length) return;
-    for (const trace of traces) {
-      const label = [`#${trace.number}`, trace.status, trace.preview, trace.request_id].filter(Boolean).join(" · ");
-      traceSelect.add(new Option(label, trace.request_id));
-    }
-    traceSelect.selectedIndex = traces.length - 1;
-    traceSelect.disabled = false;
-    await showTrace();
+    const attempt = await request(`/api/sessions/${sessionId}/llm-io`, "GET");
+    if (revision === llmIoRead) renderLlmIo(attempt);
   } catch {
-    if (revision === traceRead) traceStatus.textContent = "Unable to load attempts.";
+    if (revision === llmIoRead) renderLlmIo(null, "Unable to load the latest attempt.");
   }
 }
 
-traceSelect.addEventListener("change", showTrace);
+for (const { text, copy: button } of Object.values(llmIoPanels)) {
+  button.addEventListener("click", async () => {
+    if (button.disabled) return;
+    try {
+      await navigator.clipboard.writeText(text.textContent);
+      setStatus("Exact text copied.");
+    } catch {
+      setStatus("Clipboard access is unavailable.", true);
+    }
+  });
+}
 
 function validateSession(response) {
   const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -232,7 +183,6 @@ function render(response) {
   document.querySelector("#compact-proposal").textContent = JSON.stringify(response.inference?.semantic_proposal ?? null, null, 2);
   document.querySelector("#committed-task").textContent = JSON.stringify(response.inference?.committed_task ?? null, null, 2);
   renderDiagnostics(response.inference?.diagnostics);
-  renderActualRequest(response.inference?.diagnostics?.actual_ollama_request, "Committed turn");
   const messages = response.messages.map(({ role, content }) => {
     const bubble = document.createElement("p");
     bubble.className = "message";
@@ -252,34 +202,6 @@ function render(response) {
   log.scrollTop = log.scrollHeight;
   count.textContent = `${total} ${total === 1 ? "message" : "messages"}`;
   sessionId = response.session_id;
-}
-
-function renderActualRequest(capture, outcome) {
-  actualRequest = capture?.body;
-  copyActualRequest.disabled = !actualRequest;
-  document.querySelector("#actual-request-content").hidden = !actualRequest;
-  document.querySelector("#actual-request-status").textContent = capture
-    ? `${outcome} · ${capture.request_id}. Synthetic local Ollama request, separate from PlannerInput.`
-    : "No request captured. Capture requires acknowledged synthetic local Ollama development and a request that passes privacy screening.";
-  const body = actualRequest ? JSON.parse(actualRequest) : {};
-  const values = {
-    system: body.messages?.[0]?.content ?? "",
-    examples: capture?.few_shot || (["p2.1", "p2.2", "p2.3", "p2.4", "p2.5.1"].includes(capture?.prompt_profile)
-      ? "Examples are embedded in the profile system prompt." : "None appended."),
-    messages: JSON.stringify(body.messages ?? null, null, 2),
-    context: body.messages?.[1]?.content ?? "",
-    schema: Object.hasOwn(body, "format") ? JSON.stringify(body.format, null, 2) : "No format field sent.",
-    options: JSON.stringify({
-      prompt_profile: capture?.prompt_profile,
-      model: body.model, stream: body.stream, think: body.think, keep_alive: body.keep_alive,
-      format: typeof body.format === "object" ? "JSON Schema (shown above)" : body.format,
-      options: body.options,
-    }, null, 2),
-    body: actualRequest ?? "",
-  };
-  for (const [key, value] of Object.entries(values)) {
-    document.querySelector(`#actual-${key}`).textContent = value;
-  }
 }
 
 function renderDiagnostics(diagnostics) {
@@ -322,7 +244,8 @@ async function update(path, pendingText, body) {
   if (busy) return;
   setBusy(true);
   renderDiagnostics(null);
-  renderActualRequest(null);
+  ++llmIoRead;
+  renderLlmIo(null, pendingText);
   setStatus(pendingText);
   try {
     render(await request(path, "POST", body));
@@ -331,8 +254,6 @@ async function update(path, pendingText, body) {
   } catch (error) {
     if (error.turnCommitted === false && error.status !== 409) {
       renderDiagnostics(error.diagnostics);
-      renderActualRequest(error.diagnostics?.actual_ollama_request, "Failed attempt");
-      if (actualRequest) document.querySelector("#actual-request").open = true;
       if (error.diagnostics?.attempted_decision) document.querySelector("#attempt-inspector").open = true;
       if (error.diagnostics) document.querySelector("#inference-diagnostics").open = true;
       setStatus(error.message, true);
@@ -344,7 +265,7 @@ async function update(path, pendingText, body) {
     }
   } finally {
     setBusy(false);
-    void refreshTraces();
+    void refreshLlmIo();
     if (sessionId) message.focus();
   }
 }
@@ -374,7 +295,7 @@ async function reloadSession() {
     }
   } finally {
     setBusy(false);
-    void refreshTraces();
+    void refreshLlmIo();
   }
 }
 
@@ -419,14 +340,4 @@ async function copyJson(value, label) {
 }
 copy.addEventListener("click", () => copyJson(plannerInput, "Planner JSON"));
 copyOutput.addEventListener("click", () => copyJson(snapshot.inference.output, "Planner Output JSON"));
-copyActualRequest.addEventListener("click", async () => {
-  if (!actualRequest) return;
-  try {
-    await navigator.clipboard.writeText(actualRequest);
-    setStatus("Complete Request JSON copied.");
-  } catch {
-    setStatus("Clipboard access is unavailable.", true);
-  }
-});
-
 initialize();
