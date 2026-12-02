@@ -34,6 +34,38 @@ def ground_amount(value: str, message: str, report: dict | None) -> str:
     return grounded
 
 
+def ground_amount_equivalent(value: str, message: str, report: dict | None) -> tuple[str, int]:
+    """Recover a unique original span using only monetary token equivalences."""
+    exact = [match.start() for match in re.finditer(r"(?<!\w)(?=" + re.escape(value) + r"(?!\w))", message)]
+    if exact:
+        candidates = [(message[start:start + len(value)], start) for start in exact]
+    else:
+        tokens = re.split(r"(\s+)", value.translate(_ASCII_DIGITS))
+        pattern = "".join(
+            r"\s+" if token.isspace() else r"(?:تومن|تومان)" if token in {"تومن", "تومان"}
+            else re.escape(token) for token in tokens
+        )
+        candidates = [(message[match.start(1):match.end(1)], match.start(1))
+                      for match in re.finditer(r"(?<!\w)(?=(" + pattern + r")(?!\w))",
+                                               message.translate(_ASCII_DIGITS))]
+    if len(candidates) != 1 or not whole_amount_mention(candidates[0][0], message):
+        if report is not None:
+            report["amount_evidence_match"] = "ambiguous" if len(candidates) > 1 else "no_match"
+        raise TaskProposalError("Use one complete amount from the current message.",
+                                "ungrounded_slot", ("slots", "amount"))
+    grounded, start = candidates[0]
+    if report is not None:
+        differences = [
+            name for name, normalize in (
+                ("digit_equivalent", lambda text: text.translate(_ASCII_DIGITS)),
+                ("currency_alias_equivalent", lambda text: re.sub(r"(?<!\S)تومن(?!\S)", "تومان", text)),
+                ("whitespace_equivalent", lambda text: re.sub(r"\s+", " ", text)),
+            ) if normalize(value) == normalize(grounded)
+        ]
+        report["amount_evidence_match"] = "exact" if exact else differences[0] if differences else "combined_equivalent"
+    return grounded, start
+
+
 def current_evidence(slot: str, text: str, message: str) -> dict:
     start = message.find(text) if message.count(text) == 1 else None
     return {"slot": slot, "source": "CURRENT_MESSAGE", "text": text, "start": start,
@@ -43,6 +75,7 @@ def current_evidence(slot: str, text: str, message: str) -> dict:
 def derive_output(
     proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
     *, digit_equivalence: bool = False, confirmation_enabled: bool = False, simplified_transfer: bool = False,
+    robust_interaction: bool = False,
 ) -> PlannerOutput:
     kind = proposal["kind"]
     request = context.user_request
@@ -63,11 +96,15 @@ def derive_output(
         awaiting = [task for task in context.state.tasks if task.status == "AWAITING_CONFIRMATION"]
         latest_reply = next((item.content for item in reversed(context.chat_history) if item.role == "assistant"), None)
         eligible = [task for task in awaiting
-                    if matches_confirmation(task, message, latest_reply, multiple=len(awaiting) > 1)]
-        if not eligible and any(explicit_confirmation(message, task.tool) for task in awaiting):
+                    if matches_confirmation(task, message, latest_reply, multiple=len(awaiting) > 1,
+                                            colloquial=robust_interaction)]
+        if not eligible and any(explicit_confirmation(message, task.tool, colloquial=robust_interaction)
+                                for task in awaiting):
             resolution = "ambiguous" if len(awaiting) > 1 else "no_current_summary"
         elif not awaiting:
             resolution = "no_open_task"
+        elif not eligible and robust_interaction:
+            resolution = "explicit_approval_required"
         elif not eligible:
             if report is not None:
                 report["confirmation_binding"] = "rejected"
@@ -113,6 +150,10 @@ def derive_output(
         classification = "UNSUPPORTED" if response == "unsupported" else "SOCIAL"
         decision = ({"type": "UNSUPPORTED_REQUEST"} if response == "unsupported"
                     else {"type": "SOCIAL_RESPONSE", "response_id": response})
+    elif (robust_interaction and kind == "CONFIRM"
+          and resolution in ("ambiguous", "no_current_summary", "explicit_approval_required")):
+        classification = "BANKING"
+        decision = {"type": "ASK_EXPLICIT_CONFIRMATION"}
     elif resolution in ("ambiguous", "no_open_task", "no_current_summary"):
         classification = "CANCELLATION" if kind == "CANCEL" else "BANKING"
         decision = {"type": "ASK_TASK_REFERENCE"}
@@ -139,8 +180,12 @@ def derive_output(
                                     ("slots", "transfer_method_evidence"))
         if extra := changes.keys() - fields.keys():
             raise TaskProposalError("The slot does not belong to this capability.", "invalid_slot", ("slots", min(extra)))
-        if digit_equivalence and "amount" in changes:
-            changes["amount"] = ground_amount(changes["amount"], message, report)
+        amount_start = None
+        if "amount" in changes:
+            if robust_interaction:
+                changes["amount"], amount_start = ground_amount_equivalent(changes["amount"], message, report)
+            elif digit_equivalence:
+                changes["amount"] = ground_amount(changes["amount"], message, report)
         isolated = message.strip().strip("؟?!،.").strip()
         if previous is None:
             validate_new_task(context.state, intent, message, changes.get("amount"))
@@ -179,7 +224,10 @@ def derive_output(
                 slots[name] = amount.model_dump()
             else:
                 slots[name] = value
-            entities.append(current_evidence(target, value, message))
+            evidence = current_evidence(target, value, message)
+            if name == "amount" and amount_start is not None:
+                evidence.update(start=amount_start, end=amount_start + len(value))
+            entities.append(evidence)
         classification = "BANKING"
         typed_slots = slot_model.model_validate(slots)
         old_slots = previous.slots if previous else None

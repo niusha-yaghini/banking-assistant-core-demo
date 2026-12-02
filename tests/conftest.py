@@ -117,9 +117,9 @@ def provider_app(monkeypatch):
 
 
 @pytest.fixture
-def ollama_p23_app(monkeypatch):
-    def make_app(infer):
-        config = OllamaConfig(prompt_profile="p2.3", context_mode="compact", output_mode="json")
+def ollama_json_app(monkeypatch):
+    def make_app(infer, *, profile="p2.3"):
+        config = OllamaConfig(prompt_profile=profile, context_mode="compact", output_mode="json")
         monkeypatch.setattr("app.main.load_config", lambda: config)
 
         def handle(request):

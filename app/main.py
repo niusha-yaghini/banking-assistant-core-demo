@@ -18,6 +18,7 @@ from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, r
 from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 from .task_policy import TaskProposalError, selectable_reply
+from .tools_catalog import catalog_for_profile
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -38,7 +39,6 @@ class TurnFailure(Exception):
 
 
 def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
-    builder = ContextBuilder()
     config_error = None
     try:
         config = load_config()
@@ -47,6 +47,8 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         config_error = str(error)
     requires_acknowledgement = config is not None and config.data_collection == "allow"
     local_inspection = isinstance(config, OllamaConfig) and config.synthetic_development_mode
+    ollama_profile = config.prompt_profile if isinstance(config, OllamaConfig) else None
+    builder = ContextBuilder(catalog_for_profile(ollama_profile))
     runtime = None
 
     @asynccontextmanager
@@ -127,13 +129,15 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             ),
         )
 
-    ollama_profile = config.prompt_profile if isinstance(config, OllamaConfig) else None
-    store = SessionStore(plan, confirmation_enabled=ollama_profile in ("p2.2", "p2.3"))
+    store = SessionStore(
+        plan, confirmation_enabled=ollama_profile in ("p2.2", "p2.3", "p2.4"),
+        robust_interaction=ollama_profile == "p2.4",
+    )
 
     def session_response(state: SessionState, context: PlannerInput | None = None) -> SessionResponse:
         inference = state.inference
         reply = None
-        if ollama_profile == "p2.3" and inference is not None and inference.committed_task is not None:
+        if ollama_profile in ("p2.3", "p2.4") and inference is not None and inference.committed_task is not None:
             reply = selectable_reply(inference.output, inference.committed_task, state.messages[-1].content)
         return SessionResponse(
             session_id=state.session_id,
@@ -262,7 +266,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
                                         "attempted_decision", "model_context", "task_resolution",
                                         "normalized_slot_updates", "derived_decision", "actual_ollama_request",
                                         "ollama_prompt_profile", "ollama_generation", "digit_equivalence",
-                                        "confirmation_binding", "execution_duplicate_prevention")
+                                        "confirmation_binding", "execution_duplicate_prevention",
+                                        "amount_evidence_match")
            if key in report},
         **extra,
     }, config.api_key)

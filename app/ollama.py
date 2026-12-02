@@ -18,7 +18,7 @@ from .openrouter_smoke import (
     native_tools, parse_semantic, parse_decision, planner_messages, read_environment, redact_diagnostic,
 )
 from .profiling import elapsed_ms, measure
-from .ollama_prompts import P2_1, P2_2, P2_3
+from .ollama_prompts import P2_1, P2_2, P2_3, P2_4
 from .structured_proposal import CONFIRMATION_FORMAT, STRUCTURED_FORMAT
 
 
@@ -76,12 +76,12 @@ class OllamaConfig:
             raise SmokeError("OLLAMA_NUM_GPU must be a non-negative integer.")
         if self.num_thread is not None and (type(self.num_thread) is not int or self.num_thread < 1):
             raise SmokeError("OLLAMA_NUM_THREAD must be a positive integer.")
-        if self.prompt_profile not in ("legacy", "p2.1", "p2.2", "p2.3"):
-            raise SmokeError("OLLAMA_PROMPT_PROFILE must be legacy, p2.1, p2.2, or p2.3.")
+        if self.prompt_profile not in ("legacy", "p2.1", "p2.2", "p2.3", "p2.4"):
+            raise SmokeError("OLLAMA_PROMPT_PROFILE must be legacy, p2.1, p2.2, p2.3, or p2.4.")
         if self.output_mode not in ("native", "structured", "json"):
             raise SmokeError("OLLAMA_OUTPUT_MODE must be native, structured, or json.")
-        if self.prompt_profile == "p2.3" and self.output_mode != "json":
-            raise SmokeError("P2.3 requires OLLAMA_OUTPUT_MODE=json.")
+        if self.prompt_profile in ("p2.3", "p2.4") and self.output_mode != "json":
+            raise SmokeError(f"{self.prompt_profile.upper()} requires OLLAMA_OUTPUT_MODE=json.")
         if type(self.few_shot) is not bool or self.few_shot and self.output_mode == "native":
             raise SmokeError("OLLAMA_FEW_SHOT=true requires structured or JSON output mode.")
         if self.prompt_profile != "legacy" and (
@@ -135,7 +135,7 @@ def load_planner_config(env_file: Path | None = None) -> OllamaConfig | OpenRout
     synthetic = get("LLM_SYNTHETIC_DEVELOPMENT_MODE", "false")
     few_shot = get("OLLAMA_FEW_SHOT", "false")
     profile = get("OLLAMA_PROMPT_PROFILE", "legacy")
-    p2 = profile in ("p2.1", "p2.2", "p2.3")
+    p2 = profile in ("p2.1", "p2.2", "p2.3", "p2.4")
     if any(flag not in ("true", "false") for flag in (reasoning, synthetic, few_shot)):
         raise SmokeError("Development, reasoning, and Ollama few-shot flags must be true or false.")
 
@@ -243,8 +243,9 @@ class OllamaRuntime:
     ) -> PlannerOutput:
         config = self.config
         p2 = config.prompt_profile != "legacy"
-        confirmation_enabled = config.prompt_profile in ("p2.2", "p2.3")
-        simplified_transfer = config.prompt_profile == "p2.3"
+        confirmation_enabled = config.prompt_profile in ("p2.2", "p2.3", "p2.4")
+        simplified_transfer = config.prompt_profile in ("p2.3", "p2.4")
+        robust_interaction = config.prompt_profile == "p2.4"
         if balance_only and config.output_mode != "native":
             raise SmokeError("The balance-only native diagnostic requires OLLAMA_OUTPUT_MODE=native.")
         timings = report.setdefault("timings_ms", {})
@@ -291,7 +292,9 @@ class OllamaRuntime:
                     messages[0]["content"] = PLANNER_INSTRUCTIONS
                     messages[0]["content"] += " Omit unused fields and nulls."
                     if p2:
-                        messages[0]["content"] = {"p2.1": P2_1, "p2.2": P2_2, "p2.3": P2_3}[config.prompt_profile]
+                        messages[0]["content"] = {
+                            "p2.1": P2_1, "p2.2": P2_2, "p2.3": P2_3, "p2.4": P2_4,
+                        }[config.prompt_profile]
                     elif config.few_shot:
                         few_shot = "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
                             json.dumps(example, ensure_ascii=False, separators=(",", ":"))
@@ -434,6 +437,7 @@ class OllamaRuntime:
                     message, finish, context, timings, failure, report,
                     digit_equivalence=p2, confirmation_enabled=confirmation_enabled,
                     simplified_transfer=simplified_transfer,
+                    robust_interaction=robust_interaction,
                 )
             except SmokeError:
                 report.update(schema_validation="failed", validation_failure=failure)
@@ -497,7 +501,7 @@ class OllamaRuntime:
 
 def _parse_structured(
     message, finish, context: PlannerInput, timings: dict, failure: dict, report: dict,
-    *, digit_equivalence=False, confirmation_enabled=False, simplified_transfer=False,
+    *, digit_equivalence=False, confirmation_enabled=False, simplified_transfer=False, robust_interaction=False,
 ) -> PlannerOutput:
     with measure(timings, "output_parsing"):
         if finish == "length":
@@ -524,4 +528,5 @@ def _parse_structured(
             decision, context, failure, report,
             digit_equivalence=digit_equivalence, confirmation_enabled=confirmation_enabled,
             simplified_transfer=simplified_transfer,
+            robust_interaction=robust_interaction,
         )

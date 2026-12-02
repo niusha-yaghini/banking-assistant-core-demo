@@ -12,7 +12,7 @@ def transfer(kind, **slots):
 
 
 @pytest.fixture
-def dialogue(ollama_p23_app):
+def dialogue(ollama_json_app):
     proposals = []
     requests = []
 
@@ -20,7 +20,7 @@ def dialogue(ollama_p23_app):
         requests.append(body)
         return proposals.pop(0)
 
-    with TestClient(ollama_p23_app(infer)) as client:
+    with TestClient(ollama_json_app(infer)) as client:
         url = "/api/sessions/" + client.post("/api/sessions").json()["session_id"]
 
         def send(message, proposal, status=200):

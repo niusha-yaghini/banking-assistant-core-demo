@@ -14,7 +14,6 @@ from .contracts import (
 from .profiling import elapsed_ms, measure
 from .simulated_executor import SimulationFailure, simulate
 from .task_policy import TaskProposalError, apply_proposal
-from .tools_catalog import TOOLS_CATALOG
 
 
 @dataclass
@@ -66,9 +65,13 @@ def append_call(
 
 
 class SessionStore:
-    def __init__(self, plan: Callable[[SessionState], InferenceInspection], *, confirmation_enabled: bool = False) -> None:
+    def __init__(
+        self, plan: Callable[[SessionState], InferenceInspection], *,
+        confirmation_enabled: bool = False, robust_interaction: bool = False,
+    ) -> None:
         self._plan = plan
         self._confirmation_enabled = confirmation_enabled
+        self._robust_interaction = robust_interaction
         self._sessions: dict[str, SessionState] = {}
         self._in_flight: set[str] = set()
         self._lock = Lock()
@@ -142,8 +145,9 @@ class SessionStore:
                     raise TaskProposalError("The proposed decision failed validation.") from None
                 next_state, reply, selected = apply_proposal(
                     current.state, inference.output, request.request_id, request.message,
-                    {tool.name for tool in TOOLS_CATALOG}, diagnostics=planned.diagnostics,
+                    {tool.name for tool in inference.pre_inference.tools_catalog}, diagnostics=planned.diagnostics,
                     confirmation_enabled=self._confirmation_enabled,
+                    robust_interaction=self._robust_interaction,
                     latest_reply=current.messages[-1].content if current.messages else None,
                 )
                 inference.diagnostics.update(planned.diagnostics)

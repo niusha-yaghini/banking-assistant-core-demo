@@ -164,7 +164,7 @@ function renderActualRequest(capture, outcome) {
   const body = actualRequest ? JSON.parse(actualRequest) : {};
   const values = {
     system: body.messages?.[0]?.content ?? "",
-    examples: capture?.few_shot || (["p2.1", "p2.2", "p2.3"].includes(capture?.prompt_profile)
+    examples: capture?.few_shot || (["p2.1", "p2.2", "p2.3", "p2.4"].includes(capture?.prompt_profile)
       ? "Examples are embedded in the profile system prompt." : "None appended."),
     messages: JSON.stringify(body.messages ?? null, null, 2),
     context: body.messages?.[1]?.content ?? "",

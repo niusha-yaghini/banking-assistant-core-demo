@@ -7,7 +7,7 @@ import uvicorn
 from conftest import BALANCE, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE
 
 @pytest.fixture
-def browser_page(provider_app, ollama_p23_app, request):
+def browser_page(provider_app, ollama_json_app, request):
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome")
@@ -17,7 +17,7 @@ def browser_page(provider_app, ollama_p23_app, request):
             listener.listen()
             origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
             options = getattr(request, "param", {})
-            app = ollama_p23_app(options["p23_infer"]) if "p23_infer" in options else provider_app(**options)
+            app = ollama_json_app(options["json_infer"], profile=options["profile"]) if "json_infer" in options else provider_app(**options)
             server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
             thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
             thread.start()
@@ -47,7 +47,10 @@ def _choice_inference(body):
     return proposals[body["messages"][-1]["content"]]
 
 
-@pytest.mark.parametrize("browser_page", [{"p23_infer": _choice_inference}], indirect=True)
+@pytest.mark.parametrize("browser_page", [
+    {"json_infer": _choice_inference, "profile": "p2.3"},
+    {"json_infer": _choice_inference, "profile": "p2.4"},
+], indirect=True)
 def test_typed_and_clicked_method_follow_the_same_pipeline(browser_page):
     page, origin, expect = browser_page
     page.goto(origin)

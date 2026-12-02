@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.5 — Simplified Transfer Slots and Dynamic Choices
+Phase 06.5.2 — Semantic Robustness and Contract Alignment
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -117,6 +117,18 @@ The supported methods are `CARD_TO_CARD` (کارت به کارت), `PAYA` (پا�
 Clarification proceeds through amount, recipient, then method. The response can include `assistant_reply` with `text`, `input_type: "choice_or_text"`, and `options` consisting of `label` and `value`. P2.3 uses it for method, amount scale, and confirmation. The browser submits the Persian label as the ordinary message and disables choices while a turn is pending. Typed replies remain available. An option's machine value grants no authorization and sends no direct State update.
 
 Manually try «20 تومن منتقل کن», select «۲۰ هزار تومان», type «به کارت علی», and check that the four method choices appear. Select «پایا» to get a summary with the amount, recipient, and method. Try «نه با ساتنا بفرست» and verify the revised summary. Approve once and check one simulated result with `SATNA` in both arguments and result. In a fresh session, type the method instead of clicking it and compare the resulting State. Also try «۵۰ هزار تومان به سارا کارت به کارت کن» for a complete one-turn request, and cancel a separate pending operation before attempting approval. P2.2 remains available for legacy comparisons.
+
+### P2.4 amount evidence, approval, and canonical catalog
+
+Set `OLLAMA_PROMPT_PROFILE=p2.4` with the existing Qwen3 4B Instruct configuration and keep `OLLAMA_OUTPUT_MODE=json`. P2.3 remains available unchanged. The P2.4 prompt has 3,298 Unicode characters and 3,552 UTF-8 bytes with LF line endings. It consolidates the repeated State-copying and extraction rules, replaces the amount-plus-command shortcut with a distinct new-task versus correction rule, and adds concise scale and colloquial approval examples.
+
+Amount matching tries exact text first. When an exact match is absent, it can recover a unique original span across ASCII, Persian, and Arabic-Indic digits, `تومن` / `تومان`, and whitespace differences between components. The backend preserves the original text and offsets, runs the existing complete-phrase check, and normalizes the original text. This preserves the existing ambiguous-scale policy. Rejected amounts stay out of ordinary diagnostics. `amount_evidence_match` gives a bounded explanation such as `currency_alias_equivalent`, `combined_equivalent`, `ambiguous`, or `no_match`.
+
+P2.4 accepts `بله`, `آره`, `اره`, `آره اوکیه`, `اره اوکیه`, `باشه انجام بده`, and `تایید میکنم` as whole-message approval after a valid `CONFIRM` proposal when exactly one complete pending operation owns the latest summary. An operation-scoped phrase such as `انتقال را تایید میکنم` can identify a pending transfer explicitly. Ambiguous, uncertain, negated, or corrective text cannot approve. If the model proposes confirmation for such a reply, the backend can ask the user to confirm explicitly without changing task State or running the simulator. Revision binding and atomic commit safeguards still apply.
+
+P2.4 generates the canonical transfer tool parameters from the simplified slot model. PlannerInput, the displayed catalog, and the compact projection now agree on `amount`, `recipient`, `transfer_method`, and `source`. Legacy profiles and OpenRouter retain their existing catalog.
+
+For manual verification, send «20 تومن منتقل کن», type «20 هزار تومن», then send «به کارت علی» and select «پایا». Check that the amount evidence retains the typed spelling and that a single approval «اره اوکیه» produces one simulated result. Repeat the approval and check that no second result appears. In a separate pending transfer, try «آره ولی انجام نده» and confirm that there is no execution. Compare typed «پایا» and the button in fresh sessions. The existing standalone mode-comparison benchmark uses legacy expectations and is not a P2.4 lifecycle check.
 
 ### Exact Ollama request inspection and manual replay
 

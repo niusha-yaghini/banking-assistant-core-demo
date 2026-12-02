@@ -166,12 +166,17 @@ class TaskRecord(StrictContract):
     awaiting_clarification_slot: ClarificationTarget | None
     state_version: int = Field(ge=1)
     verification: Literal["UNVERIFIED"] = "UNVERIFIED"
-    amount_evidence: list["AmountEvidence"] = Field(default_factory=list)
+    amount_evidence: list["AmountSpanEvidence | AmountEvidence"] = Field(default_factory=list)
 
 
 class AmountEvidence(StrictContract):
     request_id: str
     text: MessageText
+
+
+class AmountSpanEvidence(AmountEvidence):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
 
 
 class BalanceTask(TaskRecord):
@@ -277,6 +282,10 @@ class TaskReferenceClarification(StrictContract):
     type: Literal["ASK_TASK_REFERENCE"]
 
 
+class ExplicitConfirmationClarification(StrictContract):
+    type: Literal["ASK_EXPLICIT_CONFIRMATION"]
+
+
 class Understanding(StrictContract):
     classification: Literal["BANKING", "SOCIAL", "UNSUPPORTED", "CANCELLATION"]
     banking_intent: ToolName | None
@@ -297,7 +306,7 @@ class PlannerOutput(StrictContract):
                             Field(discriminator="operation")]
     decision: Annotated[
         SelectTool | AskClarification | AskConfirmation | AskCorrection | ExecuteSimulation | SocialResponse
-        | UnsupportedRequest | CancelDecision | TaskReferenceClarification,
+        | UnsupportedRequest | CancelDecision | TaskReferenceClarification | ExplicitConfirmationClarification,
         Field(discriminator="type"),
     ]
 

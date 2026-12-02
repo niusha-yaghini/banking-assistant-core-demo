@@ -7,7 +7,8 @@ from pydantic import TypeAdapter
 
 from .contracts import (
     AskClarification, AskConfirmation, AskCorrection, CancelDecision, CancelTask, ChoiceReply, ClarificationTarget, ConfirmTask,
-    EntityEvidence, ExecuteSimulation, InstallmentPaymentSlots, MoneyTransferSlots, NoChange, PlannerOutput,
+    EntityEvidence, ExecuteSimulation, ExplicitConfirmationClarification, InstallmentPaymentSlots,
+    MoneyTransferSlots, NoChange, PlannerOutput,
     ReplyOption, SelectTool, SimplifiedTransferSlots, SlotName, SocialResponse, State, Task, TaskReferenceClarification,
     TaskSlots, ToolName, TransferMethod,
     UnsupportedRequest, UpdateTask,
@@ -55,15 +56,18 @@ _APPROVAL_SCOPE = {
     "money_transfer": r"(?:انتقال(?: وجه)?)(?: را| رو)? ",
     "installment_payment": r"(?:پرداخت قسط|قسط)(?: را| رو)? ",
 }
+_COLLOQUIAL_APPROVALS = {"بله", "آره", "اره", "آره اوکیه", "اره اوکیه", "باشه انجام بده"}
 
 
-def explicit_confirmation(message: str, tool: ToolName, *, scoped: bool = False) -> bool:
+def explicit_confirmation(message: str, tool: ToolName, *, scoped: bool = False, colloquial: bool = False) -> bool:
+    if colloquial and ("؟" in message or "?" in message):
+        return False
     text = " ".join(message.replace("\u200c", " ").strip().strip("!.؟،").split())
     prefix = _APPROVAL_SCOPE.get(tool)
     if prefix is None:
         return False
     return bool(re.fullmatch(prefix + _APPROVAL.pattern, text)
-                or not scoped and _APPROVAL.fullmatch(text))
+                or not scoped and (_APPROVAL.fullmatch(text) or colloquial and text in _COLLOQUIAL_APPROVALS))
 
 
 def confirmation_summary(slots: TaskSlots) -> str:
@@ -94,7 +98,8 @@ def confirmation_summary(slots: TaskSlots) -> str:
     return "\n".join(["عملیات آزمایشی", *lines, "", question])
 
 
-def matches_confirmation(task: Task, message: str, latest_reply: str | None, *, multiple: bool) -> bool:
+def matches_confirmation(task: Task, message: str, latest_reply: str | None, *,
+                         multiple: bool, colloquial: bool = False) -> bool:
     if task.tool not in TRANSACTIONAL_TOOLS:
         return False
     _, missing, ambiguous = slot_requirements(task.tool, task.slots)
@@ -102,6 +107,7 @@ def matches_confirmation(task: Task, message: str, latest_reply: str | None, *, 
         return False
     return explicit_confirmation(
         message, task.tool, scoped=multiple or latest_reply != confirmation_summary(task.slots),
+        colloquial=colloquial,
     )
 
 CLARIFICATIONS: dict[ClarificationTarget, str] = {
@@ -340,6 +346,7 @@ AMOUNT_TARGETS: dict[str, ClarificationTarget] = {
 def apply_proposal(
     state: State, output: PlannerOutput, request_id: str, message: str, catalog: set[ToolName],
     *, diagnostics: dict | None = None, confirmation_enabled: bool = False, latest_reply: str | None = None,
+    robust_interaction: bool = False,
 ) -> tuple[State, str, Task | None]:
     """Stage a validated semantic transition without mutating the current state."""
     update, decision = output.state_update, output.decision
@@ -355,6 +362,9 @@ def apply_proposal(
             return state, "این درخواست در این نسخه پشتیبانی نمی‌شود.", None
         if isinstance(decision, TaskReferenceClarification) and output.understanding.classification in ("BANKING", "CANCELLATION"):
             return state, "منظورتون کدوم درخواسته؟", None
+        if (robust_interaction and isinstance(decision, ExplicitConfirmationClarification)
+                and output.understanding.classification == "BANKING"):
+            return state, "برای تأیید صریح، نام عملیات را بگویید: «انتقال را تایید میکنم» یا «قسط را تایید میکنم».", None
         raise TaskProposalError("This decision requires a task update.", "invalid_no_change", ("decision", "type"))
 
     version = state.version + 1
@@ -380,7 +390,8 @@ def apply_proposal(
             and output.understanding.classification == "BANKING"
             and output.understanding.banking_intent == previous.tool and not output.entities
             and not missing and not ambiguous
-            and matches_confirmation(previous, message, latest_reply, multiple=len(awaiting) > 1)
+            and matches_confirmation(previous, message, latest_reply, multiple=len(awaiting) > 1,
+                                     colloquial=robust_interaction)
         )
         if diagnostics is not None:
             diagnostics["confirmation_binding"] = "matched" if bound else "rejected"
@@ -459,7 +470,9 @@ def apply_proposal(
             "awaiting_clarification_slot": awaiting, "state_version": version,
             "amount_evidence": [
                 *(previous.amount_evidence if previous else []),
-                *({"request_id": request_id, "text": entity.text} for entity in output.entities
+                *({"request_id": request_id, "text": entity.text,
+                   **({"start": entity.start, "end": entity.end} if robust_interaction
+                      and entity.start is not None and entity.end is not None else {})} for entity in output.entities
                   if entity.source == "CURRENT_MESSAGE" and entity.slot.startswith("amount")
                   and entity.text is not None),
             ],

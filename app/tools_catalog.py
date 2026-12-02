@@ -1,9 +1,9 @@
-from .contracts import TASK_SLOT_MODELS, ToolDefinition, ToolName
+from .contracts import SimplifiedTransferSlots, StrictContract, TASK_SLOT_MODELS, ToolDefinition, ToolName
 from .planner_schema import inline_schema
 
 
-def define_tool(name: ToolName, description: str) -> ToolDefinition:
-    schema = inline_schema(TASK_SLOT_MODELS[name].model_json_schema())
+def define_tool(name: ToolName, description: str, slots: type[StrictContract] | None = None) -> ToolDefinition:
+    schema = inline_schema((slots or TASK_SLOT_MODELS[name]).model_json_schema())
     schema.pop("title", None)
     for property_schema in schema["properties"].values():
         property_schema.pop("title", None)
@@ -19,3 +19,13 @@ TOOLS_CATALOG = (
     define_tool("installment_payment", "Request payment of a loan installment."),
     define_tool("money_transfer", "Request sending money, including transfers to a card, account, or named recipient."),
 )
+
+P24_TOOLS_CATALOG = (
+    *TOOLS_CATALOG[:2],
+    define_tool("money_transfer", "Request sending money to a recipient using a supported transfer method.",
+                SimplifiedTransferSlots),
+)
+
+
+def catalog_for_profile(profile: str | None) -> tuple[ToolDefinition, ...]:
+    return P24_TOOLS_CATALOG if profile == "p2.4" else TOOLS_CATALOG

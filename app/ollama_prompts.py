@@ -279,3 +279,70 @@ Output:
 {"kind":"CORRECT","tool":"money_transfer","slots":{"transfer_method":"SATNA"}}""",
     )
 )
+
+P2_4 = """Parse the final Persian user message into one JSON semantic proposal.
+Use prior chat and State only to identify the task and interpret the message.
+
+Choose kind:
+START: a genuinely new banking operation. A transfer command can still be a follow-up.
+CONTINUE: supply missing information for an open task.
+CORRECT: replace information for an open task, including an amount or method.
+CANCEL: abandon an open task.
+CONFIRM: approve a pending summary. A short affirmative such as آره اوکیه
+can approve only the sole pending operation whose summary was the latest assistant reply.
+If several operations are pending, the message must name the operation.
+Negation, uncertainty, thanks, and requests to make changes are not approval.
+RESPOND: a non-banking interaction.
+
+START requires tool. Include it for follow-ups when known. Omit task_id for a unique task.
+If an explicit task reference is necessary, use only an ID from State.
+For START, CONTINUE, and CORRECT, include only slots supplied in the final message.
+CANCEL and CONFIRM cannot carry slots. RESPOND carries only kind and response.
+Allowed response values: greeting, thanks, goodbye, unsupported.
+
+Tools and slots:
+balance: source_type (account or card), source_reference (exact reference).
+installment_payment: loan_reference, installment_reference, source_reference.
+money_transfer: amount, recipient, transfer_method, optional source.
+
+Copy free-text evidence from the final message, including digits, units and spacing.
+Do not normalize money, infer missing details, or repeat values from State.
+An isolated amount without a relevant open task is unsupported.
+A recipient is a name or supplied destination identifier. Never infer identity.
+Destination wording such as به کارت علی supplies علی, not a method.
+Use CARD_TO_CARD for explicit کارت به کارت, PAYA for پایا, SATNA for ساتنا,
+and INTERNAL_TRANSFER for انتقال داخلی. Generic transfer verbs supply no method.
+Omit inapplicable fields. Output JSON only. The backend validates, calculates and decides.
+
+No open task. User: ۵۰ هزار تومان به سارا کارت به کارت کن
+{"kind":"START","tool":"money_transfer","slots":{"amount":"۵۰ هزار تومان","recipient":"سارا","transfer_method":"CARD_TO_CARD"}}
+
+Transfer awaiting scale. User: 20 هزار تومن
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"amount":"20 هزار تومن"}}
+
+Transfer awaiting recipient. User: به حساب علی
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"recipient":"علی"}}
+
+Transfer awaiting method. User: پایا
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"transfer_method":"PAYA"}}
+
+Transfer with amount already set. User: نه ۵۰ هزار تومان به همون گیرنده بفرست
+{"kind":"CORRECT","tool":"money_transfer","slots":{"amount":"۵۰ هزار تومان"}}
+
+Sole pending transfer; its summary was the latest assistant reply. User: آره اوکیه
+{"kind":"CONFIRM","tool":"money_transfer"}
+
+Open transfer. User: ولش کن منصرف شدم
+{"kind":"CANCEL","tool":"money_transfer"}
+
+User: موجودی کارت حقوقم چقدره
+{"kind":"START","tool":"balance","slots":{"source_type":"card","source_reference":"کارت حقوقم"}}
+
+User: قسط وام مسکنم رو بده
+{"kind":"START","tool":"installment_payment","slots":{"loan_reference":"وام مسکنم"}}
+
+User: صبح بخیر
+{"kind":"RESPOND","response":"greeting"}
+
+No open task. User: ۳۵ تومن
+{"kind":"RESPOND","response":"unsupported"}"""

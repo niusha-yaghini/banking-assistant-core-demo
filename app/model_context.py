@@ -1,5 +1,7 @@
 """Project the canonical context into model-facing data without changing State."""
 
+from .contracts import SimplifiedTransferSlots
+
 
 def project_model_data(
     history: dict, mode: str, *, semantic_catalog: bool = False, simplified_transfer: bool = False,
@@ -41,7 +43,8 @@ def project_model_data(
                 del entry["description"]
                 if entry["name"] == "money_transfer":
                     if simplified_transfer:
-                        entry["slots"] = ["amount", "recipient", "transfer_method", "source"]
+                        if "recipient" not in entry["slots"]:
+                            entry["slots"] = list(SimplifiedTransferSlots.model_fields)
                     else:
                         entry["slots"].insert(entry["slots"].index("transfer_method") + 1, "transfer_method_evidence")
         if results := [

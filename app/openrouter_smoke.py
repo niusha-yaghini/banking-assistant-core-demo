@@ -68,6 +68,7 @@ class SmokeError(Exception):
 def parse_semantic(
     data, context, failure, report, api_key="", *, digit_equivalence=False, confirmation_enabled=False,
     simplified_transfer=False,
+    robust_interaction=False,
 ) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
@@ -83,6 +84,7 @@ def parse_semantic(
             proposal, context, attempt, report,
             digit_equivalence=digit_equivalence, confirmation_enabled=confirmation_enabled,
             simplified_transfer=simplified_transfer,
+            robust_interaction=robust_interaction,
         )
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
@@ -92,6 +94,8 @@ def parse_semantic(
                        field_path=[part if part in allowed else "[redacted]" for part in issue["loc"]])
         raise SmokeError("The semantic proposal failed schema validation.") from None
     except TaskProposalError as error:
+        if robust_interaction and attempt is not None and error.path == ("slots", "amount"):
+            attempt["slot_values"].pop("amount", None)
         failure.update(stage="proposal_validation", category=error.category, field_path=list(error.path))
         raise SmokeError(str(error)) from None
     report["semantic_proposal"] = proposal

@@ -138,6 +138,8 @@ The opt-in Ollama P2.2 lifecycle requires a backend-rendered operation summary a
 
 P2.3 retains the confirmation lifecycle and uses versioned transfer slots for amount, recipient, method, and optional source. Ground method enums in the current message and retain source spans in Planner Output entities. Do not migrate recipient categories into payment methods. For choice-or-text replies, the backend defines options and the frontend submits the displayed label through the ordinary message pipeline.
 
+P2.4 uses the simplified slot model to generate the active canonical transfer catalog. Recover amount evidence only through a unique exact or approved equivalent span, preserve its original text and offsets, and normalize that original evidence before commit. Keep ungrounded values out of ordinary diagnostics. Context-bound colloquial approval still requires a valid CONFIRM proposal and independent whole-message, summary, and revision checks.
+
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
 
 ## Performance Baseline
