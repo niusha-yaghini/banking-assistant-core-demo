@@ -65,7 +65,7 @@ class SmokeError(Exception):
     """A diagnostic safe to display without the provider error body."""
 
 
-def parse_semantic(data, context, failure, report, api_key="") -> PlannerOutput:
+def parse_semantic(data, context, failure, report, api_key="", *, digit_equivalence=False) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
 
@@ -76,7 +76,7 @@ def parse_semantic(data, context, failure, report, api_key="") -> PlannerOutput:
         proposal = validate_semantic_proposal(data)
         if redact_diagnostic(proposal, api_key) != proposal or INTERNAL_MARKUP.search(json.dumps(proposal, ensure_ascii=False)):
             raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
-        output = derive_output(proposal, context, attempt, report)
+        output = derive_output(proposal, context, attempt, report, digit_equivalence=digit_equivalence)
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
         allowed = {"kind", "tool", "task_id", "response", "slots", "action", "target", "question"} | SemanticSlots.__annotations__.keys()
@@ -206,13 +206,14 @@ def load_config(
 
 def planner_messages(
     context: PlannerInput, api_key: str = "", *, context_mode: str = "full", report: dict | None = None,
+    semantic_catalog: bool = False,
 ) -> list[dict]:
     if context.user_request is None:
         raise SmokeError("A current synthetic user request is required.")
     history = context.model_dump(mode="json")
     if redact_diagnostic(history, api_key) != history:
         raise SmokeError("The synthetic context contains credential-like text.")
-    data = project_model_data(history, context_mode)
+    data = project_model_data(history, context_mode, semantic_catalog=semantic_catalog)
     if report is not None:
         report["model_context"] = {"mode": context_mode, "context": data, "chat_history": history["chat_history"],
                                    "user_message": context.user_request.message}

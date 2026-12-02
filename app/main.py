@@ -254,7 +254,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
         **({"ollama_execution": report["ollama_execution"]} if "ollama_execution" in report else {}),
         **{key: report[key] for key in ("ollama_timeout_seconds", "ollama_timeout", "ollama_request_size",
                                         "attempted_decision", "model_context", "task_resolution",
-                                        "normalized_slot_updates", "derived_decision", "actual_ollama_request")
+                                        "normalized_slot_updates", "derived_decision", "actual_ollama_request",
+                                        "ollama_prompt_profile", "ollama_generation", "digit_equivalence")
            if key in report},
         **extra,
     }, config.api_key)

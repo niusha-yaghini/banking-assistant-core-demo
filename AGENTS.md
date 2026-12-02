@@ -110,6 +110,8 @@ Use a single configured Planner model. The local model is Qwen3 4B. Ollama suppo
 
 Ollama structured mode uses closed semantic alternatives from `app/structured_proposal.py`. Both providers use semantic JSON for follow-ups. A native function submission proposes a new task and the backend controls progression. Verify grammar support on the installed local daemon before drawing runtime conclusions.
 
+The opt-in Ollama `p2.1` profile uses the versioned prompt in `app/ollama_prompts.py`, including its embedded examples. It uses compact context with a semantic extraction catalog, preserves prior chat order, and omits the thinking flag. The evaluated profile uses `OLLAMA_OUTPUT_MODE=json` with `qwen3:4b-instruct-2507-q4_K_M`. `OLLAMA_FEW_SHOT` only controls legacy appended examples. JSON generation and schema-constrained generation share strict backend validation. For P2.1 amount grounding, accept an exact source span first, then recover a unique digit-equivalent span from the current message. Keep the original model proposal separate from the grounded evidence.
+
 `LLM_CONTEXT_MODE=full` preserves the existing wire context. `compact` projects semantic information from the same canonical PlannerInput. Inspect the actual model-facing projection separately. Keep local attempted-decision diagnostics separate from the committed proposal and never persist a failed turn into canonical State or history. Bound diagnostic slot values to allowlisted categories or safe verbatim user spans.
 
 Use the standalone Ollama CLI's `--diagnose-balance` mode for the fixed synthetic three-tool versus balance-only comparison. Native response inspection requires explicit `--inspect-native` and remains terminal-only. Exclude thinking and credentials. Keep the full tool catalog and strict native-call validation in the interactive app, and report only safe failure categories there.
@@ -150,7 +152,7 @@ Inspect existing changes before editing and preserve unrelated user work. Create
 
 ## Current Development Status
 
-Phase 06.1.7 retains one Qwen3 4B inference per turn for sparse semantic proposals. The backend resolves tasks, calculates pending fields, and derives the next decision. Context projection is optional, and rejected attempts are visible separately from committed turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. Runtime verification requires separate authorization.
+Phase 06.3 integrates the P2.1 Ollama profile for one Qwen3 4B Instruct inference per turn. The backend resolves tasks, calculates pending fields, and derives the next decision. Rejected attempts are visible separately from committed turns. General Persian word-number normalization, BIO datasets, broader dialogue resolution, and banking execution are deferred. The standalone experimental results are separate from playground runtime verification.
 
 ## Documentation Maintenance
 

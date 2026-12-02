@@ -152,11 +152,13 @@ function renderActualRequest(capture, outcome) {
   const body = actualRequest ? JSON.parse(actualRequest) : {};
   const values = {
     system: body.messages?.[0]?.content ?? "",
-    examples: capture?.few_shot || "None appended.",
+    examples: capture?.few_shot || (capture?.prompt_profile === "p2.1"
+      ? "P2.1 examples are embedded in the system prompt." : "None appended."),
     messages: JSON.stringify(body.messages ?? null, null, 2),
     context: body.messages?.[1]?.content ?? "",
     schema: Object.hasOwn(body, "format") ? JSON.stringify(body.format, null, 2) : "No format field sent.",
     options: JSON.stringify({
+      prompt_profile: capture?.prompt_profile,
       model: body.model, stream: body.stream, think: body.think, keep_alive: body.keep_alive,
       format: typeof body.format === "object" ? "JSON Schema (shown above)" : body.format,
       options: body.options,

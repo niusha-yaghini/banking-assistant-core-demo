@@ -18,6 +18,7 @@ from .openrouter_smoke import (
     native_tools, parse_semantic, parse_decision, planner_messages, read_environment, redact_diagnostic,
 )
 from .profiling import elapsed_ms, measure
+from .ollama_prompts import P2_1
 from .structured_proposal import STRUCTURED_FORMAT
 
 
@@ -61,6 +62,11 @@ class OllamaConfig:
     output_mode: str = "native"
     few_shot: bool = False
     context_mode: str = "full"
+    prompt_profile: str = "legacy"
+    top_p: float | None = None
+    top_k: int | None = None
+    min_p: float | None = None
+    seed: int | None = None
     api_key: str = field(default="", init=False, repr=False)
 
     def __post_init__(self):
@@ -70,10 +76,22 @@ class OllamaConfig:
             raise SmokeError("OLLAMA_NUM_GPU must be a non-negative integer.")
         if self.num_thread is not None and (type(self.num_thread) is not int or self.num_thread < 1):
             raise SmokeError("OLLAMA_NUM_THREAD must be a positive integer.")
-        if self.output_mode not in ("native", "structured"):
-            raise SmokeError("OLLAMA_OUTPUT_MODE must be native or structured.")
-        if type(self.few_shot) is not bool or self.few_shot and self.output_mode != "structured":
-            raise SmokeError("OLLAMA_FEW_SHOT=true requires structured output mode.")
+        if self.prompt_profile not in ("legacy", "p2.1"):
+            raise SmokeError("OLLAMA_PROMPT_PROFILE must be legacy or p2.1.")
+        if self.output_mode not in ("native", "structured", "json"):
+            raise SmokeError("OLLAMA_OUTPUT_MODE must be native, structured, or json.")
+        if type(self.few_shot) is not bool or self.few_shot and self.output_mode == "native":
+            raise SmokeError("OLLAMA_FEW_SHOT=true requires structured or JSON output mode.")
+        if self.prompt_profile == "p2.1" and (
+            self.context_mode != "compact" or self.output_mode == "native" or self.reasoning_enabled
+        ):
+            raise SmokeError("P2.1 requires compact context, JSON or structured output, and disabled reasoning.")
+        for name, value in (("OLLAMA_TOP_P", self.top_p), ("OLLAMA_MIN_P", self.min_p)):
+            if value is not None and not 0 <= value <= 1:
+                raise SmokeError(f"{name} must be between 0 and 1.")
+        for name, value in (("OLLAMA_TOP_K", self.top_k), ("OLLAMA_SEED", self.seed)):
+            if value is not None and (type(value) is not int or not 0 <= value <= 2**31 - 1):
+                raise SmokeError(f"{name} must be a non-negative 32-bit signed integer.")
         # Literal loopback only. No DNS, URL credentials, path, query, or fragment.
         if not re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", self.base_url):
             raise SmokeError("Ollama LLM_BASE_URL must be an HTTP loopback origin.")
@@ -112,24 +130,36 @@ def load_planner_config(env_file: Path | None = None) -> OllamaConfig | OpenRout
     reasoning = get("LLM_REASONING_ENABLED", "false")
     synthetic = get("LLM_SYNTHETIC_DEVELOPMENT_MODE", "false")
     few_shot = get("OLLAMA_FEW_SHOT", "false")
+    profile = get("OLLAMA_PROMPT_PROFILE", "legacy")
+    p2 = profile == "p2.1"
     if any(flag not in ("true", "false") for flag in (reasoning, synthetic, few_shot)):
         raise SmokeError("Development, reasoning, and Ollama few-shot flags must be true or false.")
 
-    def optional_int(name: str) -> int | None:
-        value = get(name, "")
+    def optional_int(name: str, default: str = "") -> int | None:
+        value = get(name, default)
         if not value:
             return None
         try:
             return int(value)
         except ValueError:
             raise SmokeError(f"{name} must be an integer.") from None
+
+    def optional_float(name: str, default: str = "") -> float | None:
+        value = get(name, default)
+        if not value:
+            return None
+        try:
+            return float(value)
+        except ValueError:
+            raise SmokeError(f"{name} must be numeric.") from None
+
     try:
         return OllamaConfig(
             base_url=get("LLM_BASE_URL", OllamaConfig.base_url).rstrip("/"),
             model=get("LLM_MODEL", OllamaConfig.model),
-            temperature=float(get("LLM_TEMPERATURE", "0")),
+            temperature=float(get("LLM_TEMPERATURE", "0.7" if p2 else "0")),
             timeout=float(get("LLM_TIMEOUT_SECONDS", "30")),
-            max_tokens=int(get("LLM_MAX_TOKENS", "1024")),
+            max_tokens=int(get("LLM_MAX_TOKENS", "256" if p2 else "1024")),
             data_collection=get("LLM_DATA_COLLECTION", "deny"),
             synthetic_development_mode=synthetic == "true",
             reasoning_enabled=reasoning == "true",
@@ -137,9 +167,14 @@ def load_planner_config(env_file: Path | None = None) -> OllamaConfig | OpenRout
             keep_alive=get("OLLAMA_KEEP_ALIVE", "30m"),
             num_gpu=optional_int("OLLAMA_NUM_GPU"),
             num_thread=optional_int("OLLAMA_NUM_THREAD"),
-            output_mode=get("OLLAMA_OUTPUT_MODE", "native"),
+            output_mode=get("OLLAMA_OUTPUT_MODE", "json" if p2 else "native"),
             few_shot=few_shot == "true",
-            context_mode=get("LLM_CONTEXT_MODE", "full"),
+            context_mode=get("LLM_CONTEXT_MODE", "compact" if p2 else "full"),
+            prompt_profile=profile,
+            top_p=optional_float("OLLAMA_TOP_P", "0.8" if p2 else ""),
+            top_k=optional_int("OLLAMA_TOP_K", "20" if p2 else ""),
+            min_p=optional_float("OLLAMA_MIN_P", "0" if p2 else ""),
+            seed=optional_int("OLLAMA_SEED", "42" if p2 else ""),
         )
     except ValueError:
         raise SmokeError("Ollama temperature, timeout, context, and token settings must be numeric.") from None
@@ -203,6 +238,7 @@ class OllamaRuntime:
         inspect: Callable[[object], None] | None = None, inspect_request: bool = False,
     ) -> PlannerOutput:
         config = self.config
+        p2 = config.prompt_profile == "p2.1"
         if balance_only and config.output_mode != "native":
             raise SmokeError("The balance-only native diagnostic requires OLLAMA_OUTPUT_MODE=native.")
         timings = report.setdefault("timings_ms", {})
@@ -218,6 +254,7 @@ class OllamaRuntime:
                 "requested_num_gpu": config.num_gpu, "requested_num_thread": config.num_thread,
                 "output_mode": config.output_mode, "few_shot": config.few_shot,
             },
+            ollama_prompt_profile=config.prompt_profile,
         )
         external = {
             stage: {"count": 0, "duration_ms": None}
@@ -227,23 +264,28 @@ class OllamaRuntime:
         stage = "input_adapter"
         try:
             with measure(timings, stage):
-                messages = planner_messages(context, context_mode=config.context_mode, report=report)
+                messages = planner_messages(
+                    context, context_mode=config.context_mode, report=report, semantic_catalog=p2,
+                )
                 few_shot = ""
                 request = {
                     "model": config.model, "messages": messages,
-                    "stream": False, "think": config.reasoning_enabled,
+                    "stream": False,
+                    **({} if p2 else {"think": config.reasoning_enabled}),
                     "keep_alive": config.keep_alive,
                     "options": {"temperature": config.temperature, "num_ctx": config.num_ctx,
                                 "num_predict": config.max_tokens},
                 }
-                for name in ("num_gpu", "num_thread"):
+                for name in ("top_p", "top_k", "min_p", "seed", "num_gpu", "num_thread"):
                     value = getattr(config, name)
                     if value is not None:
                         request["options"][name] = value
-                if config.output_mode == "structured":
+                if config.output_mode != "native":
                     messages[0]["content"] = PLANNER_INSTRUCTIONS
                     messages[0]["content"] += " Omit unused fields and nulls."
-                    if config.few_shot:
+                    if p2:
+                        messages[0]["content"] = P2_1
+                    elif config.few_shot:
                         few_shot = "\nSynthetic examples (fresh session, user message, envelope):\n" + "\n".join(
                             json.dumps(example, ensure_ascii=False, separators=(",", ":"))
                             for example in STRUCTURED_EXAMPLES
@@ -259,13 +301,17 @@ class OllamaRuntime:
                             catalog, ensure_ascii=False, separators=(",", ":"),
                         )
                         report["model_context"]["structured_catalog"] = catalog
-                    request["format"] = STRUCTURED_FORMAT
+                    request["format"] = STRUCTURED_FORMAT if config.output_mode == "structured" else "json"
                 else:
                     tools = native_tools(context)
                     request["tools"] = [
                         tool for tool in tools if not balance_only or tool["function"]["name"] == "balance"
                     ]
                     report["model_context"]["native_tools"] = request["tools"]
+                report["ollama_generation"] = {
+                    "format": config.output_mode, "options": request["options"],
+                    "examples": "embedded" if p2 else "appended" if few_shot else "none",
+                }
                 chat_request = self.http.build_request("POST", "/api/chat", json=request)
                 report["ollama_request_size"] = {
                     "system_prompt_chars": len(messages[0]["content"]),
@@ -273,7 +319,7 @@ class OllamaRuntime:
                     "planner_input_chars": len(context.model_dump_json()),
                     "structured_schema_bytes": len(json.dumps(
                         request["format"], ensure_ascii=False, separators=(",", ":"),
-                    ).encode("utf-8")) if "format" in request else None,
+                    ).encode("utf-8")) if config.output_mode == "structured" else None,
                     "request_body_bytes": len(chat_request.content),
                     "requested_num_ctx": config.num_ctx,
                     "requested_num_predict": config.max_tokens,
@@ -299,7 +345,7 @@ class OllamaRuntime:
                 with measure(timings, stage):
                     external[stage]["count"] = 1
                     report["external_http_request_count"] += 1
-                    report["reasoning_configuration_sent"] = True
+                    report["reasoning_configuration_sent"] = "think" in request
                     if inspect_request and config.synthetic_development_mode:
                         body = chat_request.content.decode("utf-8")
                         # Ignore generated IDs when checking for banking identifiers in the context message.
@@ -313,6 +359,7 @@ class OllamaRuntime:
                                 "request_id": context.user_request.request_id,
                                 "body": body,
                                 "few_shot": few_shot,
+                                "prompt_profile": config.prompt_profile,
                             }
                     response = self.http.send(chat_request)
                     response.raise_for_status()
@@ -372,9 +419,9 @@ class OllamaRuntime:
             failure["category"] = "empty_response"
             report.update(schema_validation="failed", validation_failure=failure)
             raise SmokeError("Ollama returned no assistant message.")
-        if config.output_mode == "structured":
+        if config.output_mode != "native":
             try:
-                output = _parse_structured(message, finish, context, timings, failure, report)
+                output = _parse_structured(message, finish, context, timings, failure, report, digit_equivalence=p2)
             except SmokeError:
                 report.update(schema_validation="failed", validation_failure=failure)
                 raise
@@ -435,7 +482,9 @@ class OllamaRuntime:
         return output
 
 
-def _parse_structured(message, finish, context: PlannerInput, timings: dict, failure: dict, report: dict) -> PlannerOutput:
+def _parse_structured(
+    message, finish, context: PlannerInput, timings: dict, failure: dict, report: dict, *, digit_equivalence=False,
+) -> PlannerOutput:
     with measure(timings, "output_parsing"):
         if finish == "length":
             failure["category"] = "truncated_response"
@@ -452,6 +501,9 @@ def _parse_structured(message, finish, context: PlannerInput, timings: dict, fai
         except (ValueError, RecursionError):
             failure["category"] = "malformed_structured_json"
             raise SmokeError("Ollama did not return valid structured JSON.") from None
+        if not isinstance(decision, dict):
+            failure["category"] = "invalid_proposal_object"
+            raise SmokeError("Ollama must return one JSON proposal object.")
     failure["stage"] = "output_validation"
     with measure(timings, "output_validation"):
-        return parse_semantic(decision, context, failure, report)
+        return parse_semantic(decision, context, failure, report, digit_equivalence=digit_equivalence)

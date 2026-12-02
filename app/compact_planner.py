@@ -1,11 +1,36 @@
 """Resolve a semantic proposal and derive the internal Planner transaction."""
 
+import re
+
 from .amount_policy import UNITS, interpret_amount, whole_amount_mention
 from .contracts import PlannerInput, PlannerOutput, TASK_SLOT_MODELS
 from .structured_proposal import SemanticProposal
 from .task_policy import (
     AMOUNT_TARGETS, TaskProposalError, next_task_decision, validate_new_task, validate_transfer_method,
 )
+
+_ASCII_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def ground_amount(value: str, message: str, report: dict | None) -> str:
+    if value in message:
+        return value
+    normalized = value.translate(_ASCII_DIGITS)
+    matches = list(re.finditer(f"(?={re.escape(normalized)})", message.translate(_ASCII_DIGITS)))
+    if len(matches) != 1:
+        if report is not None:
+            report["digit_equivalence"] = "ambiguous" if matches else "no_match"
+        raise TaskProposalError("Use an unambiguous amount from the current message.",
+                                "ungrounded_slot", ("slots", "amount"))
+    start = matches[0].start()
+    grounded = message[start:start + len(value)]
+    if not whole_amount_mention(grounded, message):
+        if report is not None:
+            report["digit_equivalence"] = "invalid_span"
+        raise TaskProposalError("Use the complete amount expression.", "ungrounded_slot", ("slots", "amount"))
+    if report is not None:
+        report["digit_equivalence"] = "recovered"
+    return grounded
 
 
 def current_evidence(slot: str, text: str, message: str) -> dict:
@@ -16,6 +41,7 @@ def current_evidence(slot: str, text: str, message: str) -> dict:
 
 def derive_output(
     proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
+    *, digit_equivalence: bool = False,
 ) -> PlannerOutput:
     kind = proposal["kind"]
     request = context.user_request
@@ -72,6 +98,8 @@ def derive_output(
                                     ("slots", "transfer_method_evidence"))
         if extra := changes.keys() - fields.keys():
             raise TaskProposalError("The slot does not belong to this capability.", "invalid_slot", ("slots", min(extra)))
+        if digit_equivalence and "amount" in changes:
+            changes["amount"] = ground_amount(changes["amount"], message, report)
         isolated = message.strip().strip("؟?!،.").strip()
         if previous is None:
             validate_new_task(context.state, intent, message, changes.get("amount"))

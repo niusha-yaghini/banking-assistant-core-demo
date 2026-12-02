@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.1.7 — Semantic Planner and Deterministic Task Progression
+Phase 06.3 — Validated LLM Planner Integration
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -63,6 +63,41 @@ OLLAMA_FEW_SHOT=true
 
 The smoke CLI defaults to balance and accepts `--case balance`, `--case installment`, `--case transfer`, or `--case no-tool`. It compares decision type and tool and shows argument values for manual comparison.
 
+### P2.1 JSON Planner on Ollama
+
+To reproduce the evaluated configuration, set these values manually in your local `.env`. Existing environment variables take precedence.
+
+```dotenv
+LLM_PROVIDER=ollama
+LLM_MODEL=qwen3:4b-instruct-2507-q4_K_M
+LLM_BASE_URL=http://127.0.0.1:11434
+LLM_REASONING_ENABLED=false
+LLM_DATA_COLLECTION=deny
+LLM_CONTEXT_MODE=compact
+LLM_SYNTHETIC_DEVELOPMENT_MODE=true
+OLLAMA_PROMPT_PROFILE=p2.1
+OLLAMA_OUTPUT_MODE=json
+OLLAMA_FEW_SHOT=false
+LLM_TEMPERATURE=0.7
+LLM_MAX_TOKENS=256
+OLLAMA_TOP_P=0.8
+OLLAMA_TOP_K=20
+OLLAMA_MIN_P=0
+OLLAMA_SEED=42
+OLLAMA_NUM_GPU=0
+OLLAMA_NUM_THREAD=8
+OLLAMA_NUM_CTX=4096
+OLLAMA_KEEP_ALIVE=30m
+```
+
+P2.1 contains the evaluated examples in its system message. `OLLAMA_FEW_SHOT` only controls appended legacy examples. P2.1 requires compact context, disabled reasoning, and either JSON mode or structured mode for comparison. It omits the `think` field. `legacy` remains the default prompt profile and retains the configured thinking flag, native tool support, and the original schema-constrained path. The P2.1 chat messages are the system prompt, compact context with the semantic slot catalog and applicable experiment or tool results, chronological prior chat, and the current user message.
+
+`LLM_TEMPERATURE` and `LLM_MAX_TOKENS` control Ollama `temperature` and `num_predict`. If absent, P2.1 uses 0.7 and 256. The output budget must be positive and less than `OLLAMA_NUM_CTX`. Temperature accepts 0 through 2. `OLLAMA_TOP_P` and `OLLAMA_MIN_P` accept 0 through 1. `OLLAMA_TOP_K` and `OLLAMA_SEED` accept non-negative signed 32-bit integers. The four sampling overrides default to the evaluated values for P2.1 and are omitted under the legacy profile when unset.
+
+JSON mode sends the literal `"json"` format and decodes a single object. The strict semantic validator and session checks still enforce object fields, operation constraints, slot ownership, task references, and evidence before atomic commit. P2.1 monetary evidence matches the current message exactly first. If needed, a unique ASCII, Persian, or Arabic-Indic digit-equivalent span is recovered and committed in the user's original spelling. The original model proposal remains separate in the inspector. Numerical differences, ambiguous recovery, and absent evidence are rejected. Written numbers still follow the existing amount policy.
+
+For manual end-to-end verification, restart the localhost playground after editing the configuration. In a fresh acknowledged synthetic session, send «20 تومن انتقال بده», «20 هزار تومان», and «به کارت علی بزن». Check for the scale clarification, then 200,000 rial on the same task, then the transfer selection with a null result. Check the actual request for the options above and the omitted `think` field. Compare the original proposal with normalized slot updates, the digit-equivalence outcome when present, and the committed attempt status. Repeat in fresh sessions for balance, installment, greeting, unsupported input, and cancellation. A rejection should preserve the previous committed State. The standalone evidence was 14/14 semantically correct and 13/14 exact with roughly 2.5 seconds average inference. The playground uses live session projections and prior chat instead of prepared scenarios, so the standalone results do not establish application performance or production readiness.
+
 ### Exact Ollama request inspection and manual replay
 
 Run the playground on `127.0.0.1` with `LLM_PROVIDER=ollama`, `LLM_DATA_COLLECTION=deny`, and `LLM_SYNTHETIC_DEVELOPMENT_MODE=true`. Use a fresh session, check the synthetic-data acknowledgement, and submit only fictitious, non-confidential data. The acknowledgement is retained after a successful turn and cleared by reset. An unacknowledged turn can still use the Planner without capturing a replay payload.
@@ -114,7 +149,7 @@ Historical Phase 05.5.3 checks used Qwen3 1.7B and the previous decision contrac
 
 Inference Diagnostics shows model load, prompt evaluation, generation, and Ollama total durations in milliseconds. It also shows total backend duration, token counts, rates, validation status, and requested execution options. Prompt rate excludes cached tokens when the daemon reports that count. Missing metrics and rates with zero duration are null. Reasoning traces are excluded.
 
-`OLLAMA_OUTPUT_MODE=native` keeps native tool support. Structured mode sends the semantic proposal schema in Ollama format. The backend validates the proposal and derives the internal decision with state and amount metadata. Few-shot examples remain optional.
+`OLLAMA_OUTPUT_MODE=native` keeps native tool support. Structured mode sends the semantic proposal schema in Ollama format. JSON mode sends the literal `"json"` format. The backend validates the proposal and derives the internal decision with state and amount metadata. Legacy few-shot examples remain optional.
 
 Omit `OLLAMA_NUM_GPU` for automatic placement. `0` requests CPU-only inference. Omit `OLLAMA_NUM_THREAD` to use the daemon default. The inspector reports the options sent. Check `ollama ps` for actual placement.
 
