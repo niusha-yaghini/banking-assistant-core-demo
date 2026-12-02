@@ -66,6 +66,14 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
 
 
 def reject_attempt(diagnostics: dict, failure: dict) -> None:
+    if (validation := diagnostics.get("semantic_validation")) is not None:
+        validation.update(
+            outcome="rejection", category=failure.get("category"), accepted_slots=[],
+            state_changed=False, confirmation_or_execution_prevented=True,
+        )
+        path = failure.get("field_path", [])
+        if len(path) == 2 and path[0] == "slots" and path[1] in P23Slots.__annotations__:
+            validation["rejected_slots"][path[1]] = failure.get("category")
     if (attempt := diagnostics.get("attempted_decision")) is not None:
         paths = failure.get("pydantic_locations", [])
         known = SemanticSlots.__annotations__.keys() | {"state_update", "CREATE_TASK", "slots"}

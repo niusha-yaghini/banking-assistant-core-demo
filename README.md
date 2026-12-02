@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.5.2 — Semantic Robustness and Contract Alignment
+Phase 06.6 — Robust Semantic Validation and P2.5.1 Integration
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -129,6 +129,43 @@ P2.4 accepts `بله`, `آره`, `اره`, `آره اوکیه`, `اره اوکی
 P2.4 generates the canonical transfer tool parameters from the simplified slot model. PlannerInput, the displayed catalog, and the compact projection now agree on `amount`, `recipient`, `transfer_method`, and `source`. Legacy profiles and OpenRouter retain their existing catalog.
 
 For manual verification, send «20 تومن منتقل کن», type «20 هزار تومن», then send «به کارت علی» and select «پایا». Check that the amount evidence retains the typed spelling and that a single approval «اره اوکیه» produces one simulated result. Repeat the approval and check that no second result appears. In a separate pending transfer, try «آره ولی انجام نده» and confirm that there is no execution. Compare typed «پایا» and the button in fresh sessions. The existing standalone mode-comparison benchmark uses legacy expectations and is not a P2.4 lifecycle check.
+
+### P2.5.1 raw method proposals and controlled recovery
+
+Use the following opt-in local configuration with an installed Qwen2.5 14B Instruct model:
+
+```dotenv
+LLM_PROVIDER=ollama
+LLM_MODEL=qwen2.5:14b-instruct
+LLM_BASE_URL=http://127.0.0.1:11434
+LLM_REASONING_ENABLED=false
+LLM_DATA_COLLECTION=deny
+LLM_TEMPERATURE=0.7
+LLM_MAX_TOKENS=256
+LLM_TIMEOUT_SECONDS=180
+LLM_CONTEXT_MODE=compact
+OLLAMA_PROMPT_PROFILE=p2.5.1
+OLLAMA_OUTPUT_MODE=json
+OLLAMA_FEW_SHOT=false
+OLLAMA_TOP_P=0.8
+OLLAMA_TOP_K=20
+OLLAMA_MIN_P=0
+OLLAMA_SEED=42
+OLLAMA_NUM_GPU=0
+OLLAMA_NUM_THREAD=8
+OLLAMA_NUM_CTX=4096
+OLLAMA_KEEP_ALIVE=30m
+```
+
+The exact prompt is 4,465 Unicode characters and 4,805 UTF-8 bytes. Its 148 line breaks are LF in the decoded system string, with no trailing newline. HTTP JSON escapes those line breaks on the wire. The request omits the thinking flag and sends one chat inference per turn that reaches inference. The existing `LLM_TIMEOUT_SECONDS` setting controls HTTPX connect, read, write, and pool deadlines. Use the local 180-second example if the existing 30-second default is too short. Experimental cold requests sometimes took about 38 seconds.
+
+P2.5.1 validates the closed semantic proposal and resolves the task before evaluating slot evidence. It checks explicit current-message selection before mapping raw `کارت به کارت`, `پایا`, `ساتنا`, or `انتقال داخلی` to the operational enum. Negated, quoted, hypothetical, conflicting, or unrelated mentions cannot supply method evidence. The positive method phrasing is deliberately conservative. The canonical catalog and operational State keep the normalized enum.
+
+Only a structurally valid transfer START or CONTINUE can discard one unsupported or ungrounded extra method, and only during data collection with no resolved method. The backend revalidates the filtered proposal and checks the remaining evidence and task transition. It cannot use recovery to overwrite resolved slots, bypass ambiguous task binding, accept other invalid slots, or reach confirmation or execution in the same turn. If only the bad method was supplied and the bound task is already awaiting its method, the backend offers choices without changing task State. Earlier prompt profiles retain their own parsing and validation.
+
+The inspector shows the semantic validation outcome, accepted and rejected slot names, stable categories, and whether State changed or confirmation was prevented. The separately shown raw proposal is a screened view available only with acknowledged synthetic loopback request inspection. The validated proposal, committed task change, and final PlannerOutput remain separate. These records are diagnostics and carry no verified training-label status.
+
+Manually send «20 تومن انتقال بده», «20 هزار تومن», then «به کارت علی». Check for an amount-scale question followed by method choices and a preserved 200,000-rial amount. If the model adds an ungrounded method, the validation report should show partial acceptance of the valid recipient. Select or type «پایا», check the confirmation summary, and approve with «آره اوکیه». Verify one simulated result and no duplicate on repeat approval. In a separate pending transfer try a correction, cancellation, and a negated approval. The supplied standalone results cover a limited set of scenarios and do not establish live playground accuracy.
 
 ### Exact Ollama request inspection and manual replay
 

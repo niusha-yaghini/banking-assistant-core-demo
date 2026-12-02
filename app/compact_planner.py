@@ -4,10 +4,11 @@ import re
 
 from .amount_policy import UNITS, interpret_amount, whole_amount_mention
 from .contracts import PlannerInput, PlannerOutput, SimplifiedTransferSlots, TASK_SLOT_MODELS
-from .structured_proposal import SemanticProposal
+from .structured_proposal import SemanticProposal, validate_semantic_proposal
 from .task_policy import (
     AMOUNT_TARGETS, OPEN_STATUSES, TRANSACTIONAL_TOOLS, TaskProposalError, explicit_confirmation,
-    matches_confirmation, next_task_decision, transfer_method_evidence, validate_new_task, validate_transfer_method,
+    matches_confirmation, method_recovery_message_is_safe, next_task_decision, normalize_selected_method,
+    transfer_method_evidence, validate_new_task, validate_transfer_method,
 )
 
 _ASCII_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -75,7 +76,7 @@ def current_evidence(slot: str, text: str, message: str) -> dict:
 def derive_output(
     proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
     *, digit_equivalence: bool = False, confirmation_enabled: bool = False, simplified_transfer: bool = False,
-    robust_interaction: bool = False,
+    robust_interaction: bool = False, raw_methods: bool = False,
 ) -> PlannerOutput:
     kind = proposal["kind"]
     request = context.user_request
@@ -180,6 +181,31 @@ def derive_output(
                                     ("slots", "transfer_method_evidence"))
         if extra := changes.keys() - fields.keys():
             raise TaskProposalError("The slot does not belong to this capability.", "invalid_slot", ("slots", min(extra)))
+        rejected_method = None
+        if raw_methods and "transfer_method" in changes:
+            raw_method = changes["transfer_method"]
+            try:
+                changes["transfer_method"], method_evidence = normalize_selected_method(
+                    raw_method, message, correction=kind == "CORRECT",
+                )
+            except TaskProposalError as error:
+                recoverable = (
+                    error.category in {"unsupported_transfer_method", "ungrounded_transfer_method"}
+                    and kind in ("START", "CONTINUE")
+                    and (previous is None or previous.status == "COLLECTING_SLOTS"
+                         and previous.slots.transfer_method is None)
+                    and method_recovery_message_is_safe(message, new_task=previous is None)
+                    and not any(value in raw_method or raw_method in value
+                                for name, value in changes.items() if name != "transfer_method")
+                )
+                if not recoverable:
+                    raise
+                rejected_method = error
+                del changes["transfer_method"]
+                filtered = validate_semantic_proposal({**proposal, "slots": changes}, raw_methods=True)
+                if report is not None:
+                    report["semantic_proposal"] = filtered
+                    report["semantic_validation"]["rejected_slots"]["transfer_method"] = error.category
         amount_start = None
         if "amount" in changes:
             if robust_interaction:
@@ -189,11 +215,16 @@ def derive_output(
         isolated = message.strip().strip("؟?!،.").strip()
         if previous is None:
             validate_new_task(context.state, intent, message, changes.get("amount"))
+            if raw_methods and method_evidence and "transfer_method" in changes and re.fullmatch(
+                r"(?:(?:با|از طریق)\s+)?" + re.escape(method_evidence), isolated,
+            ):
+                raise TaskProposalError("An isolated method needs an existing transfer task.",
+                                        "isolated_method_without_task", ("kind",))
         for name, value in changes.items():
             if value is None:
                 continue
             if name == "transfer_method":
-                if slot_model is SimplifiedTransferSlots:
+                if slot_model is SimplifiedTransferSlots and not raw_methods:
                     method_evidence = transfer_method_evidence(value, message)
                 slots[name] = value
                 if method_evidence is not None:
@@ -231,6 +262,27 @@ def derive_output(
         classification = "BANKING"
         typed_slots = slot_model.model_validate(slots)
         old_slots = previous.slots if previous else None
+        if raw_methods and method_evidence is not None and any(
+            method_evidence in value or value in method_evidence
+            for name, value in changes.items() if name != "transfer_method"
+        ):
+            raise TaskProposalError("Method evidence must be independent of other slot values.",
+                                    "conflicting_slot_evidence", ("slots", "transfer_method"))
+        if rejected_method is not None and "amount" in changes:
+            amount = typed_slots.amount
+            if amount.status == "INVALID" or amount.status == "MENTIONED" and amount.unit is None:
+                raise TaskProposalError("An invalid amount cannot be accepted during method recovery.",
+                                        "invalid_amount_evidence", ("slots", "amount"))
+        if raw_methods and old_slots is not None and intent == "money_transfer":
+            for name in changes:
+                old_value, new_value = getattr(old_slots, name), getattr(typed_slots, name)
+                was_resolved = old_value is not None and (name != "amount" or old_value.status == "RESOLVED")
+                if kind == "CONTINUE" and was_resolved and (new_value != old_value or rejected_method is not None):
+                    raise TaskProposalError("Use CORRECT to change resolved information.",
+                                            "resolved_slot_requires_correction", ("slots", name))
+                if kind == "CORRECT" and not was_resolved:
+                    raise TaskProposalError("Use CONTINUE to supply missing or ambiguous information.",
+                                            "unresolved_slot_requires_continuation", ("slots", name))
         validate_transfer_method(typed_slots, old_slots, [method_evidence] if method_evidence else [], message)
         decision = next_task_decision(intent, typed_slots, attempt, confirmation_enabled=confirmation_enabled)
         if (decision["type"] == "ASK_CONFIRMATION" and previous is not None
@@ -242,6 +294,21 @@ def derive_output(
             update["task_id"] = previous.task_id
         if report is not None:
             report["normalized_slot_updates"] = {name: slots[name] for name in changes}
+        if rejected_method is not None:
+            if decision["type"] != "ASK_CLARIFICATION":
+                raise rejected_method
+            if not changes:
+                if previous is None or decision["slot"] != "transfer_method":
+                    raise rejected_method
+                update = {"expected_version": context.state.version, "operation": "NO_CHANGE"}
+                intent = None
+            elif typed_slots == old_slots:
+                raise rejected_method
+            if report is not None:
+                report["semantic_validation"].update(
+                    outcome="partial_acceptance" if changes else "clarification_without_update",
+                    accepted_slots=list(changes), confirmation_or_execution_prevented=True,
+                )
     if report is not None:
         report["derived_decision"] = decision
     return PlannerOutput.model_validate({

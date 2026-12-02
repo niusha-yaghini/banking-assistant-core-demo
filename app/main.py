@@ -130,14 +130,14 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
         )
 
     store = SessionStore(
-        plan, confirmation_enabled=ollama_profile in ("p2.2", "p2.3", "p2.4"),
-        robust_interaction=ollama_profile == "p2.4",
+        plan, confirmation_enabled=ollama_profile in ("p2.2", "p2.3", "p2.4", "p2.5.1"),
+        robust_interaction=ollama_profile in ("p2.4", "p2.5.1"), method_recovery=ollama_profile == "p2.5.1",
     )
 
     def session_response(state: SessionState, context: PlannerInput | None = None) -> SessionResponse:
         inference = state.inference
         reply = None
-        if ollama_profile in ("p2.3", "p2.4") and inference is not None and inference.committed_task is not None:
+        if ollama_profile in ("p2.3", "p2.4", "p2.5.1") and inference is not None:
             reply = selectable_reply(inference.output, inference.committed_task, state.messages[-1].content)
         return SessionResponse(
             session_id=state.session_id,
@@ -267,7 +267,7 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
                                         "normalized_slot_updates", "derived_decision", "actual_ollama_request",
                                         "ollama_prompt_profile", "ollama_generation", "digit_equivalence",
                                         "confirmation_binding", "execution_duplicate_prevention",
-                                        "amount_evidence_match")
+                                        "amount_evidence_match", "semantic_validation", "raw_semantic_proposal")
            if key in report},
         **extra,
     }, config.api_key)

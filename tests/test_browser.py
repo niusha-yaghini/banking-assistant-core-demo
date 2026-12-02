@@ -44,12 +44,15 @@ def _choice_inference(body):
         },
         "پایا": {"kind": "CONTINUE", "tool": "money_transfer", "slots": {"transfer_method": "PAYA"}},
     }
+    if "Transfer methods are raw Persian phrases:" in body["messages"][0]["content"]:
+        proposals["پایا"]["slots"]["transfer_method"] = "پایا"
     return proposals[body["messages"][-1]["content"]]
 
 
 @pytest.mark.parametrize("browser_page", [
     {"json_infer": _choice_inference, "profile": "p2.3"},
     {"json_infer": _choice_inference, "profile": "p2.4"},
+    {"json_infer": _choice_inference, "profile": "p2.5.1"},
 ], indirect=True)
 def test_typed_and_clicked_method_follow_the_same_pipeline(browser_page):
     page, origin, expect = browser_page

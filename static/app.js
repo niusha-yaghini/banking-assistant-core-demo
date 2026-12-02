@@ -164,7 +164,7 @@ function renderActualRequest(capture, outcome) {
   const body = actualRequest ? JSON.parse(actualRequest) : {};
   const values = {
     system: body.messages?.[0]?.content ?? "",
-    examples: capture?.few_shot || (["p2.1", "p2.2", "p2.3", "p2.4"].includes(capture?.prompt_profile)
+    examples: capture?.few_shot || (["p2.1", "p2.2", "p2.3", "p2.4", "p2.5.1"].includes(capture?.prompt_profile)
       ? "Examples are embedded in the profile system prompt." : "None appended."),
     messages: JSON.stringify(body.messages ?? null, null, 2),
     context: body.messages?.[1]?.content ?? "",
@@ -183,9 +183,14 @@ function renderActualRequest(capture, outcome) {
 }
 
 function renderDiagnostics(diagnostics) {
-  const { attempted_decision: attempt, model_context: modelContext, actual_ollama_request, ...metrics } = diagnostics ?? {};
+  const { attempted_decision: attempt, model_context: modelContext, actual_ollama_request,
+    raw_semantic_proposal: raw, semantic_validation: validation, ...metrics } = diagnostics ?? {};
   document.querySelector("#attempted-decision").textContent = JSON.stringify(attempt ?? null, null, 2);
   document.querySelector("#model-context").textContent = JSON.stringify(modelContext ?? null, null, 2);
+  document.querySelector("#raw-proposal-inspector").hidden = !raw;
+  document.querySelector("#raw-proposal").textContent = JSON.stringify(raw ?? null, null, 2);
+  document.querySelector("#semantic-validation-inspector").hidden = !validation;
+  document.querySelector("#semantic-validation").textContent = JSON.stringify(validation ?? null, null, 2);
   diagnosticView.textContent = JSON.stringify(diagnostics ? metrics : null, null, 2);
   const total = diagnostics?.timings_ms?.total_backend;
   const count = diagnostics?.external_http_request_count;

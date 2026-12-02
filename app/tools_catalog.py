@@ -28,4 +28,4 @@ P24_TOOLS_CATALOG = (
 
 
 def catalog_for_profile(profile: str | None) -> tuple[ToolDefinition, ...]:
-    return P24_TOOLS_CATALOG if profile == "p2.4" else TOOLS_CATALOG
+    return P24_TOOLS_CATALOG if profile in ("p2.4", "p2.5.1") else TOOLS_CATALOG

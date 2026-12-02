@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=p2-4-interaction" defer></script>
+  <script src="/static/app.js?v=p2-5-1-validation" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -96,7 +96,7 @@
             <button type="button" id="copy-output" disabled>Copy Planner Output JSON</button>
             <pre id="planner-output" tabindex="0">null</pre>
               <details>
-                <summary>Last Committed Semantic Proposal</summary>
+                <summary>Last Committed Validated Semantic Proposal</summary>
                 <pre id="compact-proposal" tabindex="0">null</pre>
               </details>
               <details>
@@ -107,6 +107,14 @@
           <details id="attempt-inspector">
             <summary>Latest Attempted Decision</summary>
             <pre id="attempted-decision" tabindex="0">null</pre>
+          </details>
+          <details id="raw-proposal-inspector" hidden>
+            <summary>Raw LLM Semantic Proposal (Screened)</summary>
+            <pre id="raw-proposal" tabindex="0">null</pre>
+          </details>
+          <details id="semantic-validation-inspector" hidden>
+            <summary>Semantic Validation Report</summary>
+            <pre id="semantic-validation" tabindex="0">null</pre>
           </details>
           <details>
             <summary>Model-facing Context</summary>

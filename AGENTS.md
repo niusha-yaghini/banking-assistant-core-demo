@@ -140,6 +140,8 @@ P2.3 retains the confirmation lifecycle and uses versioned transfer slots for am
 
 P2.4 uses the simplified slot model to generate the active canonical transfer catalog. Recover amount evidence only through a unique exact or approved equivalent span, preserve its original text and offsets, and normalize that original evidence before commit. Keep ungrounded values out of ordinary diagnostics. Context-bound colloquial approval still requires a valid CONFIRM proposal and independent whole-message, summary, and revision checks.
 
+P2.5.1 is the opt-in Qwen2.5 14B Instruct JSON profile. Keep its exact prompt and map raw method phrases to operational enums only after proving explicit selection. Validate proposal structure and task binding before considering recovery. Recovery can discard one unsupported or ungrounded extra method on an eligible transfer START or CONTINUE during data collection. Revalidate the filtered proposal, preserve atomicity, and prevent same-turn confirmation or execution. Keep raw proposal inspection screened and limited to acknowledged synthetic loopback use.
+
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
 
 ## Performance Baseline

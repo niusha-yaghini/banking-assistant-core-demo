@@ -18,13 +18,13 @@ from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 from pydantic import TypeAdapter, ValidationError
 
 from .amount_policy import interpret_amount
-from .attempt_inspection import capture_attempt
+from .attempt_inspection import SENSITIVE, capture_attempt
 from .compact_planner import current_evidence, derive_output
 from .model_context import project_model_data
 from .structured_proposal import P23Slots, SemanticSlots, validate_semantic_proposal
 from .contracts import CreateTask, PlannerInput, PlannerOutput, TASK_SLOT_MODELS, TaskSlotsProposal
 from .profiling import elapsed_ms, measure
-from .task_policy import TaskProposalError, next_task_decision, validate_transfer_method
+from .task_policy import TRANSFER_METHOD_LABELS, TaskProposalError, next_task_decision, validate_transfer_method
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
@@ -69,6 +69,7 @@ def parse_semantic(
     data, context, failure, report, api_key="", *, digit_equivalence=False, confirmation_enabled=False,
     simplified_transfer=False,
     robust_interaction=False,
+    raw_methods=False,
 ) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
@@ -76,15 +77,29 @@ def parse_semantic(
     attempt = report.get("attempted_decision")
     if attempt is not None:
         capture_attempt(attempt, data, context, protected)
+    validation = report.get("semantic_validation") if raw_methods else None
+    if validation is not None and attempt is not None and isinstance(data, dict) and "actual_ollama_request" in report:
+        screened_slots = dict(attempt["slot_values"])
+        slots = data.get("slots")
+        if isinstance(slots, dict) and slots.get("transfer_method") in TRANSFER_METHOD_LABELS.values():
+            screened_slots["transfer_method"] = slots["transfer_method"]
+        response_id = data.get("response")
+        report["raw_semantic_proposal"] = {
+            "kind": attempt["kind"], "tool": attempt["tool"], "task_id": attempt["task_reference"],
+            "response": response_id if response_id in ("greeting", "thanks", "goodbye", "unsupported") else None,
+            "slot_names": attempt["slot_names"], "slots": screened_slots,
+        }
     try:
-        proposal = validate_semantic_proposal(data, simplified_transfer=simplified_transfer)
+        proposal = validate_semantic_proposal(data, simplified_transfer=simplified_transfer, raw_methods=raw_methods)
         if redact_diagnostic(proposal, api_key) != proposal or INTERNAL_MARKUP.search(json.dumps(proposal, ensure_ascii=False)):
+            raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
+        if raw_methods and any(SENSITIVE.search(value) for value in proposal.get("slots", {}).values()):
             raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
         output = derive_output(
             proposal, context, attempt, report,
             digit_equivalence=digit_equivalence, confirmation_enabled=confirmation_enabled,
             simplified_transfer=simplified_transfer,
-            robust_interaction=robust_interaction,
+            robust_interaction=robust_interaction, raw_methods=raw_methods,
         )
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
@@ -92,13 +107,30 @@ def parse_semantic(
                    | SemanticSlots.__annotations__.keys() | P23Slots.__annotations__.keys())
         failure.update(stage="output_validation", category=issue["type"],
                        field_path=[part if part in allowed else "[redacted]" for part in issue["loc"]])
+        if validation is not None:
+            validation["category"] = issue["type"]
         raise SmokeError("The semantic proposal failed schema validation.") from None
     except TaskProposalError as error:
         if robust_interaction and attempt is not None and error.path == ("slots", "amount"):
             attempt["slot_values"].pop("amount", None)
         failure.update(stage="proposal_validation", category=error.category, field_path=list(error.path))
+        if validation is not None:
+            validation.update(outcome="rejection", category=error.category, accepted_slots=[])
+            if len(error.path) == 2 and error.path[0] == "slots" and error.path[1] in P23Slots.__annotations__:
+                validation["rejected_slots"][error.path[1]] = error.category
         raise SmokeError(str(error)) from None
-    report["semantic_proposal"] = proposal
+    if raw_methods and output.state_update.operation == "NO_CHANGE":
+        # Task-binding clarifications may skip slot validation entirely.
+        report.setdefault("semantic_proposal", {key: value for key, value in proposal.items() if key != "slots"})
+    else:
+        report.setdefault("semantic_proposal", proposal)
+    if validation is not None and validation["outcome"] == "rejection":
+        clarification = output.state_update.operation == "NO_CHANGE" and output.decision.type.startswith("ASK_")
+        validation.update(
+            outcome="clarification_without_update" if clarification else "full_acceptance",
+            accepted_slots=list(proposal.get("slots", {})) if output.state_update.operation != "NO_CHANGE" else [],
+            confirmation_or_execution_prevented=clarification,
+        )
     if attempt is not None:
         attempt.update(status="validated", proposal_validated=True)
     return output

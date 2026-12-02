@@ -67,11 +67,12 @@ def append_call(
 class SessionStore:
     def __init__(
         self, plan: Callable[[SessionState], InferenceInspection], *,
-        confirmation_enabled: bool = False, robust_interaction: bool = False,
+        confirmation_enabled: bool = False, robust_interaction: bool = False, method_recovery: bool = False,
     ) -> None:
         self._plan = plan
         self._confirmation_enabled = confirmation_enabled
         self._robust_interaction = robust_interaction
+        self._method_recovery = method_recovery
         self._sessions: dict[str, SessionState] = {}
         self._in_flight: set[str] = set()
         self._lock = Lock()
@@ -148,6 +149,7 @@ class SessionStore:
                     {tool.name for tool in inference.pre_inference.tools_catalog}, diagnostics=planned.diagnostics,
                     confirmation_enabled=self._confirmation_enabled,
                     robust_interaction=self._robust_interaction,
+                    method_recovery=self._method_recovery,
                     latest_reply=current.messages[-1].content if current.messages else None,
                 )
                 inference.diagnostics.update(planned.diagnostics)
@@ -194,6 +196,8 @@ class SessionStore:
                 state = replace(staged, state=next_state, inference=inference)
                 if (attempt := inference.diagnostics.get("attempted_decision")) is not None:
                     attempt["status"] = "committed"
+                if (validation := inference.diagnostics.get("semantic_validation")) is not None:
+                    validation["state_changed"] = next_state.version != current.state.version
                 self._sessions[session_id] = state
                 timings["session_commit"] = elapsed_ms(started)
                 return state

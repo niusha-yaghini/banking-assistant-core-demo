@@ -27,17 +27,29 @@ TRANSFER_DESTINATION: dict[str, SlotName] = {
 TRANSFER_METHOD_LABELS: dict[TransferMethod, str] = {
     "CARD_TO_CARD": "کارت به کارت", "PAYA": "پایا", "SATNA": "ساتنا", "INTERNAL_TRANSFER": "انتقال داخلی",
 }
-_METHOD_PATTERNS = {
+TRANSFER_METHOD_QUESTION = "از چه روشی می‌خواهید انتقال وجه انجام شود؟"
+_METHOD_PATTERNS: dict[TransferMethod, str] = {
     "CARD_TO_CARD": r"کارت[\s\u200c-]*به[\s\u200c-]*کارت",
     "PAYA": r"پایا",
     "SATNA": r"ساتنا",
     "INTERNAL_TRANSFER": r"انتقال[\s\u200c-]+داخل[یي]",
 }
+_METHOD_NON_SELECTION = re.compile(
+    r"""[؟?"'«»“”‘’؛;]|(?:^|\s)(?:نه|اگر|اگه|شاید|مثلاً|مثلا|فرض|بدون|درباره|درمورد|در\s+مورد|در\s+صورت|"""
+    r"""یعنی|چیه|چیست|چطور|چرا|مگه|یا|ولی|اما|اسم|گفت|گفتی|گفتم|عکس|پیام|ایمیل|مدرک|"""
+    r"""به[ \u200c]+جای|نمی[\w\u200c]*|نکن\w*|نده\w*|نفرست\w*|"""
+    r"""نزن\w*|نباش\w*|نش[وود]\w*)(?=\s|[،,.!]|$)"""
+)
+_TRANSFER_COMMAND = r"(?:بفرست|بزن|منتقل کن|انتقال بده|واریز کن|انجام بده)\s*$"
+
+
+def _method_mentions(message: str) -> dict[TransferMethod, str]:
+    return {key: match.group() for key, pattern in _METHOD_PATTERNS.items()
+            if (match := re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", message))}
 
 
 def transfer_method_evidence(method: TransferMethod, message: str) -> str:
-    matches = {key: match.group() for key, pattern in _METHOD_PATTERNS.items()
-               if (match := re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", message))}
+    matches = _method_mentions(message)
     if len(matches) > 1:
         raise TaskProposalError("The message names conflicting transfer methods.", "conflicting_transfer_method",
                                 ("slots", "transfer_method"))
@@ -45,6 +57,41 @@ def transfer_method_evidence(method: TransferMethod, message: str) -> str:
         raise TaskProposalError("The transfer method must be named in the current message.",
                                 "ungrounded_transfer_method", ("slots", "transfer_method"))
     return matches[method]
+
+
+def normalize_selected_method(raw: str, message: str, *, correction: bool) -> tuple[TransferMethod, str]:
+    path = ("slots", "transfer_method")
+    mentioned = _method_mentions(message)
+    if len(mentioned) > 1:
+        raise TaskProposalError("The message names conflicting transfer methods.", "conflicting_transfer_method", path)
+    raw_method = next((key for key, pattern in _METHOD_PATTERNS.items() if re.fullmatch(pattern, raw)), None)
+    if not mentioned:
+        category = "ungrounded_transfer_method" if raw_method else "unsupported_transfer_method"
+        raise TaskProposalError("Choose a supported method explicitly.", category, path)
+    method, evidence = next(iter(mentioned.items()))
+    text = message.strip().rstrip("!.۔").strip()
+    if correction:
+        text = re.sub(r"^نه(?:\s|[،,])+", "", text)
+    if _METHOD_NON_SELECTION.search(text):
+        raise TaskProposalError("The method mention is not an explicit selection.", "non_selected_transfer_method", path)
+    if raw_method != method:
+        raise TaskProposalError("The proposal conflicts with the method in the message.", "conflicting_transfer_method", path)
+    phrase = re.escape(evidence)
+    direct = re.fullmatch(r"(?:(?:با|از طریق)\s+)?" + phrase, text)
+    instrumental = re.search(r"(?:^|\s)(?:با|از طریق)\s+" + phrase + r"(?!\w)", text)
+    prefix = r"(?:^|\s)" if method in ("CARD_TO_CARD", "INTERNAL_TRANSFER") else "^"
+    imperative = re.search(prefix + phrase + r"\s+(?:کن|بده|بزن|بفرست|انجام بده)$", text)
+    if not (direct or instrumental and re.search(_TRANSFER_COMMAND, text) or imperative):
+        raise TaskProposalError("The method mention is not an explicit selection.", "non_selected_transfer_method", path)
+    return method, evidence
+
+
+def method_recovery_message_is_safe(message: str, *, new_task: bool) -> bool:
+    text = message.strip().rstrip("!.").strip()
+    if (_METHOD_NON_SELECTION.search(text)
+            or re.search(r"(?:^|\s)(?:تغییر|عوض|قبلی|جایگزین|لغو|بیخیال)(?!\w)", text)):
+        return False
+    return not new_task or bool(re.search(_TRANSFER_COMMAND, text))
 
 
 TASK_ADAPTER = TypeAdapter(Task)
@@ -217,7 +264,7 @@ def validate_transfer_method(slots: TaskSlots, previous: TaskSlots | None, evide
 def clarification_reply(target: ClarificationTarget, slots: TaskSlots) -> str:
     reply = CLARIFICATIONS.get(target)
     if target == "transfer_method" and isinstance(slots, SimplifiedTransferSlots):
-        return "از چه روشی می‌خواهید انتقال وجه انجام شود؟"
+        return TRANSFER_METHOD_QUESTION
     if isinstance(slots, (MoneyTransferSlots, SimplifiedTransferSlots)) and slots.amount is not None:
         if target == "amount.scale":
             number = str(slots.amount.digit).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
@@ -229,16 +276,18 @@ def clarification_reply(target: ClarificationTarget, slots: TaskSlots) -> str:
     return reply
 
 
-def selectable_reply(output: PlannerOutput, task: Task, text: str) -> ChoiceReply | None:
+def selectable_reply(output: PlannerOutput, task: Task | None, text: str) -> ChoiceReply | None:
     decision = output.decision
-    slots = task.slots
-    if isinstance(decision, AskConfirmation):
+    slots = task.slots if task is not None else None
+    if isinstance(decision, AskClarification) and decision.slot == "transfer_method" and (
+        slots is None or isinstance(slots, SimplifiedTransferSlots)
+    ):
+        choices = TRANSFER_METHOD_LABELS
+    elif isinstance(decision, AskConfirmation) and task is not None:
         operation = "انتقال" if task.tool == "money_transfer" else "قسط"
         choices = {"CONFIRM": f"{operation} را تایید میکنم", "CANCEL": f"نه، {operation} را لغو کن"}
     elif isinstance(decision, AskClarification) and isinstance(slots, SimplifiedTransferSlots):
-        if decision.slot == "transfer_method":
-            choices = TRANSFER_METHOD_LABELS
-        elif decision.slot == "amount.scale" and slots.amount is not None:
+        if decision.slot == "amount.scale" and slots.amount is not None:
             digit = str(slots.amount.digit).translate(_PERSIAN_DIGITS)
             choices = {"THOUSAND": f"{digit} هزار تومان", "MILLION": f"{digit} میلیون تومان"}
         else:
@@ -346,7 +395,7 @@ AMOUNT_TARGETS: dict[str, ClarificationTarget] = {
 def apply_proposal(
     state: State, output: PlannerOutput, request_id: str, message: str, catalog: set[ToolName],
     *, diagnostics: dict | None = None, confirmation_enabled: bool = False, latest_reply: str | None = None,
-    robust_interaction: bool = False,
+    robust_interaction: bool = False, method_recovery: bool = False,
 ) -> tuple[State, str, Task | None]:
     """Stage a validated semantic transition without mutating the current state."""
     update, decision = output.state_update, output.decision
@@ -365,6 +414,13 @@ def apply_proposal(
         if (robust_interaction and isinstance(decision, ExplicitConfirmationClarification)
                 and output.understanding.classification == "BANKING"):
             return state, "برای تأیید صریح، نام عملیات را بگویید: «انتقال را تایید میکنم» یا «قسط را تایید میکنم».", None
+        if (method_recovery and isinstance(decision, AskClarification) and decision.slot == "transfer_method"
+                and output.understanding.classification == "BANKING"):
+            open_transfers = [task for task in state.tasks if task.tool == "money_transfer" and task.status in OPEN_STATUSES]
+            if (len(open_transfers) == 1 and open_transfers[0].status == "COLLECTING_SLOTS"
+                    and open_transfers[0].awaiting_clarification_slot == "transfer_method"
+                    and isinstance(open_transfers[0].slots, SimplifiedTransferSlots)):
+                return state, TRANSFER_METHOD_QUESTION, None
         raise TaskProposalError("This decision requires a task update.", "invalid_no_change", ("decision", "type"))
 
     version = state.version + 1
@@ -429,10 +485,19 @@ def apply_proposal(
         if old_slots is not None and type(old_slots) is not type(update.slots):
             raise TaskProposalError("The update must keep the task's slot contract.", "incompatible_task_slots", ("slots",))
         _validate_entities(output.entities, update.slots, old_slots, message)
-        validate_transfer_method(update.slots, old_slots, [
+        method_evidence = [
             entity.text for entity in output.entities
             if entity.source == "CURRENT_MESSAGE" and entity.slot == "transfer_method" and entity.text is not None
-        ], message)
+        ]
+        if method_recovery and method_evidence and isinstance(update.slots, SimplifiedTransferSlots):
+            method, _ = normalize_selected_method(
+                method_evidence[0], message,
+                correction=isinstance(old_slots, SimplifiedTransferSlots) and old_slots.transfer_method is not None,
+            )
+            if method != update.slots.transfer_method:
+                raise TaskProposalError("Method evidence does not match the selected method.", "conflicting_transfer_method",
+                                        ("slots", "transfer_method"))
+        validate_transfer_method(update.slots, old_slots, method_evidence, message)
         _validate_slot_evidence(update.slots, message, old_slots, output.entities)
         required, missing, ambiguous = slot_requirements(update.tool, update.slots)
         pending = [*ambiguous, *missing]

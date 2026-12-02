@@ -41,7 +41,7 @@ class ContinueOrCorrect(TypedDict):
 
 
 @with_config(_CLOSED)
-class P23Slots(TypedDict, total=False):
+class SimplifiedSemanticSlots(TypedDict, total=False):
     source_type: Literal["account", "card"]
     source_reference: MessageText
     loan_reference: MessageText
@@ -49,7 +49,16 @@ class P23Slots(TypedDict, total=False):
     amount: MessageText
     recipient: MessageText
     source: MessageText
+
+
+@with_config(_CLOSED)
+class P23Slots(SimplifiedSemanticSlots, total=False):
     transfer_method: TransferMethod
+
+
+@with_config(_CLOSED)
+class P251Slots(SimplifiedSemanticSlots, total=False):
+    transfer_method: MessageText
 
 
 @with_config(_CLOSED)
@@ -65,6 +74,21 @@ class P23ContinueOrCorrect(TypedDict):
     tool: NotRequired[ToolName]
     task_id: NotRequired[MessageText]
     slots: NotRequired[P23Slots]
+
+
+@with_config(_CLOSED)
+class P251Start(TypedDict):
+    kind: Literal["START"]
+    tool: ToolName
+    slots: NotRequired[P251Slots]
+
+
+@with_config(_CLOSED)
+class P251ContinueOrCorrect(TypedDict):
+    kind: Literal["CONTINUE", "CORRECT"]
+    tool: NotRequired[ToolName]
+    task_id: NotRequired[MessageText]
+    slots: NotRequired[P251Slots]
 
 
 @with_config(_CLOSED)
@@ -89,7 +113,8 @@ class Interaction(TypedDict):
 
 LegacyProposal = Start | ContinueOrCorrect | Cancel | Interaction
 P23Proposal = P23Start | P23ContinueOrCorrect | Cancel | Confirm | Interaction
-SemanticProposal = LegacyProposal | Confirm | P23Proposal
+P251Proposal = P251Start | P251ContinueOrCorrect | Cancel | Confirm | Interaction
+SemanticProposal = LegacyProposal | Confirm | P23Proposal | P251Proposal
 
 _BRANCHES = {
     "START": TypeAdapter(Start),
@@ -105,12 +130,21 @@ _P23_BRANCHES = {
     **_BRANCHES, "START": TypeAdapter(P23Start),
     "CONTINUE": TypeAdapter(P23ContinueOrCorrect), "CORRECT": TypeAdapter(P23ContinueOrCorrect),
 }
+_P251_PROPOSAL = TypeAdapter(P251Proposal)
+_P251_BRANCHES = {
+    **_BRANCHES, "START": TypeAdapter(P251Start),
+    "CONTINUE": TypeAdapter(P251ContinueOrCorrect), "CORRECT": TypeAdapter(P251ContinueOrCorrect),
+}
 STRUCTURED_FORMAT = inline_schema(TypeAdapter(LegacyProposal).json_schema())
 CONFIRMATION_FORMAT = inline_schema(_PROPOSAL.json_schema())
 
 
-def validate_semantic_proposal(data: object, *, simplified_transfer: bool = False) -> SemanticProposal:
+def validate_semantic_proposal(
+    data: object, *, simplified_transfer: bool = False, raw_methods: bool = False,
+) -> SemanticProposal:
+    branches = _P251_BRANCHES if raw_methods else _P23_BRANCHES if simplified_transfer else _BRANCHES
     if isinstance(data, dict) and isinstance(kind := data.get("kind"), str):
-        if branch := (_P23_BRANCHES if simplified_transfer else _BRANCHES).get(kind):
+        if branch := branches.get(kind):
             return branch.validate_python(data)
-    return (_P23_PROPOSAL if simplified_transfer else _PROPOSAL).validate_python(data)
+    adapter = _P251_PROPOSAL if raw_methods else _P23_PROPOSAL if simplified_transfer else _PROPOSAL
+    return adapter.validate_python(data)
