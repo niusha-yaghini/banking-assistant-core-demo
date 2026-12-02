@@ -8,7 +8,7 @@ from uuid import uuid4
 from pydantic import JsonValue, ValidationError
 
 from .contracts import (
-    ChatMessage, ConfirmTask, InferenceInspection, MessageSubmission, RequestToolHistory, State,
+    ChatMessage, ConfirmTask, InferenceInspection, MessageSubmission, RequestToolHistory, SimplifiedTransferSlots, State,
     ToolCallRecord, ToolName, UserRequest,
 )
 from .profiling import elapsed_ms, measure
@@ -162,6 +162,8 @@ class SessionStore:
                             result = simulate(changed)
                         except SimulationFailure:
                             result = {"status": "FAILED", "execution_mode": "SIMULATED", "tool": changed.tool}
+                            if isinstance(changed.slots, SimplifiedTransferSlots):
+                                result["transfer_method"] = changed.slots.transfer_method
                     success = result["status"] == "SUCCESS"
                     changed = changed.model_copy(update={"status": "COMPLETED" if success else "EXECUTION_FAILED"})
                     next_state.tasks = [changed if task.task_id == changed.task_id else task for task in next_state.tasks]

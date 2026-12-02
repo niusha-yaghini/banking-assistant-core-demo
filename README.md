@@ -1,6 +1,6 @@
 # Niusha Planner Playground
 
-Phase 06.4 — Recipient Grounding and Confirmation Lifecycle
+Phase 06.5 — Simplified Transfer Slots and Dynamic Choices
 
 The local playground uses a single Planner model through the explicitly selected Ollama or OpenRouter provider. It displays the six-field pre-inference context, validated understanding and decision, evidence, and committed session snapshot. The long-term project aims to validate a functional LLM assistant before gradually replacing parts of the model workflow to reduce latency and infrastructure cost. Supporting 70,000 concurrent users is a future target.
 
@@ -107,6 +107,16 @@ The live compact projection of a resolved amount contains `raw_text`, `unit`, `s
 In a fresh synthetic session, send «20 تومن منتقل کن», «20 هزار تومن», and «به علی». Verify a single task with 200,000 rial, a confirmation summary for ۲۰٬۰۰۰ تومان and علی, and an empty call list on the summary turn. Send «بله انجام بده» and verify a labeled simulated result on the confirmation turn and a `COMPLETED` task. Repeat the approval and check that it adds no result. For a second scenario, change the amount before confirming and check for a fresh summary. Cancel with «نه لغوش کن» and check that later approval does not execute. Try «قسط وام مسکنم رو بده» followed by «تایید میکنم». Balance should still select immediately with a null result.
 
 The backend binds confirmation to the task and revision that generated its summary. A generic approval requires the latest assistant reply to match the sole pending summary. When several tasks await approval, name the operation, for example «قسط را تایید میکنم». The supported Persian approval forms are intentionally narrow. A correction without a value withdraws the current summary and leaves the task `READY` until the user provides an update. A successful or failed simulation consumes that revision. Pending tasks appear in State, selections retain a null result, and the simulated history entry on the approval turn carries `success` or `failed` and `execution_mode: SIMULATED`. All simulation is local, with no banking I/O or beneficiary verification.
+
+### P2.3 transfer slots and selectable replies
+
+With the same P2.2 settings, set `OLLAMA_PROMPT_PROFILE=p2.3` and keep `OLLAMA_OUTPUT_MODE=json`. Transfer tasks in this profile require `amount` (the existing normalized object), `recipient` (verbatim name or permitted synthetic destination identifier), and `transfer_method`. The `source` reference is optional. Unresolved stored slots are null. Model proposals contain only newly supplied information. The previous transfer destination fields remain available in legacy contracts. No migration maps an old recipient category to a payment method.
+
+The supported methods are `CARD_TO_CARD` (کارت به کارت), `PAYA` (پایا), `SATNA` (ساتنا), and `INTERNAL_TRANSFER` (انتقال داخلی). «به کارت علی» identifies a recipient and leaves the method missing. The backend derives verbatim method evidence from explicit names and narrow spacing or spelling aliases. Evidence appears in the Planner Output entities, while the enum appears in operational slots. The canonical six PlannerInput fields and legacy tool catalog remain intact. P2.3 projects a separate four-slot semantic catalog for transfer. Recipient references remain unverified and the existing protected-input filters still apply.
+
+Clarification proceeds through amount, recipient, then method. The response can include `assistant_reply` with `text`, `input_type: "choice_or_text"`, and `options` consisting of `label` and `value`. P2.3 uses it for method, amount scale, and confirmation. The browser submits the Persian label as the ordinary message and disables choices while a turn is pending. Typed replies remain available. An option's machine value grants no authorization and sends no direct State update.
+
+Manually try «20 تومن منتقل کن», select «۲۰ هزار تومان», type «به کارت علی», and check that the four method choices appear. Select «پایا» to get a summary with the amount, recipient, and method. Try «نه با ساتنا بفرست» and verify the revised summary. Approve once and check one simulated result with `SATNA` in both arguments and result. In a fresh session, type the method instead of clicking it and compare the resulting State. Also try «۵۰ هزار تومان به سارا کارت به کارت کن» for a complete one-turn request, and cancel a separate pending operation before attempting approval. P2.2 remains available for legacy comparisons.
 
 ### Exact Ollama request inspection and manual replay
 

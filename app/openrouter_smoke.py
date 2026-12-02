@@ -21,7 +21,7 @@ from .amount_policy import interpret_amount
 from .attempt_inspection import capture_attempt
 from .compact_planner import current_evidence, derive_output
 from .model_context import project_model_data
-from .structured_proposal import SemanticSlots, validate_semantic_proposal
+from .structured_proposal import P23Slots, SemanticSlots, validate_semantic_proposal
 from .contracts import CreateTask, PlannerInput, PlannerOutput, TASK_SLOT_MODELS, TaskSlotsProposal
 from .profiling import elapsed_ms, measure
 from .task_policy import TaskProposalError, next_task_decision, validate_transfer_method
@@ -67,6 +67,7 @@ class SmokeError(Exception):
 
 def parse_semantic(
     data, context, failure, report, api_key="", *, digit_equivalence=False, confirmation_enabled=False,
+    simplified_transfer=False,
 ) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
@@ -75,16 +76,18 @@ def parse_semantic(
     if attempt is not None:
         capture_attempt(attempt, data, context, protected)
     try:
-        proposal = validate_semantic_proposal(data)
+        proposal = validate_semantic_proposal(data, simplified_transfer=simplified_transfer)
         if redact_diagnostic(proposal, api_key) != proposal or INTERNAL_MARKUP.search(json.dumps(proposal, ensure_ascii=False)):
             raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
         output = derive_output(
             proposal, context, attempt, report,
             digit_equivalence=digit_equivalence, confirmation_enabled=confirmation_enabled,
+            simplified_transfer=simplified_transfer,
         )
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
-        allowed = {"kind", "tool", "task_id", "response", "slots", "action", "target", "question"} | SemanticSlots.__annotations__.keys()
+        allowed = ({"kind", "tool", "task_id", "response", "slots", "action", "target", "question"}
+                   | SemanticSlots.__annotations__.keys() | P23Slots.__annotations__.keys())
         failure.update(stage="output_validation", category=issue["type"],
                        field_path=[part if part in allowed else "[redacted]" for part in issue["loc"]])
         raise SmokeError("The semantic proposal failed schema validation.") from None
@@ -212,13 +215,16 @@ def load_config(
 def planner_messages(
     context: PlannerInput, api_key: str = "", *, context_mode: str = "full", report: dict | None = None,
     semantic_catalog: bool = False,
+    simplified_transfer: bool = False,
 ) -> list[dict]:
     if context.user_request is None:
         raise SmokeError("A current synthetic user request is required.")
     history = context.model_dump(mode="json")
     if redact_diagnostic(history, api_key) != history:
         raise SmokeError("The synthetic context contains credential-like text.")
-    data = project_model_data(history, context_mode, semantic_catalog=semantic_catalog)
+    data = project_model_data(
+        history, context_mode, semantic_catalog=semantic_catalog, simplified_transfer=simplified_transfer,
+    )
     if report is not None:
         report["model_context"] = {"mode": context_mode, "context": data, "chat_history": history["chat_history"],
                                    "user_message": context.user_request.message}

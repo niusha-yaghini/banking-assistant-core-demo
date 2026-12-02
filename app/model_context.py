@@ -1,7 +1,9 @@
 """Project the canonical context into model-facing data without changing State."""
 
 
-def project_model_data(history: dict, mode: str, *, semantic_catalog: bool = False) -> dict:
+def project_model_data(
+    history: dict, mode: str, *, semantic_catalog: bool = False, simplified_transfer: bool = False,
+) -> dict:
     request = history["user_request"]
     records = [
         {key: value for key, value in record.items() if key != "text" or record["request_id"] != request["request_id"]}
@@ -38,7 +40,10 @@ def project_model_data(history: dict, mode: str, *, semantic_catalog: bool = Fal
             for entry in data["tools_catalog"]:
                 del entry["description"]
                 if entry["name"] == "money_transfer":
-                    entry["slots"].insert(entry["slots"].index("transfer_method") + 1, "transfer_method_evidence")
+                    if simplified_transfer:
+                        entry["slots"] = ["amount", "recipient", "transfer_method", "source"]
+                    else:
+                        entry["slots"].insert(entry["slots"].index("transfer_method") + 1, "transfer_method_evidence")
         if results := [
             {"tool": call["tool"], "result": call["result"]}
             for record in records for call in record["tool_calls"] if call["result"] is not None

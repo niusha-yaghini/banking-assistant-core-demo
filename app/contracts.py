@@ -64,6 +64,16 @@ class MoneyTransferSlots(StrictContract):
     destination_reference: MessageText | None
 
 
+TransferMethod = Literal["CARD_TO_CARD", "PAYA", "SATNA", "INTERNAL_TRANSFER"]
+
+
+class SimplifiedTransferSlots(StrictContract):
+    amount: TransferAmount | None
+    recipient: MessageText | None
+    transfer_method: TransferMethod | None
+    source: MessageText | None
+
+
 class BalanceArguments(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: str | None = Field(
@@ -122,12 +132,13 @@ LegacyDecision = Annotated[FinalAnswer | ToolRequest, Field(discriminator="type"
 
 SlotName = Literal[
     "source_type", "source_reference", "loan_reference", "installment_reference",
-    "amount", "transfer_method", "recipient_name", "destination_reference",
+    "amount", "transfer_method", "recipient_name", "destination_reference", "recipient", "source",
 ]
 ClarificationTarget = SlotName | Literal["amount.number", "amount.unit", "amount.scale"]
 TaskStatus = Literal["COLLECTING_SLOTS", "READY", "AWAITING_CONFIRMATION", "SELECTED",
                      "COMPLETED", "EXECUTION_FAILED", "CANCELLED"]
-TaskSlots = BalanceSlots | InstallmentPaymentSlots | MoneyTransferSlots
+TransferSlots = MoneyTransferSlots | SimplifiedTransferSlots
+TaskSlots = BalanceSlots | InstallmentPaymentSlots | TransferSlots
 TASK_SLOT_MODELS = {
     "balance": BalanceSlots,
     "installment_payment": InstallmentPaymentSlots,
@@ -137,6 +148,11 @@ TASK_SLOT_MODELS = {
 
 def validate_task_slots(value: object, info: ValidationInfo) -> object:
     tool = info.data.get("tool")
+    if tool == "money_transfer" and (
+        isinstance(value, SimplifiedTransferSlots)
+        or isinstance(value, dict) and ("recipient" in value or "source" in value)
+    ):
+        return SimplifiedTransferSlots.model_validate(value)
     return TASK_SLOT_MODELS[tool].model_validate(value) if tool is not None else value
 
 
@@ -170,7 +186,7 @@ class InstallmentPaymentTask(TaskRecord):
 
 class MoneyTransferTask(TaskRecord):
     tool: Literal["money_transfer"]
-    slots: MoneyTransferSlots
+    slots: TransferSlots
 
 
 Task = Annotated[
@@ -322,6 +338,17 @@ class PlannerInput(BaseModel):
     experiment: JsonValue
 
 
+class ReplyOption(StrictContract):
+    label: MessageText
+    value: MessageText
+
+
+class ChoiceReply(StrictContract):
+    text: MessageText
+    input_type: Literal["choice_or_text"] = "choice_or_text"
+    options: list[ReplyOption]
+
+
 class SessionResponse(BaseModel):
     session_id: str
     messages: list[ChatMessage]
@@ -331,6 +358,7 @@ class SessionResponse(BaseModel):
     synthetic_development_mode: bool = False
     acknowledgement_required: bool = False
     inspection_acknowledgement_available: bool = False
+    assistant_reply: ChoiceReply | None = None
 
 
 class InferenceInspection(BaseModel):

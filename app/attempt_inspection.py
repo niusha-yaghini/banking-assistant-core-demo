@@ -4,7 +4,8 @@ import re
 from typing import get_args
 
 from .contracts import PlannerInput, SlotName, ToolName
-from .structured_proposal import SemanticSlots
+from .contracts import TransferMethod
+from .structured_proposal import P23Slots, SemanticSlots
 
 
 SENSITIVE = re.compile(
@@ -49,7 +50,7 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
     slots = data.get("slots")
     if not isinstance(slots, dict):
         return
-    for key in SemanticSlots.__annotations__:
+    for key in dict.fromkeys((*SemanticSlots.__annotations__, *P23Slots.__annotations__)):
         if key not in slots:
             continue
         attempt["slot_names"].append(key)
@@ -57,7 +58,8 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
         if value is None:
             attempt["slot_values"][key] = None
         elif isinstance(value, str) and 0 < len(value) <= 160 and not protected(value) and not SENSITIVE.search(value):
-            choices = {"source_type": ("account", "card"), "transfer_method": ("account", "card", "recipient")}
+            choices = {"source_type": ("account", "card"),
+                       "transfer_method": ("account", "card", "recipient", *get_args(TransferMethod))}
             allowed = value in choices[key] if key in choices else allow_text and value in message
             if allowed:
                 attempt["slot_values"][key] = value

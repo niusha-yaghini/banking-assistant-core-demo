@@ -6,6 +6,7 @@ import pytest
 from app.context_builder import ContextBuilder
 from app.contracts import InferenceInspection
 from app.main import create_app
+from app.ollama import OllamaConfig
 from app.openrouter_smoke import OpenRouterConfig, parse_decision
 from app.state import SessionStore
 
@@ -109,6 +110,27 @@ def provider_app(monkeypatch):
                 return infer(body)
             context_data = json.loads(body["messages"][1]["content"].split("Context data (JSON): ", 1)[1])
             return completion(*ANSWERS[body["messages"][-1]["content"]], version=context_data["state"]["version"])
+
+        return create_app(transport=httpx.MockTransport(handle))
+
+    return make_app
+
+
+@pytest.fixture
+def ollama_p23_app(monkeypatch):
+    def make_app(infer):
+        config = OllamaConfig(prompt_profile="p2.3", context_mode="compact", output_mode="json")
+        monkeypatch.setattr("app.main.load_config", lambda: config)
+
+        def handle(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": config.model}]})
+            assert request.url.path == "/api/chat"
+            proposal = infer(json.loads(request.content))
+            return httpx.Response(200, json={
+                "model": config.model, "done": True, "done_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(proposal, ensure_ascii=False)},
+            })
 
         return create_app(transport=httpx.MockTransport(handle))
 

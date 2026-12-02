@@ -149,6 +149,7 @@ summary::after { content: "+"; margin-left: auto; color: var(--muted); }
 details[open] summary::after { content: "−"; }
 details .history-detail { margin: .5rem .75rem; }
 .history-note { margin: .25rem .85rem .65rem; color: var(--muted); font-size: .875rem; }
+#reply-options[hidden] { display: none; }
 #development-warning, #acknowledgement-label {
   font-family: Shabnam, system-ui, Tahoma, sans-serif;
   text-align: start;

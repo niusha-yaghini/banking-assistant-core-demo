@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=p2-2-confirmation" defer></script>
+  <script src="/static/app.js?v=p2-3-choices" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -36,6 +36,7 @@
             <input type="checkbox" id="acknowledgement">
             تأیید می‌کنم که فقط داده‌های غیرواقعی و غیرمحرمانه ارسال می‌کنم.
           </label>
+          <div id="reply-options" class="actions" dir="rtl" hidden></div>
           <div class="actions">
             <button type="submit" id="send" class="primary" disabled>Send Message</button>
             <button type="button" id="reset" disabled>Reset Conversation</button>

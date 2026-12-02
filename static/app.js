@@ -1,4 +1,5 @@
 const form = document.querySelector("#message-form");
+const replyOptions = document.querySelector("#reply-options");
 const message = document.querySelector("#message");
 const send = document.querySelector("#send");
 const reset = document.querySelector("#reset");
@@ -110,6 +111,16 @@ function render(response) {
     validateSession({ ...response, planner_input: response.inference.pre_inference });
   }
   snapshot = response;
+  const options = response.assistant_reply?.input_type === "choice_or_text"
+    ? response.assistant_reply.options : [];
+  replyOptions.replaceChildren(...options.map(({ label }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", () => submitMessage(label));
+    return button;
+  }));
+  replyOptions.hidden = options.length === 0;
   renderInputs();
   const localOllama = response.inspection_acknowledgement_available
     || response.inference?.diagnostics?.provider === "ollama";
@@ -153,7 +164,7 @@ function renderActualRequest(capture, outcome) {
   const body = actualRequest ? JSON.parse(actualRequest) : {};
   const values = {
     system: body.messages?.[0]?.content ?? "",
-    examples: capture?.few_shot || (["p2.1", "p2.2"].includes(capture?.prompt_profile)
+    examples: capture?.few_shot || (["p2.1", "p2.2", "p2.3"].includes(capture?.prompt_profile)
       ? "Examples are embedded in the profile system prompt." : "None appended."),
     messages: JSON.stringify(body.messages ?? null, null, 2),
     context: body.messages?.[1]?.content ?? "",
@@ -195,6 +206,7 @@ function setBusy(value) {
   busy = value;
   message.disabled = reset.disabled = acknowledgement.disabled = busy || !sessionId || Boolean(pendingRecovery);
   send.disabled = message.disabled || (snapshot?.acknowledgement_required && !acknowledgement.checked);
+  for (const button of replyOptions.children) button.disabled = send.disabled;
   copy.disabled = busy || !sessionId || Boolean(pendingRecovery);
   copyOutput.disabled = copy.disabled || !snapshot?.inference;
   retry.hidden = busy || (Boolean(sessionId) && !pendingRecovery);
@@ -263,16 +275,19 @@ function initialize() {
   return update("/api/sessions", "Creating session…");
 }
 
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
+function submitMessage(text) {
   if (!sessionId || send.disabled) return;
-  if (!message.value.trim()) {
+  if (!text.trim()) {
     setStatus("Enter a message before sending.", true);
     return;
   }
   update(`/api/sessions/${sessionId}/messages`, "Planner is processing…", {
-    message: message.value, acknowledge_synthetic: acknowledgement.checked,
+    message: text, acknowledge_synthetic: acknowledgement.checked,
   });
+}
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  submitMessage(message.value);
 });
 acknowledgement.addEventListener("change", () => setBusy(busy));
 

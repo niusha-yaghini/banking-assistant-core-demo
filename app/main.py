@@ -17,7 +17,7 @@ from .ollama import OllamaConfig, OllamaRuntime, load_planner_config as load_con
 from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, redact_diagnostic, run_smoke
 from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
-from .task_policy import TaskProposalError
+from .task_policy import TaskProposalError, selectable_reply
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -127,18 +127,24 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             ),
         )
 
-    store = SessionStore(plan, confirmation_enabled=isinstance(config, OllamaConfig) and config.prompt_profile == "p2.2")
+    ollama_profile = config.prompt_profile if isinstance(config, OllamaConfig) else None
+    store = SessionStore(plan, confirmation_enabled=ollama_profile in ("p2.2", "p2.3"))
 
     def session_response(state: SessionState, context: PlannerInput | None = None) -> SessionResponse:
+        inference = state.inference
+        reply = None
+        if ollama_profile == "p2.3" and inference is not None and inference.committed_task is not None:
+            reply = selectable_reply(inference.output, inference.committed_task, state.messages[-1].content)
         return SessionResponse(
             session_id=state.session_id,
             messages=state.messages,
             planner_input=context if context is not None else builder.build(state),
             full_tools_history=state.tools_history,
-            inference=state.inference,
+            inference=inference,
             synthetic_development_mode=bool(config and config.synthetic_development_mode),
             acknowledgement_required=requires_acknowledgement and not state.acknowledged_synthetic,
             inspection_acknowledgement_available=local_inspection and not state.acknowledged_synthetic,
+            assistant_reply=reply,
         )
 
     @app.exception_handler(SessionNotFound)

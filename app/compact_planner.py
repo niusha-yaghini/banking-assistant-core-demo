@@ -3,11 +3,11 @@
 import re
 
 from .amount_policy import UNITS, interpret_amount, whole_amount_mention
-from .contracts import PlannerInput, PlannerOutput, TASK_SLOT_MODELS
+from .contracts import PlannerInput, PlannerOutput, SimplifiedTransferSlots, TASK_SLOT_MODELS
 from .structured_proposal import SemanticProposal
 from .task_policy import (
     AMOUNT_TARGETS, OPEN_STATUSES, TRANSACTIONAL_TOOLS, TaskProposalError, explicit_confirmation,
-    matches_confirmation, next_task_decision, validate_new_task, validate_transfer_method,
+    matches_confirmation, next_task_decision, transfer_method_evidence, validate_new_task, validate_transfer_method,
 )
 
 _ASCII_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -42,7 +42,7 @@ def current_evidence(slot: str, text: str, message: str) -> dict:
 
 def derive_output(
     proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
-    *, digit_equivalence: bool = False, confirmation_enabled: bool = False,
+    *, digit_equivalence: bool = False, confirmation_enabled: bool = False, simplified_transfer: bool = False,
 ) -> PlannerOutput:
     kind = proposal["kind"]
     request = context.user_request
@@ -127,7 +127,10 @@ def derive_output(
         decision = {"type": "EXECUTE_SIMULATION"}
     else:
         intent = previous.tool if previous else tool
-        fields = TASK_SLOT_MODELS[intent].model_fields
+        slot_model = SimplifiedTransferSlots if simplified_transfer and intent == "money_transfer" else TASK_SLOT_MODELS[intent]
+        if previous is not None and not isinstance(previous.slots, slot_model):
+            raise TaskProposalError("This task uses a different transfer contract.", "incompatible_task_slots", ("slots",))
+        fields = slot_model.model_fields
         slots = previous.slots.model_dump() if previous else dict.fromkeys(fields)
         changes = dict(proposal.get("slots", {}))
         method_evidence = changes.pop("transfer_method_evidence", None)
@@ -145,6 +148,8 @@ def derive_output(
             if value is None:
                 continue
             if name == "transfer_method":
+                if slot_model is SimplifiedTransferSlots:
+                    method_evidence = transfer_method_evidence(value, message)
                 slots[name] = value
                 if method_evidence is not None:
                     entities.append(current_evidence(name, method_evidence, message))
@@ -176,7 +181,7 @@ def derive_output(
                 slots[name] = value
             entities.append(current_evidence(target, value, message))
         classification = "BANKING"
-        typed_slots = TASK_SLOT_MODELS[intent].model_validate(slots)
+        typed_slots = slot_model.model_validate(slots)
         old_slots = previous.slots if previous else None
         validate_transfer_method(typed_slots, old_slots, [method_evidence] if method_evidence else [], message)
         decision = next_task_decision(intent, typed_slots, attempt, confirmation_enabled=confirmation_enabled)

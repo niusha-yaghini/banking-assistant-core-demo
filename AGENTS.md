@@ -136,6 +136,8 @@ Allowlist provider error diagnostics. Record HTTP status, sanitized message, err
 
 The opt-in Ollama P2.2 lifecycle requires a backend-rendered operation summary and explicit approval before simulating a transfer or installment payment. Bind approval to the pending task revision and validated slots. Corrections invalidate prior approval, cancellation closes the task, and completed or failed tasks cannot execute again. Keep simulation local, record results as `SIMULATED`, and preserve selection-only behavior for other profiles and providers.
 
+P2.3 retains the confirmation lifecycle and uses versioned transfer slots for amount, recipient, method, and optional source. Ground method enums in the current message and retain source spans in Planner Output entities. Do not migrate recipient categories into payment methods. For choice-or-text replies, the backend defines options and the frontend submits the displayed label through the ordinary message pipeline.
+
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
 
 ## Performance Baseline

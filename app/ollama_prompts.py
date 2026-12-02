@@ -220,3 +220,62 @@ Open transfer awaiting final confirmation.
 User: نه مبلغش رو عوض کن به صد هزار تومان
 Output:
 {"kind":"CORRECT","tool":"money_transfer","slots":{"amount":"صد هزار تومان"}}"""
+
+P2_3 = (
+    P2_2.replace(
+        """- transfer_method: card, account, or recipient.
+- transfer_method_evidence: exact destination-related
+  phrase supporting the transfer method.
+- destination_reference: exact phrase identifying
+  the destination account or card.
+- recipient_name: exact recipient name.
+- source_reference: exact phrase identifying the source.""",
+        """- recipient: exact name or supplied destination identifier.
+- transfer_method: CARD_TO_CARD, PAYA, SATNA, or INTERNAL_TRANSFER.
+- source: optional exact phrase identifying the source.
+A destination described as a card or an account does not identify a method.
+Preserve a supplied identifier verbatim without inventing the recipient's name.
+Use CARD_TO_CARD only for an explicit کارت به کارت instruction, PAYA for پایا,
+SATNA for ساتنا, and INTERNAL_TRANSFER for انتقال داخلی.""",
+    )
+    .replace(
+        '{"kind":"CONTINUE","tool":"money_transfer","slots":{"transfer_method":"account","transfer_method_evidence":"به حساب","destination_reference":"حساب رضا"}}',
+        '{"kind":"CONTINUE","tool":"money_transfer","slots":{"recipient":"رضا"}}',
+    )
+    .replace(
+        """Whenever transfer_method is present,
+transfer_method_evidence must also be present.
+Copy its evidence from the final message.
+
+A reply containing only a recipient name supplies destination information, not a new amount.
+If an open transfer awaits its destination and the user identifies a person without specifying a card or account, use transfer_method="recipient", recipient_name, and verbatim transfer_method_evidence.
+Never repeat the amount stored in State.
+
+Open transfer with a resolved amount awaiting destination.
+User: به سارا
+Output:
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"recipient_name":"سارا","transfer_method":"recipient","transfer_method_evidence":"سارا"}}""",
+        """Return only newly supplied slot values. Never copy values from State.
+Use CONTINUE to fill a missing slot and CORRECT to replace an existing value.
+
+Open transfer awaiting a recipient.
+User: به حساب علی
+Output:
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"recipient":"علی"}}
+
+Open transfer awaiting a method.
+User: پایا
+Output:
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"transfer_method":"PAYA"}}
+
+No open task.
+User: ۵۰ هزار تومان به سارا کارت به کارت کن
+Output:
+{"kind":"START","tool":"money_transfer","slots":{"amount":"۵۰ هزار تومان","recipient":"سارا","transfer_method":"CARD_TO_CARD"}}
+
+Open transfer with a method already supplied.
+User: نه با ساتنا بفرست
+Output:
+{"kind":"CORRECT","tool":"money_transfer","slots":{"transfer_method":"SATNA"}}""",
+    )
+)

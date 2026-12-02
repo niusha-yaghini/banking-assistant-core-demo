@@ -7,7 +7,7 @@ import uvicorn
 from conftest import BALANCE, INSTALLMENT, TRANSFER, TRANSFER_MESSAGE
 
 @pytest.fixture
-def browser_page(provider_app, request):
+def browser_page(provider_app, ollama_p23_app, request):
     playwright = pytest.importorskip("playwright.sync_api")
     with playwright.sync_playwright() as driver:
         browser = driver.chromium.launch(channel="chrome")
@@ -17,7 +17,8 @@ def browser_page(provider_app, request):
             listener.listen()
             origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
             options = getattr(request, "param", {})
-            server = uvicorn.Server(uvicorn.Config(provider_app(**options), log_level="error"))
+            app = ollama_p23_app(options["p23_infer"]) if "p23_infer" in options else provider_app(**options)
+            server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
             thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
             thread.start()
             try:
@@ -34,6 +35,45 @@ def assert_snapshot(page, context):
     for field, value in context.items():
         output = page.locator("#current-history" if field == "tools_history" else f'[data-field="{field}"] pre')
         assert json.loads(output.text_content()) == value
+
+
+def _choice_inference(body):
+    proposals = {
+        "50 هزار تومان به علی بفرست": {
+            "kind": "START", "tool": "money_transfer", "slots": {"amount": "50 هزار تومان", "recipient": "علی"},
+        },
+        "پایا": {"kind": "CONTINUE", "tool": "money_transfer", "slots": {"transfer_method": "PAYA"}},
+    }
+    return proposals[body["messages"][-1]["content"]]
+
+
+@pytest.mark.parametrize("browser_page", [{"p23_infer": _choice_inference}], indirect=True)
+def test_typed_and_clicked_method_follow_the_same_pipeline(browser_page):
+    page, origin, expect = browser_page
+    page.goto(origin)
+    send = page.get_by_role("button", name="Send Message")
+    message = page.get_by_label("User message")
+    results = []
+    for click in (False, True):
+        message.fill("50 هزار تومان به علی بفرست")
+        with page.expect_response(lambda response: response.url.endswith("/messages")):
+            send.click()
+        expect(message).to_be_enabled()
+        expect(page.get_by_role("button", name="پایا", exact=True)).to_be_enabled()
+        with page.expect_response(lambda response: response.url.endswith("/messages")) as submitted:
+            if click:
+                page.get_by_role("button", name="پایا", exact=True).click()
+            else:
+                message.fill("پایا")
+                send.click()
+        assert submitted.value.request.post_data_json["message"] == "پایا"
+        assert submitted.value.json()["messages"][-2]["content"] == "پایا"
+        results.append(submitted.value.json()["inference"]["committed_task"]["slots"])
+        expect(page.get_by_role("button", name="انتقال را تایید میکنم", exact=True)).to_be_visible()
+        with page.expect_response(lambda response: response.url.endswith("/reset")):
+            page.get_by_role("button", name="Reset Conversation").click()
+    assert results[0] == results[1]
+    assert results[0]["transfer_method"] == "PAYA"
 
 
 def test_conversation_and_inspector_use_the_same_response(browser_page):

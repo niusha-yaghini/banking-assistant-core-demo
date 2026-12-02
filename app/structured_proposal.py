@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import ConfigDict, TypeAdapter, with_config
 from typing_extensions import NotRequired, TypedDict
 
-from .contracts import MessageText, ToolName
+from .contracts import MessageText, ToolName, TransferMethod
 from .planner_schema import inline_schema
 
 
@@ -41,6 +41,33 @@ class ContinueOrCorrect(TypedDict):
 
 
 @with_config(_CLOSED)
+class P23Slots(TypedDict, total=False):
+    source_type: Literal["account", "card"]
+    source_reference: MessageText
+    loan_reference: MessageText
+    installment_reference: MessageText
+    amount: MessageText
+    recipient: MessageText
+    source: MessageText
+    transfer_method: TransferMethod
+
+
+@with_config(_CLOSED)
+class P23Start(TypedDict):
+    kind: Literal["START"]
+    tool: ToolName
+    slots: NotRequired[P23Slots]
+
+
+@with_config(_CLOSED)
+class P23ContinueOrCorrect(TypedDict):
+    kind: Literal["CONTINUE", "CORRECT"]
+    tool: NotRequired[ToolName]
+    task_id: NotRequired[MessageText]
+    slots: NotRequired[P23Slots]
+
+
+@with_config(_CLOSED)
 class Cancel(TypedDict):
     kind: Literal["CANCEL"]
     tool: NotRequired[ToolName]
@@ -61,7 +88,8 @@ class Interaction(TypedDict):
 
 
 LegacyProposal = Start | ContinueOrCorrect | Cancel | Interaction
-SemanticProposal = LegacyProposal | Confirm
+P23Proposal = P23Start | P23ContinueOrCorrect | Cancel | Confirm | Interaction
+SemanticProposal = LegacyProposal | Confirm | P23Proposal
 
 _BRANCHES = {
     "START": TypeAdapter(Start),
@@ -71,13 +99,18 @@ _BRANCHES = {
     "CONFIRM": TypeAdapter(Confirm),
     "RESPOND": TypeAdapter(Interaction),
 }
-_PROPOSAL = TypeAdapter(SemanticProposal)
+_PROPOSAL = TypeAdapter(LegacyProposal | Confirm)
+_P23_PROPOSAL = TypeAdapter(P23Proposal)
+_P23_BRANCHES = {
+    **_BRANCHES, "START": TypeAdapter(P23Start),
+    "CONTINUE": TypeAdapter(P23ContinueOrCorrect), "CORRECT": TypeAdapter(P23ContinueOrCorrect),
+}
 STRUCTURED_FORMAT = inline_schema(TypeAdapter(LegacyProposal).json_schema())
 CONFIRMATION_FORMAT = inline_schema(_PROPOSAL.json_schema())
 
 
-def validate_semantic_proposal(data: object) -> SemanticProposal:
+def validate_semantic_proposal(data: object, *, simplified_transfer: bool = False) -> SemanticProposal:
     if isinstance(data, dict) and isinstance(kind := data.get("kind"), str):
-        if branch := _BRANCHES.get(kind):
+        if branch := (_P23_BRANCHES if simplified_transfer else _BRANCHES).get(kind):
             return branch.validate_python(data)
-    return _PROPOSAL.validate_python(data)
+    return (_P23_PROPOSAL if simplified_transfer else _PROPOSAL).validate_python(data)
