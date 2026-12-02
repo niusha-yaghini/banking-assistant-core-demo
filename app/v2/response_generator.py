@@ -20,8 +20,10 @@ METHOD_LABELS = {
 def render_response(request_id, message_id, outcomes, errors, answer=None):
     lines = []
     options = []
+    distinguish_tasks = sum(bool(item.prepared_summary or item.result.required_inputs) for item in outcomes) > 1
     for workflow in outcomes:
         result = workflow.result
+        prefix = f"کار {result.task_id} · " if distinguish_tasks and result.task_id else ""
         data = result.data
         balance = data if isinstance(data, BalanceResultData) else getattr(data, "balance", None)
         execution = getattr(data, "execution", None)
@@ -30,12 +32,12 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
             args = summary.operation.arguments
             fee = summary.operation.fee_rial
             method = METHOD_LABELS.get(getattr(args, "method", None), "پرداخت قسط")
-            lines.append(f"از {summary.source_label} به {summary.destination_label}، مبلغ "
+            lines.append(f"{prefix}از {summary.source_label} به {summary.destination_label}، مبلغ "
                          f"{args.amount_rial:,} ریال، روش {method}، کارمزد {fee:,} ریال، "
                          f"برداشت کل {args.amount_rial + fee:,} ریال. تأیید می‌کنید؟")
         elif result.required_inputs:
             for pending in result.required_inputs:
-                lines.append(QUESTIONS.get(pending.field, "اطلاعات این کار را مشخص کنید."))
+                lines.append(prefix + QUESTIONS.get(pending.field, "اطلاعات این کار را مشخص کنید."))
                 options.extend(option.model_copy(update={"task_id": result.task_id}) for option in pending.options)
         elif execution is not None and execution.status == ExecutionStatus.SUCCEEDED:
             lines.append(f"عملیات در شبیه‌ساز انجام شد. شماره پیگیری: {execution.transaction_id}")

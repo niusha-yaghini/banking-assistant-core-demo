@@ -1,0 +1,234 @@
+﻿"""Source-only integration cases for the isolated synthetic V2 Playground."""
+
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario
+from app.v2.playground import Playground
+
+
+def native(name, **arguments):
+    return {"function": {"name": name, "arguments": arguments}}
+
+
+class Script:
+    def __init__(self):
+        self.replies = []
+        self.requests = []
+        self.raw = []
+        self.closed = False
+        self.advertisement = ["completion", "tools"]
+
+    def handle(self, request):
+        self.requests.append(request)
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": self.advertisement})
+        item = self.replies.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        if isinstance(item, bytes):
+            body = item
+        else:
+            body = (" " + json.dumps({"done": True, "done_reason": "stop", "message": {
+                "role": "assistant", "content": item if isinstance(item, str) else "",
+                "tool_calls": item if isinstance(item, list) else [],
+            }}, ensure_ascii=False) + "\n").encode("utf-8")
+        self.raw.append(body)
+        return httpx.Response(200, content=body)
+
+    def transport(self):
+        class TrackingTransport(httpx.MockTransport):
+            def close(inner):
+                self.closed = True
+
+        return TrackingTransport(self.handle)
+
+    def chats(self):
+        return [item for item in self.requests if item.url.path == "/api/chat"]
+
+
+def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL):
+    monkeypatch.setenv("NIUSHA_V2_ENABLED", str(enabled).lower())
+    monkeypatch.setenv("NIUSHA_V2_CAPTURE", str(capture).lower())
+    monkeypatch.setattr(main, "V2Playground", lambda provider: Playground(provider, scenario=scenario))
+    app = main.create_app(v2_transport=script.transport())
+    return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+
+
+def boot(client):
+    assert client.get("/api/v2/readiness").json()["status"] == "configured"
+    assert client.post("/api/v2/readiness").json()["status"] == "advertised_ready"
+    return client.post("/api/v2/session").json()
+
+
+def send(client, script, text, proposal, action=None, *, request_id=None):
+    script.replies.append(proposal)
+    payload = {"request_id": request_id or str(uuid4()), "message": text}
+    if action is not None:
+        payload["action"] = action
+    response = client.post("/api/v2/messages", json=payload)
+    assert response.status_code == 200
+    return response.json()
+
+
+def balance(client):
+    accounts = client.get("/api/v2/banking").json()["accounts"]
+    return next(item["balance_rial"] for item in accounts if item["account_id"] == MAIN_ACCOUNT)
+
+
+def by_field(turn, field):
+    return next(item for item in turn["actions"] if item["field"] == field)
+
+
+def prepare(client, script):
+    first = send(client, script, "۲۰ هزار تومان به علی از حساب اصلی انتقال بده", [
+        native("money_transfer", amount="20 هزار تومان", recipient="علی", source="حساب اصلی"),
+    ])
+    method = next(item for item in first["actions"]
+                  if item["field"] == "transfer_method" and item["text"] == "انتقال داخلی")
+    prepared = send(client, script, method["text"], [
+        native("money_transfer", task_id=method["task_id"], transfer_method="INTERNAL_TRANSFER"),
+    ], method["action"])
+    return first, method, prepared
+
+
+def test_explicit_activation_v1_isolation_and_provider_lifespan(monkeypatch):
+    disabled = Script()
+    with client_for(monkeypatch, disabled, enabled=False) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/v2").status_code == 200
+        assert client.get("/api/v2/readiness").json() == {"status": "disabled"}
+        assert client.post("/api/v2/session").status_code == 503
+    assert not disabled.requests
+
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        assert not script.requests
+        v1 = client.post("/api/sessions")
+        assert v1.status_code == 201
+        v2 = boot(client)
+        assert client.post("/api/v2/readiness").json()["status"] == "advertised_ready"
+        assert len(script.requests) == 1
+        assert v2["session_id"] != v1.json()["session_id"]
+        assert client.get("/api/v2/session", headers={"Origin": "https://example.invalid"}).status_code == 404
+        assert client.get("/api/v2/session", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 404
+    assert script.closed
+
+
+@pytest.mark.parametrize("clicked", [True, False])
+def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkeypatch, clicked):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        first, method, prepared = prepare(client, script)
+        assert first["state"]["tasks"][0]["evidence"]["amount"]["original"] == "۲۰ هزار تومان"
+        assert balance(client) == before
+        pending = prepared["state"]["tasks"][0]
+        assert pending["evidence"]["amount"] == first["state"]["tasks"][0]["evidence"]["amount"]
+        assert pending["evidence"]["transfer_method"]["source"] == "choice"
+        stale = client.post("/api/v2/messages", json={"request_id": str(uuid4()), "message": method["text"],
+                                                     "action": method["action"]})
+        assert stale.status_code == 409 and len(script.chats()) == 2
+        action = by_field(prepared, "confirm")
+        proposal = [native("confirm_task", task_id=action["task_id"])]
+        denied = send(client, script, "بله", proposal)
+        assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert balance(client) == before
+        request_id = str(uuid4())
+        success = send(client, script, action["text"], proposal, action["action"] if clicked else None,
+                       request_id=request_id)
+        assert success["state"]["tasks"][0]["status"] == "COMPLETED"
+        assert balance(client) == before - 200_000 and len(script.chats()) == 4
+        replay = client.post("/api/v2/messages", json={"request_id": request_id, "message": action["text"],
+                             **({"action": action["action"]} if clicked else {})})
+        assert replay.json() == success and len(script.chats()) == 4
+        assert client.post("/api/v2/reset").status_code == 200
+        assert balance(client) == before - 200_000
+        assert client.get("/api/v2/trace", params={"request_id": request_id}).status_code == 404
+
+
+def test_amendment_replaces_changed_evidence_and_retires_confirmation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        _, _, prepared = prepare(client, script)
+        old = by_field(prepared, "confirm")
+        changed = send(client, script, "مبلغ را به ۳۰ هزار تومان تغییر بده", [
+            native("update_task", task_id=old["task_id"], changes={"tool": "money_transfer", "amount": "30 هزار تومان"}),
+        ])
+        assert changed["state"]["tasks"][0]["evidence"]["amount"]["original"] == "۳۰ هزار تومان"
+        assert changed["state"]["tasks"][0]["evidence"]["recipient"] == prepared["state"]["tasks"][0]["evidence"]["recipient"]
+        assert by_field(changed, "confirm")["action"] != old["action"]
+        for payload in [
+            {"message": old["text"], "action": old["action"]},
+            {"message": old["text"]},
+        ]:
+            assert client.post("/api/v2/messages", json={"request_id": str(uuid4()), **payload}).status_code == 409
+        assert len(script.chats()) == 3
+
+
+def test_scope_capture_attempt_correlation_and_failure_without_fallback(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        session = boot(client)
+        assert client.post("/api/v2/messages", json={"request_id": str(uuid4()), "message": "سلام",
+                                                    "approval": {"approved": True}}).status_code == 422
+        valid = send(client, script, "موجودی حساب اصلی", [native("balance", source_reference="حساب اصلی")])
+        successful_id = valid["response"]["request_id"]
+        exact = client.get("/api/v2/trace").json()
+        assert exact["transport"]["request"]["text"].encode() == script.chats()[0].content
+        assert exact["transport"]["response"]["text"].encode() == script.raw[0]
+        assert "tool_calls" in exact["transport"]["response"]["text"]
+        failed = send(client, script, "سلام", b' {"message": ')
+        failed_id = failed["response"]["request_id"]
+        trace = client.get("/api/v2/trace").json()
+        assert trace["trace"]["request_id"] == failed_id
+        assert trace["transport"]["response"]["text"] == ' {"message": '
+        assert failed["latest_committed_request_id"] == successful_id
+        assert len(script.chats()) == 2
+        bank = client.get("/api/v2/banking").json()
+        assert bank["customer"]["customer_id"] == PRIMARY_CUSTOMER
+        assert SECOND_CUSTOMER not in json.dumps(bank)
+        assert client.post("/api/v2/execute_transfer", json={}).status_code == 404
+        client.cookies.clear()
+        assert client.get("/api/v2/trace", params={"request_id": failed_id, "session": session["session_id"]}).status_code == 404
+        assert client.post("/api/v2/session", json={"customer_id": SECOND_CUSTOMER}).json()["session_id"] != session["session_id"]
+        assert client.get("/api/v2/trace", params={"request_id": failed_id}).status_code == 404
+
+
+def test_retention_and_disabled_capture(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "سلام", "سلام")["response"]["request_id"]
+        for _ in range(12):
+            send(client, script, "سلام", "سلام")
+        assert client.get("/api/v2/trace", params={"request_id": first}).json()["transport"]["request"]["status"] == "expired"
+
+    disabled = Script()
+    with client_for(monkeypatch, disabled, capture=False) as client:
+        boot(client)
+        send(client, disabled, "سلام", "سلام")
+        assert client.get("/api/v2/trace").json()["transport"]["response"]["status"] == "disabled"
+
+
+def test_unknown_outcome_has_read_only_reconciliation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, scenario=Scenario.TRANSACTION_TIMEOUT) as client:
+        boot(client)
+        before = balance(client)
+        _, _, prepared = prepare(client, script)
+        action = by_field(prepared, "confirm")
+        unresolved = send(client, script, action["text"], [native("confirm_task", task_id=action["task_id"])], action["action"])
+        assert unresolved["state"]["tasks"][0]["status"] == "RECONCILIATION_REQUIRED"
+        assert "نامشخص" in unresolved["response"]["message"] or "مشخص نیست" in unresolved["response"]["message"]
+        assert client.post("/api/v2/reset").status_code == 409
+        reconciled = client.post("/api/v2/reconcile", json={"task_id": action["task_id"]}).json()
+        assert reconciled["outcome"]["status"] == "SUCCEEDED"
+        assert len(script.chats()) == 3 and balance(client) == before - 200_000

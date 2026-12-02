@@ -1,0 +1,404 @@
+﻿"""Isolated loopback-only V2 Playground application boundary."""
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from ipaddress import ip_address
+from secrets import token_urlsafe
+from threading import Lock
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from pydantic import Field
+
+from .banking_fixtures import PRIMARY_CUSTOMER, Scenario, make_bank_seed
+from .banking_simulator import BankingSimulator
+from .banking_store import BankingDataStore
+from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
+from .intelligence import ProviderError
+from .ollama_provider import OllamaConfig, OllamaProvider
+from .playground_evidence import (
+    BoundInteraction, Interaction, current_interaction, fingerprint, projected_interaction,
+    record_playground_evidence, validate_playground_evidence, verifies_approval,
+)
+from .runtime import build_runtime
+from .state import TaskStatus
+from .system_prompt import PROMPT_VERSION
+
+_COOKIE = "niusha_v2"
+_IN_FLIGHT = {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
+_PRIVATE_FIELDS = {"idempotency_key", "approval_reference", "reconciliation_id"}
+
+
+class MessageSubmission(Contract):
+    request_id: UUID = Field(strict=False)
+    message: Text = Field(max_length=4000)
+    action: Identifier | None = None
+
+
+class ReconciliationSubmission(Contract):
+    task_id: Identifier
+
+
+@dataclass
+class _BrowserSession:
+    session_id: str = field(default_factory=lambda: uuid4().hex)
+    lock: Lock = field(default_factory=Lock)
+    presentations: dict[str, Interaction] = field(default_factory=dict)
+    submitted: dict[str, tuple[MessageSubmission, dict]] = field(default_factory=dict)
+    active: bool = True
+
+    def scope(self, request_id=None, interaction=None):
+        return RequestContext(
+            request_id=request_id or str(uuid4()), customer_id=PRIMARY_CUSTOMER, session_id=self.session_id,
+            reply_to_message_id=interaction.message_id if interaction and interaction.field == "confirm" else None,
+            reply_to_confirmation_id=interaction.value if interaction and interaction.field == "confirm" else None,
+        )
+
+
+def _public(value):
+    if isinstance(value, dict):
+        return {key: _public(item) for key, item in value.items() if key not in _PRIVATE_FIELDS}
+    if isinstance(value, list):
+        return [_public(item) for item in value]
+    return value
+
+
+class Playground:
+    def __init__(self, provider, *, scenario=Scenario.NORMAL):
+        self.provider = provider
+        self.banking = BankingDataStore(make_bank_seed(scenario))
+        self.bank = BankingSimulator(self.banking, scenario=scenario)
+        self.runtime = build_runtime(
+            provider, self.bank, model=provider.config.model, verify_approval=verifies_approval,
+            validate_semantics=validate_playground_evidence, record_evidence=record_playground_evidence,
+            interaction_context=projected_interaction,
+        )
+        self.lock = Lock()
+        self.readiness_lock = Lock()
+        self.sessions: dict[str, _BrowserSession] = {}
+        self.readiness = {"status": "configured"}
+
+    def readiness_status(self):
+        with self.readiness_lock:
+            return dict(self.readiness)
+
+    def discover(self, refresh=False):
+        with self.readiness_lock:
+            if self.readiness["status"] != "configured" and not refresh:
+                return dict(self.readiness)
+            try:
+                advertisement = self.provider.discover_capabilities(refresh=refresh)
+            except ProviderError as failure:
+                statuses = {"OLLAMA_MODEL_UNAVAILABLE": "model_unavailable",
+                            "OLLAMA_REMOTE_MODEL": "native_tools_unsupported"}
+                self.readiness = {"status": statuses.get(failure.error.code, "provider_unavailable"),
+                                  "error": failure.error.model_dump(mode="json")}
+            else:
+                status = {True: "advertised_ready", False: "native_tools_unsupported",
+                          None: "capability_unknown"}[advertisement.native_tools]
+                self.readiness = {"status": status, "advertisement": advertisement.model_dump(mode="json")}
+            return dict(self.readiness)
+
+    def provision(self, response):
+        token = token_urlsafe(32)
+        session = _BrowserSession()
+        self.runtime.stores.create(session.scope())
+        with self.lock:
+            self.sessions[token] = session
+        response.set_cookie(_COOKIE, token, httponly=True, samesite="strict", path="/api/v2")
+        return session
+
+    def lookup(self, request):
+        with self.lock:
+            return self.sessions.get(request.cookies.get(_COOKIE, ""))
+
+    def snapshot(self, session):
+        scope = session.scope()
+        state = self.runtime.stores.load(scope)
+        chat, _ = self.runtime.stores.history(scope)
+        return {
+            "architecture": "V2", "session_id": scope.session_id,
+            "state": _public(state.model_dump(mode="json")),
+            "chat": [record.model_dump(mode="json") for record in chat],
+            "latest_committed_request_id": chat[-1].request_id if chat else None,
+            "actions": self.actions(session, state),
+        }
+
+    def banking_view(self, scope):
+        state = self.banking.snapshot()
+        owner = scope.customer_id
+        accounts = [item for item in state.accounts.values() if item.customer_id == owner]
+        account_ids = {item.account_id for item in accounts}
+        loans = [item for item in state.loans.values() if item.customer_id == owner]
+        loan_ids = {item.loan_id for item in loans}
+        recipients = [{"recipient_id": item.recipient_id, "name": item.name,
+                       "destination_type": item.destination.kind, "active": item.active}
+                      for item in state.recipients.values() if item.customer_id == owner]
+        transactions = []
+        for item in state.transactions.values():
+            if item.customer_id != owner:
+                continue
+            record = item.model_dump(mode="json", exclude={"postings"})
+            record["postings"] = [
+                posting.model_dump(mode="json", exclude={"reference"} if posting.reference not in account_ids else set())
+                for posting in item.postings
+            ]
+            transactions.append(record)
+        return _public({
+            "customer": state.customers[owner].model_dump(mode="json"),
+            "accounts": [item.model_dump(mode="json") for item in accounts],
+            "cards": [item.model_dump(mode="json") for item in state.cards.values() if item.account_id in account_ids],
+            "recipients": recipients,
+            "loans": [item.model_dump(mode="json") for item in loans],
+            "installments": [item.model_dump(mode="json") for item in state.installments.values() if item.loan_id in loan_ids],
+            "transactions": transactions,
+            "execution_status": [record.outcome.model_dump(mode="json")
+                                 for (customer, _), record in state.idempotency.items() if customer == owner],
+        })
+
+    @staticmethod
+    def is_current(item, state):
+        task = next((task for task in state.tasks if task.task_id == item.task_id), None)
+        if task is None or task.revision != item.revision:
+            return False
+        if item.field == "confirm":
+            binding = task.confirmation
+            return bool(
+                binding and task.status == TaskStatus.AWAITING_CONFIRMATION and binding.consumed_at is None
+                and binding.presented_at <= datetime.now(UTC) < binding.expires_at
+                and binding.assistant_message_id == item.message_id and binding.confirmation_id == item.value
+                and item.fingerprint == fingerprint(binding.prepared_operation)
+            )
+        return task.status == TaskStatus.COLLECTING_INFORMATION and any(pending.field == item.field and any(
+            option.value == item.value and option.label == item.label for option in pending.options
+        ) for pending in task.pending_inputs)
+
+    def actions(self, session, state):
+        return [{"action": item.token, "task_id": item.task_id, "task_revision": item.revision,
+                 "assistant_message_id": item.message_id, "field": item.field, "text": item.label}
+                for item in session.presentations.values() if self.is_current(item, state)]
+
+    def add_presentations(self, session, answer, state):
+        if answer.assistant_message_id is None:
+            return
+        tasks = {item.task_id: item for item in state.tasks}
+        session.presentations = {key: item for key, item in session.presentations.items() if self.is_current(item, state)}
+        for reference in answer.confirmations:
+            task = tasks[reference.task_id]
+            binding = task.confirmation
+            if binding and binding.assistant_message_id == answer.assistant_message_id:
+                token = token_urlsafe(24)
+                public_code = binding.confirmation_id.translate(str.maketrans("0123456789", "ghijklmnop"))
+                phrase = f"تأیید عملیات {public_code}"
+                session.presentations[token] = Interaction(token, task.task_id, task.revision,
+                                                           binding.assistant_message_id, "confirm", phrase,
+                                                           binding.confirmation_id, fingerprint(binding.prepared_operation))
+        for option in answer.options:
+            task = tasks.get(option.task_id)
+            if task is None:
+                continue
+            fields = [pending.field for pending in task.pending_inputs if any(
+                (item.label, item.value) == (option.label, option.value) for item in pending.options
+            )]
+            if len(fields) == 1:
+                token = token_urlsafe(24)
+                session.presentations[token] = Interaction(token, task.task_id, task.revision,
+                                                           answer.assistant_message_id, fields[0], option.label, option.value)
+
+    def submit(self, session, payload):
+        request_id = str(payload.request_id)
+        old = session.submitted.get(request_id)
+        if old:
+            if payload != old[0]:
+                raise HTTPException(409, detail="REQUEST_ID_REUSE")
+            return {"response": old[1], **self.snapshot(session)}
+        # Stale browser actions fail before inference; the supplied handle alone never approves a write.
+        state = self.runtime.stores.load(session.scope())
+        if payload.action is not None:
+            item = session.presentations.get(payload.action)
+            if item is None or item.label != payload.message or not self.is_current(item, state):
+                raise HTTPException(409, detail="STALE_INTERACTION")
+        else:
+            item = next((value for value in session.presentations.values()
+                         if value.field == "confirm" and value.label == payload.message), None)
+            if (item is not None and not self.is_current(item, state)) or (item is None and payload.message.startswith("تأیید عملیات ")):
+                raise HTTPException(409, detail="STALE_INTERACTION")
+        context = session.scope(request_id, item)
+        marker = current_interaction.set(BoundInteraction(session.session_id, request_id, item) if item else None)
+        try:
+            answer = self.runtime.process(AgentRequest(context=context, message=payload.message), context)
+        finally:
+            current_interaction.reset(marker)
+        self.add_presentations(session, answer, self.runtime.stores.load(context))
+        result = answer.model_dump(mode="json")
+        session.submitted[request_id] = (payload, result)
+        return {"response": result, **self.snapshot(session)}
+
+
+def _loopback(value):
+    try:
+        return value == "localhost" or ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def _allow_local(request):
+    server = request.scope.get("server")
+    origin = request.headers.get("origin")
+    return (request.client is not None and _loopback(request.client.host) and server is not None
+            and _loopback(server[0]) and _loopback(request.url.hostname)
+            and not any(name == "forwarded" or name.startswith("x-forwarded-") for name in request.headers)
+            and request.headers.get("sec-fetch-site") != "cross-site"
+            and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}"))
+
+
+def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive):
+    def no_store(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+
+    router = APIRouter(dependencies=[Depends(no_store)])
+
+    def local(request):
+        if not local_development or not _allow_local(request):
+            raise HTTPException(404)
+
+    def playground(request):
+        local(request)
+        active = get_playground()
+        if active is None:
+            raise HTTPException(503, detail="V2_DISABLED")
+        return active
+
+    def session_for(active, request):
+        session = active.lookup(request)
+        if session is None:
+            raise HTTPException(404, detail="V2_SESSION_UNAVAILABLE")
+        return session
+
+    def check_session(session):
+        if not session.active:
+            raise HTTPException(404, detail="V2_SESSION_UNAVAILABLE")
+
+    @router.get("/v2", include_in_schema=False)
+    def page(request: Request):
+        local(request)
+        return FileResponse(static / "v2.html", headers={"Cache-Control": "no-store"})
+
+    @router.get("/api/v2/readiness")
+    def readiness(request: Request):
+        local(request)
+        active = get_playground()
+        return active.readiness_status() if active else {"status": "disabled"}
+
+    @router.post("/api/v2/readiness")
+    def discover(request: Request, refresh: bool = False):
+        return playground(request).discover(refresh=refresh)
+
+    @router.post("/api/v2/session")
+    def initialize(request: Request, response: Response):
+        active = playground(request)
+        session = active.lookup(request) or active.provision(response)
+        with session.lock:
+            check_session(session)
+            return active.snapshot(session)
+
+    @router.get("/api/v2/session")
+    def snapshot(request: Request):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            return active.snapshot(session)
+
+    @router.post("/api/v2/messages")
+    def message(request: Request, payload: MessageSubmission):
+        active = playground(request)
+        session = session_for(active, request)
+        if sensitive(payload.message):
+            raise HTTPException(422, detail="SENSITIVE_INPUT")
+        if active.readiness_status()["status"] != "advertised_ready":
+            raise HTTPException(503, detail="V2_NOT_READY")
+        with session.lock:
+            check_session(session)
+            return active.submit(session, payload)
+
+    @router.get("/api/v2/trace")
+    def trace(request: Request, request_id: UUID | None = None):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            scope = session.scope(str(request_id) if request_id else None)
+            record = active.runtime.stores.trace(scope) if request_id else active.runtime.stores.latest_trace(scope)
+            if record is None:
+                if request_id:
+                    raise HTTPException(404, detail="TRACE_UNAVAILABLE")
+                return {"trace": None}
+            trace_data = _public(record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}))
+            bodies = {}
+            for direction in ("request", "response"):
+                raw = getattr(record, f"raw_{direction}_body")
+                status = record.stages.get(f"transport_{direction}")
+                if raw is None:
+                    if status == "withheld":
+                        status = ("nonlocal_response" if record.error and record.error.code == "OLLAMA_REMOTE_MODEL"
+                                  else "oversized")
+                    if status is None:
+                        status = ("disabled" if not active.provider.config.capture_synthetic_transport
+                                  else "provider_body_unavailable")
+                    bodies[direction] = {"status": status, "text": None,
+                                         "error": record.error.code if record.error else None}
+                    continue
+                try:
+                    bodies[direction] = {"status": "exact", "text": raw.decode("utf-8")}
+                except UnicodeDecodeError:
+                    bodies[direction] = {"status": "non_utf8", "text": None}
+            return {"trace": trace_data, "transport": bodies}
+
+    @router.get("/api/v2/configuration")
+    def configuration(request: Request):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            return {"architecture": "V2", "provider": "ollama", "prompt_version": PROMPT_VERSION,
+                    "settings": active.provider.config.model_dump(mode="json"), "readiness": active.readiness_status(),
+                    "locally_verified": False,
+                    "tools": [item.model_dump(mode="json") for item in active.runtime.registry.definitions()]}
+
+    @router.get("/api/v2/banking")
+    def banking(request: Request):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            return active.banking_view(session.scope())
+
+    @router.post("/api/v2/reset")
+    def reset(request: Request, response: Response):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            state = active.runtime.stores.load(session.scope())
+            if any(task.status in _IN_FLIGHT for task in state.tasks):
+                raise HTTPException(409, detail="RECONCILIATION_REQUIRED")
+            session.active = False
+            with active.lock:
+                active.sessions.pop(request.cookies[_COOKIE], None)
+            active.runtime.stores.discard(session.scope())
+            return active.snapshot(active.provision(response))
+
+    @router.post("/api/v2/reconcile")
+    def reconcile(request: Request, payload: ReconciliationSubmission):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            outcome = active.runtime.reconcile(session.scope(), payload.task_id)
+            if outcome is None:
+                raise HTTPException(409, detail="OUTCOME_UNAVAILABLE")
+            return {"outcome": _public(outcome.model_dump(mode="json")), **active.snapshot(session)}
+
+    app.include_router(router)

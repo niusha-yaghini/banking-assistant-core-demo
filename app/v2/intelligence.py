@@ -26,6 +26,7 @@ class LLMToolCall(Contract):
     call_id: Identifier
     name: Identifier
     arguments: dict[str, JsonValue]
+    provider_index: int | None = Field(default=None, ge=0)
 
 
 class LLMMessage(Contract):

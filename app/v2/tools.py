@@ -208,15 +208,15 @@ class ToolRegistry:
 def initial_registry() -> ToolRegistry:
     registry = ToolRegistry()
     tools = (
-        BaseTool("balance", "Start or resume a balance inquiry for a user-specified account or card.",
+        BaseTool("balance", "Start a balance inquiry or fill missing information using an existing task ID.",
                  BalanceInput, BalanceResultData, ToolMetadata("read")),
-        BaseTool("money_transfer", "Start or fill missing details for a transfer. Do not infer a rail from a destination reference.",
+        BaseTool("money_transfer", "Start a transfer or fill missing information using an existing task ID. A recipient reference does not select a transfer method.",
                  MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True)),
-        BaseTool("installment_payment", "Start or fill missing details for an installment payment.",
+        BaseTool("installment_payment", "Start an installment payment task or fill missing information using an existing task ID.",
                  InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True)),
         BaseTool("update_task", "Request an explicit correction to editable input on an existing task.",
                  UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),
-        BaseTool("confirm_task", "Propose confirmation of the previously presented summary for an existing task.",
+        BaseTool("confirm_task", "Propose confirmation of a previously presented summary for an existing task. This does not authorize execution.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management", True)),
         BaseTool("cancel_task", "Request cancellation of an existing task.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management")),

@@ -66,7 +66,7 @@ h2 { margin: 0; font-size: 1.1rem; }
 }
 .panel-header { justify-content: space-between; padding: 1rem 1.2rem; border-bottom: 1px solid var(--line); }
 
-#conversation-log {
+#conversation-log, #v2-log {
   display: flex;
   flex-direction: column;
   gap: .65rem;

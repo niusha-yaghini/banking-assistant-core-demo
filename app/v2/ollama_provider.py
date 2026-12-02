@@ -1,0 +1,279 @@
+﻿"""Loopback-only Ollama native chat transport for V2."""
+
+import json
+import re
+from contextlib import closing
+from threading import Lock
+from time import perf_counter
+
+import httpx
+from pydantic import ConfigDict, Field, ValidationError, model_validator
+
+from .contracts import Contract, ErrorCategory, Identifier, StructuredError
+from .intelligence import (
+    InferenceMetadata, LLMRequest, LLMResponse, LLMToolCall, ModelCapabilities, ProviderError, TransportCapture,
+)
+
+
+_CAPTURE_LIMIT = 128 * 1024
+_RESPONSE_LIMIT = 2 * 1024 * 1024
+_GENERATED_PREFIX = "ollama-generated:"
+
+
+class OllamaConfig(Contract):
+    model_config = ConfigDict(frozen=True)
+
+    model: Identifier = "qwen2.5:14b-instruct"
+    base_url: str = "http://127.0.0.1:11434"
+    timeout_seconds: float = Field(default=180, gt=0, allow_inf_nan=False)
+    temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
+    top_p: float = Field(default=0.8, ge=0, le=1)
+    top_k: int = Field(default=20, ge=0, le=2**31 - 1)
+    min_p: float = Field(default=0.0, ge=0, le=1)
+    seed: int = Field(default=42, ge=0, le=2**31 - 1)
+    max_output_tokens: int = Field(default=256, gt=0, le=2**31 - 1)
+    num_thread: int = Field(default=8, gt=0)
+    num_gpu: int = Field(default=0, ge=0)
+    num_ctx: int = Field(default=4096, gt=0)
+    keep_alive: str = Field(default="30m", pattern=r"^(?:0|-1|[0-9]+(?:ms|s|m|h))$")
+    think: bool | Identifier | None = None
+    capture_synthetic_transport: bool = False
+
+    @model_validator(mode="after")
+    def check_local_route(self):
+        origin = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?", self.base_url)
+        if origin is None or (origin[1] is not None and not 1 <= int(origin[1]) <= 65535):
+            raise ValueError("Ollama requires a literal loopback HTTP origin.")
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]*", self.model)
+                or re.search(r"(?i)(?:^|[.:-])cloud(?:$|[.:-])", self.model)):
+            raise ValueError("Ollama requires an explicit local model tag.")
+        return self
+
+
+class OllamaAdvertisement(Contract):
+    model_config = ConfigDict(frozen=True)
+
+    native_tools: bool | None = None
+    thinking: bool | None = None
+    thinking_values: tuple[bool | Identifier, ...] = ()
+
+
+def _failure(code: str, message: str, *, invalid_output: bool = False) -> ProviderError:
+    category = ErrorCategory.INVALID_INTELLIGENCE_OUTPUT if invalid_output else ErrorCategory.PROVIDER_FAILURE
+    return ProviderError(StructuredError(category=category, code=code, message=message))
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key.")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(_value):
+    raise ValueError("Invalid JSON constant.")
+
+
+class OllamaProvider:
+    def __init__(self, config: OllamaConfig, *, transport: httpx.BaseTransport | None = None):
+        self.config = OllamaConfig.model_validate(config.model_dump())
+        self._client = httpx.Client(
+            base_url=self.config.base_url, timeout=self.config.timeout_seconds,
+            transport=transport, trust_env=False, follow_redirects=False,
+            headers={"Content-Type": "application/json", "Accept-Encoding": "identity"},
+        )
+        self._metadata_lock = Lock()
+        self._advertisement: OllamaAdvertisement | None = None
+
+    def close(self):
+        self._client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.close()
+
+    def discover_capabilities(self, *, refresh: bool = False) -> OllamaAdvertisement:
+        """Explicit /api/show metadata discovery. A missing list leaves capabilities unknown."""
+        with self._metadata_lock:
+            if self._advertisement is not None and not refresh:
+                return self._advertisement
+            self._advertisement = None
+            payload, _ = self._post("/api/show", {"model": self.config.model})
+            if payload.get("remote_host") or payload.get("remote_model"):
+                raise _failure("OLLAMA_REMOTE_MODEL", "تنها مدل نصب‌شده محلی مجاز است.")
+            capabilities = payload.get("capabilities")
+            thinking = payload.get("thinking")
+            values = thinking.get("values", []) if isinstance(thinking, dict) else []
+            if not isinstance(values, list) or any(
+                type(value) is not bool and (not isinstance(value, str) or not value or any(c.isspace() for c in value))
+                for value in values
+            ):
+                raise _failure("INVALID_OLLAMA_METADATA", "فراداده قابلیت‌های مدل معتبر نیست.")
+            if capabilities is None:
+                self._advertisement = OllamaAdvertisement()
+            elif isinstance(capabilities, list) and all(isinstance(item, str) for item in capabilities):
+                self._advertisement = OllamaAdvertisement(
+                    native_tools="tools" in capabilities, thinking="thinking" in capabilities,
+                    thinking_values=tuple(values),
+                )
+            else:
+                raise _failure("INVALID_OLLAMA_METADATA", "فراداده قابلیت‌های مدل معتبر نیست.")
+            return self._advertisement
+
+    def capabilities(self) -> ModelCapabilities:
+        with self._metadata_lock:
+            advertised = self._advertisement
+        return ModelCapabilities(
+            native_tool_calling=advertised is not None and advertised.native_tools is True,
+            multiple_tool_calls=False, structured_output=False, context_tokens=self.config.num_ctx,
+        )
+
+    def generate(self, request: LLMRequest) -> LLMResponse:
+        return self.generate_with_capture(request, None)
+
+    def generate_with_capture(self, request: LLMRequest, capture: TransportCapture | None) -> LLMResponse:
+        with self._metadata_lock:
+            advertised = self._advertisement
+        if request.model != self.config.model:
+            raise _failure("OLLAMA_CONFIGURATION_MISMATCH", "مدل درخواست با تنظیمات ارائه‌دهنده یکسان نیست.")
+        if advertised is None or (request.tools and advertised.native_tools is None):
+            raise _failure("OLLAMA_CAPABILITY_UNKNOWN", "قابلیت ابزار مدل محلی هنوز مشخص نشده است.")
+        if request.tools and advertised.native_tools is False:
+            raise _failure("OLLAMA_NATIVE_TOOLS_UNSUPPORTED", "مدل محلی از ابزارهای بومی پشتیبانی نمی‌کند.")
+        if self.config.think is not None and (advertised.thinking is not True or
+                                             self.config.think not in advertised.thinking_values):
+            raise _failure("OLLAMA_THINKING_UNSUPPORTED", "تنظیم تفکر برای این مدل تأیید نشده است.")
+        body = self._body(request)
+        result, elapsed = self._post("/api/chat", body, capture=capture if self.config.capture_synthetic_transport else None)
+        return self._adapt(request.request_id, result, elapsed, body["options"]["num_predict"])
+
+    def _body(self, request: LLMRequest) -> dict:
+        config = self.config
+        generation = request.generation_config
+        temperature = config.temperature if generation.temperature is None else generation.temperature
+        seed = config.seed if generation.seed is None else generation.seed
+        budget = config.max_output_tokens if generation.max_output_tokens is None else generation.max_output_tokens
+        if not (0 <= temperature <= 2 and 0 <= seed <= 2**31 - 1 and 0 < budget <= 2**31 - 1):
+            raise _failure("INVALID_OLLAMA_GENERATION_CONFIG", "تنظیمات تولید مدل محلی معتبر نیست.")
+        if any(message.role == "tool" or message.tool_calls for message in request.messages):
+            raise _failure("OLLAMA_HISTORY_ASSOCIATION_UNSUPPORTED", "تاریخچه بومی ابزار برای این مسیر تعریف نشده است.")
+        body = {
+            "model": config.model,
+            "messages": [{"role": item.role, "content": item.content} for item in request.messages],
+            "tools": [{"type": "function", "function": definition.model_dump(mode="json")}
+                      for definition in request.tools],
+            "stream": False,
+            "options": {"temperature": temperature, "top_p": config.top_p, "top_k": config.top_k,
+                        "min_p": config.min_p, "seed": seed, "num_predict": budget, "num_thread": config.num_thread,
+                        "num_gpu": config.num_gpu, "num_ctx": config.num_ctx},
+            "keep_alive": config.keep_alive,
+        }
+        if config.think is not None:
+            body["think"] = config.think
+        return body
+
+    def _post(self, path, payload, *, capture=None):
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        request = self._client.build_request("POST", path, content=body)
+        started = perf_counter()
+        if capture is not None:
+            sent = request.content
+            capture("request", sent if len(sent) <= _CAPTURE_LIMIT else None)
+        try:
+            with closing(self._client.send(request, stream=True)) as response:
+                content = bytearray()
+                # MockTransport may supply an already buffered response.
+                chunks = (response.content,) if response.is_stream_consumed else response.iter_raw()
+                for chunk in chunks:
+                    if len(content) + len(chunk) > _RESPONSE_LIMIT:
+                        if capture is not None:
+                            capture("response", None)
+                        raise _failure("OLLAMA_RESPONSE_TOO_LARGE", "پاسخ مدل محلی بیش از حد بزرگ است.")
+                    content.extend(chunk)
+                raw = bytes(content)
+                if capture is not None:
+                    capture("response", raw if len(raw) <= _CAPTURE_LIMIT else None)
+                if response.status_code == 404:
+                    raise _failure("OLLAMA_MODEL_UNAVAILABLE", "مدل یا مسیر محلی Ollama در دسترس نیست.")
+                if not response.is_success:
+                    raise _failure("OLLAMA_HTTP_ERROR", "درخواست Ollama با خطای HTTP روبه‌رو شد.")
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise _failure("OLLAMA_UNSUPPORTED_ENCODING", "قالب انتقال پاسخ مدل پشتیبانی نمی‌شود.")
+        except httpx.TimeoutException as exc:
+            raise _failure("OLLAMA_TIMEOUT", "مهلت درخواست Ollama به پایان رسید.") from exc
+        except httpx.ConnectError as exc:
+            raise _failure("OLLAMA_CONNECTION_FAILED", "اتصال به Ollama برقرار نشد.") from exc
+        except httpx.HTTPError as exc:
+            raise _failure("OLLAMA_TRANSPORT_ERROR", "انتقال پاسخ Ollama با خطا روبه‌رو شد.") from exc
+        try:
+            result = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+            if not isinstance(result, dict) or "error" in result:
+                raise ValueError("Expected a response object.")
+        except (ValueError, RecursionError) as exc:
+            raise _failure("INVALID_OLLAMA_RESPONSE", "ساختار پاسخ Ollama معتبر نیست.", invalid_output=True) from exc
+        if path == "/api/chat" and (result.get("remote_host") or result.get("remote_model")):
+            if capture is not None:
+                capture("response", None)
+            raise _failure("OLLAMA_REMOTE_MODEL", "پاسخ از مسیر مدل محلی دریافت نشد.")
+        return result, (perf_counter() - started) * 1000
+
+    @staticmethod
+    def _adapt(request_id, payload, elapsed, budget):
+        reason = payload.get("done_reason")
+        counts = (payload.get("prompt_eval_count"), payload.get("eval_count"))
+        if (payload.get("done") is not True or reason not in (None, "stop", "tool_calls")
+                or (reason is None and type(counts[1]) is int and counts[1] >= budget)):
+            raise _failure("OLLAMA_INCOMPLETE_GENERATION", "پاسخ مدل کامل نشده است.", invalid_output=True)
+        message = payload.get("message")
+        if (not isinstance(message, dict) or message.get("role") != "assistant"
+                or not isinstance(message.get("content", ""), str)):
+            raise _failure("INVALID_OLLAMA_MESSAGE", "پیام دستیار معتبر نیست.", invalid_output=True)
+        raw_calls = message.get("tool_calls", [])
+        calls = []
+        seen = set()
+        try:
+            if not isinstance(raw_calls, list):
+                raise ValueError("Expected a native call list.")
+            for index, entry in enumerate(raw_calls, 1):
+                if not isinstance(entry, dict) or entry.get("type", "function") != "function":
+                    raise ValueError("Expected a native function call.")
+                function = entry.get("function")
+                if not isinstance(function, dict) or not isinstance(function.get("arguments"), dict):
+                    raise ValueError("Expected an argument object.")
+                provider_id = entry.get("id")
+                if "id" in entry and (not isinstance(provider_id, str) or provider_id.startswith(_GENERATED_PREFIX)):
+                    raise ValueError("Invalid provider call ID.")
+                call_id = provider_id if "id" in entry else f"{_GENERATED_PREFIX}{request_id}:{index}"
+                call = LLMToolCall(call_id=call_id, name=function.get("name"), arguments=function["arguments"],
+                                   provider_index=function.get("index"))
+                if call_id in seen:
+                    raise ValueError("Duplicate call ID.")
+                seen.add(call_id)
+                calls.append(call)
+            if reason == "tool_calls" and not calls:
+                raise ValueError("Missing declared tool calls.")
+        except (ValueError, RecursionError) as exc:
+            raise _failure("MALFORMED_OLLAMA_TOOL_CALL", "ساختار فراخوانی ابزار Ollama معتبر نیست.",
+                           invalid_output=True) from exc
+        try:
+            durations = {}
+            for source, target in (("total_duration", "total_duration_ms"), ("load_duration", "load_duration_ms"),
+                                   ("prompt_eval_duration", "prompt_eval_duration_ms"),
+                                   ("eval_duration", "generation_duration_ms")):
+                value = payload.get(source)
+                if value is not None:
+                    if type(value) is not int or value < 0:
+                        raise ValueError("Invalid duration.")
+                    durations[target] = value / 1_000_000
+            return LLMResponse(
+                request_id=request_id, answer=message.get("content") or None, tool_calls=calls,
+                metadata=InferenceMetadata(provider="ollama", model=payload.get("model"), finish_reason=reason,
+                                           prompt_tokens=counts[0], completion_tokens=counts[1],
+                                           latency_ms=elapsed, **durations),
+            )
+        except (ValidationError, ValueError, OverflowError) as exc:
+            raise _failure("INVALID_OLLAMA_RESPONSE", "پاسخ مدل قابل استفاده نیست.", invalid_output=True) from exc

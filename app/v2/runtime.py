@@ -2,20 +2,21 @@
 
 import json
 from datetime import UTC, datetime
+from time import perf_counter
 from typing import Protocol
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
-from .context import AgentContext, ContextState, ContextTask
+from .context import AgentContext, ContextState, ContextTask, ContextToolOutcome
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response
 from .state import ConfirmationState, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
-from .system_prompt import SYSTEM_PROMPT
+from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
 from .workflows import VerifiedApproval
@@ -38,7 +39,8 @@ class AgentRuntime:
     def __init__(self, provider: LLMProvider, bank: BankingService, registry, stores: MemoryStores, *,
                  model: str, generation: GenerationConfig | None = None,
                  verify_approval: ApprovalVerifier | None = None, validate_semantics: SemanticValidator | None = None,
-                 respond=render_response, clock=lambda: datetime.now(UTC)):
+                 respond=render_response, clock=lambda: datetime.now(UTC), record_evidence=None,
+                 interaction_context=None):
         self.provider = provider
         self.bank = bank
         self.registry = registry
@@ -49,6 +51,8 @@ class AgentRuntime:
         self.validate_semantics = validate_semantics
         self.respond = respond
         self.clock = clock
+        self.record_evidence = record_evidence
+        self.interaction_context = interaction_context
 
     def process(self, request: AgentRequest, trusted_request_context: RequestContext):
         context = trusted_request_context
@@ -69,9 +73,11 @@ class AgentRuntime:
             state = self.stores.load(context)
             trace = TraceRecord(session_id=context.session_id, request_id=context.request_id, state_before=state)
             trace.stages["agent_request"] = request.model_dump(mode="json")
+            started = perf_counter()
             try:
                 return self._turn(request, state, presentation, trace)
             finally:
+                trace.stages["runtime_duration_ms"] = (perf_counter() - started) * 1000
                 self.stores.record(context, trace)
 
     def _turn(self, request, state, presentation, trace):
@@ -80,13 +86,16 @@ class AgentRuntime:
         logical, llm_request = self._context(request, state, chat, history)
         trace.stages["logical_context"] = logical.model_dump(mode="json")
         trace.stages["llm_request"] = llm_request.model_dump(mode="json")
+        trace.stages["prompt_version"] = PROMPT_VERSION
+
         def capture(direction, body):
             if direction == "request":
                 trace.raw_request_body = body
             else:
                 trace.raw_response_body = body
-            trace.stages[f"transport_{direction}"] = "captured" if body is not None else "size_limit"
+            trace.stages[f"transport_{direction}"] = "captured" if body is not None else "withheld"
 
+        trace.stages["inference_invocations"] = 1
         try:
             generate_with_capture = getattr(self.provider, "generate_with_capture", None)
             raw = (self.provider.generate(llm_request) if generate_with_capture is None
@@ -105,14 +114,17 @@ class AgentRuntime:
             return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
                                          "INVALID_INTELLIGENCE_OUTPUT", "پاسخ مدل قابل استفاده نیست.")
         trace.intelligence_output = response
-        batch = list(preflight(state, response.tool_calls, self.registry))
+        structural = list(preflight(state, response.tool_calls, self.registry))
+        batch = structural
         if self.validate_semantics is not None:
             batch = [(call, args, task, issue or self._semantic_error(request, call, args, task))
                      for call, args, task, issue in batch]
         blocked = any(issue for _, _, _, issue in batch)
         trace.stages["preflight"] = [
             {"call_id": call.call_id, "task_id": task.task_id if task else None,
-             "error": issue.code if issue else None} for call, _, task, issue in batch
+             "structural_or_binding_error": structural[index][3].code if structural[index][3] else None,
+             "semantic_error": issue.code if issue and not structural[index][3] else None}
+            for index, (call, _, task, issue) in enumerate(batch)
         ]
         message_id = uuid4().hex
         outcomes, issues, records = {}, [], {}
@@ -129,8 +141,9 @@ class AgentRuntime:
                 elif presentation is not None and task is not None and task.task_id == presentation.task_id:
                     result, base, state, issue = self._confirm(request, call, args, task, base, presentation, trace)
                 else:
+                    trace.stages["approval"] = "presentation_unbound"
                     issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
-                                  "تأیید معتبر برای همین خلاصه لازم است.")
+                                  "برای تأیید از گزینه یا عبارت دقیق کنار همین خلاصه استفاده کنید.")
             elif issue is None:
                 new_id = uuid4().hex if task is None else None
                 try:
@@ -138,6 +151,12 @@ class AgentRuntime:
                         args, context, call_id=call.call_id, task=task, new_task_id=new_id,
                     )
                     self._check_result(call, result)
+                    if self.record_evidence is not None and result.proposed_task is not None:
+                        proposed = result.proposed_task
+                        evidence = self.record_evidence(request, args, task, proposed)
+                        result = result.model_copy(update={
+                            "proposed_task": with_task(proposed, evidence=evidence),
+                        })
                     state = apply_transition(state, task, result, context, message_id, self.clock(), new_task_id=new_id)
                 except Exception:
                     result = None
@@ -203,8 +222,13 @@ class AgentRuntime:
             ),
             tools_catalog=list(self.registry.definitions()),
             # Exclude arguments, receipts, balances and execution grants from projected results.
-            tools_history=[item.result.model_copy(update={"data": None, "error": None})
-                           for item in history[-6:] if item.result and item.result.status != "RECONCILIATION_REQUIRED"],
+            tools_history=[
+                ContextToolOutcome(call_id=item.call_id, tool=item.result.tool, task_id=item.task_id,
+                                   status=item.result.status,
+                                   awaiting_fields=[pending.field for pending in item.result.required_inputs])
+                for item in history[-6:] if item.result is not None
+            ],
+            experiment=self.interaction_context() if self.interaction_context is not None else None,
         )
         projection = logical.model_dump(mode="json", exclude={"user_request", "chat_history", "tools_catalog"})
         return logical, LLMRequest(
@@ -252,7 +276,9 @@ class AgentRuntime:
         except Exception:
             approved = False
         if not approved:
+            trace.stages["approval"] = "not_verified"
             return None, state, state, issue
+        trace.stages["approval"] = "verified"
         operation = presentation.prepared_operation
         try:
             quote = (self.bank.validate_transfer(context, operation.arguments)

@@ -357,7 +357,55 @@ Financial preparation publishes the summary with a message ID and one reference 
 
 `response_generator.py` prioritizes verified deterministic Persian tool results and associates choice options with task IDs. Answer-only output initially allows a small set of conversational replies and uses a generic response for other text. Privileged request traces carry logical requests, adapted model output, validation stages, proposed transitions and outcomes apart from user-visible history. Provider transport bytes are deferred.
 
-V2.5 needs the actual native tool-calling adapter and capability verification. The semantic validation hook is available for independent grounding. The host still needs a trusted presentation and approval mechanism for typed and clicked replies. V2.4 was prepared for source review only.
+### V2.5 native Ollama adapter
+
+`app/v2/ollama_provider.py` provides `OllamaConfig` and `OllamaProvider`. Construct the provider explicitly, call its metadata-only `discover_capabilities()` during intentional initialization, and supply it to `build_runtime(provider, bank, model=provider.config.model)`. Close the provider at shutdown. Nothing enables V2 in the existing app or reads V2 settings from `.env`.
+
+Defaults are `qwen2.5:14b-instruct` on `http://127.0.0.1:11434`, 180 s HTTP timeout, temperature 0.7, top-p 0.8, top-k 20, min-p 0, seed 42, 256 output tokens, eight CPU threads, zero GPU layers, 4096 context tokens, and `30m` keep-alive. Explicit neutral generation overrides take precedence for temperature, seed, and token budget. Thinking is omitted by default. An explicit setting requires an advertised value from `POST /api/show`. Discovery caches metadata on the provider instance until explicitly refreshed. Missing or negative tool advertisements block native-tool requests. An advertisement gives no evidence of local multi-call reliability or sufficient context and output budgets.
+
+`POST /api/chat` sends one non-streaming native request with all six registry definitions. It has no custom JSON format, retries, or fallback. The versioned [V2 behavioral prompt](app/v2/system_prompt.py) is followed by up to six committed chat messages in chronological order, a user-role context data message, and the current user text. The context data contains scoped task state and focus, a projection from up to six recent committed tool records, and experiment data. The tool projection carries call/tool/task IDs, status, and pending field names. It excludes tool arguments, execution records, and grants. Complete historical native message pairs are deferred. The adapter preserves schema keywords including nullable fields, closed objects, and the tagged amendment union. Installed-version behavior for these schemas and consecutive user messages still needs verification. [Complete request and response examples](docs/V2.5_OLLAMA_WIRE_EXAMPLES.md) are reconstructed from source.
+
+Answer-only, tool-only, and mixed responses adapt to the same neutral contract. The adapter preserves native call order and generates request-scoped IDs when Ollama omits them. A failed connection, timeout, unavailable model, unsupported capability, invalid response, malformed call, or incomplete generation ends the attempt without dispatching a partial batch. Generation durations are converted from nanoseconds to milliseconds. V2.4's conservative user-facing answer and mixed-output policies still apply.
+
+For explicitly synthetic local development, set `OllamaConfig(capture_synthetic_transport=True)`. This records exact HTTP body bytes separately from logical context and adapted output. It stores neither headers nor credentials and does not expose captures in ordinary responses. Each body has a 128 KiB retention limit, with oversized bodies withheld in full and raw bodies retained for the most recent 12 captured attempts per session. The adapter accepts literal loopback origins, disables redirects and environment proxies, and rejects advertised remote models. Captures are privileged memory data and may include any content the local daemon emitted. Only enable capture against a trusted local daemon and synthetic inputs.
+
+`semantic_validation.py` provides a standalone current-turn raw-evidence guard. V2.6 wires a separate local Playground policy with task-bound evidence and explicit approvals.
+
+### V2.6 Playground setup
+
+V1 remains at `/` with its own configuration and sessions. Enable V2 by adding `NIUSHA_V2_ENABLED=true` to the local `.env` manually. Add `NIUSHA_V2_CAPTURE=true` only for exact raw capture with synthetic inputs. Both settings default to `false`. V2 uses the V2.5 defaults above and leaves V1 settings alone.
+
+Run from the repository root with the existing environment and local Ollama installation.
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+```
+
+Open `http://127.0.0.1:8000/v2` or follow **V2 Playground** from V1. Select **Check advertised readiness** to run a metadata-only check before sending messages. Configured, unavailable, unknown, unsupported, and advertised-ready states are distinct. Advertised readiness is separate from locally verified behavior, which remains pending.
+
+The application lifespan owns one V2 provider and one simulator/runtime when enabled. The local-only routes reject forwarded and cross-origin requests. The server provisions a fixed synthetic customer and scopes each browser session through a separate opaque, HttpOnly, SameSite V2 cookie. The simulator is shared across that customer's sessions. Conversation state, histories, actions, and traces are session-scoped.
+
+| Route | Contract |
+| --- | --- |
+| `GET /v2` | V2 Playground page |
+| `GET /api/v2/readiness`, `POST /api/v2/readiness?refresh=true` | Read status or explicitly refresh model metadata |
+| `POST /api/v2/session`, `GET /api/v2/session` | Provision or read the cookie-bound snapshot and current actions |
+| `POST /api/v2/messages` | UUID `request_id`, Persian `message`, and optional opaque `action`. Returns the AgentResponse and current snapshot. |
+| `GET /api/v2/configuration` | Effective adapter settings, prompt version, readiness and registry definitions |
+| `GET /api/v2/trace?request_id=<uuid>` | Authorized attempt trace and exact raw text when available. Omit the ID for the latest attempt. |
+| `GET /api/v2/banking` | Customer-scoped simulator accounts, cards, recipients, loans, installments, ledger, and execution outcomes |
+| `POST /api/v2/reset` | Replace the conversation and revoke old actions. Retain banking data. |
+| `POST /api/v2/reconcile` | Read-only reconciliation of an unresolved task using `task_id` |
+
+The typed form and backend-issued choice buttons submit through the same message route and the runtime performs one inference per accepted turn. A server-issued choice binds the displayed Persian text to its pending field, task, revision, and presentation. The model must propose a matching value and task. A mismatched proposal gets rejected. The host never inserts a chosen argument into the proposal.
+
+Approve a prepared summary using its button or by typing the **entire displayed phrase** `تأیید عملیات <code>` exactly, including its unique code and spacing. The server checks the presentation, revision, prepared-operation fingerprint and current session, then requires matching semantic evidence and an eligible native `confirm_task` proposal. Generic affirmations and stale phrases cannot authorize writes. The confirmation code identifies the presentation within the cookie-bound synthetic session.
+
+The evidence policy records original spans and source request IDs, preserves unchanged evidence across turns, and replaces or invalidates evidence affected by amendments. Transfer methods require a bound server choice or an exact whole-message method label for an existing task awaiting that field. An explicit method amendment supports the whole-message form `روش انتقال را به <روش> تغییر بده` and still requires a matching `update_task` proposal. Raw-span checks alone cannot establish negation, intent, or reliable role assignment in unrestricted language. Financial writes require fully evidenced prepared terms, a matching explicit approval, and banking revalidation. For a clicked domain reference, the model must return the exact server-projected option value. Unsupported or mismatched proposals remain blocked.
+
+The Inspector separates configuration, logical context, exact model input and output, adapted intelligence, preflight and dispatch, tool results, before/after and current Agent State, confirmation, Banking State, final response, and metadata. Failed attempts keep their own correlation ID. Exact UTF-8 body copying retains whitespace, including malformed response JSON, within the existing 128 KiB and 12-attempt limits. The UI labels unavailable, expired, disabled, and oversized captures. Banking State is a current authorized simulator snapshot. The ledger and Agent State have separate commit boundaries.
+
+Conversation reset retains the ledger and requires reconciliation of unresolved writes first. Synthetic banking reset has no Playground action. Restarting the single-process server recreates its in-memory fixtures and also loses sessions and traces. V2.7 still needs manual verification of the installed model's tool production, task targeting and choice-following, explicit approval, ledger changes, stale/duplicate refusal, reconciliation, and exact Inspector output.
 
 | Path | Responsibility |
 | --- | --- |

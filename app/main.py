@@ -16,11 +16,13 @@ from .contracts import (
     InferenceInspection, InteractiveSubmission, PlannerInput, SelectTool, SessionResponse, TaskSlotsProposal,
 )
 from .ollama import OllamaConfig, OllamaRuntime, load_planner_config as load_config
-from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, redact_diagnostic, run_smoke
+from .openrouter_smoke import OpenRouterConfig, OpenRouterRuntime, SmokeError, read_environment, redact_diagnostic, run_smoke
 from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 from .task_policy import TaskProposalError, selectable_reply
 from .tools_catalog import catalog_for_profile
+from .v2.ollama_provider import OllamaConfig as V2OllamaConfig, OllamaProvider as V2OllamaProvider
+from .v2.playground import Playground as V2Playground, install_routes as install_v2_routes
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -49,7 +51,8 @@ def is_loopback(host: str | None) -> bool:
         return False
 
 
-def create_app(*, transport: httpx.BaseTransport | None = None, local_development: bool = True) -> FastAPI:
+def create_app(*, transport: httpx.BaseTransport | None = None, local_development: bool = True,
+               v2_transport: httpx.BaseTransport | None = None) -> FastAPI:
     config_error = None
     try:
         config = load_config()
@@ -61,22 +64,38 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
     ollama_profile = config.prompt_profile if isinstance(config, OllamaConfig) else None
     builder = ContextBuilder(catalog_for_profile(ollama_profile))
     runtime = None
+    v2 = None
+    try:
+        environment = read_environment() if local_development else {}
+    except SmokeError:
+        environment = {}
+    v2_enabled = (environment.get("NIUSHA_V2_ENABLED") or "").lower() == "true"
+    v2_capture = (environment.get("NIUSHA_V2_CAPTURE") or "").lower() == "true"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal runtime
+        nonlocal runtime, v2
         if isinstance(config, OllamaConfig):
             runtime = OllamaRuntime(config, transport)
         elif config is not None:
             runtime = OpenRouterRuntime(config, transport)
+        v2_provider = None
         try:
+            if v2_enabled:
+                v2_provider = V2OllamaProvider(V2OllamaConfig(capture_synthetic_transport=v2_capture),
+                                               transport=v2_transport)
+                v2 = V2Playground(v2_provider)
             yield
         finally:
+            v2 = None
+            if v2_provider is not None:
+                v2_provider.close()
             if runtime is not None:
                 runtime.close()
                 runtime = None
 
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
+    install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text)
 
     def allows_local_io(request: Request) -> bool:
         server = request.scope.get("server")

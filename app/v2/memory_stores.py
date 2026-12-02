@@ -49,6 +49,12 @@ class MemoryStores:
                 return None
             return SessionRecord(session_id=context.session_id, customer_id=context.customer_id)
 
+    def discard(self, context: RequestContext) -> None:
+        """Host-only disposal of a retired session, serialized by the caller."""
+        with self._lock:
+            self._owned(context)
+            del self._sessions[context.session_id]
+
     def coordinate(self, context: RequestContext):
         with self._lock:
             return self._owned(context).turn_lock
@@ -139,7 +145,16 @@ class MemoryStores:
         if (trace.session_id, trace.request_id) != (context.session_id, context.request_id):
             raise ValueError("Invalid trace scope.")
         with self._lock:
-            self._owned(context).traces[context.request_id] = trace.model_copy(deep=True)
+            traces = self._owned(context).traces
+            traces[context.request_id] = trace.model_copy(deep=True)
+            captured = [item for item in traces.values()
+                        if item.raw_request_body is not None or item.raw_response_body is not None]
+            for old in captured[:-12]:
+                for direction in ("request", "response"):
+                    if old.stages.get(f"transport_{direction}") == "captured":
+                        old.stages[f"transport_{direction}"] = "expired"
+                old.raw_request_body = None
+                old.raw_response_body = None
 
     def latest_trace(self, context: RequestContext) -> TraceRecord | None:
         with self._lock:

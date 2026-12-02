@@ -86,6 +86,13 @@ class InstallmentTaskData(Contract):
 TaskData = Annotated[BalanceTaskData | TransferTaskData | InstallmentTaskData, Field(discriminator="tool")]
 
 
+class FieldEvidence(Contract):
+    value: Text
+    original: Text
+    request_id: Identifier
+    source: Literal["span", "choice"]
+
+
 class TaskState(Contract):
     task_id: Identifier
     origin_request_id: Identifier
@@ -99,6 +106,7 @@ class TaskState(Contract):
     prepared_operation: PreparedOperation | None = None
     confirmation: ConfirmationState | None = None
     execution: ExecutionOutcome | None = None
+    evidence: dict[Identifier, FieldEvidence] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_binding(self):

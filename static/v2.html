@@ -1,0 +1,39 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Niusha V2 Playground</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/v2.js" defer></script>
+</head>
+<body>
+  <main class="workspace">
+    <header class="page-header">
+      <div><h1>Niusha Playground</h1><p id="v2-model">V2 · Native Ollama</p></div>
+      <a href="/">Switch to V1</a>
+    </header>
+    <div class="actions"><button type="button" id="v2-readiness">Check advertised readiness</button></div>
+    <div class="panels">
+      <section class="panel conversation" aria-labelledby="v2-conversation">
+        <header class="panel-header"><h2 id="v2-conversation">Conversation</h2></header>
+        <div id="v2-log" role="log" lang="fa" dir="rtl"></div>
+        <form id="v2-form">
+          <label for="v2-message">User message</label>
+          <textarea id="v2-message" lang="fa" dir="rtl" rows="3" maxlength="4000" required disabled></textarea>
+          <div class="actions">
+            <button id="v2-send" class="primary" type="submit" disabled>Send Message</button>
+            <button id="v2-reset" type="button" disabled>Reset Conversation</button>
+          </div>
+          <p id="v2-status" role="status" aria-live="polite">Checking V2 configuration…</p>
+        </form>
+      </section>
+      <section class="panel inspector" aria-labelledby="v2-inspector">
+        <header class="panel-header"><h2 id="v2-inspector">V2 Inspector</h2></header>
+        <div id="v2-correlation" class="history-note"></div>
+        <div id="v2-sections"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

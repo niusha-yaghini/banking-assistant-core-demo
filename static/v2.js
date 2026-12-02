@@ -1,0 +1,247 @@
+﻿"use strict";
+
+const byId = (id) => document.getElementById(id);
+const log = byId("v2-log");
+const form = byId("v2-form");
+const input = byId("v2-message");
+const send = byId("v2-send");
+const reset = byId("v2-reset");
+const statusNode = byId("v2-status");
+const discover = byId("v2-readiness");
+const sections = new Map();
+let busy = false;
+let ready = false;
+let session = null;
+let attemptedId = null;
+
+const definitions = [
+  ["config", "Configuration"], ["context", "Logical Context"],
+  ["request", "LLM Input — Before Inference"], ["response", "LLM Output — After Inference"],
+  ["intelligence", "Adapted Intelligence Output"], ["validation", "Validation and Dispatch"],
+  ["tools", "Tool Results"], ["before", "Agent State — Before"],
+  ["after", "Agent State — Committed by Attempt"], ["current", "Agent State — Current"],
+  ["confirmation", "Confirmation"], ["bank", "Banking State"],
+  ["final", "Final Response"], ["metadata", "Metadata"],
+];
+for (const [key, label] of definitions) {
+  const details = document.createElement("details");
+  const title = document.createElement("summary");
+  title.textContent = label;
+  const output = document.createElement("pre");
+  output.tabIndex = 0;
+  if (key === "request" || key === "response") {
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy Exact Body";
+    copy.disabled = true;
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(sections.get(key).exact); }
+      catch { statusNode.textContent = "Clipboard unavailable."; }
+    });
+    details.append(title, copy, output);
+    sections.set(key, { output, copy });
+  } else {
+    details.append(title, output);
+    sections.set(key, { output });
+  }
+  byId("v2-sections").append(details);
+}
+
+const messages = {
+  disabled: "V2 disabled. Set NIUSHA_V2_ENABLED=true and restart to enable it.",
+  configured: "V2 configured. Check advertised readiness before sending messages.",
+  advertised_ready: "Native tools advertised. Local behavior is unverified.",
+  provider_unavailable: "Ollama is unavailable.",
+  model_unavailable: "The configured Ollama model is unavailable.",
+  native_tools_unsupported: "The model does not advertise usable native tools.",
+  capability_unknown: "The local model capability is unknown.",
+  STALE_INTERACTION: "This option or confirmation is stale. Use the current presentation.",
+  SENSITIVE_INPUT: "Use synthetic, non-confidential data only.",
+  V2_SESSION_UNAVAILABLE: "The V2 session is unavailable. Reload to start a session.",
+  OUTCOME_UNAVAILABLE: "The banking outcome is still unavailable.",
+  RECONCILIATION_REQUIRED: "Reconcile the unresolved financial operation before resetting.",
+};
+
+async function api(path, options = {}) {
+  const response = await fetch("/api/v2/" + path, { cache: "no-store", ...options });
+  const body = await response.json();
+  if (!response.ok) throw new Error(messages[body.detail] || (typeof body.detail === "string" ? body.detail : "Request failed."));
+  return body;
+}
+
+function post(path, body) {
+  return api(path, { method: "POST", ...(body ? { headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body) } : {}) });
+}
+
+function data(key, value) {
+  sections.get(key).output.textContent = value == null ? "Unavailable for this attempt." : JSON.stringify(value, null, 2);
+}
+
+const captureStatus = {
+  disabled: "Exact raw capture is disabled.",
+  oversized: "The complete body exceeded the capture limit.",
+  expired: "The exact body expired from the retention window.",
+  provider_body_unavailable: "No body was available for this attempt.",
+  non_utf8: "The exact body is unavailable as UTF-8 text.",
+  nonlocal_response: "The body was withheld because a nonlocal provider was reported.",
+};
+
+function raw(key, capture) {
+  const part = sections.get(key);
+  part.exact = capture?.status === "exact" ? capture.text : null;
+  part.copy.disabled = part.exact === null;
+  part.output.textContent = part.exact ?? (captureStatus[capture?.status] || "No body for this attempt.")
+    + (capture?.error ? " (" + capture.error + ")" : "");
+}
+
+function renderState() {
+  if (!session) return;
+  data("current", session.state);
+  const actions = new Map();
+  for (const action of session.actions) {
+    if (!actions.has(action.assistant_message_id)) actions.set(action.assistant_message_id, []);
+    actions.get(action.assistant_message_id).push(action);
+  }
+  log.replaceChildren();
+  for (const record of session.chat) {
+    const row = document.createElement("article");
+    row.className = "message"; row.dataset.role = record.role;
+    const text = document.createElement("p");
+    text.textContent = record.content;
+    text.dir = "auto";
+    row.append(text);
+    for (const action of actions.get(record.message_id) || []) {
+      const group = document.createElement("div");
+      group.className = "actions";
+      const label = document.createElement("small");
+      label.textContent = "کار " + action.task_id + " · " + action.field;
+      label.dir = "ltr";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.turnAction = "true";
+      button.textContent = action.text;
+      button.addEventListener("click", () => submit(action.text, action.action));
+      group.append(label, button);
+      row.append(group);
+    }
+    log.append(row);
+  }
+  for (const task of session.state.tasks) {
+    if (!["EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status)) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.turnAction = "true";
+    button.textContent = "بررسی نتیجهٔ نامشخص · " + task.task_id;
+    button.addEventListener("click", () => perform(async () => {
+      session = await post("reconcile", { task_id: task.task_id });
+      renderState();
+      await renderInspection();
+      return "Banking outcome: " + session.outcome.status;
+    }));
+    log.append(button);
+  }
+  updateControls();
+}
+
+async function renderInspection(requestId = null) {
+  let inspection = { trace: null };
+  if (requestId) {
+    try { inspection = await api("trace?request_id=" + encodeURIComponent(requestId)); }
+    catch (error) { if (error.message !== "TRACE_UNAVAILABLE") throw error; }
+  } else {
+    inspection = await api("trace");
+  }
+  const trace = inspection.trace;
+  attemptedId = requestId || trace?.request_id || null;
+  byId("v2-correlation").textContent =
+    "Session " + session.session_id + " · Attempt " + (attemptedId ?? "—")
+    + " · Latest committed " + (session.latest_committed_request_id ?? "—");
+  raw("request", inspection.transport?.request);
+  raw("response", inspection.transport?.response);
+  data("context", trace?.stages.logical_context);
+  data("intelligence", trace?.intelligence_output);
+  data("validation", trace ? { preflight: trace.stages.preflight, dispatch: trace.tool_records.map(
+    ({ call_id, task_id, call_status, error }) => ({ call_id, task_id, call_status, error })) } : null);
+  data("tools", trace?.tool_records);
+  data("before", trace?.state_before);
+  data("after", trace?.committed_state);
+  data("confirmation", trace ? {
+    tasks: (trace.committed_state ?? trace.state_before)?.tasks.filter((task) => task.confirmation),
+    approval: trace.stages.approval, financial_attempt: trace.stages.financial_attempt,
+    financial_outcome: trace.stages.financial_outcome, reconciliation: trace.stages.reconciliation,
+  } : null);
+  data("final", trace?.response);
+  data("metadata", trace ? { provider: trace.intelligence_output?.metadata,
+    inference_invocations: trace.stages.inference_invocations, runtime_duration_ms: trace.stages.runtime_duration_ms,
+    error: trace.error } : null);
+  data("bank", await api("banking"));
+}
+
+function updateControls() {
+  input.disabled = busy || !ready || !session;
+  send.disabled = input.disabled;
+  reset.disabled = busy || !session;
+  discover.disabled = busy;
+  for (const button of log.querySelectorAll("[data-turn-action]")) button.disabled = busy || !ready;
+}
+
+async function perform(operation, loading = "Loading…") {
+  if (busy) return;
+  busy = true;
+  updateControls();
+  statusNode.textContent = loading;
+  try { statusNode.textContent = await operation(); }
+  catch (error) { statusNode.textContent = error.message; }
+  finally { busy = false; updateControls(); }
+}
+
+async function submit(message, action) {
+  if (!message.trim() || !ready) return;
+  return perform(async () => {
+    const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
+    for (const key of ["request", "response"]) raw(key);
+    for (const key of ["context", "intelligence", "validation", "tools", "before", "after", "confirmation", "final", "metadata"]) data(key, null);
+    byId("v2-correlation").textContent = "Attempt " + request.request_id;
+    try {
+      session = await post("messages", request);
+    } catch (error) {
+      await renderInspection(request.request_id);
+      throw error;
+    }
+    if (!action) input.value = "";
+    renderState();
+    await renderInspection(request.request_id);
+    return session.response.error ? session.response.error.message : "Ready";
+  }, "Inference in progress…");
+}
+
+form.addEventListener("submit", (event) => { event.preventDefault(); submit(input.value); });
+reset.addEventListener("click", () => perform(async () => {
+  session = await post("reset");
+  input.value = "";
+  renderState();
+  await renderInspection();
+  return "Conversation reset. Synthetic banking data retained.";
+}));
+
+discover.addEventListener("click", () => perform(async () => {
+  const result = await post("readiness?refresh=true");
+  ready = result.status === "advertised_ready";
+  if (session) data("config", await api("configuration"));
+  return messages[result.status] || result.status;
+}, "Checking advertised capability…"));
+
+perform(async () => {
+  const state = await api("readiness");
+  if (state.status === "disabled") return messages.disabled;
+  ready = state.status === "advertised_ready";
+  session = await post("session");
+  const configuration = await api("configuration");
+  byId("v2-model").textContent = "V2 · Native Ollama · " + configuration.settings.model;
+  data("config", configuration);
+  renderState();
+  await renderInspection();
+  return messages[state.status] || state.status;
+});
+
