@@ -127,7 +127,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None) -> FastAPI:
             ),
         )
 
-    store = SessionStore(plan)
+    store = SessionStore(plan, confirmation_enabled=isinstance(config, OllamaConfig) and config.prompt_profile == "p2.2")
 
     def session_response(state: SessionState, context: PlannerInput | None = None) -> SessionResponse:
         return SessionResponse(
@@ -255,7 +255,8 @@ def inspection_diagnostics(report: dict, config: OpenRouterConfig | OllamaConfig
         **{key: report[key] for key in ("ollama_timeout_seconds", "ollama_timeout", "ollama_request_size",
                                         "attempted_decision", "model_context", "task_resolution",
                                         "normalized_slot_updates", "derived_decision", "actual_ollama_request",
-                                        "ollama_prompt_profile", "ollama_generation", "digit_equivalence")
+                                        "ollama_prompt_profile", "ollama_generation", "digit_equivalence",
+                                        "confirmation_binding", "execution_duplicate_prevention")
            if key in report},
         **extra,
     }, config.api_key)

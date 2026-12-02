@@ -48,22 +48,32 @@ class Cancel(TypedDict):
 
 
 @with_config(_CLOSED)
+class Confirm(TypedDict):
+    kind: Literal["CONFIRM"]
+    tool: NotRequired[Literal["money_transfer", "installment_payment"]]
+    task_id: NotRequired[MessageText]
+
+
+@with_config(_CLOSED)
 class Interaction(TypedDict):
     kind: Literal["RESPOND"]
     response: Literal["greeting", "thanks", "goodbye", "unsupported"]
 
 
-SemanticProposal = Start | ContinueOrCorrect | Cancel | Interaction
+LegacyProposal = Start | ContinueOrCorrect | Cancel | Interaction
+SemanticProposal = LegacyProposal | Confirm
 
 _BRANCHES = {
     "START": TypeAdapter(Start),
     "CONTINUE": TypeAdapter(ContinueOrCorrect),
     "CORRECT": TypeAdapter(ContinueOrCorrect),
     "CANCEL": TypeAdapter(Cancel),
+    "CONFIRM": TypeAdapter(Confirm),
     "RESPOND": TypeAdapter(Interaction),
 }
 _PROPOSAL = TypeAdapter(SemanticProposal)
-STRUCTURED_FORMAT = inline_schema(_PROPOSAL.json_schema())
+STRUCTURED_FORMAT = inline_schema(TypeAdapter(LegacyProposal).json_schema())
+CONFIRMATION_FORMAT = inline_schema(_PROPOSAL.json_schema())
 
 
 def validate_semantic_proposal(data: object) -> SemanticProposal:

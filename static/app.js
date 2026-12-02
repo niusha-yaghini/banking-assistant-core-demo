@@ -6,7 +6,6 @@ const retry = document.querySelector("#retry");
 const copy = document.querySelector("#copy");
 const copyOutput = document.querySelector("#copy-output");
 const copyActualRequest = document.querySelector("#copy-actual-request");
-const contextView = document.querySelector("#context-view");
 const acknowledgement = document.querySelector("#acknowledgement");
 const acknowledgementLabel = document.querySelector("#acknowledgement-label");
 const developmentWarning = document.querySelector("#development-warning");
@@ -81,7 +80,7 @@ function validateSession(response) {
 }
 
 function renderInputs() {
-  const context = contextView.value === "before" ? snapshot.inference.pre_inference : snapshot.planner_input;
+  const context = snapshot.planner_input;
   const taskCount = context.state.tasks.length;
   const storedHistory = snapshot.full_tools_history;
   const countCalls = (history) => history.reduce((total, record) => total + record.tool_calls.length, 0);
@@ -111,10 +110,12 @@ function render(response) {
     validateSession({ ...response, planner_input: response.inference.pre_inference });
   }
   snapshot = response;
-  contextView.value = response.inference ? "before" : "after";
   renderInputs();
-  developmentWarning.hidden = !response.synthetic_development_mode && !response.acknowledgement_required;
-  acknowledgementLabel.hidden = !response.acknowledgement_required && !response.inspection_acknowledgement_available;
+  const localOllama = response.inspection_acknowledgement_available
+    || response.inference?.diagnostics?.provider === "ollama";
+  developmentWarning.hidden = localOllama
+    || (!response.synthetic_development_mode && !response.acknowledgement_required);
+  acknowledgementLabel.hidden = !response.acknowledgement_required;
   acknowledgement.checked = false;
   document.querySelector("#planner-output").textContent = JSON.stringify(response.inference?.output ?? null, null, 2);
   document.querySelector("#compact-proposal").textContent = JSON.stringify(response.inference?.semantic_proposal ?? null, null, 2);
@@ -152,8 +153,8 @@ function renderActualRequest(capture, outcome) {
   const body = actualRequest ? JSON.parse(actualRequest) : {};
   const values = {
     system: body.messages?.[0]?.content ?? "",
-    examples: capture?.few_shot || (capture?.prompt_profile === "p2.1"
-      ? "P2.1 examples are embedded in the system prompt." : "None appended."),
+    examples: capture?.few_shot || (["p2.1", "p2.2"].includes(capture?.prompt_profile)
+      ? "Examples are embedded in the profile system prompt." : "None appended."),
     messages: JSON.stringify(body.messages ?? null, null, 2),
     context: body.messages?.[1]?.content ?? "",
     schema: Object.hasOwn(body, "format") ? JSON.stringify(body.format, null, 2) : "No format field sent.",
@@ -196,7 +197,6 @@ function setBusy(value) {
   send.disabled = message.disabled || (snapshot?.acknowledgement_required && !acknowledgement.checked);
   copy.disabled = busy || !sessionId || Boolean(pendingRecovery);
   copyOutput.disabled = copy.disabled || !snapshot?.inference;
-  contextView.disabled = copy.disabled || !snapshot?.inference;
   retry.hidden = busy || (Boolean(sessionId) && !pendingRecovery);
   retry.textContent = pendingRecovery ? "Reload Session" : "Retry Connection";
 }
@@ -275,7 +275,6 @@ form.addEventListener("submit", (event) => {
   });
 });
 acknowledgement.addEventListener("change", () => setBusy(busy));
-contextView.addEventListener("change", renderInputs);
 
 reset.addEventListener("click", () => {
   if (sessionId && !pendingRecovery) update(`/api/sessions/${sessionId}/reset`, "Resetting conversation…");

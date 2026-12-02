@@ -161,7 +161,6 @@ details .history-detail { margin: .5rem .75rem; }
 }
 #acknowledgement-label { margin-bottom: .75rem; }
 #acknowledgement-label[hidden] { display: none; }
-#context-view { max-width: 100%; padding: .35rem; margin: .35rem 0; }
 .inference-inspector { padding: 0 1.2rem 1.2rem; }
 #copy-output { margin: 0 .85rem .65rem; }
 summary .count { font-weight: 400; }

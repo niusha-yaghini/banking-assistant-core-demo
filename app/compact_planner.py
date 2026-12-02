@@ -6,7 +6,8 @@ from .amount_policy import UNITS, interpret_amount, whole_amount_mention
 from .contracts import PlannerInput, PlannerOutput, TASK_SLOT_MODELS
 from .structured_proposal import SemanticProposal
 from .task_policy import (
-    AMOUNT_TARGETS, TaskProposalError, next_task_decision, validate_new_task, validate_transfer_method,
+    AMOUNT_TARGETS, OPEN_STATUSES, TRANSACTIONAL_TOOLS, TaskProposalError, explicit_confirmation,
+    matches_confirmation, next_task_decision, validate_new_task, validate_transfer_method,
 )
 
 _ASCII_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -41,7 +42,7 @@ def current_evidence(slot: str, text: str, message: str) -> dict:
 
 def derive_output(
     proposal: SemanticProposal, context: PlannerInput, attempt: dict | None = None, report: dict | None = None,
-    *, digit_equivalence: bool = False,
+    *, digit_equivalence: bool = False, confirmation_enabled: bool = False,
 ) -> PlannerOutput:
     kind = proposal["kind"]
     request = context.user_request
@@ -56,8 +57,40 @@ def derive_output(
         raise TaskProposalError("The capability is unavailable.", "invalid_capability", ("tool",))
 
     resolution = "new_task" if kind == "START" else "not_applicable"
-    if kind in ("CONTINUE", "CORRECT", "CANCEL"):
-        candidates = [task for task in context.state.tasks if task.status in ("COLLECTING_SLOTS", "READY")
+    if kind == "CONFIRM":
+        if not confirmation_enabled:
+            raise TaskProposalError("Confirmation is unavailable in this profile.", "confirmation_disabled", ("kind",))
+        awaiting = [task for task in context.state.tasks if task.status == "AWAITING_CONFIRMATION"]
+        latest_reply = next((item.content for item in reversed(context.chat_history) if item.role == "assistant"), None)
+        eligible = [task for task in awaiting
+                    if matches_confirmation(task, message, latest_reply, multiple=len(awaiting) > 1)]
+        if not eligible and any(explicit_confirmation(message, task.tool) for task in awaiting):
+            resolution = "ambiguous" if len(awaiting) > 1 else "no_current_summary"
+        elif not awaiting:
+            resolution = "no_open_task"
+        elif not eligible:
+            if report is not None:
+                report["confirmation_binding"] = "rejected"
+            raise TaskProposalError("Approval must be explicit and match the pending operation.",
+                                    "invalid_confirmation", ("kind",))
+        else:
+            matches = [task for task in eligible if (tool is None or task.tool == tool)
+                       and (reference is None or task.task_id == reference)]
+            if not matches:
+                if report is not None:
+                    report["confirmation_binding"] = "invalid_reference"
+                raise TaskProposalError("The confirmation reference conflicts with the approved operation.",
+                                        "invalid_task_reference", ("task_id",))
+            if len(matches) == 1:
+                previous = matches[0]
+                resolution = "explicit_reference" if reference else "unique_open_task"
+            else:
+                resolution = "ambiguous"
+        if report is not None and previous is None:
+            report["confirmation_binding"] = resolution
+            report["execution_duplicate_prevention"] = "no_eligible_pending_task"
+    elif kind in ("CONTINUE", "CORRECT", "CANCEL"):
+        candidates = [task for task in context.state.tasks if task.status in OPEN_STATUSES
                       and (tool is None or task.tool == tool)]
         if reference is not None:
             previous = next((task for task in candidates if task.task_id == reference), None)
@@ -80,13 +113,18 @@ def derive_output(
         classification = "UNSUPPORTED" if response == "unsupported" else "SOCIAL"
         decision = ({"type": "UNSUPPORTED_REQUEST"} if response == "unsupported"
                     else {"type": "SOCIAL_RESPONSE", "response_id": response})
-    elif resolution in ("ambiguous", "no_open_task"):
+    elif resolution in ("ambiguous", "no_open_task", "no_current_summary"):
         classification = "CANCELLATION" if kind == "CANCEL" else "BANKING"
         decision = {"type": "ASK_TASK_REFERENCE"}
     elif kind == "CANCEL":
         classification = "CANCELLATION"
         update.update(operation="CANCEL_TASK", task_id=previous.task_id)
         decision = {"type": "CANCEL_TASK"}
+    elif kind == "CONFIRM":
+        classification = "BANKING"
+        intent = previous.tool
+        update.update(operation="CONFIRM_TASK", task_id=previous.task_id, task_revision=previous.state_version)
+        decision = {"type": "EXECUTE_SIMULATION"}
     else:
         intent = previous.tool if previous else tool
         fields = TASK_SLOT_MODELS[intent].model_fields
@@ -141,7 +179,11 @@ def derive_output(
         typed_slots = TASK_SLOT_MODELS[intent].model_validate(slots)
         old_slots = previous.slots if previous else None
         validate_transfer_method(typed_slots, old_slots, [method_evidence] if method_evidence else [], message)
-        decision = next_task_decision(intent, typed_slots, attempt)
+        decision = next_task_decision(intent, typed_slots, attempt, confirmation_enabled=confirmation_enabled)
+        if (decision["type"] == "ASK_CONFIRMATION" and previous is not None
+                and previous.status in ("READY", "AWAITING_CONFIRMATION") and typed_slots == previous.slots
+                and (kind == "CORRECT" or previous.status == "READY") and intent in TRANSACTIONAL_TOOLS):
+            decision = {"type": "ASK_CORRECTION"}
         update.update(operation="UPDATE_TASK" if previous else "CREATE_TASK", tool=intent, slots=slots)
         if previous:
             update["task_id"] = previous.task_id

@@ -52,7 +52,7 @@ flowchart LR
 - Each history record contains `request_id`, `text`, and ordered `tool_calls`. Each call contains `call_id`, `step`, `tool`, `arguments`, `status`, and `result`. Steps start at 1 per request.
 - Planner history is filtered by the current request ID. The full history is stored per session and returned separately as `full_tools_history` for inspection.
 - Chat History contains at most three prior individual messages and excludes both messages of the current turn. The full transcript is kept separately.
-- Before inference, the staged context contains the new request, prior State and chat, and an empty current call list. The frontend defaults to this captured input and can show the separately built committed snapshot.
+- Before inference, the staged context contains the new request, prior State and chat, and an empty current call list. The frontend displays the committed snapshot.
 - Social and unsupported turns keep State unchanged. Collecting tasks have no call. A selected call has a null result. Provider or proposal failures leave the transcript, State, history, and previous inspection intact.
 
 ## Current Banking Tools
@@ -133,6 +133,8 @@ Allowlist provider error diagnostics. Record HTTP status, sanitized message, err
 `LLM_DATA_COLLECTION` defaults to `deny`. Interactive `allow` requires `LLM_SYNTHETIC_DEVELOPMENT_MODE=true` and explicit per-session acknowledgement enforced by the backend. Reset clears acknowledgement. Show the persistent Persian warning and reject obvious sensitive identifiers. Input checks are limited and users must supply only synthetic, non-confidential data. Standalone `allow` remains limited to built-in smoke cases. The provider may retain or train on inputs. Carry the validated policy from preflight into routing and respect account and workspace restrictions.
 
 ## Financial Safety
+
+The opt-in Ollama P2.2 lifecycle requires a backend-rendered operation summary and explicit approval before simulating a transfer or installment payment. Bind approval to the pending task revision and validated slots. Corrections invalidate prior approval, cancellation closes the task, and completed or failed tasks cannot execute again. Keep simulation local, record results as `SIMULATED`, and preserve selection-only behavior for other profiles and providers.
 
 Use synthetic development data. The playground must avoid real banking API calls, financial transactions, collection or storage of banking credentials, and fabricated balances or transaction results. Any future financial execution requires trusted authorization and appropriate safeguards.
 

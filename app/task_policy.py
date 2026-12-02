@@ -6,9 +6,10 @@ from uuid import uuid4
 from pydantic import TypeAdapter
 
 from .contracts import (
-    AskClarification, CancelDecision, CancelTask, ClarificationTarget, EntityEvidence, MoneyTransferSlots,
-    NoChange, PlannerOutput, SelectTool, SlotName, SocialResponse, State, Task, TaskReferenceClarification, TaskSlots,
-    ToolName, UnsupportedRequest, UpdateTask,
+    AskClarification, AskConfirmation, AskCorrection, CancelDecision, CancelTask, ClarificationTarget, ConfirmTask,
+    EntityEvidence, ExecuteSimulation, InstallmentPaymentSlots, MoneyTransferSlots, NoChange, PlannerOutput,
+    SelectTool, SlotName, SocialResponse, State, Task, TaskReferenceClarification, TaskSlots, ToolName,
+    UnsupportedRequest, UpdateTask,
 )
 from .amount_policy import LITERAL, UNITS, interpret_amount, scale_choice, whole_amount_mention
 
@@ -22,6 +23,57 @@ TRANSFER_DESTINATION: dict[str, SlotName] = {
     "card": "destination_reference", "account": "destination_reference", "recipient": "recipient_name",
 }
 TASK_ADAPTER = TypeAdapter(Task)
+OPEN_STATUSES = ("COLLECTING_SLOTS", "READY", "AWAITING_CONFIRMATION")
+TRANSACTIONAL_TOOLS = {"money_transfer", "installment_payment"}
+_PERSIAN_DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
+_APPROVAL = re.compile(r"(?:(?:بله|آره|آری)[ ،,]+)?(?:انجامش? بده|ت[اأ]یید می ?کنم|ت[اأ]یید کن)")
+_APPROVAL_SCOPE = {
+    "money_transfer": r"(?:انتقال(?: وجه)?)(?: را| رو)? ",
+    "installment_payment": r"(?:پرداخت قسط|قسط)(?: را| رو)? ",
+}
+
+
+def explicit_confirmation(message: str, tool: ToolName, *, scoped: bool = False) -> bool:
+    text = " ".join(message.replace("\u200c", " ").strip().strip("!.؟،").split())
+    prefix = _APPROVAL_SCOPE.get(tool)
+    if prefix is None:
+        return False
+    return bool(re.fullmatch(prefix + _APPROVAL.pattern, text)
+                or not scoped and _APPROVAL.fullmatch(text))
+
+
+def confirmation_summary(slots: TaskSlots) -> str:
+    if isinstance(slots, MoneyTransferSlots):
+        amount = slots.amount
+        currency = "تومان" if amount.unit == "toman" else "ریال"
+        value = f"{amount.normalized_amount:,}".translate(_PERSIAN_DIGITS)
+        destination = slots.recipient_name if slots.transfer_method == "recipient" else slots.destination_reference
+        method = {"card": "کارت", "account": "حساب", "recipient": "گیرندهٔ نام‌برده"}[slots.transfer_method]
+        lines = [f"مبلغ: {value} {currency}", f"روش: {method}", f"گیرنده: {destination}"]
+        if slots.source_reference:
+            lines.append(f"مبدأ: {slots.source_reference}")
+        question = "آیا انتقال را تأیید می‌کنید؟"
+    elif isinstance(slots, InstallmentPaymentSlots):
+        lines = [f"وام: {slots.loan_reference}"]
+        if slots.installment_reference:
+            lines.append(f"قسط: {slots.installment_reference}")
+        if slots.source_reference:
+            lines.append(f"مبدأ: {slots.source_reference}")
+        question = "آیا پرداخت قسط را تأیید می‌کنید؟"
+    else:
+        raise ValueError("Only transactional slots have a confirmation summary.")
+    return "\n".join(["عملیات آزمایشی", *lines, "", question])
+
+
+def matches_confirmation(task: Task, message: str, latest_reply: str | None, *, multiple: bool) -> bool:
+    if task.tool not in TRANSACTIONAL_TOOLS:
+        return False
+    _, missing, ambiguous = slot_requirements(task.tool, task.slots)
+    if missing or ambiguous:
+        return False
+    return explicit_confirmation(
+        message, task.tool, scoped=multiple or latest_reply != confirmation_summary(task.slots),
+    )
 
 CLARIFICATIONS: dict[ClarificationTarget, str] = {
     "source_type": "منظورتان حساب است یا کارت؟",
@@ -53,7 +105,7 @@ class TaskProposalError(ValueError):
 
 
 def validate_new_task(state: State, tool: ToolName, message: str, amount_text: str | None) -> None:
-    if any(task.tool == tool and task.status in ("COLLECTING_SLOTS", "READY") for task in state.tasks):
+    if any(task.tool == tool and task.status in OPEN_STATUSES for task in state.tasks):
         raise TaskProposalError("Use the open task for this capability.", "open_task_reference_required", ("task_id",))
     isolated = message.strip().strip("؟?!،.").strip()
     if tool == "money_transfer" and (isolated == amount_text or isolated in UNITS or LITERAL.fullmatch(isolated)):
@@ -80,13 +132,17 @@ def slot_requirements(
     return required, missing, ambiguous
 
 
-def next_task_decision(tool: ToolName, slots: TaskSlots, attempt: dict | None = None) -> dict:
+def next_task_decision(
+    tool: ToolName, slots: TaskSlots, attempt: dict | None = None, *, confirmation_enabled: bool = False,
+) -> dict:
     _, missing, ambiguous = slot_requirements(tool, slots)
     pending = [*ambiguous, *missing]
     if attempt is not None:
         attempt.update(missing_slots=missing, ambiguous_slots=ambiguous, expected_targets=pending[:1])
     if pending:
         return {"type": "ASK_CLARIFICATION", "slot": pending[0]}
+    if confirmation_enabled and tool in TRANSACTIONAL_TOOLS:
+        return {"type": "ASK_CONFIRMATION"}
     return {"type": "TOOL_REQUEST", "tool": tool}
 
 
@@ -217,6 +273,7 @@ AMOUNT_TARGETS: dict[str, ClarificationTarget] = {
 
 def apply_proposal(
     state: State, output: PlannerOutput, request_id: str, message: str, catalog: set[ToolName],
+    *, diagnostics: dict | None = None, confirmation_enabled: bool = False, latest_reply: str | None = None,
 ) -> tuple[State, str, Task | None]:
     """Stage a validated semantic transition without mutating the current state."""
     update, decision = output.state_update, output.decision
@@ -238,16 +295,36 @@ def apply_proposal(
     tasks = state.tasks.copy()
     previous = None
     index = len(tasks)
-    if isinstance(update, (UpdateTask, CancelTask)):
+    if isinstance(update, (UpdateTask, CancelTask, ConfirmTask)):
         for index, task in enumerate(tasks):
             if task.task_id == update.task_id:
                 previous = task
                 break
-        if previous is None or previous.status not in ("COLLECTING_SLOTS", "READY"):
+        if previous is None or previous.status not in OPEN_STATUSES:
             raise TaskProposalError("The target task is unavailable or closed.", "invalid_task_reference", ("task_id",))
 
     selected = None
-    if isinstance(update, CancelTask):
+    if isinstance(update, ConfirmTask):
+        _, missing, ambiguous = slot_requirements(previous.tool, previous.slots)
+        awaiting = [task for task in state.tasks if task.status == "AWAITING_CONFIRMATION"]
+        bound = (
+            confirmation_enabled and isinstance(decision, ExecuteSimulation)
+            and previous.status == "AWAITING_CONFIRMATION"
+            and previous.state_version == update.task_revision and previous.tool in catalog
+            and output.understanding.classification == "BANKING"
+            and output.understanding.banking_intent == previous.tool and not output.entities
+            and not missing and not ambiguous
+            and matches_confirmation(previous, message, latest_reply, multiple=len(awaiting) > 1)
+        )
+        if diagnostics is not None:
+            diagnostics["confirmation_binding"] = "matched" if bound else "rejected"
+        if not bound:
+            raise TaskProposalError("Confirmation does not match an eligible operation.",
+                                    "invalid_confirmation", ("decision", "type"))
+        # The store runs the local executor only after verifying the session is still current.
+        task = previous.model_copy(update={"state_version": version})
+        reply = ""
+    elif isinstance(update, CancelTask):
         if previous is None or not isinstance(decision, CancelDecision):
             raise TaskProposalError("Cancellation requires a matching decision and an open task.",
                                     "invalid_cancellation", ("decision", "type"))
@@ -285,8 +362,20 @@ def apply_proposal(
             awaiting = decision.slot
             reply = clarification_reply(awaiting, update.slots)
         elif isinstance(decision, SelectTool) and decision.tool == update.tool and status == "READY":
+            if update.tool in TRANSACTIONAL_TOOLS and (
+                confirmation_enabled or previous is not None and previous.status == "AWAITING_CONFIRMATION"
+            ):
+                raise TaskProposalError("The task requires a fresh confirmation summary.", "confirmation_required")
             status = "SELECTED"
             reply = update.tool
+        elif (confirmation_enabled and isinstance(decision, AskConfirmation) and not pending
+              and update.tool in TRANSACTIONAL_TOOLS):
+            status = "AWAITING_CONFIRMATION"
+            reply = confirmation_summary(update.slots)
+        elif (confirmation_enabled and isinstance(decision, AskCorrection) and not pending and previous is not None
+              and previous.status in ("AWAITING_CONFIRMATION", "READY") and previous.slots == update.slots
+              and update.tool in TRANSACTIONAL_TOOLS):
+            reply = "کدام اطلاعات را می‌خواهید تغییر دهید؟ مقدار جدید را بگویید."
         else:
             raise TaskProposalError("The next decision conflicts with the prospective task.",
                                     "invalid_clarification_target" if isinstance(decision, AskClarification)

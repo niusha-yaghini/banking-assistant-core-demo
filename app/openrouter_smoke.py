@@ -65,7 +65,9 @@ class SmokeError(Exception):
     """A diagnostic safe to display without the provider error body."""
 
 
-def parse_semantic(data, context, failure, report, api_key="", *, digit_equivalence=False) -> PlannerOutput:
+def parse_semantic(
+    data, context, failure, report, api_key="", *, digit_equivalence=False, confirmation_enabled=False,
+) -> PlannerOutput:
     def protected(text):
         return redact_diagnostic(text, api_key) != text or bool(INTERNAL_MARKUP.search(text))
 
@@ -76,7 +78,10 @@ def parse_semantic(data, context, failure, report, api_key="", *, digit_equivale
         proposal = validate_semantic_proposal(data)
         if redact_diagnostic(proposal, api_key) != proposal or INTERNAL_MARKUP.search(json.dumps(proposal, ensure_ascii=False)):
             raise TaskProposalError("The semantic proposal contained protected text.", "protected_text")
-        output = derive_output(proposal, context, attempt, report, digit_equivalence=digit_equivalence)
+        output = derive_output(
+            proposal, context, attempt, report,
+            digit_equivalence=digit_equivalence, confirmation_enabled=confirmation_enabled,
+        )
     except ValidationError as error:
         issue = error.errors(include_input=False, include_context=False, include_url=False)[0]
         allowed = {"kind", "tool", "task_id", "response", "slots", "action", "target", "question"} | SemanticSlots.__annotations__.keys()

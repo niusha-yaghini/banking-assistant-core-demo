@@ -31,7 +31,7 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
     message = context.user_request.message if context.user_request else ""
     allow_text = not (PRIVATE_MENTION.search(message) or SENSITIVE.search(message) or protected(message))
     for key, choices in (
-        ("kind", ("START", "CONTINUE", "CORRECT", "CANCEL", "RESPOND")),
+        ("kind", ("START", "CONTINUE", "CORRECT", "CANCEL", "CONFIRM", "RESPOND")),
         ("action", ("CALL_TOOL", "ASK_USER", "RESPOND", "CANCEL_TASK")),
         ("tool", get_args(ToolName)),
         ("target", (*get_args(SlotName), "amount.scale", "amount.unit", "amount.number")),
@@ -41,7 +41,7 @@ def capture_attempt(attempt: dict, data: object, context: PlannerInput, protecte
     reference = data.get("task_id")
     if isinstance(reference, str):
         task = next((task for task in context.state.tasks if task.task_id == reference), None)
-        attempt["open_task_match"] = bool(task and task.status in ("COLLECTING_SLOTS", "READY"))
+        attempt["open_task_match"] = bool(task and task.status in ("COLLECTING_SLOTS", "READY", "AWAITING_CONFIRMATION"))
         if (task or re.fullmatch(r"TASK_[0-9a-f]{32}", reference)) and not protected(reference):
             attempt["task_reference"] = reference
         else:

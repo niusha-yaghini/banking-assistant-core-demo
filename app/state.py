@@ -8,10 +8,11 @@ from uuid import uuid4
 from pydantic import JsonValue, ValidationError
 
 from .contracts import (
-    ChatMessage, InferenceInspection, MessageSubmission, RequestToolHistory, State,
+    ChatMessage, ConfirmTask, InferenceInspection, MessageSubmission, RequestToolHistory, State,
     ToolCallRecord, ToolName, UserRequest,
 )
 from .profiling import elapsed_ms, measure
+from .simulated_executor import SimulationFailure, simulate
 from .task_policy import TaskProposalError, apply_proposal
 from .tools_catalog import TOOLS_CATALOG
 
@@ -50,22 +51,24 @@ class SessionConflict(Exception):
 
 
 def append_call(
-    history: RequestToolHistory, tool: ToolName, arguments: dict[str, JsonValue]
+    history: RequestToolHistory, tool: ToolName, arguments: dict[str, JsonValue],
+    result: dict[str, JsonValue] | None = None,
 ) -> RequestToolHistory:
     call = ToolCallRecord.model_validate({
         "call_id": f"CALL_{uuid4().hex}",
         "step": len(history.tool_calls) + 1,
         "tool": tool,
         "arguments": arguments,
-        "status": "selected",
-        "result": None,
+        "status": "selected" if result is None else "success" if result["status"] == "SUCCESS" else "failed",
+        "result": result,
     })
     return history.model_copy(update={"tool_calls": [*history.tool_calls, call]})
 
 
 class SessionStore:
-    def __init__(self, plan: Callable[[SessionState], InferenceInspection]) -> None:
+    def __init__(self, plan: Callable[[SessionState], InferenceInspection], *, confirmation_enabled: bool = False) -> None:
         self._plan = plan
+        self._confirmation_enabled = confirmation_enabled
         self._sessions: dict[str, SessionState] = {}
         self._in_flight: set[str] = set()
         self._lock = Lock()
@@ -139,25 +142,50 @@ class SessionStore:
                     raise TaskProposalError("The proposed decision failed validation.") from None
                 next_state, reply, selected = apply_proposal(
                     current.state, inference.output, request.request_id, request.message,
-                    {tool.name for tool in TOOLS_CATALOG},
+                    {tool.name for tool in TOOLS_CATALOG}, diagnostics=planned.diagnostics,
+                    confirmation_enabled=self._confirmation_enabled,
+                    latest_reply=current.messages[-1].content if current.messages else None,
                 )
-                if next_state.version != current.state.version:
-                    inference.committed_task = next(task for task in next_state.tasks
-                                                     if task.state_version == next_state.version)
+                inference.diagnostics.update(planned.diagnostics)
             started = perf_counter()
-            if selected is not None:
-                staged.tools_history[-1] = append_call(
-                    staged.tools_history[-1], selected.tool, selected.slots.model_dump()
-                )
-            staged.messages.append(ChatMessage(role="assistant", content=reply))
-            state = replace(
-                staged,
-                state=next_state,
-                inference=inference,
-            )
             with self._lock:
                 if self._get_session(session_id) is not current:
                     raise SessionConflict("گفت‌وگو تغییر کرده است. پاسخ این درخواست ثبت نشد.")
+                changed = None
+                if next_state.version != current.state.version:
+                    changed = next(task for task in next_state.tasks if task.state_version == next_state.version)
+                result = None
+                if isinstance(inference.output.state_update, ConfirmTask):
+                    assert changed is not None
+                    with measure(timings, "simulated_execution"):
+                        try:
+                            result = simulate(changed)
+                        except SimulationFailure:
+                            result = {"status": "FAILED", "execution_mode": "SIMULATED", "tool": changed.tool}
+                    success = result["status"] == "SUCCESS"
+                    changed = changed.model_copy(update={"status": "COMPLETED" if success else "EXECUTION_FAILED"})
+                    next_state.tasks = [changed if task.task_id == changed.task_id else task for task in next_state.tasks]
+                    selected = changed
+                    operation = "انتقال وجه" if changed.tool == "money_transfer" else "پرداخت قسط"
+                    reply = (f"عملیات آزمایشی {operation} با موفقیت انجام شد." if success
+                             else f"عملیات آزمایشی {operation} ناموفق بود.")
+                    inference.diagnostics.update(
+                        mock_executor_status=result["status"], simulated_tool_result=result,
+                        execution_duplicate_prevention="pending_revision_consumed",
+                    )
+                if changed is not None:
+                    inference.committed_task = changed
+                    if self._confirmation_enabled:
+                        inference.diagnostics.update(
+                            task_complete=not changed.missing_slots and not changed.ambiguous_slots,
+                            confirmation_status=changed.status, final_task_status=changed.status,
+                        )
+                if selected is not None:
+                    staged.tools_history[-1] = append_call(
+                        staged.tools_history[-1], selected.tool, selected.slots.model_dump(), result,
+                    )
+                staged.messages.append(ChatMessage(role="assistant", content=reply))
+                state = replace(staged, state=next_state, inference=inference)
                 if (attempt := inference.diagnostics.get("attempted_decision")) is not None:
                     attempt["status"] = "committed"
                 self._sessions[session_id] = state

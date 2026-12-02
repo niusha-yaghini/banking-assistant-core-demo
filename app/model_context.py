@@ -13,7 +13,7 @@ def project_model_data(history: dict, mode: str, *, semantic_catalog: bool = Fal
     else:
         tasks = []
         for task in history["state"]["tasks"]:
-            if task["status"] not in ("COLLECTING_SLOTS", "READY"):
+            if task["status"] not in ("COLLECTING_SLOTS", "READY", "AWAITING_CONFIRMATION"):
                 continue
             slots = {name: value for name, value in task["slots"].items() if value is not None}
             if amount := slots.get("amount"):

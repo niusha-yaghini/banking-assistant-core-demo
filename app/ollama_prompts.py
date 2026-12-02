@@ -187,3 +187,36 @@ Keep Persian digits as Persian digits.
 Whenever transfer_method is present,
 transfer_method_evidence must also be present.
 Copy its evidence from the final message."""
+
+P2_2 = P2_1 + """
+
+A reply containing only a recipient name supplies destination information, not a new amount.
+If an open transfer awaits its destination and the user identifies a person without specifying a card or account, use transfer_method="recipient", recipient_name, and verbatim transfer_method_evidence.
+Never repeat the amount stored in State.
+
+Open transfer with a resolved amount awaiting destination.
+User: به سارا
+Output:
+{"kind":"CONTINUE","tool":"money_transfer","slots":{"recipient_name":"سارا","transfer_method":"recipient","transfer_method_evidence":"سارا"}}
+
+CONFIRM:
+The user explicitly approves a pending operation summary.
+Use CONFIRM only for an existing task awaiting final confirmation.
+A confirmation must not introduce slot updates.
+If the user changes information, use CORRECT instead.
+If the user declines or abandons the operation, use CANCEL.
+
+Open transfer awaiting final confirmation.
+User: آره انجامش بده
+Output:
+{"kind":"CONFIRM","tool":"money_transfer"}
+
+Open installment payment awaiting final confirmation.
+User: تایید میکنم
+Output:
+{"kind":"CONFIRM","tool":"installment_payment"}
+
+Open transfer awaiting final confirmation.
+User: نه مبلغش رو عوض کن به صد هزار تومان
+Output:
+{"kind":"CORRECT","tool":"money_transfer","slots":{"amount":"صد هزار تومان"}}"""

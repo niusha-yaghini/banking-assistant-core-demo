@@ -125,7 +125,8 @@ SlotName = Literal[
     "amount", "transfer_method", "recipient_name", "destination_reference",
 ]
 ClarificationTarget = SlotName | Literal["amount.number", "amount.unit", "amount.scale"]
-TaskStatus = Literal["COLLECTING_SLOTS", "READY", "SELECTED", "CANCELLED"]
+TaskStatus = Literal["COLLECTING_SLOTS", "READY", "AWAITING_CONFIRMATION", "SELECTED",
+                     "COMPLETED", "EXECUTION_FAILED", "CANCELLED"]
 TaskSlots = BalanceSlots | InstallmentPaymentSlots | MoneyTransferSlots
 TASK_SLOT_MODELS = {
     "balance": BalanceSlots,
@@ -208,6 +209,12 @@ class CancelTask(StateProposal):
     task_id: MessageText
 
 
+class ConfirmTask(StateProposal):
+    operation: Literal["CONFIRM_TASK"]
+    task_id: MessageText
+    task_revision: int = Field(ge=1)
+
+
 class NoChange(StateProposal):
     operation: Literal["NO_CHANGE"]
 
@@ -220,6 +227,18 @@ class SelectTool(StrictContract):
 class AskClarification(StrictContract):
     type: Literal["ASK_CLARIFICATION"]
     slot: ClarificationTarget
+
+
+class AskConfirmation(StrictContract):
+    type: Literal["ASK_CONFIRMATION"]
+
+
+class AskCorrection(StrictContract):
+    type: Literal["ASK_CORRECTION"]
+
+
+class ExecuteSimulation(StrictContract):
+    type: Literal["EXECUTE_SIMULATION"]
 
 
 class SocialResponse(StrictContract):
@@ -258,9 +277,11 @@ class EntityEvidence(StrictContract):
 class PlannerOutput(StrictContract):
     understanding: Understanding
     entities: list[EntityEvidence] = Field(max_length=16)
-    state_update: Annotated[CreateTask | UpdateTask | CancelTask | NoChange, Field(discriminator="operation")]
+    state_update: Annotated[CreateTask | UpdateTask | CancelTask | ConfirmTask | NoChange,
+                            Field(discriminator="operation")]
     decision: Annotated[
-        SelectTool | AskClarification | SocialResponse | UnsupportedRequest | CancelDecision | TaskReferenceClarification,
+        SelectTool | AskClarification | AskConfirmation | AskCorrection | ExecuteSimulation | SocialResponse
+        | UnsupportedRequest | CancelDecision | TaskReferenceClarification,
         Field(discriminator="type"),
     ]
 

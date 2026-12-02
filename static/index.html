@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha Planner Playground</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="/static/app.js?v=p2-1-planner" defer></script>
+  <script src="/static/app.js?v=p2-2-confirmation" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -55,11 +55,7 @@
           </div>
         </header>
         <div id="context">
-          <label for="context-view">Planner input view</label>
-          <select id="context-view" disabled>
-            <option value="before">Actual Planner Input — Before Inference</option>
-            <option value="after" selected>Current Session Snapshot — After Processing</option>
-          </select>
+          <p class="history-note">Current Session Snapshot — After Processing</p>
           <details data-field="user_request" open>
             <summary>User Request<span class="count" hidden></span></summary>
             <pre tabindex="0">Waiting for session…</pre>

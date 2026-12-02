@@ -75,8 +75,8 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         planner = payload["planner_input"]
         expect(textarea).to_have_value("")
         expect(page.locator('[data-role="assistant"]').last).to_have_text(tool)
-        expect(page.locator("#context-view")).to_have_value("before")
-        assert_snapshot(page, payload["inference"]["pre_inference"])
+        expect(page.get_by_text("Current Session Snapshot — After Processing", exact=True)).to_be_visible()
+        expect(page.locator("#context-view")).to_have_count(0)
         assert json.loads(page.locator("#planner-output").text_content()) == payload["inference"]["output"]
         assert json.loads(page.locator("#diagnostics").text_content())["total_tokens"] == 7
         diagnostics = json.loads(page.locator("#diagnostics").text_content())
@@ -89,7 +89,6 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
         expect(page.locator("#timing-summary")).to_contain_text(f"External HTTP requests: {2 if number == 1 else 1}")
         expect(page.locator("#timing-summary")).to_contain_text(f"Metadata cache: {'miss' if number == 1 else 'hit'}")
         expect(page.locator("#timing-summary")).to_contain_text("HTTP client: shared")
-        page.select_option("#context-view", "after")
         assert_snapshot(page, planner)
         tasks = planner["state"]["tasks"]
         records = planner["tools_history"]
@@ -130,7 +129,6 @@ def test_conversation_and_inspector_use_the_same_response(browser_page):
     expect(tools_count).to_have_text("Requests: 4 · Tool Calls: 3")
     expect(current_count).to_have_text("Tool Calls: 0")
     expect(page.locator(".message")).to_have_count(8)
-    page.select_option("#context-view", "after")
     assert_snapshot(page, planner)
     copy = page.get_by_role("button", name="Copy JSON")
     expect(copy).to_be_enabled()
@@ -189,10 +187,8 @@ def test_reload_session_recovers_an_accepted_message_without_resending(browser_p
     expect(send).to_be_enabled()
     expect(page.locator('[data-role="assistant"]')).to_have_text("installment_payment")
     assert len(requests) == 1
-    assert json.loads(page.locator('[data-field="state"] pre').text_content())["tasks"] == []
-    assert json.loads(page.locator("#current-history").text_content())[0]["tool_calls"] == []
-    page.select_option("#context-view", "after")
     assert len(json.loads(page.locator('[data-field="state"] pre').text_content())["tasks"]) == 1
+    assert len(json.loads(page.locator("#current-history").text_content())[0]["tool_calls"]) == 1
 
 
 @pytest.mark.parametrize("browser_page", [
