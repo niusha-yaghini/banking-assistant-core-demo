@@ -409,6 +409,14 @@ The evidence policy records original spans and source request IDs, preserves unc
 
 The Inspector separates configuration, logical context, exact model input and output, adapted intelligence, preflight and dispatch, tool results, before/after and current Agent State, confirmation, Banking State, final response, and metadata. Failed attempts keep their own correlation ID. Exact UTF-8 body copying retains whitespace, including malformed response JSON, within the existing 128 KiB and 12-attempt limits. The UI labels unavailable, expired, disabled, and oversized captures. Banking State is a current authorized simulator snapshot. The ledger and Agent State have separate commit boundaries.
 
+### V2.7.2 Agent Development Studio
+
+The V2 workspace places Inspector, Persian Conversation, and current Mock Banking Data side by side on desktop. Use the Inspector and Mock Banking Data buttons to collapse either side panel. On narrower screens the conversation appears first and the diagnostic panels remain accessible below or alongside it.
+
+The Inspector starts with Request Overview and ordered Selected Tool Calls. Each call shows proposed and validated arguments separately, including omitted fields and explicit nulls. Result and execution statuses remain distinct. A recorded result confirms dispatch; the current trace has no independent dispatch event for every failed invocation. Model Inputs expands into the five projected inputs, with original tool schemas available beneath the parameter tables. System Prompt and Effective Configuration use the recorded attempt where available. The exact input and output panels remain directly accessible, and Advanced Diagnostics preserves complete records.
+
+The banking panel refreshes on initialization, after a chat attempt or successful reconciliation, and on manual refresh. It displays exact safe-integer rials, counts each account once, and uses the linked account's balance for each card. Ledger details come from the existing read-only endpoint. Refresh failures leave the old snapshot visible with a stale indicator. Observed differences between snapshots have no implied causal link to the selected request.
+
 Conversation reset retains the ledger and requires reconciliation of unresolved writes first. Synthetic banking reset has no Playground action. Restarting the single-process server recreates its in-memory fixtures and also loses sessions and traces. V2.7 still needs manual verification of the installed model's tool production, task targeting and choice-following, explicit approval, ledger changes, stale/duplicate refusal, reconciliation, and exact Inspector output.
 
 | Path | Responsibility |

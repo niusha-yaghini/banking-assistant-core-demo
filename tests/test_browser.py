@@ -354,3 +354,80 @@ def test_development_acknowledgement_and_failed_inference_recovery(browser_page)
     expect(page.locator(".message")).to_have_count(0)
     expect(page.locator("#acknowledgement")).to_be_visible()
     expect(send).to_be_disabled()
+
+
+def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_page):
+    page, origin, expect = browser_page
+    request_id = "synthetic-attempt"
+    raw_request = '  {"model":"synthetic:v2","options":{}}\n'
+    raw_response = ' {"message":{"tool_calls":[{},{}]}}\n'
+    calls = [
+        {"call_id": "first", "name": "balance", "arguments": {"source_reference": "حساب اصلی"}},
+        {"call_id": "second", "name": "balance", "arguments": {"source_reference": None}},
+    ]
+    session = {"session_id": "synthetic-session", "state": {"version": 1, "tasks": []}, "chat": [],
+               "actions": [], "latest_committed_request_id": request_id}
+    config = {"provider": "ollama", "settings": {"model": "synthetic:v2", "timeout_seconds": 180}}
+    bank = {"customer": {"name": "مشتری آزمایشی", "customer_id": "customer", "status": "ACTIVE"},
+            "accounts": [{"account_id": "a", "alias": "حساب اصلی", "balance_rial": 125, "status": "ACTIVE"}],
+            "cards": [{"account_id": "a", "alias": "کارت اصلی", "masked_reference": "***1", "status": "ACTIVE"}],
+            "recipients": [], "loans": [], "installments": [], "transactions": [], "execution_status": []}
+    trace = {"request_id": request_id, "stages": {"logical_context": {
+        "user_request": "موجودی", "chat_history": [], "state": {"tasks": []},
+        "tools_catalog": [{"name": "balance", "description": "Read balance", "parameters": {
+            "properties": {"source_reference": {"type": "string"}, "task_id": {"type": "string"}},
+        }}], "tools_history": [],
+    }}, "intelligence_output": {"tool_calls": calls}, "tool_records": [
+        {"call_id": "first", "request_id": request_id, "call_status": "PROCESSED",
+         "validated_arguments": {"source_reference": "حساب اصلی", "task_id": None},
+         "result": {"status": "COMPLETED", "data": {"kind": "balance", "source_label": "حساب اصلی", "balance_rial": 125}}},
+        {"call_id": "second", "request_id": request_id, "call_status": "REJECTED", "validated_arguments": None},
+    ]}
+    payloads = {
+        "readiness": {"status": "advertised_ready"}, "session": session, "configuration": config, "banking": bank,
+        "trace": {"trace": trace, "transport": {"request": {"status": "exact", "text": raw_request},
+                                               "response": {"status": "exact", "text": raw_response}}},
+    }
+
+    def intercept(route):
+        path = route.request.url.split("/api/v2/")[1]
+        if path == "messages":
+            payload = route.request.post_data_json
+            assert payload["message"] == "سلام"
+            route.fulfill(json={**session, "response": {"error": {"message": "Provider unavailable."}}})
+        elif path.startswith("trace?request_id="):
+            failed_id = path.split("=", 1)[1]
+            route.fulfill(json={"trace": {"request_id": failed_id, "stages": {},
+                "error": {"code": "PROVIDER_FAILURE", "message": "Provider unavailable."}, "tool_records": []},
+                "transport": {"response": {"status": "provider_body_unavailable", "text": None}}})
+        else:
+            route.fulfill(json=payloads[path])
+
+    page.route("**/api/v2/**", intercept)
+    page.goto(origin + "/v2")
+    expect(page.locator(".studio-panels > .studio-panel")).to_have_count(3)
+    expect(page.locator("#v2-model")).to_have_text("synthetic:v2")
+    expect(page.locator("#v2-correlation")).to_contain_text(request_id)
+    expect(page.locator("[data-call-id]")).to_have_count(2)
+    expect(page.locator('[data-call-id="first"]')).to_contain_text("Omitted")
+    expect(page.locator('[data-call-id="second"]')).to_contain_text("Not validated")
+    expect(page.locator("#v2-bank-content")).to_contain_text("125 rial")
+    page.get_by_text("Model Inputs", exact=True).click()
+    expect(page.get_by_text("User Request", exact=True)).to_be_visible()
+    for title, raw in [("LLM Input — Before Inference", raw_request), ("LLM Output — After Inference", raw_response)]:
+        pane = page.get_by_text(title, exact=True)
+        pane.click()
+        assert pane.locator("..").locator("pre").text_content() == raw
+        pane.locator("..").get_by_role("button", name="Copy Exact Body").click()
+        assert page.evaluate("navigator.clipboard.readText()") == raw
+    page.get_by_label("User message").fill("سلام")
+    page.get_by_role("button", name="Send Message").click()
+    expect(page.locator("#v2-status")).to_contain_text("Provider unavailable.")
+    expect(page.locator("[data-call-id]")).to_have_count(0)
+    expect(page.get_by_text("LLM Output — After Inference", exact=True).locator("..").locator("pre")).to_have_text(
+        "No body was available for this attempt."
+    )
+    page.get_by_role("button", name="Inspector", exact=True).click()
+    expect(page.locator("#v2-inspector-panel")).to_be_hidden()
+    page.get_by_role("link", name="Switch to V1").click()
+    expect(page.get_by_role("heading", name="Niusha Planner Playground")).to_be_visible()

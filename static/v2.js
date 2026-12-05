@@ -14,6 +14,7 @@ let ready = false;
 let session = null;
 let attemptedId = null;
 let configuration = null;
+let bankingSnapshot = null;
 const bankRefresh = byId("v2-bank-refresh");
 const { node, detail, empty } = studioViews;
 const inspector = byId("v2-sections");
@@ -170,7 +171,7 @@ function renderState() {
     button.addEventListener("click", () => perform(async () => {
       session = await post("reconcile", { task_id: task.task_id });
       renderState();
-      await renderInspection();
+      await Promise.all([renderInspection(), refreshBank()]);
       return "Banking outcome: " + session.outcome.status;
     }));
     log.append(button);
@@ -218,7 +219,19 @@ async function refreshBank() {
     const snapshot = await api("banking");
     content.replaceChildren(studioViews.banking(snapshot));
     data("bank", snapshot);
-    bankStatus.textContent = "Current synthetic banking state · " + new Date().toLocaleTimeString();
+    const previous = bankingSnapshot;
+    bankingSnapshot = snapshot;
+    const changes = previous ? [
+      ["accounts", "Account balances", "account_id", "balance_rial"],
+      ["loans", "Loan debt", "loan_id", "remaining_debt_rial"],
+      ["installments", "Installment statuses", "installment_id", "status"],
+      ["transactions", "Ledger entries", "transaction_id", "status"],
+    ].filter(([key, , id, field]) => {
+      const values = new Map(previous[key].map((item) => [item[id], item[field]]));
+      return values.size !== snapshot[key].length || snapshot[key].some((item) => values.get(item[id]) !== item[field]);
+    }).map(([, label]) => label) : [];
+    bankStatus.textContent = "Current synthetic banking state · " + new Date().toLocaleTimeString()
+      + (changes.length ? " · Observed snapshot changes: " + changes.join(", ") : "");
   } catch (error) {
     bankStatus.textContent = (content.childNodes.length ? "Snapshot may be stale · " : "Banking data unavailable · ") + error.message;
   }
@@ -241,8 +254,11 @@ async function renderInspection(requestId = null) {
   raw("response", inspection.transport?.response);
   data("context", trace?.stages.logical_context);
   data("intelligence", trace?.intelligence_output);
-  data("validation", trace ? { preflight: trace.stages.preflight, dispatch: trace.tool_records.map(
-    ({ call_id, task_id, call_status, error }) => ({ call_id, task_id, call_status, error })) } : null);
+  data("validation", trace ? {
+    preflight: trace.stages.preflight,
+    tool_records: trace.tool_records,
+    workflows: Object.fromEntries(Object.entries(trace.stages).filter(([key]) => key.startsWith("workflow_"))),
+  } : null);
   data("tools", trace?.tool_records);
   data("before", trace?.state_before);
   data("after", trace?.committed_state);
@@ -253,7 +269,8 @@ async function renderInspection(requestId = null) {
   } : null);
   data("final", trace?.response);
   data("metadata", trace ? { provider: trace.intelligence_output?.metadata,
-    inference_invocations: trace.stages.inference_invocations, runtime_duration_ms: trace.stages.runtime_duration_ms,
+    prompt_version: trace.stages.prompt_version, inference_invocations: trace.stages.inference_invocations,
+    runtime_duration_ms: trace.stages.runtime_duration_ms,
     error: trace.error } : null);
   renderPrimary(trace, inspection.transport);
 }
@@ -289,14 +306,18 @@ async function submit(message, action) {
     try {
       session = await post("messages", request);
     } catch (error) {
-      await renderInspection(request.request_id);
+      const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
+      if (inspection.status === "rejected") {
+        throw new Error(error.message + " · Inspector: " + inspection.reason.message);
+      }
       throw error;
     }
     if (!action) input.value = "";
     renderState();
-    await renderInspection(request.request_id);
-    await refreshBank();
-    return session.response.error ? session.response.error.message : "Ready";
+    const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
+    const result = session.response.error?.message ?? "Ready";
+    if (session.response.error) statusNode.classList.add("error-text");
+    return inspection.status === "rejected" ? result + " · Inspector: " + inspection.reason.message : result;
   }, "Inference in progress…");
 }
 
@@ -305,8 +326,7 @@ reset.addEventListener("click", () => perform(async () => {
   session = await post("reset");
   input.value = "";
   renderState();
-  await renderInspection();
-  await refreshBank();
+  await Promise.all([renderInspection(), refreshBank()]);
   return "Conversation reset. Synthetic banking data retained.";
 }));
 
@@ -333,14 +353,13 @@ perform(async () => {
   byId("v2-provider").textContent = configuration.provider + " · Native Tool Calling";
   data("config", configuration);
   renderState();
-  await renderInspection();
-  await refreshBank();
+  await Promise.all([renderInspection(), refreshBank()]);
   return messages[state.status] || state.status;
 });
 
-bankRefresh.addEventListener("click", () => {
-  bankRefresh.disabled = true;
-  refreshBank().finally(updateControls);
-});
+bankRefresh.addEventListener("click", () => perform(async () => {
+  await refreshBank();
+  return byId("v2-bank-status").textContent;
+}));
 renderPrimary(null);
 

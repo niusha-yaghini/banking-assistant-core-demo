@@ -92,7 +92,7 @@ const studioViews = (() => {
   function parameters(args, validated, schema) {
     const names = new Set([...Object.keys(schema?.properties ?? {}), ...Object.keys(args ?? {}),
       ...Object.keys(validated ?? {})]);
-    const value = (object, name) => Object.hasOwn(object, name) ? pretty(object[name]) : "Omitted";
+    const value = (object, name) => Object.hasOwn(object, name) ? JSON.stringify(object[name], null, 2) : "Omitted";
     if (!names.size) return empty("No parameters supplied.");
     return table(["Parameter", "Proposed", "Validated"], Array.from(names, (name) => [
       name, value(args ?? {}, name), validated == null ? "Not validated" : value(validated, name),
@@ -136,8 +136,9 @@ const studioViews = (() => {
             ? (issue?.code === "TOOL_INVOCATION_FAILED" ? "Invocation failed · Dispatch outcome unavailable"
               : "No tool result recorded") : unavailable],
         ]), parameters(call.arguments, record?.validated_arguments, schema));
-      if (record?.call_status === "REJECTED" && preflight && (preflight.structural_or_binding_error || preflight.semantic_error)) {
-        card.append(node("p", "Not executed · Rejected in preflight", "error-text"));
+      if (record?.call_status === "REJECTED" && (preflight?.structural_or_binding_error || preflight?.semantic_error
+          || ["BATCH_WRITE_BLOCKED", "CONFIRMATION_REQUIRED", "TERMS_CHANGED", "STALE_STATE"].includes(issue?.code))) {
+        card.append(node("p", "Not executed", "error-text"));
       }
       if (issue) card.append(node("p", issue.code + " · " + issue.message, "error-text"));
       if (result) {

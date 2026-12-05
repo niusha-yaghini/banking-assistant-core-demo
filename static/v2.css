@@ -52,8 +52,8 @@ th[scope="row"]{width:36%;font-weight:600;color:var(--muted)}
 .metric span{display:block;font-size:.73rem;color:var(--muted)}
 .metric strong{font-size:.91rem}
 #v2-log{display:flex;flex-direction:column;gap:.7rem;background:#f7f8fd;font-family:Shabnam,system-ui,sans-serif}
-.message{max-width:92%;align-self:flex-start;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);background:white;padding:.55rem .7rem;border-radius:.7rem;line-height:1.65}
-.message[data-role="user"]{align-self:flex-end;background:var(--tint);border-color:#d7dbfc}
+.message{max-width:92%;align-self:flex-end;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);background:white;padding:.55rem .7rem;border-radius:.7rem;line-height:1.65}
+.message[data-role="user"]{align-self:flex-start;background:var(--tint);border-color:#d7dbfc}
 .message .actions{margin-top:.45rem}
 .message small{color:var(--muted);font-size:.68rem}
 form{padding:.75rem;border-top:1px solid var(--line);display:grid;gap:.45rem}
