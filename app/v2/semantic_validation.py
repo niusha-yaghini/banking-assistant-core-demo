@@ -4,13 +4,13 @@ import re
 
 from .contracts import Contract, ErrorCategory, StructuredError
 from .persian_text import literal_key
-from .tools import InstallmentPaymentInput, MoneyTransferInput, UpdateTaskInput
+from .tools import InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput, UpdateTaskInput
 
 _RAW_FIELDS = ("amount", "recipient", "source", "loan_reference", "installment_reference", "source_reference")
 
 
 def validate_current_turn_evidence(request, tool: str, arguments: Contract, task) -> StructuredError | None:
-    """Reject missing literal evidence in financial proposals. This policy cannot clear confirm."""
+    """Reject missing literal evidence in financial proposals and loan inquiry references."""
     if tool == "confirm_task":
         return StructuredError(category=ErrorCategory.CONFIRMATION_FAILURE, code="SEMANTIC_APPROVAL_UNAVAILABLE",
                                message="شواهد مستقل برای تأیید این عملیات در دسترس نیست.")
@@ -18,7 +18,7 @@ def validate_current_turn_evidence(request, tool: str, arguments: Contract, task
         arguments = arguments.changes
         if arguments.tool == "balance":
             return None
-    elif not isinstance(arguments, (MoneyTransferInput, InstallmentPaymentInput)):
+    elif not isinstance(arguments, (MoneyTransferInput, InstallmentPaymentInput, LoanInquiryInput)):
         return None
     message = literal_key(request.message)
     for field in _RAW_FIELDS:

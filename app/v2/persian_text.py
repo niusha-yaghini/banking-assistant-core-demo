@@ -130,7 +130,7 @@ class PersianText:
             generated.add(f"{base}{possessive} را")
         return not allowed.isdisjoint(generated)
 
-    def find_reference_span(self, message: str, value: str, source_type: str) -> tuple[EvidenceSpan | None, str]:
+    def find_reference_span(self, message: str, value: str, source_type: str | None = None) -> tuple[EvidenceSpan | None, str]:
         """Search only windows anchored to an already-authorized comparison base."""
         if len(message) > _MAX_MESSAGE or len(value) > _MAX_REFERENCE:
             return None, "comparison_limit"

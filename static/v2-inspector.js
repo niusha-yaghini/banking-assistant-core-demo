@@ -216,9 +216,17 @@ const studioViews = (() => {
           ["Synthetic details", destination.synthetic_reference ? "Collected · unverified" : "Not collected"],
         ])));
         const balance = result.data?.balance ?? (result.data?.kind === "balance" ? result.data : null);
+        const inquiry = loanInquiryData(result.data);
         const execution = result.data?.execution;
         const summary = trace.stages["workflow_" + index]?.prepared_summary;
         if (balance) card.append(table(null, [["Source", balance.source_label], ["Balance", amount(balance.balance_rial)]]));
+        if (inquiry) {
+          card.append(table(null, [["Query", inquiry.query_type], ["Loan", inquiry.loan_label ?? "All loans"],
+            ["Status filter", inquiry.installment_status ?? "—"], ["Count", inquiry.count ?? "—"],
+            ["Outstanding debt", inquiry.debt_rial == null ? "—" : amount(inquiry.debt_rial)]]));
+          const rows = loanInquiryRows(inquiry);
+          if (rows.childElementCount) card.append(detail("Loan inquiry records", rows));
+        }
         if (result.required_inputs?.length) {
           card.append(table(["Required field", "Reason"], result.required_inputs.map((field) => [field.field, field.reason])));
         }
@@ -413,5 +421,28 @@ const studioViews = (() => {
     return result;
   }
 
-  return { node, empty, detail, table, overview, calls, tasks, inputs, configuration, banking };
+  function loanInquiryData(data) {
+    return data?.kind === "loan_inquiry" ? data : data?.loan_inquiry;
+  }
+
+  function loanInquiryRows(result, persian = false) {
+    const body = node("div");
+    const money = (value) => persian && Number.isSafeInteger(value)
+      ? value.toLocaleString("fa-IR") + " ریال" : amount(value);
+    if (result.loans?.length && result.query_type.startsWith("LIST_")) {
+      body.append(table(persian ? ["وام", "بدهی باقی‌مانده"] : ["Loan", "Outstanding debt"],
+        result.loans.map((item) => [item.label, money(item.remaining_debt_rial)])));
+    }
+    if (result.installments?.length) {
+      const statuses = { PAID: "پرداخت‌شده", UNPAID: "پرداخت‌نشده" };
+      body.append(table(persian ? ["وام", "مبلغ قسط", "سررسید میلادی", "وضعیت"] : ["Loan", "Amount", "Due date", "Status"],
+        result.installments.map((item) => [
+          item.loan_label, money(item.amount_rial), item.due_date, persian ? statuses[item.status] : item.status,
+        ])));
+    }
+    return body;
+  }
+
+  return { node, empty, detail, table, overview, calls, tasks, inputs, configuration, banking,
+    loanInquiryData, loanInquiryRows };
 })();

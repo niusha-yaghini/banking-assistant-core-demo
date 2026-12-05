@@ -17,7 +17,7 @@ from app.v2.reference_resolution import NeedInput, Reference, require_reference
 from app.v2.response_generator import render_response
 from app.v2.state import ConfirmationState, TaskState, TaskStatus
 from app.v2.tool_composition import (
-    BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, MoneyTransferTool, UpdateTaskTool,
+    BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, LoanInquiryTool, MoneyTransferTool, UpdateTaskTool,
     build_tool_registry,
 )
 from app.v2.tools import TaskReferenceInput, ToolResult, ToolResultStatus, initial_registry
@@ -97,9 +97,111 @@ def test_registry_reuses_definitions_and_does_not_touch_banking_state():
     _, store, registry = bank_and_tools()
     before = store.snapshot()
     assert [type(tool) for tool in registry.tools()] == [
-        BalanceTool, MoneyTransferTool, InstallmentPaymentTool, UpdateTaskTool, ConfirmTaskTool, CancelTaskTool,
+        BalanceTool, MoneyTransferTool, InstallmentPaymentTool, LoanInquiryTool, UpdateTaskTool, ConfirmTaskTool, CancelTaskTool,
     ]
     assert registry.definitions() == initial_registry().definitions()
+    assert store.snapshot() == before
+
+
+@pytest.mark.parametrize(("arguments", "field", "expected"), [
+    ({"query_type": "LIST_LOANS"}, "count", 2),
+    ({"query_type": "COUNT_LOANS"}, "count", 2),
+    ({"query_type": "LIST_OUTSTANDING_LOANS"}, "count", 2),
+    ({"query_type": "COUNT_OUTSTANDING_LOANS"}, "count", 2),
+    ({"query_type": "TOTAL_DEBT"}, "debt_rial", 5_700_000_000),
+    ({"query_type": "LOAN_DEBT", "loan_reference": "وام ازدواجم"}, "debt_rial", 1_200_000_000),
+    ({"query_type": "LOAN_DEBT", "loan_reference": "وام مسکنم"}, "debt_rial", 4_500_000_000),
+    ({"query_type": "LIST_INSTALLMENTS", "loan_reference": "وام مسکنم"}, "count", 2),
+    ({"query_type": "COUNT_INSTALLMENTS", "installment_status": "PAID"}, "count", 1),
+    ({"query_type": "COUNT_INSTALLMENTS", "installment_status": "UNPAID"}, "count", 4),
+    ({"query_type": "COUNT_INSTALLMENTS", "loan_reference": "وام ازدواجم", "installment_status": "UNPAID"}, "count", 2),
+])
+def test_loan_inquiries_use_scoped_records_without_writes(arguments, field, expected):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    out = invoke(registry, "loan_inquiry", arguments, new_task_id="INQUIRY")
+    assert out.result.status == ToolResultStatus.COMPLETED
+    assert getattr(out.result.data, field) == expected
+    assert out.result.confirmation is None and out.prepared_summary is None
+    assert out.proposed_task.execution is None and store.snapshot() == before
+    denied = invoke(registry, "confirm_task", {"task_id": "INQUIRY"}, task=out.proposed_task)
+    assert denied.result.error.code == "CONFIRMATION_NOT_APPLICABLE"
+    assert store.snapshot() == before
+
+
+def test_inquiry_clarifies_ambiguous_date_and_reads_paid_details():
+    _, _, registry = bank_and_tools()
+    pending = invoke(registry, "loan_inquiry", {
+        "query_type": "INSTALLMENT_DETAILS", "installment_reference": "2026-02-01",
+    }, new_task_id="INQUIRY")
+    question, = pending.result.required_inputs
+    assert question.reason == "AMBIGUOUS_REFERENCE"
+    assert {option.value for option in question.options} == {MARRIAGE_INSTALLMENT, HOUSING_INSTALLMENT}
+    clarified = invoke(registry, "loan_inquiry", {"task_id": "INQUIRY", "installment_reference": HOUSING_INSTALLMENT},
+                       task=pending.proposed_task, number=2)
+    row, = clarified.result.data.installments
+    assert (row.loan_label, row.amount_rial, row.due_date.isoformat()) == ("وام مسکن", 70_000_000, "2026-02-01")
+    paid = invoke(registry, "loan_inquiry", {
+        "query_type": "INSTALLMENT_DETAILS", "loan_reference": "وام ازدواج", "installment_reference": PAID_INSTALLMENT,
+    }, new_task_id="PAID-INQUIRY")
+    assert paid.result.data.installments[0].status == "PAID"
+    following = invoke(registry, "loan_inquiry", {
+        "query_type": "NEXT_UNPAID_INSTALLMENT", "loan_reference": "وام ازدواجم",
+    }, new_task_id="NEXT-INQUIRY")
+    row, = following.result.data.installments
+    assert (row.status, row.amount_rial, row.due_date.isoformat()) == ("UNPAID", 30_000_000, "2026-02-01")
+
+
+def test_inquiry_clarifies_unknown_and_ambiguous_loans_and_preserves_task_scope():
+    seed = make_bank_seed()
+    seed.loans[HOUSING_LOAN] = seed.loans[HOUSING_LOAN].model_copy(update={"reference_aliases": ("وام مشترک",)})
+    seed.loans[MARRIAGE_LOAN] = seed.loans[MARRIAGE_LOAN].model_copy(update={"reference_aliases": ("وام مشترک",)})
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    for reference, reason in ((None, "MISSING_REFERENCE"), ("وام ناشناس", "NO_MATCH"),
+                              ("وام مشترک", "AMBIGUOUS_REFERENCE")):
+        result = invoke(registry, "loan_inquiry", {"query_type": "LOAN_DEBT", "loan_reference": reference},
+                        new_task_id="INQUIRY")
+        pending, = result.result.required_inputs
+        assert pending.reason == reason
+        assert {choice.value for choice in pending.options} == {MARRIAGE_LOAN, HOUSING_LOAN}
+    foreign = invoke(registry, "loan_inquiry", {"task_id": "INQUIRY", "loan_reference": MARRIAGE_LOAN},
+                     task=result.proposed_task, scope=request(customer=SECOND_CUSTOMER))
+    assert foreign.result.error.code == "TASK_UNAVAILABLE"
+    owner = invoke(registry, "loan_inquiry", {"query_type": "TOTAL_DEBT"}, new_task_id="SECOND-READ",
+                   scope=request(customer=SECOND_CUSTOMER))
+    assert owner.result.data.debt_rial == 20_000_000
+
+
+def test_empty_and_fully_settled_loan_inquiries():
+    seed = make_bank_seed()
+    settled = seed.loans[MARRIAGE_LOAN].model_copy(update={"remaining_debt_rial": 0, "status": "CLOSED"})
+    seed.loans = {}
+    seed.installments = {}
+    seed.transactions = {}
+    seed.idempotency = {}
+    for loans, expected_count in (({}, 0), ({MARRIAGE_LOAN: settled}, 1)):
+        bank = BankingSimulator(BankingDataStore(seed.model_copy(update={"loans": loans})))
+        registry = build_tool_registry(bank)
+        for query, count in (("LIST_LOANS", expected_count), ("COUNT_OUTSTANDING_LOANS", 0),
+                             ("NEXT_UNPAID_INSTALLMENT", 0)):
+            result = invoke(registry, "loan_inquiry", {"query_type": query}, new_task_id="INQUIRY")
+            assert result.result.data.count == count
+
+
+def test_loan_inquiry_supports_amendment_and_cancellation_without_financial_state():
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    pending = invoke(registry, "loan_inquiry", {
+        "query_type": "LOAN_DEBT", "loan_reference": "وام ناشناس",
+    }, new_task_id="INQUIRY")
+    task = pending.proposed_task
+    amendment = invoke(registry, "update_task", {"task_id": task.task_id, "changes": {
+        "tool": "loan_inquiry", "loan_reference": "وام ازدواج",
+    }}, task=task, number=2)
+    assert amendment.result.data.loan_inquiry.debt_rial == 1_200_000_000
+    assert amendment.proposed_task.status == TaskStatus.COMPLETED and amendment.result.confirmation is None
+    cancelled = invoke(registry, "cancel_task", {"task_id": task.task_id}, task=task, number=3)
+    assert cancelled.proposed_task.status == TaskStatus.CANCELLED
     assert store.snapshot() == before
 
 
@@ -241,6 +343,19 @@ def test_installment_uses_authoritative_amount_and_prepares_without_mutation():
     assert result.result.data.execution.status == ExecutionStatus.SUCCEEDED
     assert store.snapshot().installments[MARRIAGE_INSTALLMENT].status == "PAID"
     assert store.snapshot().loans[MARRIAGE_LOAN].remaining_debt_rial == 1_170_000_000
+    after_payment = store.snapshot()
+    debt = invoke(registry, "loan_inquiry", {
+        "query_type": "LOAN_DEBT", "loan_reference": MARRIAGE_LOAN,
+    }, number=5, new_task_id="UPDATED-DEBT")
+    remaining = invoke(registry, "loan_inquiry", {
+        "query_type": "COUNT_INSTALLMENTS", "loan_reference": MARRIAGE_LOAN, "installment_status": "UNPAID",
+    }, number=6, new_task_id="UPDATED-COUNT")
+    paid = invoke(registry, "loan_inquiry", {
+        "query_type": "COUNT_INSTALLMENTS", "installment_status": "PAID",
+    }, number=7, new_task_id="UPDATED-PAID-COUNT")
+    assert debt.result.data.debt_rial == 1_170_000_000
+    assert remaining.result.data.count == 1 and paid.result.data.count == 2
+    assert store.snapshot() == after_payment
 
 
 def test_confirmation_requires_both_matching_trusted_inputs():

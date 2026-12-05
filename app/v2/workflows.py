@@ -9,11 +9,11 @@ from .contracts import Contract, Identifier, RequestContext, Text
 from .reference_resolution import ReferenceResolution
 from .state import ConfirmationState, TaskRevision, TaskState
 from .tools import (
-    BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TaskChanges, ToolResult, ToolResultData,
+    BalanceInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput, TaskChanges, ToolResult, ToolResultData,
 )
 
 
-BankingInput = BalanceInput | InstallmentPaymentInput | MoneyTransferInput
+BankingInput = BalanceInput | InstallmentPaymentInput | LoanInquiryInput | MoneyTransferInput
 
 
 class WorkflowContext(Contract):

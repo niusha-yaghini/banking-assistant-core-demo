@@ -56,6 +56,7 @@ class Reference(Generic[RecordT]):
     literal_aliases: tuple[str, ...] = ()
     destination_types: tuple[SourceType, ...] = ()
     registered_destination: RegisteredDestination | None = None
+    bounded_compounds: bool = False
 
 
 class ReferenceResolution(Contract):
@@ -113,7 +114,7 @@ def recipient_name_and_qualifier(reference: str) -> tuple[str, SourceType | None
     return without_preposition, None
 
 
-def _composed_balance_match(item, key, source_type):
+def _composed_reference_match(item, key, source_type):
     if not item.possessive or not eligible_reference_text(key) or generic_source_type(key):
         return None
     labels = tuple(dict.fromkeys(normalized_reference(label) for label in (item.label, *item.aliases)))
@@ -174,9 +175,13 @@ def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
 
 
 def loan_candidates(bank, request) -> list[Reference[Loan]]:
+    return loan_references(bank.get_customer_loans(request))
+
+
+def loan_references(loans, *, read_only=False) -> list[Reference[Loan]]:
     return [Reference(item.loan_id, item.alias, item, item.reference_aliases,
-                      selectable=item.status == "ACTIVE", possessive=True)
-            for item in bank.get_customer_loans(request)]
+                      selectable=read_only or item.status == "ACTIVE", possessive=True, bounded_compounds=True)
+            for item in loans]
 
 
 def installment_label(item: Installment) -> str:
@@ -184,9 +189,32 @@ def installment_label(item: Installment) -> str:
 
 
 def installment_candidates(bank, request, loan_id) -> list[Reference[Installment]]:
-    return [Reference(item.installment_id, installment_label(item), item, (item.due_date.isoformat(),),
-                      item.status == "UNPAID")
+    return [Reference(item.installment_id, installment_label(item), item,
+                      (item.due_date.isoformat(), *item.reference_aliases), item.status == "UNPAID",
+                      possessive=True, bounded_compounds=True)
             for item in bank.get_loan_installments(request, loan_id)]
+
+
+def inquiry_installment_references(loans, installments) -> list[Reference[Installment]]:
+    labels = {item.loan_id: item.alias for item in loans}
+    return [Reference(item.installment_id, f"{labels[item.loan_id]} · {installment_label(item)}", item,
+                      (item.due_date.isoformat(), *(item.reference_aliases if len(labels) == 1 else ())),
+                      possessive=True, bounded_compounds=True) for item in installments if item.loan_id in labels]
+
+
+def scoped_installment_candidates(bank, request, loan_reference, *, read_only):
+    if read_only:
+        loans, installments = bank.get_customer_loan_records(request)
+        if loan_reference is None:
+            return inquiry_installment_references(loans, installments)
+        matches = matching_references(loan_reference, loan_references(loans, read_only=True))
+        if len(matches) == 1:
+            return inquiry_installment_references((next(iter(matches.values()))[0].record,), installments)
+    elif loan_reference is not None:
+        matches = matching_references(loan_reference, loan_candidates(bank, request))
+        if len(matches) == 1 and next(iter(matches.values()))[0].selectable:
+            return installment_candidates(bank, request, next(iter(matches)))
+    return None
 
 
 def matching_references(raw, candidates, *, source_type=None, qualified_recipient=False, compose_balance=False):
@@ -200,8 +228,8 @@ def matching_references(raw, candidates, *, source_type=None, qualified_recipien
             return {}
     for item in candidates:
         method = _match_text(item, key, source_type, qualified_recipient)
-        if method is None and compose_balance:
-            method = _composed_balance_match(item, key, source_type)
+        if method is None and (compose_balance or item.bounded_compounds):
+            method = _composed_reference_match(item, key, source_type)
         if method is not None:
             matches.setdefault(item.identifier, (item, method))
     return matches

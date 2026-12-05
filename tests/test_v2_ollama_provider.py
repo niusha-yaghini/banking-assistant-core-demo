@@ -65,7 +65,7 @@ def test_registry_schema_and_native_defaults():
     assert payload["stream"] is False and payload["keep_alive"] == "30m"
     assert payload["options"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0,
                                   "seed": 42, "num_predict": 512, "num_thread": 8, "num_gpu": 0, "num_ctx": 4096}
-    assert len(payload["tools"]) == 6
+    assert len(payload["tools"]) == 7
     assert payload["tools"] == [{"type": "function", "function": item.model_dump(mode="json")} for item in request.tools]
     definitions = {item["function"]["name"]: item["function"]["parameters"] for item in payload["tools"]}
     assert definitions["confirm_task"]["required"] == ["task_id"]

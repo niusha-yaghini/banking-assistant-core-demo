@@ -226,7 +226,7 @@ class AgentRuntime:
                         result = result.model_copy(update={
                             "proposed_task": with_task(proposed, evidence=evidence),
                         })
-                    if result.proposed_task is not None and result.proposed_task.tool != "balance":
+                    if result.proposed_task is not None and result.proposed_task.tool in {"money_transfer", "installment_payment"}:
                         diagnostic["preparation_eligible"] = False
                         stage = staged_by_index.get(index)
                         had_method_hold = task is not None and task.tool == "money_transfer" and any(

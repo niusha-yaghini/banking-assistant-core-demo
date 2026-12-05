@@ -105,6 +105,7 @@ class Installment(BankingRecord):
     loan_id: Identifier
     amount_rial: int = Field(gt=0)
     due_date: date
+    reference_aliases: tuple[Text, ...] = ()
     status: Literal["UNPAID", "PAID"] = "UNPAID"
     payment_transaction_id: Identifier | None = None
 

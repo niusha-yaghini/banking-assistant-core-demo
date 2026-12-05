@@ -1,6 +1,7 @@
 """Typed native tool declarations, argument validation, and registry."""
 
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 from typing import Annotated, Generic, Literal, TypeVar
 from typing import TYPE_CHECKING
@@ -8,7 +9,9 @@ from typing import TYPE_CHECKING
 from pydantic import Field, model_validator
 
 from .banking import AuthorizedExecution, ExecutionOutcome, ExecutionStatus
-from .contracts import Contract, Identifier, RequestContext, SourceType, StructuredError, Text, TransferMethod
+from .contracts import (
+    Contract, Identifier, InstallmentStatus, LoanQuery, RequestContext, SourceType, StructuredError, Text, TransferMethod,
+)
 from .intelligence import ToolDefinition
 from .state import PendingInput, TaskRevision, TaskState
 
@@ -67,6 +70,31 @@ class InstallmentFields(Contract):
     source_reference: Text | None = Field(default=None, description=_FUNDING_REFERENCE)
 
 
+class LoanInquiryFields(Contract):
+    query_type: LoanQuery | None = Field(
+        default=None,
+        description="Select the requested read: list or count all loans or loans with remaining debt, specific loan "
+        "debt or total loan debt, list or count installments, next unpaid installment, or details of an identified "
+        "installment. Remaining debt and unpaid installments do not imply overdue. Omit only when the query is unclear.",
+    )
+    loan_reference: Text | None = Field(
+        default=None, description="Specific loan name, alias, or exact reference if requested. Required for LOAN_DEBT. "
+        "Omit for a customer-wide query.",
+    )
+    installment_status: InstallmentStatus | None = Field(
+        default=None, description="For LIST_INSTALLMENTS or COUNT_INSTALLMENTS only. PAID or UNPAID when requested. "
+        "Omit for all statuses. NEXT_UNPAID_INSTALLMENT already implies UNPAID.",
+    )
+    installment_reference: Text | None = Field(
+        default=None, description="For INSTALLMENT_DETAILS only. Preserve the requested due date or exact installment "
+        "identifier. Use NEXT_UNPAID_INSTALLMENT for the next amount or due date.",
+    )
+
+
+class LoanInquiryInput(LoanInquiryFields):
+    task_id: Identifier | None = Field(default=None, description="Exact existing loan inquiry task ID. Omit for a new inquiry.")
+
+
 class BalanceInput(BalanceFields):
     task_id: Identifier | None = Field(default=None, description="Exact targeted balance task ID from State. Omit for a new inquiry.")
 
@@ -94,7 +122,13 @@ class InstallmentChanges(InstallmentFields):
     tool: Literal["installment_payment"] = Field(description="The existing task's tool, installment_payment.")
 
 
-TaskChanges = Annotated[BalanceChanges | TransferChanges | InstallmentChanges, Field(discriminator="tool")]
+class LoanInquiryChanges(LoanInquiryFields):
+    tool: Literal["loan_inquiry"] = Field(description="The existing read-only loan inquiry task, loan_inquiry.")
+
+
+TaskChanges = Annotated[
+    BalanceChanges | TransferChanges | InstallmentChanges | LoanInquiryChanges, Field(discriminator="tool"),
+]
 
 
 class UpdateTaskInput(Contract):
@@ -131,6 +165,53 @@ class BalanceResultData(Contract):
     balance_rial: int
 
 
+class LoanInquiryLoan(Contract):
+    label: Text
+    remaining_debt_rial: int = Field(ge=0)
+
+
+class LoanInquiryInstallment(Contract):
+    loan_label: Text
+    amount_rial: int = Field(gt=0)
+    due_date: date
+    status: InstallmentStatus
+
+
+class LoanInquiryResultData(Contract):
+    kind: Literal["loan_inquiry"] = "loan_inquiry"
+    query_type: LoanQuery
+    loan_label: Text | None = None
+    installment_status: InstallmentStatus | None = None
+    count: int | None = Field(default=None, ge=0)
+    debt_rial: int | None = Field(default=None, ge=0)
+    loans: list[LoanInquiryLoan] = Field(default_factory=list)
+    installments: list[LoanInquiryInstallment] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_result_shape(self):
+        query = self.query_type
+        debt_query = query in ("LOAN_DEBT", "TOTAL_DEBT")
+        if debt_query != (self.debt_rial is not None) or debt_query == (self.count is not None):
+            raise ValueError("An inquiry reports either recorded debt or a record count according to its query.")
+        if query == "LOAN_DEBT" and self.loan_label is None:
+            raise ValueError("A specific debt result requires its loan label.")
+        if query in ("LIST_LOANS", "COUNT_LOANS", "LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS"):
+            if self.installments or self.count != len(self.loans):
+                raise ValueError("Loan results must match their loan count.")
+        elif query in ("LIST_INSTALLMENTS", "INSTALLMENT_DETAILS", "NEXT_UNPAID_INSTALLMENT"):
+            if self.loans or self.count != len(self.installments):
+                raise ValueError("Installment results must match their installment count.")
+        elif self.loans or self.installments:
+            raise ValueError("This inquiry result does not carry detailed records.")
+        if query == "INSTALLMENT_DETAILS" and self.count != 1:
+            raise ValueError("Installment details require a single matched installment.")
+        if query == "NEXT_UNPAID_INSTALLMENT" and (
+            self.count not in (0, 1) or any(item.status != "UNPAID" for item in self.installments)
+        ):
+            raise ValueError("The next installment result may only carry one unpaid item.")
+        return self
+
+
 class TransferResultData(Contract):
     kind: Literal["money_transfer"] = "money_transfer"
     execution: ExecutionOutcome
@@ -145,10 +226,12 @@ class TaskActionResultData(Contract):
     kind: Literal["task_action"] = "task_action"
     execution: ExecutionOutcome | None = None
     balance: BalanceResultData | None = None
+    loan_inquiry: LoanInquiryResultData | None = None
 
 
 ToolResultData = Annotated[
-    BalanceResultData | TransferResultData | InstallmentResultData | TaskActionResultData, Field(discriminator="kind"),
+    BalanceResultData | LoanInquiryResultData | TransferResultData | InstallmentResultData | TaskActionResultData,
+    Field(discriminator="kind"),
 ]
 InputT = TypeVar("InputT", bound=Contract)
 OutputT = TypeVar("OutputT", bound=Contract)
@@ -255,6 +338,10 @@ def initial_registry() -> ToolRegistry:
         BaseTool("installment_payment", "Start or continue an intended loan installment payment, even with missing "
                  "loan, installment, or funding details. General loan and account inquiries are outside this tool.",
                  InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True)),
+        BaseTool("loan_inquiry", "Read-only inquiry: list or count loans, count loans with remaining debt, read loan "
+                 "debt, list or count paid or unpaid installments, or read an installment's amount and due date. "
+                 "Use for requests for information, never for a payment.",
+                 LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read")),
         BaseTool("update_task", "Propose an explicit correction to an established value in the targeted task. Use the "
                  "original banking tool to fill missing fields or resolve pending clarifications.",
                  UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),

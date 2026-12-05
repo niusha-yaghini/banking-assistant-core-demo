@@ -6,18 +6,19 @@ from typing import ClassVar, Generic, TypeVar
 from pydantic import ValidationError
 
 from .banking import AuthorizedExecution, BankingService
-from .business_workflows import BalanceWorkflow, InstallmentPaymentWorkflow, MoneyTransferWorkflow, rejected
+from .business_workflows import BalanceWorkflow, InstallmentPaymentWorkflow, LoanInquiryWorkflow, MoneyTransferWorkflow, rejected
 from .contracts import ErrorCategory, RequestContext, StructuredError
 from .state import TaskState
 from .tools import (
     BalanceInput, BalanceResultData, BaseTool, InputT, InstallmentPaymentInput, InstallmentResultData,
-    MoneyTransferInput, OutputT, TaskActionResultData, TaskReferenceInput, ToolRegistry, TransferResultData,
+    LoanInquiryInput, LoanInquiryResultData, MoneyTransferInput, OutputT, TaskActionResultData, TaskReferenceInput,
+    ToolRegistry, TransferResultData,
     UpdateTaskInput, initial_registry,
 )
 from .workflows import VerifiedApproval, WorkflowContext, WorkflowResult
 
 
-Workflow = BalanceWorkflow | MoneyTransferWorkflow | InstallmentPaymentWorkflow
+Workflow = BalanceWorkflow | MoneyTransferWorkflow | InstallmentPaymentWorkflow | LoanInquiryWorkflow
 WorkflowT = TypeVar("WorkflowT", bound=Workflow)
 
 
@@ -70,9 +71,13 @@ class InstallmentPaymentTool(_BankingTool[InstallmentPaymentInput, InstallmentRe
     pass
 
 
+class LoanInquiryTool(_BankingTool[LoanInquiryInput, LoanInquiryResultData, LoanInquiryWorkflow]):
+    pass
+
+
 @dataclass(frozen=True)
 class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
-    workflows: tuple[BalanceWorkflow, MoneyTransferWorkflow, InstallmentPaymentWorkflow]
+    workflows: tuple[Workflow, ...]
     action: ClassVar[str]
 
     def _delegate(self, context, arguments, task, approval, authorization):
@@ -86,13 +91,15 @@ class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
         elif self.action == "cancel":
             result = workflow.cancel(context, task)
         else:
-            if isinstance(workflow, BalanceWorkflow):
+            if isinstance(workflow, (BalanceWorkflow, LoanInquiryWorkflow)):
                 return _invalid(context, self.name, ErrorCategory.STATE_CONFLICT,
                                 "CONFIRMATION_NOT_APPLICABLE", "This read-only task does not require confirmation.")
             result = workflow.confirm(context, task, approval, authorization)
         data = result.result.data
         if isinstance(data, BalanceResultData):
             data = TaskActionResultData(balance=data)
+        elif isinstance(data, LoanInquiryResultData):
+            data = TaskActionResultData(loan_inquiry=data)
         elif isinstance(data, (TransferResultData, InstallmentResultData)):
             data = TaskActionResultData(execution=data.execution)
         return result.model_copy(update={"result": result.result.model_copy(update={"tool": self.name, "data": data})})
@@ -111,11 +118,13 @@ class CancelTaskTool(_TaskTool[TaskReferenceInput]):
 
 
 def build_tool_registry(banking: BankingService) -> ToolRegistry:
-    workflows = (BalanceWorkflow(banking), MoneyTransferWorkflow(banking), InstallmentPaymentWorkflow(banking))
+    workflows = (BalanceWorkflow(banking), MoneyTransferWorkflow(banking), InstallmentPaymentWorkflow(banking),
+                 LoanInquiryWorkflow(banking))
     bindings = {
         "balance": (BalanceTool, workflows[0]),
         "money_transfer": (MoneyTransferTool, workflows[1]),
         "installment_payment": (InstallmentPaymentTool, workflows[2]),
+        "loan_inquiry": (LoanInquiryTool, workflows[3]),
         "update_task": (UpdateTaskTool, workflows),
         "confirm_task": (ConfirmTaskTool, workflows),
         "cancel_task": (CancelTaskTool, workflows),

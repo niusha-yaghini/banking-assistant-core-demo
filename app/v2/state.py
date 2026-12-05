@@ -6,7 +6,9 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
-from .contracts import BankingTool, Contract, Identifier, ResponseOption, SourceType, Text, TransferMethod
+from .contracts import (
+    BankingTool, Contract, Identifier, InstallmentStatus, LoanQuery, ResponseOption, SourceType, Text, TransferMethod,
+)
 from .destination_collection import synthetic_destination_type
 
 
@@ -102,7 +104,17 @@ class InstallmentTaskData(Contract):
     resolved_source_account_id: Identifier | None = None
 
 
-TaskData = Annotated[BalanceTaskData | TransferTaskData | InstallmentTaskData, Field(discriminator="tool")]
+class LoanInquiryTaskData(Contract):
+    tool: Literal["loan_inquiry"] = "loan_inquiry"
+    query_type: LoanQuery | None = None
+    loan_reference: Text | None = None
+    installment_status: InstallmentStatus | None = None
+    installment_reference: Text | None = None
+
+
+TaskData = Annotated[
+    BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData, Field(discriminator="tool"),
+]
 
 
 class FieldEvidence(Contract):
@@ -131,6 +143,11 @@ class TaskState(Contract):
     def check_binding(self):
         if self.data.tool != self.tool:
             raise ValueError("Task data must match the banking tool.")
+        if self.tool == "loan_inquiry" and (
+            self.status in {TaskStatus.AWAITING_CONFIRMATION, TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
+            or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))
+        ):
+            raise ValueError("Loan inquiries cannot enter a financial execution lifecycle.")
         if isinstance(self.data, TransferTaskData) and self.data.destination_collection is not None:
             if (self.data.recipient is None or self.data.resolved_destination_id is not None
                     or self.data.resolved_destination_reference_id is not None

@@ -13,11 +13,16 @@ from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
 from .destination_collection import synthetic_destination_span, synthetic_destination_type
 from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key
-from .reference_resolution import matching_references, recipient_name_and_qualifier, source_candidates
+from .reference_resolution import (
+    loan_references, matching_references, recipient_name_and_qualifier, scoped_installment_candidates, source_candidates,
+)
 from .runtime import StagedArguments
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
-from .tools import BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TransferChanges, UpdateTaskInput
+from .tools import (
+    BalanceInput, InstallmentPaymentInput, LoanInquiryChanges, LoanInquiryInput, MoneyTransferInput, TransferChanges,
+    UpdateTaskInput,
+)
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
 from .trusted_selection import argument_equivalence, choice_is_current, selection_equivalence
 
@@ -46,6 +51,7 @@ TRANSFER_FIELDS = ("amount", "recipient", "transfer_method", "source")
 INSTALLMENT_FIELDS = ("loan_reference", "installment_reference", "source_reference")
 _CONTINUATION_TOOLS = {
     BalanceInput: "balance", MoneyTransferInput: "money_transfer", InstallmentPaymentInput: "installment_payment",
+    LoanInquiryInput: "loan_inquiry",
 }
 _ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
 
@@ -110,20 +116,46 @@ def scoped_source_span(request, value, source_type, *, bank, persian, balance_lo
     if not eligible_reference_text(value):
         return None, "protected_or_unsupported_reference"
     candidates = source_candidates(bank, request.context, source_type, balance_lookup=balance_lookup)
+    return _scoped_reference_span(request, value, candidates, persian, source_type=source_type,
+                                  source_lookup=True, allow_unavailable=balance_lookup)
+
+
+def _scoped_reference_span(request, value, candidates, persian, *, source_type=None,
+                           source_lookup=False, allow_unavailable=False):
     matches = matching_references(value, candidates, source_type=source_type)
-    if len(matches) != 1:
-        return None, "ambiguous_scoped_reference" if matches else "unknown_scoped_reference"
-    item, method = next(iter(matches.values()))
-    # A balance read still runs its eligibility check for an owned, grounded match.
-    if method not in {"label_or_alias", "scoped_short"} or (not item.selectable and not balance_lookup):
+    if not matches:
+        return None, "unknown_scoped_reference"
+    if len(matches) != 1 and source_lookup:
+        return None, "ambiguous_scoped_reference"
+    if any(method not in {"label_or_alias", "scoped_short"} or (not item.selectable and not allow_unavailable)
+           for item, method in matches.values()):
         return None, "ineligible_scoped_reference"
-    actual_type = "card" if isinstance(item.record, Card) else "account"
+    actual_type = None
+    if source_lookup:
+        item = next(iter(matches.values()))[0]
+        actual_type = "card" if isinstance(item.record, Card) else "account"
     span, reason = persian.find_reference_span(request.message, value, actual_type)
     if span is not None:
         literal_matches = matching_references(span.original, candidates, source_type=source_type)
-        if literal_matches.keys() - {item.identifier}:
+        if literal_matches.keys() - matches.keys():
             return None, "conflicting_scoped_alias"
     return span, reason
+
+
+def scoped_banking_span(request, value, source_type, *, bank, persian, balance_lookup=False,
+                        field="source", read_only=False, loan_reference=None):
+    if field in {"source", "source_reference"}:
+        return scoped_source_span(request, value, source_type, bank=bank, persian=persian, balance_lookup=balance_lookup)
+    if not eligible_reference_text(value):
+        return None, "protected_or_unsupported_reference"
+    if field == "loan_reference":
+        candidates = loan_references(bank.get_customer_loans(request.context), read_only=read_only)
+    else:
+        candidates = scoped_installment_candidates(bank, request.context, loan_reference, read_only=read_only)
+        if candidates is None:
+            return None, "loan_scope_unresolved"
+    # Eligibility to read or pay is determined in the workflow. Grounding alone grants no permission.
+    return _scoped_reference_span(request, value, candidates, persian, allow_unavailable=True)
 
 
 def _argument_evidence(request, args, task, field, *, source_span=None):
@@ -154,6 +186,17 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
         if field == "recipient" and _drops_recipient_qualifier(request.message, value, span):
             return None, None, "recipient_qualifier_required"
         reason = "no_literal_span"
+        if (span is None and source_span is not None and chosen is None
+                and field in {"loan_reference", "installment_reference"}):
+            loan_reference = None
+            if field == "installment_reference":
+                loan_reference = task.data.loan_reference if task else None
+                if args.loan_reference and _argument_evidence(
+                    request, args, task, "loan_reference", source_span=source_span,
+                )[0]:
+                    loan_reference = args.loan_reference
+            span, reason = source_span(request, value, None, field=field,
+                                       read_only=isinstance(args, LoanInquiryInput), loan_reference=loan_reference)
         source_type = None
         if field == "source" and isinstance(args, (MoneyTransferInput, TransferChanges)):
             method = task.data.transfer_method if task else None
@@ -224,8 +267,15 @@ def validate_playground_preparation(task):
 def _observation(evidence, span, reason):
     if evidence is None:
         return {"reason": reason}
-    return {"original": span.original, "start": span.start, "end": span.end,
-            "match_category": span.category, "source": evidence.source}
+    operations = {
+        "character_or_spacing": ["character_or_spacing"], "possessive": ["possessive"],
+        "legacy_possessive": ["possessive"], "informal_possessive": ["possessive", "attached_colloquial_marker"],
+    }.get(span.category)
+    result = {"original": span.original, "start": span.start, "end": span.end,
+              "match_category": span.category, "source": evidence.source}
+    if operations:
+        result["comparison_operations"] = operations
+    return result
 
 
 def _accepts_semantic_balance_reference(arguments, field, lexical_reason):
@@ -384,7 +434,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
             return None
         observation = _observation(*_argument_evidence(request, arguments.changes, task, "transfer_method"))
         return StagedArguments(arguments, (), (), (), {"transfer_method": observation})
-    if not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
+    if type(arguments) not in _CONTINUATION_TOOLS:
         return None
     effective, policy, issue = _stage_established(request, arguments, task, bank)
     if issue is not None:
@@ -423,6 +473,10 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
             else:
                 grounded.append(field)
                 policy[field].update(classification="newly_grounded", effective_value=value)
+    if unresolved and isinstance(arguments, LoanInquiryInput):
+        # A dropped scope or reference would turn a specific read into a broader one.
+        return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
+                               error=_evidence_error(), argument_policy=policy)
     effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
     return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations,
                            argument_policy=policy)

@@ -110,15 +110,16 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
     )
     installments = (
         Installment(installment_id=PAID_INSTALLMENT, loan_id=MARRIAGE_LOAN, amount_rial=30_000_000,
-                    due_date=date(2026, 1, 1), status="PAID", payment_transaction_id=receipt.transaction_id),
+                    due_date=date(2026, 1, 1), reference_aliases=("قسط اول",), status="PAID",
+                    payment_transaction_id=receipt.transaction_id),
         Installment(installment_id=MARRIAGE_INSTALLMENT, loan_id=MARRIAGE_LOAN, amount_rial=30_000_000,
-                    due_date=date(2026, 2, 1)),
+                    due_date=date(2026, 2, 1), reference_aliases=("قسط دوم",)),
         Installment(installment_id="SYN-INSTALLMENT-MARRIAGE-REST", loan_id=MARRIAGE_LOAN, amount_rial=1_170_000_000,
-                    due_date=date(2026, 3, 1)),
+                    due_date=date(2026, 3, 1), reference_aliases=("قسط سوم",)),
         Installment(installment_id=HOUSING_INSTALLMENT, loan_id=HOUSING_LOAN, amount_rial=70_000_000,
-                    due_date=date(2026, 2, 1)),
+                    due_date=date(2026, 2, 1), reference_aliases=("قسط اول",)),
         Installment(installment_id="SYN-INSTALLMENT-HOUSING-REST", loan_id=HOUSING_LOAN, amount_rial=4_430_000_000,
-                    due_date=date(2026, 3, 1)),
+                    due_date=date(2026, 3, 1), reference_aliases=("قسط دوم",)),
         Installment(installment_id="SYN-INSTALLMENT-OTHER", loan_id="SYN-LOAN-OTHER", amount_rial=20_000_000,
                     due_date=date(2026, 2, 1)),
     )

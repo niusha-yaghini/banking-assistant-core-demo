@@ -12,6 +12,8 @@ const feedback = byId("v2-feedback");
 const modeButton = byId("v2-mode");
 const panelButtons = [...document.querySelectorAll("[data-panel]")];
 const failedMessages = new Set();
+const loanInquiryResults = new Map();
+const inquiryAnchors = new Map();
 const sections = new Map();
 let busy = false;
 let ready = false;
@@ -233,6 +235,7 @@ function renderState() {
     actions.get(action.assistant_message_id).push(action);
   }
   const tasks = new Map(session.state.tasks.map((task) => [task.task_id, task]));
+  inquiryAnchors.clear();
   log.replaceChildren();
   for (const record of session.chat) {
     const row = document.createElement("article");
@@ -248,6 +251,12 @@ function renderState() {
     const text = node("p", visibleText(content), "message-text");
     text.dir = "auto";
     row.append(text);
+    if (record.role === "assistant") {
+      const anchor = node("div", null, "inquiry-details");
+      row.append(anchor);
+      inquiryAnchors.set(record.message_id, anchor);
+      renderLoanInquiryDetails(record.message_id);
+    }
     for (const action of rowActions) {
       if (!groups.has(action.task_id)) groups.set(action.task_id, []);
       if (!taskNumbers.has(action.task_id)) taskNumbers.set(action.task_id, taskNumbers.size + 1);
@@ -312,6 +321,17 @@ function renderState() {
   }
   updateControls();
   log.scrollTop = log.scrollHeight;
+}
+
+function renderLoanInquiryDetails(messageId) {
+  const anchor = inquiryAnchors.get(messageId);
+  if (!anchor) return;
+  const cards = [];
+  for (const result of loanInquiryResults.get(messageId) ?? []) {
+    const rows = studioViews.loanInquiryRows(result, true);
+    if (rows.childElementCount) cards.push(detail("جزئیات استعلام", rows));
+  }
+  anchor.replaceChildren(...cards);
 }
 
 function renderReadiness(readiness) {
@@ -412,6 +432,16 @@ async function renderInspection(requestId = null) {
     inspection = await api("trace");
   }
   const trace = inspection.trace;
+  const messageId = trace?.response?.assistant_message_id;
+  if (messageId && inquiryAnchors.has(messageId)) {
+    const results = (trace.tool_records ?? [])
+      .filter((record) => record.result?.status === "COMPLETED")
+      .map((record) => studioViews.loanInquiryData(record.result.data)).filter(Boolean);
+    if (results.length && !loanInquiryResults.has(messageId)) {
+      loanInquiryResults.set(messageId, results);
+      renderLoanInquiryDetails(messageId);
+    }
+  }
   attemptedId = requestId || trace?.request_id || null;
   byId("v2-correlation").textContent =
     "Session " + session.session_id + " · Attempt " + (attemptedId ?? "—")
@@ -529,6 +559,7 @@ reset.addEventListener("click", () => perform(async () => {
   setSession(await post("reset"));
   input.value = "";
   failedMessages.clear();
+  loanInquiryResults.clear();
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);
   return "Conversation reset. Synthetic banking data retained.";

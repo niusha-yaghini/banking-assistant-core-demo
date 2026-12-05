@@ -4,8 +4,8 @@ from .amount_normalization import normalize_amount
 from .banking import transfer_source_type
 from .banking_models import Card
 from .reference_resolution import (
-    explicit_source_type, installment_candidates, loan_candidates, matching_references, recipient_candidates,
-    source_candidates, transfer_source_candidates,
+    explicit_source_type, inquiry_installment_references, installment_candidates, loan_candidates, loan_references,
+    matching_references, recipient_candidates, source_candidates, transfer_source_candidates,
 )
 from .state import TaskStatus
 
@@ -63,15 +63,25 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         else:
             candidates = source_candidates(bank, context, scope, balance_lookup=balance_lookup)
     elif field == "loan_reference":
-        candidates = loan_candidates(bank, context)
+        candidates = (loan_references(bank.get_customer_loans(context), read_only=True)
+                      if task.tool == "loan_inquiry" else loan_candidates(bank, context))
     elif field == "installment_reference":
         if any(pending.field == "loan_reference" for pending in task.pending_inputs):
             return None, "loan_scope_unresolved"
-        loan = task.data.resolved_loan_id or task.data.loan_reference
-        loans = matching_references(loan, loan_candidates(bank, context)) if loan else {}
-        if len(loans) != 1 or not next(iter(loans.values()))[0].selectable:
-            return None, "loan_scope_unresolved"
-        candidates = installment_candidates(bank, context, next(iter(loans)))
+        if task.tool == "loan_inquiry":
+            loans, installments = bank.get_customer_loan_records(context)
+            if task.data.loan_reference is not None:
+                scope_matches = matching_references(task.data.loan_reference, loan_references(loans, read_only=True))
+                if len(scope_matches) != 1:
+                    return None, "loan_scope_unresolved"
+                loans = (next(iter(scope_matches.values()))[0].record,)
+            candidates = inquiry_installment_references(loans, installments)
+        else:
+            loan = task.data.resolved_loan_id or task.data.loan_reference
+            loans = matching_references(loan, loan_candidates(bank, context)) if loan else {}
+            if len(loans) != 1 or not next(iter(loans.values()))[0].selectable:
+                return None, "loan_scope_unresolved"
+            candidates = installment_candidates(bank, context, next(iter(loans)))
     else:
         return None, "unsupported_selection_field"
 

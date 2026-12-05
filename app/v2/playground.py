@@ -24,7 +24,7 @@ from .intelligence import ProviderError
 from .ollama_provider import OllamaConfig, OllamaProvider
 from .playground_evidence import (
     BoundInteraction, Interaction, current_interaction, fingerprint, projected_interaction,
-    record_playground_evidence, scoped_source_span, validate_playground_evidence, verifies_approval,
+    record_playground_evidence, scoped_banking_span, validate_playground_evidence, verifies_approval,
     stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
@@ -113,7 +113,7 @@ class Playground:
         self.provider = provider
         self.banking = BankingDataStore(make_bank_seed(scenario))
         self.bank = BankingSimulator(self.banking, scenario=scenario)
-        source_span = partial(scoped_source_span, bank=self.bank, persian=load_persian_text())
+        source_span = partial(scoped_banking_span, bank=self.bank, persian=load_persian_text())
         self.runtime = build_runtime(
             provider, self.bank, model=provider.config.model, input_profile=input_profile, verify_approval=verifies_approval,
             validate_semantics=partial(validate_playground_evidence, source_span=source_span),

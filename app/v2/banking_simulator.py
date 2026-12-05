@@ -148,6 +148,15 @@ class BankingSimulator:
     def get_customer_loans(self, context: RequestContext) -> tuple[Loan, ...]:
         return tuple(item for item in self._read(context).loans.values() if item.customer_id == context.customer_id)
 
+    def get_customer_loan_records(self, context: RequestContext) -> tuple[tuple[Loan, ...], tuple[Installment, ...]]:
+        state = self._read(context)
+        loans = {item.loan_id: item for item in state.loans.values() if item.customer_id == context.customer_id}
+        installments = sorted(
+            (item for item in state.installments.values() if item.loan_id in loans),
+            key=lambda item: (item.due_date, item.installment_id),
+        )
+        return tuple(loans.values()), tuple(installments)
+
     def get_loan_installments(self, context: RequestContext, loan_id: str) -> tuple[Installment, ...]:
         state = self._read(context)
         self._loan(state, context, loan_id)

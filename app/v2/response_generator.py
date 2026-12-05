@@ -6,7 +6,7 @@ from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type, recipient_name_and_qualifier
 from .state import BalanceTaskData, TaskStatus, TransferTaskData
-from .tools import BalanceResultData, ToolResultStatus
+from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 
 
@@ -15,6 +15,7 @@ QUESTIONS = {
     "transfer_method": "با چه روشی؟", "source": "از کدام حساب یا کارت؟",
     "source_reference": "از کدام حساب یا کارت؟", "loan_reference": "کدام وام؟",
     "installment_reference": "کدام قسط؟",
+    "query_type": "می‌خواهید تعداد وام‌ها، بدهی باقی‌مانده یا وضعیت اقساط را بدانید؟",
 }
 _SAFE_CONVERSATION = {"سلام", "سلام!", "خوش آمدید.", "خداحافظ."}
 _PROCESSING_FAILURE = "متأسفانه نتوانستم درخواست شما را پردازش کنم."
@@ -27,6 +28,7 @@ _BANKING_ERRORS = {
     "INVALID_DESTINATION": "مقصد انتقال معتبر نیست یا در دسترس نیست.",
     "UNSUPPORTED_METHOD": "این روش برای مقصد انتخاب‌شده قابل استفاده نیست.",
     "INVALID_AMOUNT": "مبلغ انتقال معتبر نیست. مبلغ مثبت و دقیق را وارد کنید.",
+    "INVALID_LOAN_INQUIRY_FILTER": "فیلترهای مشخص‌شده با این نوع استعلام سازگار نیستند.",
     "AMENDMENT_REQUIRED": "لطفاً مشخص کنید کدام‌یک از اطلاعات ثبت‌شده را می‌خواهید تغییر دهید.",
     "INSTALLMENT_ALREADY_PAID": "این قسط قبلاً پرداخت شده است.",
     "SERVICE_UNAVAILABLE": "سرویس بانکی در حال حاضر در دسترس نیست.",
@@ -162,6 +164,51 @@ def _answer_only(answer, state, selection):
     return _PROCESSING_FAILURE, "unusable_answer_only", "unrecognized_answer_only"
 
 
+_FA_DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
+
+
+def _loan_inquiry_response(data):
+    def number(value):
+        return f"{value:,}".translate(_FA_DIGITS)
+
+    def rial(value):
+        return f"{number(value)} ریال"
+
+    query = data.query_type
+    names = " و ".join(item.label for item in data.loans)
+    if query == "COUNT_LOANS":
+        return f"شما {number(data.count)} وام ثبت‌شده دارید."
+    if query == "COUNT_OUTSTANDING_LOANS":
+        message = f"شما {number(data.count)} وام دارای بدهی باقی‌مانده دارید"
+        return f"{message}: {names}." if names else message + "."
+    if query in ("LIST_LOANS", "LIST_OUTSTANDING_LOANS"):
+        outstanding = query == "LIST_OUTSTANDING_LOANS"
+        if not data.loans:
+            return "وامی با بدهی باقی‌مانده ندارید." if outstanding else "وام ثبت‌شده‌ای ندارید."
+        heading = "وام‌های دارای بدهی باقی‌مانده" if outstanding else "وام‌های ثبت‌شده"
+        return "\n".join([heading, *(f"{item.label}، بدهی باقی‌مانده {rial(item.remaining_debt_rial)}"
+                                         for item in data.loans)])
+    if query == "LOAN_DEBT":
+        return f"بدهی باقی‌ماندهٔ {data.loan_label} {rial(data.debt_rial)} است."
+    if query == "TOTAL_DEBT":
+        return f"مجموع بدهی باقی‌ماندهٔ وام‌ها {rial(data.debt_rial)} است."
+    scope = f" {data.loan_label}" if data.loan_label else ""
+    suffix = {"PAID": " پرداخت‌شده", "UNPAID": " پرداخت‌نشده", None: ""}[data.installment_status]
+    if query == "COUNT_INSTALLMENTS":
+        return f"تعداد اقساط{suffix}{scope} {number(data.count)} است."
+    if not data.installments:
+        return f"قسط{' پرداخت‌نشده' if query == 'NEXT_UNPAID_INSTALLMENT' else suffix}{scope} پیدا نشد."
+    heading = "قدیمی‌ترین قسط پرداخت‌نشده" if query == "NEXT_UNPAID_INSTALLMENT" else "جزئیات قسط" if (
+        query == "INSTALLMENT_DETAILS"
+    ) else f"اقساط{suffix}{scope}"
+    return "\n".join([heading, *(
+        f"{item.loan_label}، مبلغ {rial(item.amount_rial)}، سررسید میلادی "
+        f"{item.due_date.isoformat().translate(_FA_DIGITS)}، "
+        + ("پرداخت‌شده" if item.status == "PAID" else "پرداخت‌نشده")
+        for item in data.installments
+    )])
+
+
 def _verified_receipt(task, execution):
     """Render only correlated, definitively successful prepared terms."""
     if execution.status != ExecutionStatus.SUCCEEDED or not execution.transaction_id:
@@ -218,6 +265,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         prefix = f"کار {result.task_id} · " if distinguish_tasks and result.task_id else ""
         data = result.data
         balance = data if isinstance(data, BalanceResultData) else getattr(data, "balance", None)
+        inquiry = data if isinstance(data, LoanInquiryResultData) else getattr(data, "loan_inquiry", None)
         execution = getattr(data, "execution", None)
         summary = workflow.prepared_summary
         if summary is not None:
@@ -243,6 +291,11 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                     question = _banking_error(result.error)
                 elif pending.reason == METHOD_REAFFIRMATION_REQUIRED:
                     question = "روش ثبت‌شدهٔ انتقال را دوباره مشخص کنید، یا صریح بگویید به چه روشی تغییر کند."
+                elif task and task.tool == "loan_inquiry" and pending.reason in {"NO_MATCH", "AMBIGUOUS_REFERENCE"}:
+                    entity = "وام" if pending.field == "loan_reference" else "قسط"
+                    notice = (f"چند {entity} مطابق پیدا شد." if pending.reason == "AMBIGUOUS_REFERENCE"
+                              else f"{entity} موردنظر در محدودهٔ این استعلام پیدا نشد.")
+                    question = f"{notice} {QUESTIONS[pending.field]}"
                 else:
                     question = QUESTIONS.get(pending.field, "اطلاعات این کار را مشخص کنید.")
                 lines.append(prefix + question)
@@ -256,6 +309,9 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         elif balance is not None:
             rendered_outcomes.append("verified_balance")
             lines.append(f"موجودی {balance.source_label}: {balance.balance_rial:,} ریال.")
+        elif inquiry is not None:
+            rendered_outcomes.append("verified_loan_inquiry")
+            lines.append(_loan_inquiry_response(inquiry))
         elif result.status == ToolResultStatus.CANCELLED:
             rendered_outcomes.append("cancelled_task")
             lines.append("کار لغو شد.")

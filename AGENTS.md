@@ -80,7 +80,7 @@ Identify the current intent before checking slot completeness. A supported banki
 
 ## Coding Conventions
 
-V2.1 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate native tool definitions from the six strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
+V2 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate the seven native tool definitions from the strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
 
 Omitted or null model inputs supply no new value, and amendments require a non-null editable field. The backend owns customer identity, task/revision binding, confirmation, and execution. Keep call processing, tool result, task lifecycle, and banking outcome separate. V2.1 tool declarations remain non-executable. Keep V1 wiring intact.
 
@@ -174,7 +174,7 @@ Phase 06.3 integrates the P2.1 Ollama profile for one Qwen3 4B Instruct inferenc
 
 ## Documentation Maintenance
 
-V2.3 is isolated under `app/v2/`. Assemble the six concrete tools through `tool_composition.build_tool_registry(bank)` with an injected `BankingService`. The three banking tools delegate to the workflows in `business_workflows.py`. Task update, cancellation, and confirmation tools delegate using an explicitly bound task. `reference_resolution.py` resolves exact IDs and scoped aliases. `amount_normalization.py` preserves raw numeric evidence and requires clarification of ambiguous scale.
+Assemble the V2 tools through `tool_composition.build_tool_registry(bank)` with an injected `BankingService`. The four banking tools delegate to the workflows in `business_workflows.py`. Task update, cancellation, and confirmation tools delegate using an explicitly bound task. `reference_resolution.py` resolves exact IDs and scoped aliases. `amount_normalization.py` preserves raw numeric evidence and requires clarification of ambiguous scale.
 
 Keep workflow preparation read-only and return typed results with detached proposed task transitions. An amendment invalidates preparation and revalidates the affected inputs. Cancellation is limited to eligible unexecuted tasks. Preserve idempotency and reconciliation handling. Keep V2 disconnected from V1 until explicitly directed.
 
@@ -243,3 +243,5 @@ V2.7.6.0.4-D uses a single transfer funding-type policy for workflow resolution,
 V2.7.6.0.5-A defaults the V2 page to Presentation Mode. Keep the mode switch local to the DOM and preserve the current session, composer, pending actions, and Inspector trace. Remove technical identifiers from conversation display only. Submit the original action label and token, and keep the exact live typed-confirmation phrase available under disclosure. Use only a matching task revision and presentation for structured financial display values. Keep V1 assets separate.
 
 V2.7.6.0.5-C separates a registered beneficiary from its synthetic destination references. Preserve explicit account and card qualifiers and keep rail selection independent. Bind the exact destination and settlement to prepared transfer terms and revalidate them inside the simulator. Keep unregistered details unverified. Group cards by account in Mock Banking Data and count balances only from accounts. Preserve the existing typed approval, automatic reconciliation, and verified receipt paths.
+
+V2.7.6.0.6-A registers `loan_inquiry` as a read-only tool through the existing executable hierarchy. Read loans and installments in one owner-scoped simulator snapshot. Use recorded loan debt and installment status, and choose the earliest due unpaid installment even if its due date has passed. Keep inquiry clarification in the ordinary task lifecycle and keep it outside financial preparation, confirmation, execution, and reconciliation. Retain the single-inference contract and render verified results in the backend.

@@ -12,14 +12,17 @@ from .financial_diagnostics import active_confirmation
 from .persian_text import eligible_reference_text
 from .reference_resolution import (
     NeedInput, ReferenceResolution, explicit_source_type, generic_source_type, installment_candidates, installment_label,
-    loan_candidates, matching_references, recipient_candidates, recipient_name_and_qualifier, require_reference,
+    inquiry_installment_references, loan_candidates, loan_references, matching_references, recipient_candidates,
+    recipient_name_and_qualifier, require_reference,
     source_candidates, transfer_source_candidates,
 )
 from .state import (
-    BalanceTaskData, DestinationCollection, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData,
+    BalanceTaskData, DestinationCollection, InstallmentTaskData, LoanInquiryTaskData, PendingInput, TaskState,
+    TaskStatus, TransferTaskData,
 )
 from .tools import (
     BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
+    LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData,
     MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
 )
 from .transfer_method_evidence import METHOD_LABELS
@@ -60,8 +63,8 @@ def rejected(context: WorkflowContext, tool: str, error: StructuredError) -> Wor
 
 class _BankingWorkflow:
     tool: str
-    input_model: type[BalanceInput] | type[MoneyTransferInput] | type[InstallmentPaymentInput]
-    data_model: type[BalanceTaskData] | type[TransferTaskData] | type[InstallmentTaskData]
+    input_model: type[BankingInput]
+    data_model: type[BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData]
     derived_by_field: dict[str, tuple[str, ...]]
 
     def __init__(self, banking: BankingService) -> None:
@@ -223,6 +226,76 @@ class BalanceWorkflow(_BankingWorkflow):
         completed = draft.model_copy(update={"data": data, "status": TaskStatus.COMPLETED})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
                        data=BalanceResultData(source_label=source.alias, balance_rial=balance))
+
+
+class LoanInquiryWorkflow(_BankingWorkflow):
+    tool = "loan_inquiry"
+    input_model = LoanInquiryInput
+    data_model = LoanInquiryTaskData
+    derived_by_field = {"loan_reference": (), "installment_reference": ()}
+
+    def _merge(self, task, changes):
+        query = changes.get("query_type")
+        if query is not None and query != task.data.query_type:
+            retained = {}
+            if query not in ("LIST_INSTALLMENTS", "COUNT_INSTALLMENTS"):
+                retained["installment_status"] = None
+            if query != "INSTALLMENT_DETAILS":
+                retained["installment_reference"] = None
+            if query == "TOTAL_DEBT":
+                retained["loan_reference"] = None
+            changes = retained | changes
+        if (task.data.loan_reference is not None and "loan_reference" in changes
+                and changes["loan_reference"] != task.data.loan_reference
+                and not any(item.field == "loan_reference" for item in task.pending_inputs)):
+            changes = {"installment_reference": None, **changes}
+        return super()._merge(task, changes)
+
+    def _evaluate(self, context, draft, original):
+        data = draft.data
+        query = data.query_type
+        if query is None:
+            raise NeedInput(PendingInput(field="query_type", reason="MISSING_INQUIRY_TYPE"), ToolResultStatus.NEEDS_INPUT)
+        if ((data.installment_status is not None and query not in ("LIST_INSTALLMENTS", "COUNT_INSTALLMENTS"))
+                or (data.installment_reference is not None and query != "INSTALLMENT_DETAILS")
+                or (data.loan_reference is not None and query == "TOTAL_DEBT")):
+            raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_LOAN_INQUIRY_FILTER",
+                         "The supplied filter does not apply to this inquiry.")
+        loans, installments = self._bank.get_customer_loan_records(context.request)
+        loan_label = None
+        if data.loan_reference is not None or query == "LOAN_DEBT":
+            loan = require_reference("loan_reference", data.loan_reference, loan_references(loans, read_only=True),
+                                     diagnostics=context.reference_resolutions)
+            loans = (loan,)
+            loan_label = loan.alias
+        labels = {item.loan_id: item.alias for item in loans}
+        if query in ("LIST_LOANS", "COUNT_LOANS", "LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS"):
+            outstanding = query in ("LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS")
+            rows = [LoanInquiryLoan(label=item.alias, remaining_debt_rial=item.remaining_debt_rial)
+                    for item in loans if not outstanding or item.remaining_debt_rial > 0]
+            payload = {"loans": rows, "count": len(rows)}
+        elif query in ("LOAN_DEBT", "TOTAL_DEBT"):
+            payload = {"debt_rial": sum(item.remaining_debt_rial for item in loans)}
+        else:
+            scoped = [item for item in installments if item.loan_id in labels]
+            if query == "INSTALLMENT_DETAILS":
+                scoped = [require_reference(
+                    "installment_reference", data.installment_reference, inquiry_installment_references(loans, scoped),
+                    diagnostics=context.reference_resolutions,
+                )]
+            elif query == "NEXT_UNPAID_INSTALLMENT":
+                scoped = [item for item in scoped if item.status == "UNPAID"][:1]
+            elif data.installment_status is not None:
+                scoped = [item for item in scoped if item.status == data.installment_status]
+            rows = [] if query == "COUNT_INSTALLMENTS" else [
+                LoanInquiryInstallment(loan_label=labels[item.loan_id], amount_rial=item.amount_rial,
+                                       due_date=item.due_date, status=item.status) for item in scoped
+            ]
+            payload = {"installments": rows, "count": len(scoped)}
+        completed = draft.model_copy(update={"status": TaskStatus.COMPLETED})
+        return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
+                       data=LoanInquiryResultData(query_type=query, loan_label=loan_label,
+                                                  installment_status=data.installment_status, **payload))
 
 
 class _FinancialWorkflow(_BankingWorkflow):

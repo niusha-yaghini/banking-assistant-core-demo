@@ -14,7 +14,7 @@ from .intelligence import LLMMessage, ToolDefinition
 from .state import SessionState, TaskRevision, TaskStatus, TransferTaskData
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
-from .tools import BalanceResultData, ToolResultStatus
+from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
 
 
 class InputProfile(StrEnum):
@@ -66,6 +66,7 @@ _COLLECTION_FIELDS = {
     "balance": ("source_type", "source_reference"),
     "money_transfer": ("amount", "recipient", "transfer_method", "source"),
     "installment_payment": ("loan_reference", "installment_reference", "source_reference"),
+    "loan_inquiry": ("query_type", "loan_reference", "installment_status", "installment_reference"),
 }
 CONFIRMATION_PHRASE_PREFIX = "تأیید عملیات "
 _PRESENTATION_REPLY = re.compile(re.escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
@@ -152,7 +153,8 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         tasks.append(ContextTask(
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
-            missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"],
+            missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"
+                            and (task.tool != "loan_inquiry" or name in pending)],
             unresolved_fields=[name for name in pending if fields.get(name) is not None
                                or not pending[name].startswith("MISSING")],
             awaiting_fields=list(pending),
@@ -190,10 +192,11 @@ def project_history(history: tuple[ToolHistoryRecord, ...], state: SessionState)
         data = result.data
         execution = getattr(data, "execution", None)
         balance = data if isinstance(data, BalanceResultData) else getattr(data, "balance", None)
+        inquiry = data if isinstance(data, LoanInquiryResultData) else getattr(data, "loan_inquiry", None)
         key = ("execution", execution.operation_id) if execution else ("task", record.task_id)
         if key in seen:
             continue
-        if not execution and not balance and task is not None and task.status in EDITABLE:
+        if not execution and not balance and not inquiry and task is not None and task.status in EDITABLE:
             continue
         status, payload, issue = result.status, None, result.error
         if execution:
@@ -210,6 +213,10 @@ def project_history(history: tuple[ToolHistoryRecord, ...], state: SessionState)
             issue = execution.error
         elif balance:
             payload = {"source": balance.source_label, "balance_rial": balance.balance_rial}
+        elif inquiry:
+            payload = inquiry.model_dump(mode="json", include={
+                "query_type", "loan_label", "installment_status", "count", "debt_rial",
+            }, exclude_none=True)
         outcomes.append(ContextToolOutcome(tool=task.tool if task else result.tool, status=status,
                                            result=payload, error_code=issue.code if issue else None))
         if execution or record.task_id is not None:

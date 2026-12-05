@@ -327,12 +327,57 @@ def assert_model_projection(client, request, interaction=None):
     assert set(logical) == {"user_request", "chat_history", "state", "tools_catalog", "tools_history"}
     assert projection == {key: logical[key] for key in projection}
     assert body["messages"][-1]["content"] == logical["user_request"]
-    assert len(body["tools"]) == len(logical["tools_catalog"]) == 6
+    assert len(body["tools"]) == len(logical["tools_catalog"]) == 7
     if interaction is None:
         assert "selected_interaction" not in projection["state"]
     else:
         assert projection["state"]["selected_interaction"] == interaction
     assert wire["trace"]["stages"]["inference_invocations"] == 1
+
+
+def test_loan_inquiry_uses_one_inference_and_completes_a_bound_clarification(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        bank = client.get("/api/v2/banking").json()
+        counted = send(client, script, "بگو چند تا وام پرداخت نشده دارم", [
+            native("loan_inquiry", query_type="COUNT_OUTSTANDING_LOANS"),
+        ])
+        assert counted["response"]["message"] == "شما ۲ وام دارای بدهی باقی‌مانده دارید: وام ازدواج و وام مسکن."
+        assert counted["response"]["confirmations"] == [] and not counted["actions"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["inference_invocations"] == 1
+        assert trace["stages"]["response_policy"]["rendered_outcomes"] == ["verified_loan_inquiry"]
+        assert "financial_attempt" not in trace["stages"]
+        definition, = [tool["function"] for tool in json.loads(script.chats()[0].content)["tools"]
+                       if tool["function"]["name"] == "loan_inquiry"]
+        assert definition["parameters"]["additionalProperties"] is False
+        missing = send(client, script, "بدهی این وام چقدره", [native("loan_inquiry", query_type="LOAN_DEBT")])
+        choice = next(item for item in missing["actions"] if item["text"] == "وام ازدواج")
+        completed = send(client, script, choice["text"], [
+            native("loan_inquiry", task_id=choice["task_id"], loan_reference="وام ازدواج"),
+        ], choice["action"])
+        assert completed["response"]["message"] == "بدهی باقی‌ماندهٔ وام ازدواج ۱٬۲۰۰٬۰۰۰٬۰۰۰ ریال است."
+        assert not completed["response"]["confirmations"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["entity_id"] == MARRIAGE_LOAN
+        assert trace["stages"]["inference_invocations"] == 1
+        assert len(script.chats()) == 3 and client.get("/api/v2/banking").json() == bank
+
+
+def test_inquiry_grounding_does_not_drop_an_unverified_loan_filter(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        result = send(client, script, "اقساط وام ازدواجم رو نشون بده", [
+            native("loan_inquiry", query_type="LIST_INSTALLMENTS", loan_reference="وام ازدواج"),
+        ])
+        assert "وام ازدواج" in result["response"]["message"] and "وام مسکن" not in result["response"]["message"]
+        rejected = send(client, script, "اقساط وام ازدواجم رو نشون بده", [
+            native("loan_inquiry", query_type="LIST_INSTALLMENTS", loan_reference="وام مسکن"),
+        ])
+        assert rejected["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert rejected["state"]["tasks"] == result["state"]["tasks"] and len(script.chats()) == 2
 
 
 def prepare(client, script):
@@ -1722,7 +1767,7 @@ def test_input_profiles_align_inspector_and_wire_without_removing_stored_history
         assert len(inspection["stored_tools_history"]) == 1
         assert inspection["stored_tools_history"][0]["result"]["data"]["balance_rial"] == before
         assert [tool["function"] for tool in body["tools"]] == logical["tools_catalog"] == config["tools"]
-        assert len(body["tools"]) == 6
+        assert len(body["tools"]) == 7
         amount = next(tool["parameters"]["properties"]["amount"] for tool in config["tools"]
                       if tool["name"] == "money_transfer")
         assert {"type": "null"} in amount["anyOf"]

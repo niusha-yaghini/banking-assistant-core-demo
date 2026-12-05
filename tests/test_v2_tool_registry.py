@@ -5,10 +5,10 @@ from app.v2.contracts import RequestContext
 from app.v2.tools import initial_registry
 
 
-def test_registry_defines_all_six_tools_from_their_input_models():
+def test_registry_defines_all_seven_tools_from_their_input_models():
     registry = initial_registry()
     assert [definition.name for definition in registry.definitions()] == [
-        "balance", "money_transfer", "installment_payment", "update_task", "confirm_task", "cancel_task",
+        "balance", "money_transfer", "installment_payment", "loan_inquiry", "update_task", "confirm_task", "cancel_task",
     ]
     for tool, definition in zip(registry.tools(), registry.definitions(), strict=True):
         assert definition.parameters == tool.input_model.model_json_schema()
@@ -19,6 +19,11 @@ def test_registry_defines_all_six_tools_from_their_input_models():
         registry.register(registry.get("balance"))
     with pytest.raises(KeyError):
         registry.get("execute_transfer")
+    inquiry = registry.get("loan_inquiry")
+    assert inquiry.metadata.effect == "read" and not inquiry.metadata.may_require_confirmation
+    assert set(inquiry.get_definition().parameters["properties"]) == {
+        "task_id", "query_type", "loan_reference", "installment_status", "installment_reference",
+    }
 
 
 def test_model_facing_descriptions_distinguish_capabilities_and_fields():

@@ -299,13 +299,14 @@ The active playground still runs V1. The parallel V2 package lives in `app/v2/` 
 | `state.py`, `banking.py` | Task and session versions, focus, confirmation binding, trusted execution arguments, and financial outcomes |
 | `workflows.py`, `storage.py` | Workflow capabilities, version-aware state boundary, history records, and local trace interface |
 
-The registry contains six tool declarations.
+The registry contains seven tool declarations.
 
 | Tool | Model inputs |
 | --- | --- |
 | `balance` | Optional `task_id`, `source_type`, `source_reference` |
 | `money_transfer` | Optional `task_id`, raw `amount`, `recipient`, `transfer_method`, `source` |
 | `installment_payment` | Optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` |
+| `loan_inquiry` | Optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` |
 | `update_task` | Required `task_id` and a banking-tool-tagged object of editable field values |
 | `confirm_task` | Required `task_id` |
 | `cancel_task` | Required `task_id` |
@@ -337,7 +338,7 @@ For development, construct `BankingDataStore(make_bank_seed(...))` and pass it t
 
 ### V2.3 concrete tools and workflows
 
-`app/v2/tool_composition.py` registers six typed tools through `build_tool_registry(bank)`. Inject a `BankingService` to share it across the balance, transfer, and installment workflows in `business_workflows.py`. `balance`, `money_transfer`, and `installment_payment` start or resume their respective workflows. `update_task`, `cancel_task`, and `confirm_task` delegate through a trusted, explicitly bound task. The V2.1 declaration-only registry remains available separately.
+`app/v2/tool_composition.py` registers the typed tools through `build_tool_registry(bank)`. The banking tools `balance`, `money_transfer`, `installment_payment`, and `loan_inquiry` start or resume their respective workflows using the injected service. `update_task`, `cancel_task`, and `confirm_task` delegate through a trusted, explicitly bound task. The declaration-only registry remains available separately.
 
 `reference_resolution.py` checks exact IDs first, then compares normalized aliases among records visible to the customer. Ambiguous references return bounded choices. `amount_normalization.py` preserves the raw amount, accepts numeric Latin, Persian, and Arabic-Indic digits, and converts explicit supported units and scales to integer rials. Colloquial amounts such as `20 تومن` require scale clarification. General written numbers and fuzzy matching are deferred.
 
@@ -365,7 +366,7 @@ The default V2 model is `qwen3:4b-instruct-2507-q4_K_M` on `http://127.0.0.1:114
 
 V2.7.6.0.4-A sets the V2 output budget once at startup via `NIUSHA_V2_MAX_TOKENS`. It defaults to 512 and is independent of V1's `LLM_MAX_TOKENS`. Use a decimal integer from 1 through 2147483647. Invalid values block V2 readiness with `invalid_max_tokens` while V1 remains available. With the current V2 Runtime, Ollama receives the configured value in `options.num_predict`. Check **Effective Configuration → Output token budget (num_predict)** with or without exact capture. A response ending at the generation limit is still rejected without retry. The higher budget addresses the observed 256-token exhaustion, but completion on the company-hosted model requires manual verification.
 
-`POST /api/chat` sends one non-streaming native request with all six registry definitions. It has no custom JSON format, retries, or fallback. The versioned [V2 behavioral prompt](app/v2/system_prompt.py) is followed by up to six committed chat messages in chronological order, a user-role context data message, and the current user text. The context data contains scoped task state and focus, a projection from up to six recent committed tool records, and the current bound interaction when applicable. The tool projection carries call/tool/task IDs, status, and pending field names. It excludes tool arguments, execution records, and grants. Complete historical native message pairs are deferred. The adapter preserves schema keywords including nullable fields, closed objects, and the tagged amendment union. Installed-version behavior for these schemas and consecutive user messages still needs verification. [Historical V2.5 request and response examples](docs/V2.5_OLLAMA_WIRE_EXAMPLES.md) show the previous model and projection.
+`POST /api/chat` sends one non-streaming native request with the current registry definitions. It has no custom JSON format, retries, or fallback. The versioned [V2 behavioral prompt](app/v2/system_prompt.py) is followed by up to six committed chat messages in chronological order, a user-role context data message, and the current user text. The context data contains scoped task state and focus, a projection from up to six recent committed tool records, and the current bound interaction when applicable. The tool projection carries call/tool/task IDs, status, and pending field names. It excludes tool arguments, execution records, and grants. Complete historical native message pairs are deferred. The adapter preserves schema keywords including nullable fields, closed objects, and the tagged amendment union. Installed-version behavior for these schemas and consecutive user messages still needs verification. [Historical V2.5 request and response examples](docs/V2.5_OLLAMA_WIRE_EXAMPLES.md) show the previous model and projection.
 
 Answer-only, tool-only, and mixed responses adapt to the same neutral contract. The adapter preserves native call order and generates request-scoped IDs when Ollama omits them. A failed connection, timeout, unavailable model, unsupported capability, invalid response, malformed call, or incomplete generation ends the attempt without dispatching a partial batch. Generation durations are converted from nanoseconds to milliseconds. V2.4's conservative user-facing answer and mixed-output policies still apply.
 
@@ -633,6 +634,14 @@ Card-to-card uses a card destination. PAYA, SATNA, and internal transfer use an 
 In Developer Mode, **Accounts & Linked Cards** groups cards by `account_id`, shows each account balance once, and displays account and card statuses independently. Totals come from accounts only. Technical identifiers and the original API snapshots remain available in the Inspector. Beneficiary rows show registered destination types and availability without exposing settlement identifiers.
 
 For manual acceptance in a fresh synthetic `/v2` session, enter `۵۰۰ هزار تومان منتقل کن` and then type `به کارت علی بزن`. Expect a method question. Select PAYA to inspect the compatibility clarification, then start a separate synthetic test with card-to-card and choose an eligible funding card. Verify that the summary names `کارت علی`, the trace binds the card destination, and the simulator creates one receipt only after explicit approval. Review the matching updated account balance in Developer Mode. In a separate test, type `به حساب علی انتقال بده` and verify the account destination stays distinct.
+
+### V2.7.6.0.6-A read-only loan and installment inquiries
+
+`loan_inquiry` lists or counts all loans or loans with remaining debt, looks up a specific loan's remaining debt or the customer's total debt, lists or counts installments with an optional paid or unpaid filter, and returns the next unpaid installment or details for a specific installment. A specific debt lookup needs a loan reference. For other inquiries, a supplied loan reference narrows the scope. A specific installment can be identified by its Gregorian due date, a trusted selection, or exact reference. An ambiguous date may match installments from multiple loans.
+
+The backend reads one customer-scoped snapshot of recorded debt and installment statuses. Next unpaid means the earliest due unpaid installment, including older unpaid installments, ordered by due date and then stable record ID. The tool does not classify arrears or convert calendar dates. Verified results use rials and Gregorian dates, with structured details in the Inspector and in the conversation when its attempt trace is available. The read creates no confirmation, transaction, or reconciliation.
+
+For manual acceptance in a fresh synthetic V2 session, ask `بگو چند تا وام پرداخت نشده دارم`, then `چقدر بدهی وام دارم؟`, `چند تا قسط پرداخت کردم؟`, and `قسط بعدی وام ازدواجم چقدره؟`. The current seed has two loans with debt totaling 5,700,000,000 rials, one paid installment, and four unpaid installments. Check one inference per message in the Inspector, and compare the loan and installment records before and after the read. To verify updated data, perform an independently authorized synthetic installment payment and repeat the inquiry.
 
 | Path | Responsibility |
 | --- | --- |

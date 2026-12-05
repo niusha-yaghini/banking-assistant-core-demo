@@ -20,7 +20,13 @@ def identifier(value: str) -> str:
 
 Text = Annotated[str, AfterValidator(nonblank)]
 Identifier = Annotated[str, AfterValidator(identifier)]
-BankingTool = Literal["balance", "money_transfer", "installment_payment"]
+BankingTool = Literal["balance", "money_transfer", "installment_payment", "loan_inquiry"]
+LoanQuery = Literal[
+    "LIST_LOANS", "COUNT_LOANS", "LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS",
+    "LOAN_DEBT", "TOTAL_DEBT", "LIST_INSTALLMENTS", "COUNT_INSTALLMENTS",
+    "NEXT_UNPAID_INSTALLMENT", "INSTALLMENT_DETAILS",
+]
+InstallmentStatus = Literal["PAID", "UNPAID"]
 TransferMethod = Literal["CARD_TO_CARD", "PAYA", "SATNA", "INTERNAL_TRANSFER"]
 SourceType = Literal["account", "card"]
 

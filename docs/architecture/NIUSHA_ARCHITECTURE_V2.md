@@ -16,7 +16,7 @@ This document consolidates the eight groups of ten architectural principles agre
 1. Purpose, scope and non-goals
 2. Architectural overview and dependency boundaries
 3. Canonical input and intelligence contracts
-4. Tool framework and six initial tools
+4. Tool framework and seven registered tools
 5. Hybrid task management and lifecycle
 6. Runtime orchestration and multiple calls
 7. Validation and confirmation protocol
@@ -150,13 +150,14 @@ The registry is the single source of truth for registered tool names, descriptio
 
 Use composition to inject workflows and services. The abstract base must remain small; no banking-specific logic in the base class. A financial tool's metadata identifies potential side effects, but a tool invocation can merely prepare a workflow. Metadata never grants authorization.
 
-### 4.2 Initial six tools
+### 4.2 Registered tools
 
 | Native name | Conceptual class | Arguments (initial design) | Purpose |
 |---|---|---|---|
 | `balance` | BalanceTool | optional `task_id`, `source_type`, `source_reference` | Start or complete an inquiry |
 | `money_transfer` | MoneyTransferTool | optional `task_id`, `amount`, `recipient`, `transfer_method`, `source` | Start or complete transfer preparation |
 | `installment_payment` | InstallmentPaymentTool | optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` | Start or complete installment preparation |
+| `loan_inquiry` | LoanInquiryTool | optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` | Read loans, recorded debt, and installment details or status |
 | `update_task` | UpdateTaskTool | `task_id`, typed/allowlisted `changes` | Explicit correction of existing inputs |
 | `confirm_task` | ConfirmTaskTool | `task_id` | Propose confirmation of a previously presented operation |
 | `cancel_task` | CancelTaskTool | `task_id` | Request cancellation of a cancellable operation |
@@ -417,6 +418,7 @@ These are not exposed as LLM tools. Signatures, typed response/error contracts a
 | Balance | Resolve account/card → check authorization → read balance | Verified read result; no transaction confirmation normally needed |
 | Transfer | Collect amount, recipient, method and required source → normalize/resolve → validate route and limits → calculate fees/check funds → prepare summary | After separate valid confirmation, revalidate and execute idempotent transfer |
 | Installment | Resolve loan and installment → resolve source → read balance/validate payable status → prepare amount and summary | After separate valid confirmation, revalidate and execute payment; update ledger and debt |
+| Loan inquiry | Resolve the query and its applicable references → read an owner-scoped snapshot of loans and installments → aggregate or select verified records | Complete as a read without a prepared operation, confirmation, grant, ledger write, or reconciliation |
 
 A transfer tracks beneficiary identity independently from a registered destination reference. An explicit destination qualifier scopes reference resolution without selecting a transfer method. Prepared terms include the exact registered reference and a binding to its settlement route. Quote and execution revalidate customer scope, method compatibility, availability, and internal card linkage. The settlement target, rather than the display label, drives ledger postings.
 
