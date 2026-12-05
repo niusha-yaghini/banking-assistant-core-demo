@@ -7,7 +7,7 @@ from hashlib import sha256
 from secrets import compare_digest
 
 from .amount_normalization import normalize_amount
-from .banking import InstallmentExecutionArguments, TransferExecutionArguments
+from .banking import BankingError, InstallmentExecutionArguments, TransferExecutionArguments
 from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
@@ -19,6 +19,7 @@ from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .tools import BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TransferChanges, UpdateTaskInput
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
+from .trusted_selection import choice_is_current, selection_equivalence
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,9 @@ class BoundInteraction:
 current_interaction: ContextVar[BoundInteraction | None] = ContextVar("v2_interaction", default=None)
 TRANSFER_FIELDS = ("amount", "recipient", "transfer_method", "source")
 INSTALLMENT_FIELDS = ("loan_reference", "installment_reference", "source_reference")
+_CONTINUATION_TOOLS = {
+    BalanceInput: "balance", MoneyTransferInput: "money_transfer", InstallmentPaymentInput: "installment_payment",
+}
 
 
 def fingerprint(operation):
@@ -129,7 +133,7 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
     if (chosen and chosen.field == field and task and chosen.task_id == task.task_id
             and chosen.revision == task.revision and chosen.value == value):
         return (FieldEvidence(value=value, original=request.message, request_id=request.context.request_id, source="choice"),
-                EvidenceSpan(0, len(request.message), request.message, "bound_choice"), "matched")
+                None, "matched")
     if field == "transfer_method":
         span, reason = transfer_method_span(
             request.message, value, amendment=isinstance(args, TransferChanges),
@@ -206,22 +210,49 @@ def _accepts_semantic_balance_reference(arguments, field, lexical_reason):
     )
 
 
-def stage_playground_arguments(request, arguments, task, *, source_span=None):
+def _interaction_error():
+    return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="INTERACTION_PROPOSAL_MISMATCH",
+                           message="پیشنهاد مدل با گزینهٔ انتخاب‌شده مطابقت ندارد.")
+
+
+def _stage_choice(request, arguments, task, chosen, bank):
+    field = chosen.field
+    proposed = getattr(arguments, field, None)
+    observation = {"trusted_selected_value": chosen.value, "selection_outcome": "rejected"}
+    if proposed is not None:
+        observation["proposed_value"] = proposed
+    if (not choice_is_current(chosen, task)
+            or (task.customer_id, task.session_id) != (request.context.customer_id, request.context.session_id)
+            or _CONTINUATION_TOOLS.get(type(arguments)) != task.tool
+            or arguments.task_id != task.task_id or request.message != chosen.label):
+        method, reason = None, "interaction_binding_mismatch"
+    else:
+        try:
+            method, reason = selection_equivalence(bank, request.context, task, arguments, field, chosen.value, proposed)
+        except BankingError:
+            method, reason = None, "resolver_unavailable"
+    observation["reason"] = reason
+    if method is None:
+        return StagedArguments(arguments, (), (), (), {field: observation}, error=_interaction_error())
+    observation.update(selection_outcome="accepted", equivalence_method=method, canonical_value=chosen.value,
+                       source="choice")
+    effective = arguments if proposed == chosen.value else arguments.model_copy(update={field: chosen.value})
+    return StagedArguments(effective, (field,), (), (), {field: observation})
+
+
+def stage_playground_arguments(request, arguments, task, *, source_span=None, bank=None):
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
     chosen = bound(request)
-    if chosen or isinstance(arguments, UpdateTaskInput):
-        args = arguments.changes if isinstance(arguments, UpdateTaskInput) else arguments
-        value = getattr(args, "transfer_method", None)
-        if value is None:
+    if chosen:
+        if chosen.field == "confirm":
             return None
-        if chosen and (
-            not task or (chosen.task_id, chosen.revision, chosen.field, chosen.value)
-            != (task.task_id, task.revision, "transfer_method", value)
-            or not isinstance(arguments, MoneyTransferInput)
-        ):
-            observation = {"reason": "interaction_mismatch"}
-        else:
-            observation = _observation(*_argument_evidence(request, args, task, "transfer_method"))
+        return _stage_choice(request, arguments, task, chosen, bank)
+    if current_interaction.get() is not None:
+        return StagedArguments(arguments, (), (), (), error=_interaction_error())
+    if isinstance(arguments, UpdateTaskInput):
+        if getattr(arguments.changes, "transfer_method", None) is None:
+            return None
+        observation = _observation(*_argument_evidence(request, arguments.changes, task, "transfer_method"))
         return StagedArguments(arguments, (), (), (), {"transfer_method": observation})
     if not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
         return None
@@ -271,10 +302,11 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
         if chosen.field == "confirm":
             eligible = eligible and tool == "confirm_task"
         else:
-            eligible = eligible and tool == task.tool and getattr(arguments, chosen.field, None) == chosen.value
+            eligible = (eligible and choice_is_current(chosen, task) and tool == task.tool
+                        and arguments.task_id == task.task_id and request.message == chosen.label
+                        and getattr(arguments, chosen.field, None) == chosen.value)
         if not eligible:
-            return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="INTERACTION_PROPOSAL_MISMATCH",
-                                   message="پیشنهاد مدل با گزینهٔ انتخاب‌شده مطابقت ندارد.")
+            return _interaction_error()
     if tool == "confirm_task":
         if not _prepared_is_grounded(task):
             return StructuredError(category=ErrorCategory.CONFIRMATION_FAILURE, code="UNRESOLVED_SEMANTIC_EVIDENCE",
@@ -309,8 +341,9 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     if proposed.status == TaskStatus.CANCELLED:
         return evidence
     args = arguments.changes if isinstance(arguments, UpdateTaskInput) else arguments
+    chosen = bound(request)
     for field in (*_RAW_FIELDS, "transfer_method"):
-        if field in evidence:
+        if field in evidence and not (chosen and chosen.field == field):
             continue
         item, _, _ = _argument_evidence(request, args, old, field, source_span=(
             None if isinstance(arguments, UpdateTaskInput) else source_span

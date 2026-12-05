@@ -47,6 +47,7 @@ class StagedArguments:
     missing: tuple[str, ...]
     unresolved: tuple[str, ...]
     observations: dict[str, dict[str, str | int]] = field(default_factory=dict)
+    error: StructuredError | None = None
 
 
 class AgentRuntime:
@@ -151,7 +152,8 @@ class AgentRuntime:
                     if staged is not None:
                         staged_by_index[index] = staged
                         args = staged.arguments
-                    if self.validate_semantics is not None:
+                        issue = staged.error
+                    if issue is None and self.validate_semantics is not None:
                         issue = self._semantic_error(request, call, args, task)
                 except Exception:
                     issue = error(ErrorCategory.INVALID_ARGUMENTS, "SEMANTIC_EVIDENCE_UNAVAILABLE",

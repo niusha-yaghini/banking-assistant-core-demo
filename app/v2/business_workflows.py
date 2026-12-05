@@ -5,14 +5,14 @@ from .banking import (
     AuthorizedExecution, BankingError, BankingService, ExecutionStatus, InstallmentExecutionArguments,
     PreparedOperation, TransferExecutionArguments,
 )
-from .banking_models import Account, Card, Installment, InternalDestination
+from .banking_models import Account, Card
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .destination_collection import synthetic_destination_type
 from .financial_diagnostics import active_confirmation
 from .persian_text import eligible_reference_text
 from .reference_resolution import (
-    NeedInput, Reference, ReferenceResolution, generic_source_type, matching_references, recipient_name_and_qualifier,
-    require_reference, source_candidates,
+    NeedInput, ReferenceResolution, generic_source_type, installment_candidates, installment_label, loan_candidates,
+    matching_references, recipient_candidates, recipient_name_and_qualifier, require_reference, source_candidates,
 )
 from .state import (
     BalanceTaskData, DestinationCollection, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData,
@@ -365,11 +365,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
         if data.destination_collection is not None:
             return self._destination_pending(context, draft, original, amount.amount_rial, data.destination_collection)
-        candidates = [
-            Reference(item.recipient_id, item.name, item, selectable=item.active,
-                      destination_types=("account",) if isinstance(item.destination, InternalDestination) else ())
-            for item in self._bank.get_customer_recipients(context.request)
-        ]
+        candidates = recipient_candidates(self._bank, context.request)
         try:
             recipient = require_reference("recipient", data.recipient, candidates,
                                           diagnostics=context.reference_resolutions, qualified_recipient=True)
@@ -412,10 +408,6 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         return self._prepared(context, draft, original, args, quote.fee_rial, source.alias, recipient.name)
 
 
-def _installment_label(item: Installment) -> str:
-    return f"{item.due_date.isoformat()} · {item.amount_rial:,} ریال"
-
-
 class InstallmentPaymentWorkflow(_FinancialWorkflow):
     tool = "installment_payment"
     input_model = InstallmentPaymentInput
@@ -434,16 +426,12 @@ class InstallmentPaymentWorkflow(_FinancialWorkflow):
     def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         data = draft.data
         assert isinstance(data, InstallmentTaskData)
-        loan = require_reference("loan_reference", data.loan_reference, [
-            Reference(item.loan_id, item.alias, item, item.reference_aliases,
-                      selectable=item.status == "ACTIVE", possessive=True)
-            for item in self._bank.get_customer_loans(context.request)
-        ], diagnostics=context.reference_resolutions)
-        installment = require_reference("installment_reference", data.installment_reference, [
-            Reference(item.installment_id, _installment_label(item), item, (item.due_date.isoformat(),),
-                      item.status == "UNPAID")
-            for item in self._bank.get_loan_installments(context.request, loan.loan_id)
-        ], diagnostics=context.reference_resolutions)
+        loan = require_reference("loan_reference", data.loan_reference, loan_candidates(self._bank, context.request),
+                                 diagnostics=context.reference_resolutions)
+        installment = require_reference(
+            "installment_reference", data.installment_reference,
+            installment_candidates(self._bank, context.request, loan.loan_id), diagnostics=context.reference_resolutions,
+        )
         if installment.status == "PAID":
             raise _error(ErrorCategory.BUSINESS_ERROR, "INSTALLMENT_ALREADY_PAID", "This installment has already been paid.")
         source = self._source(context, "source_reference", data.source_reference)
@@ -457,4 +445,4 @@ class InstallmentPaymentWorkflow(_FinancialWorkflow):
             "resolved_source_account_id": source.account_id,
         })})
         return self._prepared(context, draft, original, args, quote.fee_rial, source.alias,
-                              f"{loan.alias} · {_installment_label(installment)}")
+                              f"{loan.alias} · {installment_label(installment)}")

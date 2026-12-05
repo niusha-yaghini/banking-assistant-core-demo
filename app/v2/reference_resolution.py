@@ -6,7 +6,7 @@ from typing import Generic, Literal, TypeVar
 
 from pydantic import Field
 
-from .banking_models import Account, Card
+from .banking_models import Account, Card, Installment, InternalDestination, Loan, Recipient
 from .contracts import Contract, Identifier, ResponseOption, SourceType, Text
 from .persian_text import (
     compound_possessive_suffix, eligible_reference_text, load_persian_text, persian_words, possessive_forms,
@@ -139,6 +139,30 @@ def source_candidates(
                                     literal_aliases=(item.masked_reference,))
                           for item in bank.get_customer_cards(request))
     return candidates
+
+
+def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
+    return [
+        Reference(item.recipient_id, item.name, item, selectable=item.active,
+                  destination_types=("account",) if isinstance(item.destination, InternalDestination) else ())
+        for item in bank.get_customer_recipients(request)
+    ]
+
+
+def loan_candidates(bank, request) -> list[Reference[Loan]]:
+    return [Reference(item.loan_id, item.alias, item, item.reference_aliases,
+                      selectable=item.status == "ACTIVE", possessive=True)
+            for item in bank.get_customer_loans(request)]
+
+
+def installment_label(item: Installment) -> str:
+    return f"{item.due_date.isoformat()} · {item.amount_rial:,} ریال"
+
+
+def installment_candidates(bank, request, loan_id) -> list[Reference[Installment]]:
+    return [Reference(item.installment_id, installment_label(item), item, (item.due_date.isoformat(),),
+                      item.status == "UNPAID")
+            for item in bank.get_loan_installments(request, loan_id)]
 
 
 def matching_references(raw, candidates, *, source_type=None, qualified_recipient=False, compose_balance=False):

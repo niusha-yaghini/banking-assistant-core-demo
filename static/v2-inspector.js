@@ -185,6 +185,15 @@ const studioViews = (() => {
         }
         const body = node("div");
         if (rows.length) body.append(table(null, rows));
+        for (const [field, match] of Object.entries(preflight.field_evidence ?? {})) {
+          if (!match.selection_outcome) continue;
+          body.append(detail("Trusted selection", table(null, [
+            ["Field", field], ["Selected value", match.trusted_selected_value ?? "—"],
+            ["Proposed value", match.proposed_value ?? "—"], ["Canonical value", match.canonical_value ?? "—"],
+            ["Equivalence", match.equivalence_method ?? "—"],
+            ["Selection check", match.selection_outcome + " · " + match.reason],
+          ])));
+        }
         if (preflight.effective_arguments) body.append(original("Effective workflow arguments", preflight.effective_arguments));
         card.append(detail("Argument grounding", body));
       }

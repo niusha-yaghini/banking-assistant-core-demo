@@ -28,6 +28,7 @@ from .playground_evidence import (
     stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
+from .trusted_selection import choice_is_current
 from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 
@@ -86,7 +87,7 @@ class Playground:
             validate_semantics=partial(validate_playground_evidence, source_span=source_span),
             record_evidence=partial(record_playground_evidence, source_span=source_span),
             interaction_context=projected_interaction,
-            stage_arguments=partial(stage_playground_arguments, source_span=source_span),
+            stage_arguments=partial(stage_playground_arguments, source_span=source_span, bank=self.bank),
             validate_preparation=validate_playground_preparation,
         )
         self.lock = Lock()
@@ -185,9 +186,7 @@ class Playground:
                 and binding.assistant_message_id == item.message_id and binding.confirmation_id == item.value
                 and item.fingerprint == fingerprint(binding.prepared_operation)
             )
-        return task.status == TaskStatus.COLLECTING_INFORMATION and any(pending.field == item.field and any(
-            option.value == item.value and option.label == item.label for option in pending.options
-        ) for pending in task.pending_inputs)
+        return choice_is_current(item, task)
 
     def actions(self, session, state):
         return [{"action": item.token, "task_id": item.task_id, "task_revision": item.revision,
