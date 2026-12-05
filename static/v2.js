@@ -13,9 +13,24 @@ let busy = false;
 let ready = false;
 let session = null;
 let attemptedId = null;
+let configuration = null;
+const bankRefresh = byId("v2-bank-refresh");
+const { node, detail, empty } = studioViews;
+const inspector = byId("v2-sections");
+const primary = new Map();
+const addPrimary = (key, label, open = false) => {
+  const body = node("div");
+  primary.set(key, body);
+  inspector.append(detail(label, body, open));
+};
+addPrimary("overview", "Request Overview", true);
+addPrimary("calls", "Selected Tool Calls", true);
+addPrimary("inputs", "Model Inputs");
+addPrimary("prompt", "System Prompt");
+addPrimary("configuration", "Effective Configuration");
 
 const definitions = [
-  ["config", "Configuration"], ["context", "Logical Context"],
+  ["config", "Configuration"], ["context", "Logical Context — Model-facing"],
   ["request", "LLM Input — Before Inference"], ["response", "LLM Output — After Inference"],
   ["intelligence", "Adapted Intelligence Output"], ["validation", "Validation and Dispatch"],
   ["tools", "Tool Results"], ["before", "Agent State — Before"],
@@ -44,11 +59,29 @@ for (const [key, label] of definitions) {
     details.append(title, output);
     sections.set(key, { output });
   }
-  byId("v2-sections").append(details);
+  sections.get(key).details = details;
+  if (key === "request" || key === "response") inspector.append(details);
+}
+addPrimary("state", "Agent State Summary");
+const advanced = node("div");
+for (const [key, part] of sections) {
+  if (key !== "request" && key !== "response") advanced.append(part.details);
+}
+inspector.append(detail("Advanced Diagnostics", advanced));
+const summaries = (key, content) => primary.get(key).replaceChildren(content);
+
+for (const button of document.querySelectorAll("[data-panel]")) {
+  button.addEventListener("click", () => {
+    const panel = byId(button.dataset.panel);
+    panel.hidden = !panel.hidden;
+    button.setAttribute("aria-expanded", String(!panel.hidden));
+  });
 }
 
 const messages = {
   disabled: "V2 disabled. Set NIUSHA_V2_ENABLED=true and restart to enable it.",
+  invalid_model: "NIUSHA_V2_MODEL must be an explicit local Ollama model tag.",
+  V2_INVALID_MODEL: "NIUSHA_V2_MODEL must be an explicit local Ollama model tag.",
   configured: "V2 configured. Check advertised readiness before sending messages.",
   advertised_ready: "Native tools advertised. Local behavior is unverified.",
   provider_unavailable: "Ollama is unavailable.",
@@ -127,6 +160,7 @@ function renderState() {
     }
     log.append(row);
   }
+  if (!session.chat.length) log.append(empty("هنوز پیامی ثبت نشده است."));
   for (const task of session.state.tasks) {
     if (!["EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status)) continue;
     const button = document.createElement("button");
@@ -142,6 +176,52 @@ function renderState() {
     log.append(button);
   }
   updateControls();
+  log.scrollTop = log.scrollHeight;
+}
+
+function renderReadiness(readiness) {
+  const badge = byId("v2-capability");
+  badge.textContent = (readiness.status || "unavailable").replaceAll("_", " ");
+  badge.dataset.tone = readiness.status === "advertised_ready" ? "good" : "";
+  badge.title = messages[readiness.status] ?? badge.textContent;
+}
+
+function renderPrimary(trace, transport) {
+  summaries("overview", studioViews.overview(trace));
+  summaries("calls", studioViews.calls(trace));
+  summaries("inputs", studioViews.inputs(trace?.stages.logical_context));
+  summaries("configuration", studioViews.configuration(configuration, trace, transport?.request));
+  const prompt = trace?.stages.llm_request?.messages?.find((message) => message.role === "system");
+  const promptView = node("div");
+  if (prompt) {
+    const copy = node("button", "Copy System Prompt");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(prompt.content); }
+      catch { statusNode.textContent = "Clipboard unavailable."; }
+    });
+    promptView.append(node("p", trace.stages.prompt_version ?? "Version unavailable"), copy, node("pre", prompt.content));
+  } else promptView.append(empty("No system prompt recorded for this attempt."));
+  summaries("prompt", promptView);
+  const state = node("div");
+  state.append(detail("Before selected attempt", studioViews.tasks(trace?.state_before)),
+    detail("Committed by selected attempt", studioViews.tasks(trace?.committed_state, trace?.state_before)),
+    detail("Current committed state", studioViews.tasks(session?.state), true));
+  summaries("state", state);
+}
+
+async function refreshBank() {
+  const bankStatus = byId("v2-bank-status");
+  const content = byId("v2-bank-content");
+  bankStatus.textContent = "Refreshing current banking state…";
+  try {
+    const snapshot = await api("banking");
+    content.replaceChildren(studioViews.banking(snapshot));
+    data("bank", snapshot);
+    bankStatus.textContent = "Current synthetic banking state · " + new Date().toLocaleTimeString();
+  } catch (error) {
+    bankStatus.textContent = (content.childNodes.length ? "Snapshot may be stale · " : "Banking data unavailable · ") + error.message;
+  }
 }
 
 async function renderInspection(requestId = null) {
@@ -175,7 +255,7 @@ async function renderInspection(requestId = null) {
   data("metadata", trace ? { provider: trace.intelligence_output?.metadata,
     inference_invocations: trace.stages.inference_invocations, runtime_duration_ms: trace.stages.runtime_duration_ms,
     error: trace.error } : null);
-  data("bank", await api("banking"));
+  renderPrimary(trace, inspection.transport);
 }
 
 function updateControls() {
@@ -183,6 +263,7 @@ function updateControls() {
   send.disabled = input.disabled;
   reset.disabled = busy || !session;
   discover.disabled = busy;
+  bankRefresh.disabled = busy || !session;
   for (const button of log.querySelectorAll("[data-turn-action]")) button.disabled = busy || !ready;
 }
 
@@ -191,8 +272,9 @@ async function perform(operation, loading = "Loading…") {
   busy = true;
   updateControls();
   statusNode.textContent = loading;
+  statusNode.classList.remove("error-text");
   try { statusNode.textContent = await operation(); }
-  catch (error) { statusNode.textContent = error.message; }
+  catch (error) { statusNode.textContent = error.message; statusNode.classList.add("error-text"); }
   finally { busy = false; updateControls(); }
 }
 
@@ -202,6 +284,7 @@ async function submit(message, action) {
     const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
     for (const key of ["request", "response"]) raw(key);
     for (const key of ["context", "intelligence", "validation", "tools", "before", "after", "confirmation", "final", "metadata"]) data(key, null);
+    renderPrimary(null);
     byId("v2-correlation").textContent = "Attempt " + request.request_id;
     try {
       session = await post("messages", request);
@@ -212,6 +295,7 @@ async function submit(message, action) {
     if (!action) input.value = "";
     renderState();
     await renderInspection(request.request_id);
+    await refreshBank();
     return session.response.error ? session.response.error.message : "Ready";
   }, "Inference in progress…");
 }
@@ -222,26 +306,41 @@ reset.addEventListener("click", () => perform(async () => {
   input.value = "";
   renderState();
   await renderInspection();
+  await refreshBank();
   return "Conversation reset. Synthetic banking data retained.";
 }));
 
 discover.addEventListener("click", () => perform(async () => {
   const result = await post("readiness?refresh=true");
   ready = result.status === "advertised_ready";
-  if (session) data("config", await api("configuration"));
+  renderReadiness(result);
+  if (session) {
+    configuration = await api("configuration");
+    data("config", configuration);
+    await renderInspection(attemptedId);
+  }
   return messages[result.status] || result.status;
 }, "Checking advertised capability…"));
 
 perform(async () => {
   const state = await api("readiness");
-  if (state.status === "disabled") return messages.disabled;
+  renderReadiness(state);
+  if (state.status === "disabled" || state.status === "invalid_model") return messages[state.status];
   ready = state.status === "advertised_ready";
   session = await post("session");
-  const configuration = await api("configuration");
-  byId("v2-model").textContent = "V2 · Native Ollama · " + configuration.settings.model;
+  configuration = await api("configuration");
+  byId("v2-model").textContent = configuration.settings.model;
+  byId("v2-provider").textContent = configuration.provider + " · Native Tool Calling";
   data("config", configuration);
   renderState();
   await renderInspection();
+  await refreshBank();
   return messages[state.status] || state.status;
 });
+
+bankRefresh.addEventListener("click", () => {
+  bankRefresh.disabled = true;
+  refreshBank().finally(updateControls);
+});
+renderPrimary(null);
 

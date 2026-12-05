@@ -11,7 +11,7 @@ from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.contracts import AgentRequest, RequestContext
 from app.v2.intelligence import LLMMessage, LLMRequest, ProviderError
-from app.v2.ollama_provider import OllamaConfig, OllamaProvider
+from app.v2.ollama_provider import DEFAULT_MODEL, OllamaConfig, OllamaProvider
 from app.v2.runtime import build_runtime
 from app.v2.semantic_validation import validate_current_turn_evidence
 from app.v2.system_prompt import SYSTEM_PROMPT
@@ -19,7 +19,7 @@ from app.v2.tools import MoneyTransferInput, initial_registry
 
 
 def wire(*calls, content="", **extra):
-    return {"model": "qwen2.5:14b-instruct", "done": True, "done_reason": "stop",
+    return {"model": DEFAULT_MODEL, "done": True, "done_reason": "stop",
             "message": {"role": "assistant", "content": content, "tool_calls": list(calls)}, **extra}
 
 
@@ -45,7 +45,7 @@ def mock_provider(response, *, advertisement=None, **settings):
 
 
 def inference():
-    return LLMRequest(request_id="r1", model="qwen2.5:14b-instruct",
+    return LLMRequest(request_id="r1", model=DEFAULT_MODEL,
                       messages=[LLMMessage(role="user", content="سلام")],
                       tools=list(initial_registry().definitions()))
 
@@ -60,6 +60,7 @@ def test_registry_schema_and_native_defaults():
         provider.generate(request)
     assert [item.url.path for item in requests] == ["/api/show", "/api/chat"]
     payload = json.loads(requests[1].content)
+    assert payload["model"] == "qwen3:4b-instruct-2507-q4_K_M"
     assert set(payload) == {"model", "messages", "tools", "stream", "options", "keep_alive"}
     assert payload["stream"] is False and payload["keep_alive"] == "30m"
     assert payload["options"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0,

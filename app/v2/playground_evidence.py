@@ -8,6 +8,7 @@ from secrets import compare_digest
 
 from .amount_normalization import normalize_amount
 from .banking import InstallmentExecutionArguments, TransferExecutionArguments
+from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
 from .reference_resolution import normalized_reference
 from .semantic_validation import _equivalent, _RAW_FIELDS
@@ -63,15 +64,13 @@ def verifies_approval(request, binding):
     )
 
 
-def projected_interaction():
+def projected_interaction() -> SelectedInteraction | None:
     item = current_interaction.get()
     if item is None:
         return None
     selection = item.presentation
-    projection = {"task_id": selection.task_id, "field": selection.field}
-    if selection.field != "confirm":
-        projection["selected_value"] = selection.value
-    return {"selected_interaction": projection}
+    return SelectedInteraction(task_id=selection.task_id, field=selection.field,
+                               selected_value=selection.value if selection.field != "confirm" else None)
 
 
 def _source_span(message, value):

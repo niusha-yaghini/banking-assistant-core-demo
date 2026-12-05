@@ -1,0 +1,296 @@
+﻿"use strict";
+
+const studioViews = (() => {
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text != null) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+
+  const unavailable = "Unavailable";
+  const pretty = (value) => typeof value === "string" ? value || '""' : JSON.stringify(value, null, 2) ?? unavailable;
+  const empty = (text) => node("p", text, "empty");
+  const amount = (value) => Number.isSafeInteger(value) ? value.toLocaleString("en-US") + " rial" : unavailable;
+
+  function detail(title, content, open = false) {
+    const element = node("details");
+    element.open = open;
+    const body = node("div", null, "detail-content");
+    body.append(content);
+    element.append(node("summary", title), body);
+    return element;
+  }
+
+  function original(title, value) {
+    const text = node("pre", pretty(value));
+    text.tabIndex = 0;
+    return detail(title, text);
+  }
+
+  function table(headings, rows) {
+    const wrapper = node("div", null, "kv-wrap");
+    const element = node("table");
+    if (headings) {
+      const head = element.createTHead().insertRow();
+      for (const text of headings) {
+        const cell = node("th", text);
+        cell.scope = "col";
+        head.append(cell);
+      }
+    }
+    const body = element.createTBody();
+    for (const values of rows) {
+      const row = body.insertRow();
+      values.forEach((value, index) => {
+        const isLabel = !headings && index === 0;
+        const cell = node(isLabel ? "th" : "td", typeof value === "string" ? value : pretty(value));
+        if (isLabel) cell.scope = "row";
+        row.append(cell);
+      });
+    }
+    wrapper.append(element);
+    return wrapper;
+  }
+
+  function overview(trace) {
+    if (!trace) return empty("No inference recorded for this attempt.");
+    const meta = trace.intelligence_output?.metadata;
+    const records = trace.tool_records ?? [];
+    const calls = trace.intelligence_output?.tool_calls;
+    const status = trace.error?.code ?? trace.response?.error?.code
+      ?? (records.some((record) => record.error) ? "Tool reported an error"
+        : trace.stages.reconciliation ? "Reconciliation" : trace.committed_state ? "Committed" : unavailable);
+    const ms = (value) => Number.isFinite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: 2 }) + " ms" : null;
+    const metrics = node("div", null, "metrics");
+    for (const [name, value] of [
+      ["Runtime", ms(trace.stages.runtime_duration_ms)], ["Ollama total", ms(meta?.total_duration_ms)],
+      ["Prompt evaluation", ms(meta?.prompt_eval_duration_ms)], ["Generation", ms(meta?.generation_duration_ms)],
+      ["Prompt tokens", meta?.prompt_tokens], ["Generated tokens", meta?.completion_tokens],
+      ["Inference invocations", trace.stages.inference_invocations], ["Proposed calls", calls?.length],
+      ["Calls with results", calls && records.filter((record) => record.call_status === "PROCESSED").length],
+      ["Rejected calls", calls && records.filter((record) => record.call_status === "REJECTED").length],
+    ]) {
+      const item = node("div", null, "metric");
+      item.append(node("span", name), node("strong", value ?? "—"));
+      metrics.append(item);
+    }
+    const result = node("div");
+    result.append(node("span", status, "badge"), metrics);
+    if (trace.error?.message || trace.response?.error?.message) {
+      result.append(node("p", trace.error?.message ?? trace.response.error.message, "error-text"));
+    }
+    return result;
+  }
+
+  function schemaType(schema) {
+    if (!schema) return unavailable;
+    if (schema.anyOf || schema.oneOf) return (schema.anyOf ?? schema.oneOf).map(schemaType).join(" | ");
+    return schema.enum?.join(" · ") ?? schema.const ?? schema.type ?? schema.$ref?.split("/").at(-1) ?? unavailable;
+  }
+
+  function parameters(args, validated, schema) {
+    const names = new Set([...Object.keys(schema?.properties ?? {}), ...Object.keys(args ?? {}),
+      ...Object.keys(validated ?? {})]);
+    const value = (object, name) => Object.hasOwn(object, name) ? pretty(object[name]) : "Omitted";
+    if (!names.size) return empty("No parameters supplied.");
+    return table(["Parameter", "Proposed", "Validated"], Array.from(names, (name) => [
+      name, value(args ?? {}, name), validated == null ? "Not validated" : value(validated, name),
+    ]));
+  }
+
+  function calls(trace) {
+    if (!trace) return empty("No native output for this attempt.");
+    const output = trace.intelligence_output;
+    const container = node("div");
+    if (output?.answer != null) {
+      const answer = node("p", output.answer);
+      answer.dir = "auto";
+      container.append(detail("Model-generated answer", answer));
+    }
+    if (!output?.tool_calls?.length) {
+      container.append(empty(output ? (output.answer ? "Answer-only response · No native tool call returned."
+        : "No native tool call returned.") : "No adapted native response."));
+      return container;
+    }
+    output.tool_calls.forEach((call, index) => {
+      const card = node("article", null, "view-card");
+      card.dataset.callId = call.call_id;
+      const candidate = trace.tool_records?.[index];
+      const record = candidate?.call_id === call.call_id && candidate.request_id === trace.request_id ? candidate : null;
+      const check = trace.stages.preflight?.[index];
+      const preflight = check?.call_id === call.call_id ? check : null;
+      const result = record?.result;
+      const taskId = record?.task_id ?? preflight?.task_id;
+      const schema = trace.stages.logical_context?.tools_catalog?.find((item) => item.name === call.name)?.parameters;
+      const issue = record?.error ?? result?.error;
+      const bindingError = ["TASK_UNAVAILABLE", "TASK_REFERENCE_REQUIRED"].includes(preflight?.structural_or_binding_error);
+      card.append(node("h4", (index + 1) + ". " + call.name),
+        table(null, [
+          ["Call ID", call.call_id], ["Task", taskId ?? unavailable],
+          ["Structural", record?.validated_arguments != null ? "Typed arguments validated" : preflight?.structural_or_binding_error ?? "Not validated"],
+          ["Task binding", taskId ?? (bindingError ? preflight.structural_or_binding_error : unavailable)],
+          ["Semantic", preflight?.semantic_error ?? (preflight && !preflight.structural_or_binding_error ? "No rejection recorded" : unavailable)],
+          ["Processing", record?.call_status ?? "PROPOSED"],
+          ["Dispatch", result ? "Result recorded" : record?.call_status === "REJECTED"
+            ? (issue?.code === "TOOL_INVOCATION_FAILED" ? "Invocation failed · Dispatch outcome unavailable"
+              : "No tool result recorded") : unavailable],
+        ]), parameters(call.arguments, record?.validated_arguments, schema));
+      if (record?.call_status === "REJECTED" && preflight && (preflight.structural_or_binding_error || preflight.semantic_error)) {
+        card.append(node("p", "Not executed · Rejected in preflight", "error-text"));
+      }
+      if (issue) card.append(node("p", issue.code + " · " + issue.message, "error-text"));
+      if (result) {
+        card.append(node("span", result.status, "badge"));
+        const balance = result.data?.balance ?? (result.data?.kind === "balance" ? result.data : null);
+        const execution = result.data?.execution;
+        const summary = trace.stages["workflow_" + index]?.prepared_summary;
+        if (balance) card.append(table(null, [["Source", balance.source_label], ["Balance", amount(balance.balance_rial)]]));
+        if (result.required_inputs?.length) {
+          card.append(table(["Required field", "Reason"], result.required_inputs.map((field) => [field.field, field.reason])));
+        }
+        if (summary) card.append(table(null, [
+          ["Prepared source", summary.source_label], ["Prepared destination", summary.destination_label],
+          ["Amount", amount(summary.operation.arguments.amount_rial)], ["Fee", amount(summary.operation.fee_rial)],
+          ["Method", summary.operation.arguments.method ?? summary.operation.arguments.tool],
+        ]));
+        if (execution) card.append(table(null, [["Financial outcome", execution.status],
+          ["Transaction", execution.transaction_id ?? unavailable]]));
+        card.append(original("Original ToolResult", result));
+      }
+      container.append(card);
+    });
+    return container;
+  }
+
+  function tasks(snapshot, before) {
+    if (!snapshot) return empty("No state snapshot for this attempt.");
+    const result = node("div");
+    const active = snapshot.tasks.filter((task) => !["COMPLETED", "CANCELLED", "FAILED"].includes(task.status));
+    result.append(table(null, [["Version", snapshot.version ?? unavailable], ["Active tasks", active.length],
+      ["Focus", snapshot.focus ? snapshot.focus.task_id + " · " + snapshot.focus.awaiting_field : "None"]]));
+    if (!snapshot.tasks.length) result.append(empty("No tasks."));
+    for (const task of snapshot.tasks) {
+      const previous = before?.tasks.find((item) => item.task_id === task.task_id);
+      const change = before && (!previous ? " · Added" : previous.revision !== task.revision ? " · Revision changed" : "");
+      const rows = [["Task", task.task_id], ["Revision", task.revision], ["Pending", task.pending_inputs?.map((item) => item.field).join(", ") || "None recorded"],
+        ["Confirmation", task.confirmation ? task.confirmation.consumed_at ? "Consumed" : "Presentation recorded" : "None recorded"],
+        ["Execution", task.execution?.status ?? unavailable]];
+      rows.push(...Object.entries(task.data ?? {}).filter(([key]) => key !== "tool"));
+      result.append(detail(task.tool + " · " + task.status + (change || ""), table(null, rows)));
+    }
+    return result;
+  }
+
+  function inputs(context) {
+    if (!context) return empty("No model inputs recorded for this attempt.");
+    const result = node("div");
+    const user = node("p", context.user_request);
+    user.dir = "auto";
+    result.append(detail("User Request", user, true));
+    const history = node("div");
+    for (const entry of context.chat_history ?? []) {
+      const text = node("p", entry.content);
+      text.dir = "auto";
+      history.append(node("h4", entry.role), text);
+    }
+    result.append(detail("Chat History", history.childNodes.length ? history : empty("No projected chat history.")));
+    const state = context.state;
+    const stateBody = node("div");
+    if (state) {
+      if (state.tasks?.length) stateBody.append(table(["Task", "Tool", "Status", "Revision", "Awaiting"], state.tasks.map((task) =>
+        [task.task_id, task.tool, task.status, task.revision, task.awaiting_fields.join(", ") || "None"])));
+      else stateBody.append(empty("No projected tasks."));
+      if (state.focus) stateBody.append(table(null, Object.entries(state.focus)));
+      if (state.selected_interaction) {
+        stateBody.append(node("h4", "Selected interaction"), table(null, Object.entries(state.selected_interaction)));
+      }
+    }
+    result.append(detail("State — Projected", state ? stateBody : empty(unavailable)));
+    const catalog = node("div");
+    for (const tool of context.tools_catalog ?? []) {
+      const parameters = tool.parameters ?? {};
+      const content = node("div");
+      content.append(node("p", tool.description), table(["Parameter", "Type or enum", "Presence"],
+        Object.entries(parameters.properties ?? {}).map(([key, schema]) => [
+          key, schemaType(schema), parameters.required?.includes(key) ? "Required" : "Optional",
+        ])), original("Original schema", parameters));
+      catalog.append(detail(tool.name, content));
+    }
+    result.append(detail("Tools Catalog", catalog.childNodes.length ? catalog : empty("No tools supplied.")));
+    const tools = context.tools_history ?? [];
+    result.append(detail("Tools History", tools.length ? table(["Tool", "Task", "Status", "Awaiting"],
+      tools.map((item) => [item.tool, item.task_id ?? unavailable, item.status, item.awaiting_fields.join(", ") || "None"]))
+      : empty("No projected tool history.")));
+    return result;
+  }
+
+  function configuration(config, trace, capture) {
+    if (!config) return empty("Configuration unavailable.");
+    let sent;
+    if (capture?.status === "exact") {
+      try { sent = JSON.parse(capture.text); } catch { /* Exact body remains available in its own panel. */ }
+    }
+    const settings = config.settings;
+    const generation = trace?.stages.llm_request?.generation_config;
+    const options = sent?.options ?? { ...settings, temperature: generation?.temperature ?? settings.temperature,
+      seed: generation?.seed ?? settings.seed, num_predict: generation?.max_output_tokens ?? settings.max_output_tokens };
+    return table(null, [
+      ["Source", sent ? "Captured request and provider configuration" : "Provider configuration and recorded overrides"],
+      ["Model", sent?.model ?? trace?.stages.llm_request?.model ?? settings.model], ["Provider", config.provider],
+      ["Temperature", options.temperature], ["Top-p", options.top_p], ["Top-k", options.top_k], ["Min-p", options.min_p],
+      ["Seed", options.seed], ["Output budget", options.num_predict], ["Context window", options.num_ctx],
+      ["CPU threads", options.num_thread], ["GPU layers", options.num_gpu], ["Keep-alive", sent?.keep_alive ?? settings.keep_alive],
+      ["Timeout", settings.timeout_seconds + " s"], ["Thinking", (sent ? sent.think : settings.think) ?? "Omitted"],
+    ]);
+  }
+
+  function banking(snapshot) {
+    if (!snapshot) return empty("No banking snapshot available.");
+    const result = node("div");
+    const accounts = new Map(snapshot.accounts.map((account) => [account.account_id, account]));
+    const customer = snapshot.customer;
+    const balances = [...accounts.values()].map((account) => account.balance_rial);
+    const total = balances.every(Number.isSafeInteger)
+      ? balances.reduce((sum, value) => sum + BigInt(value), 0n).toLocaleString("en-US") + " rial" : unavailable;
+    if (customer) result.append(node("h3", customer.name),
+      table(null, [["Customer", customer.customer_id], ["Status", customer.status], ["Total account balance", total]]));
+    result.append(node("h3", "Accounts"), table(["Account", "Balance", "Status"], [...accounts.values()].map((account) =>
+      [account.alias + "\n" + account.account_id, amount(account.balance_rial), account.status])));
+    result.append(node("h3", "Cards"));
+    for (const card of snapshot.cards) {
+      const linked = accounts.get(card.account_id);
+      const item = node("article", null, "view-card");
+      item.append(node("h4", card.alias), table(null, [["Masked reference", card.masked_reference],
+        ["Status", card.status], ["Linked account", linked?.alias ?? card.account_id], ["Linked balance", amount(linked?.balance_rial)]]));
+      result.append(item);
+    }
+    result.append(node("h3", "Recipients"), table(["Recipient", "Destination", "Status"], snapshot.recipients.map((item) =>
+      [item.name + "\n" + item.recipient_id, item.destination_type, item.active ? "Active" : "Inactive"])));
+    result.append(node("h3", "Loans and Installments"));
+    for (const loan of snapshot.loans) {
+      const entries = snapshot.installments.filter((item) => item.loan_id === loan.loan_id);
+      result.append(detail(loan.alias + " · " + amount(loan.remaining_debt_rial) + " · " + loan.status,
+        entries.length ? table(["Amount", "Due", "Status", "Payment ref."], entries.map((item) =>
+          [amount(item.amount_rial), item.due_date, item.status, item.payment_transaction_id ?? "—"])) : empty("No installments.")));
+    }
+    result.append(node("h3", "Transaction Ledger"));
+    if (!snapshot.transactions.length) result.append(empty("No posted transactions."));
+    for (const transaction of snapshot.transactions) {
+      const op = transaction.operation;
+      const args = op.arguments;
+      const body = node("div");
+      body.append(table(null, [["Transaction", transaction.transaction_id], ["Operation", args.tool],
+        ["Amount", amount(args.amount_rial)], ["Fee", amount(op.fee_rial)], ["Source", args.source_account_id],
+        ["Destination / Loan", args.destination_id ?? args.loan_id ?? unavailable], ["Outcome", transaction.status],
+        ["Committed at", transaction.committed_at]]), original("Operation and postings", transaction));
+      result.append(detail(args.tool + " · " + amount(args.amount_rial) + " · " + transaction.status, body));
+    }
+    const unresolved = snapshot.execution_status.filter((item) => ["PENDING", "UNKNOWN"].includes(item.status));
+    if (unresolved.length) result.append(node("h3", "Unresolved outcomes"),
+      table(["Operation", "Status"], unresolved.map((item) => [item.operation_id, item.status])));
+    return result;
+  }
+
+  return { node, empty, detail, table, overview, calls, tasks, inputs, configuration, banking };
+})();

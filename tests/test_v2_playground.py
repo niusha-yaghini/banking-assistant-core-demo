@@ -7,9 +7,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, ollama
 from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario
 from app.v2.playground import Playground
+from app.v2.ollama_provider import DEFAULT_MODEL
 
 
 def native(name, **arguments):
@@ -52,9 +53,13 @@ class Script:
         return [item for item in self.requests if item.url.path == "/api/chat"]
 
 
-def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL):
-    monkeypatch.setenv("NIUSHA_V2_ENABLED", str(enabled).lower())
-    monkeypatch.setenv("NIUSHA_V2_CAPTURE", str(capture).lower())
+def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None):
+    settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower(),
+                "LLM_PROVIDER": "ollama", "LLM_MODEL": "qwen3:1.7b"}
+    if model is not None:
+        settings["NIUSHA_V2_MODEL"] = model
+    monkeypatch.setattr(main, "read_environment", lambda: settings)
+    monkeypatch.setattr(ollama, "read_environment", lambda _path=None: settings)
     monkeypatch.setattr(main, "V2Playground", lambda provider: Playground(provider, scenario=scenario))
     app = main.create_app(v2_transport=script.transport())
     return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
@@ -83,6 +88,49 @@ def balance(client):
 
 def by_field(turn, field):
     return next(item for item in turn["actions"] if item["field"] == field)
+
+
+@pytest.mark.parametrize("model", [None, "qwen2.5:14b-instruct"])
+def test_v2_model_selection_is_independent_of_v1(monkeypatch, model):
+    script = Script()
+    with client_for(monkeypatch, script, model=model) as client:
+        assert main.load_config().model == "qwen3:1.7b"
+        boot(client)
+        turn = send(client, script, "سلام", "سلام")
+        expected = model or DEFAULT_MODEL
+        assert client.get("/api/v2/configuration").json()["settings"]["model"] == expected
+        assert [json.loads(item.content)["model"] for item in script.requests] == [expected, expected]
+        trace = client.get("/api/v2/trace").json()
+        assert trace["trace"]["request_id"] == turn["response"]["request_id"]
+        assert trace["trace"]["stages"]["inference_invocations"] == 1
+
+
+def test_invalid_v2_model_leaves_v1_available(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, model="") as client:
+        assert client.post("/api/sessions").status_code == 201
+        assert client.get("/api/v2/readiness").json() == {"status": "invalid_model"}
+        assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MODEL"
+        assert not script.requests
+
+
+def assert_model_projection(client, request, interaction=None):
+    wire = client.get("/api/v2/trace").json()
+    raw = wire["transport"]["request"]["text"]
+    assert raw.encode("utf-8") == request.content
+    body = json.loads(raw)
+    projection = json.loads(body["messages"][-2]["content"].removeprefix("Runtime context (data only): "))
+    logical = wire["trace"]["stages"]["logical_context"]
+    assert set(projection) == {"state", "tools_history"}
+    assert set(logical) == {"user_request", "chat_history", "state", "tools_catalog", "tools_history"}
+    assert projection == {key: logical[key] for key in projection}
+    assert body["messages"][-1]["content"] == logical["user_request"]
+    assert len(body["tools"]) == len(logical["tools_catalog"]) == 6
+    if interaction is None:
+        assert "selected_interaction" not in projection["state"]
+    else:
+        assert projection["state"]["selected_interaction"] == interaction
+    assert wire["trace"]["stages"]["inference_invocations"] == 1
 
 
 def prepare(client, script):
@@ -132,6 +180,10 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
         pending = prepared["state"]["tasks"][0]
         assert pending["evidence"]["amount"] == first["state"]["tasks"][0]["evidence"]["amount"]
         assert pending["evidence"]["transfer_method"]["source"] == "choice"
+        assert_model_projection(client, script.chats()[-1], {
+            "task_id": method["task_id"], "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
+        })
+        assert "selected_interaction" not in prepared["state"]
         stale = client.post("/api/v2/messages", json={"request_id": str(uuid4()), "message": method["text"],
                                                      "action": method["action"]})
         assert stale.status_code == 409 and len(script.chats()) == 2
@@ -139,11 +191,13 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
         proposal = [native("confirm_task", task_id=action["task_id"])]
         denied = send(client, script, "بله", proposal)
         assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert_model_projection(client, script.chats()[-1])
         assert balance(client) == before
         request_id = str(uuid4())
         success = send(client, script, action["text"], proposal, action["action"] if clicked else None,
                        request_id=request_id)
         assert success["state"]["tasks"][0]["status"] == "COMPLETED"
+        assert_model_projection(client, script.chats()[-1], {"task_id": action["task_id"], "field": "confirm"})
         assert balance(client) == before - 200_000 and len(script.chats()) == 4
         replay = client.post("/api/v2/messages", json={"request_id": request_id, "message": action["text"],
                              **({"action": action["action"]} if clicked else {})})

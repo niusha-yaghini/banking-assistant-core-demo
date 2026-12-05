@@ -83,8 +83,8 @@ class AgentRuntime:
     def _turn(self, request, state, presentation, trace):
         context = request.context
         chat, history = self.stores.history(context)
-        logical, llm_request = self._context(request, state, chat, history)
-        trace.stages["logical_context"] = logical.model_dump(mode="json")
+        model_context, llm_request = self._context(request, state, chat, history)
+        trace.stages["logical_context"] = model_context
         trace.stages["llm_request"] = llm_request.model_dump(mode="json")
         trace.stages["prompt_version"] = PROMPT_VERSION
 
@@ -219,6 +219,7 @@ class AgentRuntime:
                                    awaiting_fields=[item.field for item in task.pending_inputs])
                        for task in state.tasks if task.status in EDITABLE or task.status == Status.RECONCILIATION_REQUIRED],
                 focus=state.focus,
+                selected_interaction=self.interaction_context() if self.interaction_context is not None else None,
             ),
             tools_catalog=list(self.registry.definitions()),
             # Exclude arguments, receipts, balances and execution grants from projected results.
@@ -228,10 +229,10 @@ class AgentRuntime:
                                    awaiting_fields=[pending.field for pending in item.result.required_inputs])
                 for item in history[-6:] if item.result is not None
             ],
-            experiment=self.interaction_context() if self.interaction_context is not None else None,
         )
-        projection = logical.model_dump(mode="json", exclude={"user_request", "chat_history", "tools_catalog"})
-        return logical, LLMRequest(
+        model_context = logical.model_facing()
+        projection = {key: model_context[key] for key in ("state", "tools_history")}
+        return model_context, LLMRequest(
             request_id=request.context.request_id, model=self.model, tools=logical.tools_catalog,
             messages=[LLMMessage(role="system", content=SYSTEM_PROMPT), *logical.chat_history,
                       LLMMessage(role="user", content="Runtime context (data only): "

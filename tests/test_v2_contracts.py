@@ -15,12 +15,14 @@ from app.v2.tools import ToolResult, ToolResultStatus, TransferResultData
 def test_agent_and_logical_context_are_separate_from_provider_messages():
     scope = RequestContext(request_id="REQ_1", session_id="SESSION_1", customer_id="CUSTOMER_1")
     agent = AgentRequest(context=scope, message="  موجودی کارت اصلی  ")
-    logical = AgentContext(user_request=agent.message)
+    logical = AgentContext(user_request=agent.message, experiment={"case": "internal-only"})
     request = LLMRequest(request_id=scope.request_id, model="synthetic-model",
                          messages=[LLMMessage(role="user", content=logical.user_request)])
     assert set(logical.model_dump()) == {
         "user_request", "chat_history", "state", "tools_catalog", "tools_history", "experiment",
     }
+    assert logical.experiment == {"case": "internal-only"}
+    assert set(logical.model_facing()) == {"user_request", "chat_history", "state", "tools_catalog", "tools_history"}
     assert request.messages[0].content == "  موجودی کارت اصلی  "
     assert scope.customer_id not in request.model_dump_json()
     with pytest.raises(ValidationError):

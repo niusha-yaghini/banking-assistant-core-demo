@@ -4,18 +4,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha V2 Playground</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/v2.css">
+  <script src="/static/v2-inspector.js" defer></script>
   <script src="/static/v2.js" defer></script>
 </head>
 <body>
-  <main class="workspace">
-    <header class="page-header">
-      <div><h1>Niusha Playground</h1><p id="v2-model">V2 · Native Ollama</p></div>
-      <a href="/">Switch to V1</a>
+  <main class="studio">
+    <header class="studio-header">
+      <div class="brand"><strong>Niusha</strong><h1>Agent Development Studio</h1></div>
+      <div class="studio-config"><span class="badge">V2</span><span id="v2-model">Model unavailable</span>
+        <span id="v2-provider">Native Tool Calling</span><span class="badge" id="v2-capability">Loading readiness</span></div>
+      <nav class="actions" aria-label="Studio controls">
+        <button type="button" id="v2-readiness">Check advertised readiness</button>
+        <a href="/">Switch to V1</a>
+      </nav>
     </header>
-    <div class="actions"><button type="button" id="v2-readiness">Check advertised readiness</button></div>
-    <div class="panels">
-      <section class="panel conversation" aria-labelledby="v2-conversation">
+    <div class="workspace-controls actions">
+      <button type="button" data-panel="v2-inspector-panel" aria-controls="v2-inspector-panel" aria-expanded="true">Inspector</button>
+      <button type="button" data-panel="v2-banking-panel" aria-controls="v2-banking-panel" aria-expanded="true">Mock Banking Data</button>
+      <p id="v2-status" role="status" aria-live="polite">Checking V2 configuration…</p>
+    </div>
+    <div class="studio-panels">
+      <section class="studio-panel inspector" id="v2-inspector-panel" aria-labelledby="v2-inspector">
+        <header class="panel-header"><h2 id="v2-inspector">Inspector</h2></header>
+        <div class="panel-scroll">
+          <p id="v2-correlation" class="correlation"></p>
+          <div id="v2-sections"></div>
+        </div>
+      </section>
+      <section class="studio-panel conversation" aria-labelledby="v2-conversation">
         <header class="panel-header"><h2 id="v2-conversation">Conversation</h2></header>
         <div id="v2-log" role="log" lang="fa" dir="rtl"></div>
         <form id="v2-form">
@@ -25,13 +42,16 @@
             <button id="v2-send" class="primary" type="submit" disabled>Send Message</button>
             <button id="v2-reset" type="button" disabled>Reset Conversation</button>
           </div>
-          <p id="v2-status" role="status" aria-live="polite">Checking V2 configuration…</p>
         </form>
       </section>
-      <section class="panel inspector" aria-labelledby="v2-inspector">
-        <header class="panel-header"><h2 id="v2-inspector">V2 Inspector</h2></header>
-        <div id="v2-correlation" class="history-note"></div>
-        <div id="v2-sections"></div>
+      <section class="studio-panel banking" id="v2-banking-panel" aria-labelledby="v2-banking">
+        <header class="panel-header"><h2 id="v2-banking">Mock Banking Data</h2>
+          <button id="v2-bank-refresh" type="button" disabled>Refresh</button>
+        </header>
+        <div class="panel-scroll">
+          <p id="v2-bank-status" role="status">Waiting for session…</p>
+          <div id="v2-bank-content"></div>
+        </div>
       </section>
     </div>
   </main>

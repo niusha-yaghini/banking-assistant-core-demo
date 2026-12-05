@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from .context_builder import ContextBuilder
 from .attempt_inspection import SENSITIVE, reject_attempt
@@ -22,6 +23,7 @@ from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 from .task_policy import TaskProposalError, selectable_reply
 from .tools_catalog import catalog_for_profile
 from .v2.ollama_provider import OllamaConfig as V2OllamaConfig, OllamaProvider as V2OllamaProvider
+from .v2.ollama_provider import DEFAULT_MODEL as V2_DEFAULT_MODEL
 from .v2.playground import Playground as V2Playground, install_routes as install_v2_routes
 
 
@@ -71,6 +73,13 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
         environment = {}
     v2_enabled = (environment.get("NIUSHA_V2_ENABLED") or "").lower() == "true"
     v2_capture = (environment.get("NIUSHA_V2_CAPTURE") or "").lower() == "true"
+    v2_config = None
+    if v2_enabled:
+        try:
+            v2_config = V2OllamaConfig(model=(environment.get("NIUSHA_V2_MODEL", V2_DEFAULT_MODEL) or "").strip(),
+                                       capture_synthetic_transport=v2_capture)
+        except ValidationError:
+            pass
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -81,9 +90,8 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
             runtime = OpenRouterRuntime(config, transport)
         v2_provider = None
         try:
-            if v2_enabled:
-                v2_provider = V2OllamaProvider(V2OllamaConfig(capture_synthetic_transport=v2_capture),
-                                               transport=v2_transport)
+            if v2_config is not None:
+                v2_provider = V2OllamaProvider(v2_config, transport=v2_transport)
                 v2 = V2Playground(v2_provider)
             yield
         finally:
@@ -95,7 +103,8 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
                 runtime = None
 
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
-    install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text)
+    install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text,
+                      configuration_invalid=v2_enabled and v2_config is None)
 
     def allows_local_io(request: Request) -> bool:
         server = request.scope.get("server")

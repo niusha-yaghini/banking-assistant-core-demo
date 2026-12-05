@@ -253,7 +253,7 @@ def _allow_local(request):
             and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}"))
 
 
-def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive):
+def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_invalid=False):
     def no_store(response: Response):
         response.headers["Cache-Control"] = "no-store"
 
@@ -267,7 +267,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         local(request)
         active = get_playground()
         if active is None:
-            raise HTTPException(503, detail="V2_DISABLED")
+            raise HTTPException(503, detail="V2_INVALID_MODEL" if configuration_invalid else "V2_DISABLED")
         return active
 
     def session_for(active, request):
@@ -289,7 +289,9 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
     def readiness(request: Request):
         local(request)
         active = get_playground()
-        return active.readiness_status() if active else {"status": "disabled"}
+        return active.readiness_status() if active else {
+            "status": "invalid_model" if configuration_invalid else "disabled",
+        }
 
     @router.post("/api/v2/readiness")
     def discover(request: Request, refresh: bool = False):

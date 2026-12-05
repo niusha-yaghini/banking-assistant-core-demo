@@ -18,12 +18,13 @@ from .intelligence import (
 _CAPTURE_LIMIT = 128 * 1024
 _RESPONSE_LIMIT = 2 * 1024 * 1024
 _GENERATED_PREFIX = "ollama-generated:"
+DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 
 
 class OllamaConfig(Contract):
     model_config = ConfigDict(frozen=True)
 
-    model: Identifier = "qwen2.5:14b-instruct"
+    model: Identifier = DEFAULT_MODEL
     base_url: str = "http://127.0.0.1:11434"
     timeout_seconds: float = Field(default=180, gt=0, allow_inf_nan=False)
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
