@@ -381,6 +381,12 @@ Method evidence accepts a narrow set of explicit affirmative clauses for the pro
 
 ### V2.6 Playground setup
 
+**V2.7.5.1 banking reference resolution.** The model supplies semantic arguments. Workflows resolve the existing grounded arguments against customer-owned, type-appropriate entities. Resolution checks the trimmed authoritative ID first, then exact normalized labels and aliases together with bounded first-person variants of eligible multiword Persian account, card, and loan labels. Supported forms are attached or separated `م`, separated `من`, and attached or separated `ام` after `ا`, `ی`, `و`, or `ه`. IDs, masked references, dates, generic references, and recipient names receive no possessive transformations. Existing Unicode and digit equivalence still applies to textual comparison. Card and loan aliases can be declared in banking data. The salary card declares `کارت حقوقی`.
+
+Distinct entity matches prompt clarification, including when a restricted entity collides with an available one. Restricted choices remain unavailable, and unmatched references stay unresolved. **Selected Tool Calls → Reference resolution** shows the effective reference, normalized reference, status, match method, and resolved entity when available. Compare it with the separate proposed and validated arguments. The lookup does not replace source evidence or authorize a write.
+
+For manual verification with the existing V2 setup, start the loopback Playground, check advertised readiness, and send `موجودی کارت حقوقم` and `موجودی کارت حقوقی من`. If the model submits the reported grounded references, both should resolve to the salary card and return 120,000,000 rial. Try `موجودی کارتم` to check that a generic reference prompts clarification. Inspect the original arguments and the resolution outcome for each request.
+
 For V2.7.4 with the approved internal Ollama server, set:
 
 ```ini

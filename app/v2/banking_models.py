@@ -37,6 +37,7 @@ class Card(BankingRecord):
     account_id: Identifier
     masked_reference: Text
     alias: Text
+    reference_aliases: tuple[Text, ...] = ()
     status: Literal["ACTIVE", "BLOCKED"] = "ACTIVE"
 
 
@@ -62,6 +63,7 @@ class Loan(BankingRecord):
     loan_id: Identifier
     customer_id: Identifier
     alias: Text
+    reference_aliases: tuple[Text, ...] = ()
     remaining_debt_rial: int = Field(ge=0)
     status: Literal["ACTIVE", "RESTRICTED", "CLOSED"] = "ACTIVE"
 

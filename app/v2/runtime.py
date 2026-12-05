@@ -181,6 +181,10 @@ class AgentRuntime:
                         args, context, call_id=call.call_id, task=task, new_task_id=new_id,
                     )
                     self._check_result(call, result)
+                    if result.reference_resolutions:
+                        diagnostic["reference_resolutions"] = [
+                            item.model_dump(mode="json", exclude_none=True) for item in result.reference_resolutions
+                        ]
                     if self.record_evidence is not None and result.proposed_task is not None:
                         proposed = result.proposed_task
                         evidence = self.record_evidence(request, args, task, proposed)

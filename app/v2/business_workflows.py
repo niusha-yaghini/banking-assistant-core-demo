@@ -38,6 +38,7 @@ def _result(
         ),
         proposed_task=task, expected_task_revision=original.revision if original is not None and task is not None else None,
         prepared_summary=summary,
+        reference_resolutions=list(context.reference_resolutions),
     )
 
 
@@ -175,12 +176,14 @@ class _BankingWorkflow:
         candidates: list[Reference[Account | Card]] = []
         if source_type in (None, "account"):
             candidates.extend(Reference(item.account_id, item.alias, item, item.reference_aliases,
-                                        selectable=item.status == "ACTIVE")
+                                        selectable=item.status == "ACTIVE", possessive=True)
                               for item in self._bank.get_customer_accounts(context.request))
         if source_type in (None, "card"):
-            candidates.extend(Reference(item.card_id, item.alias, item, (item.masked_reference,), item.status == "ACTIVE")
+            candidates.extend(Reference(item.card_id, item.alias, item, item.reference_aliases,
+                                        selectable=item.status == "ACTIVE", possessive=True,
+                                        literal_aliases=(item.masked_reference,))
                               for item in self._bank.get_customer_cards(context.request))
-        return require_reference(field, reference, candidates)
+        return require_reference(field, reference, candidates, diagnostics=context.reference_resolutions)
 
 
 class BalanceWorkflow(_BankingWorkflow):
@@ -286,7 +289,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         recipient = require_reference("recipient", data.recipient, [
             Reference(item.recipient_id, item.name, item, selectable=item.active)
             for item in self._bank.get_customer_recipients(context.request)
-        ])
+        ], diagnostics=context.reference_resolutions)
         if not recipient.active:
             raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
         if data.transfer_method is None:
@@ -332,14 +335,15 @@ class InstallmentPaymentWorkflow(_FinancialWorkflow):
         data = draft.data
         assert isinstance(data, InstallmentTaskData)
         loan = require_reference("loan_reference", data.loan_reference, [
-            Reference(item.loan_id, item.alias, item, selectable=item.status == "ACTIVE")
+            Reference(item.loan_id, item.alias, item, item.reference_aliases,
+                      selectable=item.status == "ACTIVE", possessive=True)
             for item in self._bank.get_customer_loans(context.request)
-        ])
+        ], diagnostics=context.reference_resolutions)
         installment = require_reference("installment_reference", data.installment_reference, [
             Reference(item.installment_id, _installment_label(item), item, (item.due_date.isoformat(),),
                       item.status == "UNPAID")
             for item in self._bank.get_loan_installments(context.request, loan.loan_id)
-        ])
+        ], diagnostics=context.reference_resolutions)
         if installment.status == "PAID":
             raise _error(ErrorCategory.BUSINESS_ERROR, "INSTALLMENT_ALREADY_PAID", "This installment has already been paid.")
         source = self._source(context, "source_reference", data.source_reference)

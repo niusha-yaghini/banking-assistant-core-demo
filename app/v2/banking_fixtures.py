@@ -63,7 +63,8 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
     cards = (
         Card(card_id=MAIN_CARD, account_id=MAIN_ACCOUNT, masked_reference="SYN-****-01", alias="کارت اصلی",
              status="BLOCKED" if restricted else "ACTIVE"),
-        Card(card_id=SALARY_CARD, account_id=SALARY_ACCOUNT, masked_reference="SYN-****-02", alias="کارت حقوق"),
+        Card(card_id=SALARY_CARD, account_id=SALARY_ACCOUNT, masked_reference="SYN-****-02", alias="کارت حقوق",
+             reference_aliases=("کارت حقوقی",)),
         Card(card_id=SECONDARY_CARD, account_id=MAIN_ACCOUNT, masked_reference="SYN-****-03", alias="کارت دوم"),
         Card(card_id="SYN-CARD-OTHER", account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
     )

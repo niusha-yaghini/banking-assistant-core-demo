@@ -239,3 +239,91 @@ def test_prepared_operation_still_requires_field_evidence_at_confirmation():
     args = TaskReferenceInput(task_id=task.task_id)
     issue = validate_playground_evidence(reply, "confirm_task", args, task)
     assert issue.code == "UNRESOLVED_SEMANTIC_EVIDENCE"
+
+
+@pytest.mark.parametrize("reference, source_type, entity, method", [
+    ("کارت حقوقم", "card", "SYN-CARD-SALARY", "possessive"),
+    ("کارت حقوق من", "card", "SYN-CARD-SALARY", "possessive"),
+    ("کارت حقوقی", "card", "SYN-CARD-SALARY", "label_or_alias"),
+    ("حساب اصلی‌ام", "account", MAIN_ACCOUNT, "possessive"),
+    ("حساب پس اندازم", "account", SAVINGS_ACCOUNT, "possessive"),
+    ("كارت حقوق", "card", "SYN-CARD-SALARY", "label_or_alias"),
+    ("SYN-****-۰۲", "card", "SYN-CARD-SALARY", "label_or_alias"),
+    ("SYN-CARD-SALARY", "card", "SYN-CARD-SALARY", "identifier"),
+])
+def test_controlled_source_reference_variants(reference, source_type, entity, method):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    result = invoke(registry, "balance", {"source_type": source_type, "source_reference": reference},
+                    new_task_id="SYN-SOURCE")
+    assert result.result.status == ToolResultStatus.COMPLETED
+    resolved, = result.reference_resolutions
+    assert (resolved.effective_reference, resolved.entity_id, resolved.match_method) == (reference, entity, method)
+    assert result.proposed_task.data.source_reference == reference
+    assert store.snapshot() == before
+
+
+@pytest.mark.parametrize("reference, source_type", [
+    ("کارتم", "card"), ("حسابم", "account"), ("کارت حقو", "card"),
+    ("کارت حقوقم", "account"), ("حساب اصلی‌ام", "card"),
+    ("SYN-****-02 من", "card"), ("SYN-CARD-OTHER", "card"),
+])
+def test_controlled_sources_leave_unsupported_references_unmatched(reference, source_type):
+    _, _, registry = bank_and_tools()
+    result = invoke(registry, "balance", {"source_type": source_type, "source_reference": reference},
+                    new_task_id="SYN-UNMATCHED")
+    assert result.result.data is None
+    assert result.result.required_inputs[0].reason == "NO_MATCH"
+    assert result.reference_resolutions[0].status == "NO_MATCH"
+
+
+def test_possessive_collision_includes_restricted_candidate_and_exact_id_still_wins():
+    seed = make_bank_seed(Scenario.RESTRICTED_ACCESS)
+    seed.accounts[MAIN_ACCOUNT] = seed.accounts[MAIN_ACCOUNT].model_copy(
+        update={"reference_aliases": ("حساب اصلي", "حساب اصلی")},
+    )
+    seed.accounts[SAVINGS_ACCOUNT] = seed.accounts[SAVINGS_ACCOUNT].model_copy(
+        update={"reference_aliases": ("حساب اصلیم",)},
+    )
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    ambiguous = invoke(registry, "balance", {"source_reference": "حساب اصلیم"}, new_task_id="SYN-COLLISION")
+    pending, = ambiguous.result.required_inputs
+    assert pending.reason == "AMBIGUOUS_REFERENCE"
+    assert [option.value for option in pending.options] == [MAIN_ACCOUNT]
+    exact = invoke(registry, "balance", {"source_reference": MAIN_ACCOUNT}, new_task_id="SYN-EXACT")
+    assert exact.result.status == ToolResultStatus.COMPLETED
+    deduplicated = invoke(registry, "balance", {"source_reference": "حساب اصلی من"}, new_task_id="SYN-DEDUP")
+    assert deduplicated.result.status == ToolResultStatus.COMPLETED
+    blocked = invoke(registry, "balance", {"source_reference": "کارت اصلی من"}, new_task_id="SYN-BLOCKED")
+    assert blocked.result.error is not None and blocked.result.data is None
+
+
+def test_financial_preparation_resolves_sources_and_loan_without_posting():
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    transfer = prepare_transfer(registry, source="حساب اصلی‌ام")
+    assert transfer.prepared_summary.operation.arguments.source_account_id == MAIN_ACCOUNT
+    assert transfer.proposed_task.data.source == "حساب اصلی‌ام"
+    recipient = prepare_transfer(registry, recipient="علیم")
+    assert recipient.result.required_inputs[0].reason == "NO_MATCH"
+    installment = invoke(registry, "installment_payment", {
+        "loan_reference": "وام ازدواجم", "installment_reference": MARRIAGE_INSTALLMENT,
+        "source_reference": "حساب اصلی من",
+    }, new_task_id="SYN-LOAN")
+    assert installment.prepared_summary.operation.arguments.loan_id == MARRIAGE_LOAN
+    assert installment.proposed_task.data.loan_reference == "وام ازدواجم"
+    assert store.snapshot() == before
+
+
+def test_installment_date_accepts_digit_equivalence_and_rejects_possessive_variant():
+    _, store, registry = bank_and_tools()
+    due_date = store.snapshot().installments[MARRIAGE_INSTALLMENT].due_date.isoformat()
+    persian_date = due_date.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+    result = invoke(registry, "installment_payment", {
+        "loan_reference": "وام ازدواج", "installment_reference": persian_date, "source_reference": MAIN_ACCOUNT,
+    }, new_task_id="SYN-DATE")
+    assert result.prepared_summary.operation.arguments.installment_id == MARRIAGE_INSTALLMENT
+    rejected = invoke(registry, "installment_payment", {
+        "loan_reference": "وام ازدواج", "installment_reference": due_date + " من",
+    }, new_task_id="SYN-BAD-DATE")
+    assert rejected.result.required_inputs[0].reason == "NO_MATCH"

@@ -574,3 +574,27 @@ def test_same_tool_tasks_and_independent_historical_balances_are_kept_separate(m
         assert not logical["state"]["tasks"]
         assert [item["result"]["balance_rial"] for item in logical["tools_history"]] == [250_000_000, 120_000_000]
         assert len(inspection["stored_tools_history"]) == 4
+
+
+@pytest.mark.parametrize("text, reference", [
+    ("موجودی کارت حقوقم", "کارت حقوقم"),
+    ("موجودی کارت حقوقی من", "کارت حقوقی"),
+])
+def test_salary_card_resolution_preserves_native_arguments_and_evidence(monkeypatch, text, reference):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, text, [native("balance", source_type="card", source_reference=reference)])
+        task = turn["state"]["tasks"][0]
+        assert task["data"]["source_reference"] == reference
+        assert task["evidence"]["source_reference"]["original"] == reference
+        inspection = client.get("/api/v2/trace").json()
+        trace = inspection["trace"]
+        entry = trace["tool_records"][0]
+        assert entry["proposed_call"]["arguments"]["source_reference"] == reference
+        assert entry["validated_arguments"]["source_reference"] == reference
+        assert entry["result"]["data"]["balance_rial"] == 120_000_000
+        resolved, = trace["stages"]["preflight"][0]["reference_resolutions"]
+        assert resolved["effective_reference"] == reference and resolved["entity_id"] == "SYN-CARD-SALARY"
+        assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
+        assert len(script.chats()) == 1

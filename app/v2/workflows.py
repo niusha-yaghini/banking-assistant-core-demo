@@ -2,10 +2,11 @@
 
 from typing import Protocol
 
-from pydantic import AwareDatetime, ConfigDict
+from pydantic import AwareDatetime, ConfigDict, Field
 
 from .banking import AuthorizedExecution, PreparedOperation
 from .contracts import Contract, Identifier, RequestContext, Text
+from .reference_resolution import ReferenceResolution
 from .state import ConfirmationState, TaskRevision, TaskState
 from .tools import (
     BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TaskChanges, ToolResult, ToolResultData,
@@ -21,6 +22,7 @@ class WorkflowContext(Contract):
     request: RequestContext
     call_id: Identifier
     new_task_id: Identifier | None = None
+    reference_resolutions: list[ReferenceResolution] = Field(default_factory=list, exclude=True)
 
 
 class VerifiedApproval(Contract):
@@ -44,6 +46,7 @@ class WorkflowResult(Contract):
     proposed_task: TaskState | None = None
     expected_task_revision: TaskRevision | None = None
     prepared_summary: PreparedSummary | None = None
+    reference_resolutions: list[ReferenceResolution] = Field(default_factory=list)
 
 
 class BaseWorkflow(Protocol):
