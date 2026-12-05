@@ -13,6 +13,8 @@ def test_registry_defines_all_six_tools_from_their_input_models():
     for tool, definition in zip(registry.tools(), registry.definitions(), strict=True):
         assert definition.parameters == tool.input_model.model_json_schema()
         assert definition.parameters["additionalProperties"] is False
+        assert definition.description == tool.description
+        assert all(field.get("description") for field in definition.parameters["properties"].values())
     with pytest.raises(ValueError, match="already registered"):
         registry.register(registry.get("balance"))
     with pytest.raises(KeyError):

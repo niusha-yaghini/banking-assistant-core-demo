@@ -428,3 +428,30 @@ def test_typed_rail_continuation_and_preparation_gate(monkeypatch):
         assert check["preparation_error"] == "PREPARATION_EVIDENCE_REQUIRED"
         assert turn["state"]["tasks"][0] == task and turn["response"]["confirmations"] == []
         assert balance(client) == before and len(script.chats()) == 2
+
+
+def test_selected_method_keeps_continuation_and_correction_distinct(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, "۲۰ هزار تومان به علی از حساب اصلی انتقال بده", [
+            native("money_transfer", amount="۲۰ هزار تومان", recipient="علی", source="حساب اصلی"),
+        ])
+        choice = next(item for item in turn["actions"] if item["text"] == "انتقال داخلی")
+        task_id = choice["task_id"]
+        rejected = send(client, script, choice["text"], [
+            native("update_task", task_id=task_id, changes={"tool": "money_transfer", "transfer_method": "INTERNAL_TRANSFER"}),
+        ], choice["action"])
+        assert rejected["response"]["error"]["code"] == "INTERACTION_PROPOSAL_MISMATCH"
+        assert rejected["state"]["tasks"] == turn["state"]["tasks"]
+        continued = send(client, script, choice["text"], [
+            native("money_transfer", task_id=task_id, transfer_method="INTERNAL_TRANSFER"),
+        ], choice["action"])
+        assert continued["state"]["tasks"][0]["data"]["transfer_method"] == "INTERNAL_TRANSFER"
+        assert continued["response"]["confirmations"]
+        assert balance(client) == before
+        assert len(script.chats()) == 3
+        assert_model_projection(client, script.chats()[-1], {
+            "task_id": task_id, "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
+        })

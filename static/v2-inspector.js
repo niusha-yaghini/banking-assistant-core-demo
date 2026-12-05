@@ -228,9 +228,9 @@ const studioViews = (() => {
     for (const tool of context.tools_catalog ?? []) {
       const parameters = tool.parameters ?? {};
       const content = node("div");
-      content.append(node("p", tool.description), table(["Parameter", "Type or enum", "Presence"],
+      content.append(node("p", tool.description), table(["Parameter", "Type or enum", "Presence", "Description"],
         Object.entries(parameters.properties ?? {}).map(([key, schema]) => [
-          key, schemaType(schema), parameters.required?.includes(key) ? "Required" : "Optional",
+          key, schemaType(schema), parameters.required?.includes(key) ? "Required" : "Optional", schema.description ?? "—",
         ])), original("Original schema", parameters));
       catalog.append(detail(tool.name, content));
     }

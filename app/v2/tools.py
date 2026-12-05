@@ -17,53 +17,72 @@ if TYPE_CHECKING:
 
 
 class BalanceFields(Contract):
-    source_type: SourceType | None = None
-    source_reference: Text | None = None
+    source_type: SourceType | None = Field(
+        default=None, description="Whether the requested balance belongs to an account or a card.",
+    )
+    source_reference: Text | None = Field(
+        default=None,
+        description="The original account or card reference explicitly mentioned by the user, such as its name, alias, or identifier. Include it whenever available.",
+    )
 
 
 class TransferFields(Contract):
-    amount: Text | None = Field(default=None, description="Verbatim monetary phrase including any stated unit and scale.")
-    recipient: Text | None = Field(default=None, description="User-provided recipient or destination reference.")
-    transfer_method: TransferMethod | None = Field(default=None, description="Explicitly selected rail. A destination card reference alone does not select a rail.")
-    source: Text | None = None
+    amount: Text | None = Field(
+        default=None,
+        description="The original monetary phrase supplied by the user, preserving its stated amount, unit, and scale. Do not calculate or convert it.",
+    )
+    recipient: Text | None = Field(default=None, description="The recipient or destination reference explicitly supplied by the user.")
+    transfer_method: TransferMethod | None = Field(
+        default=None,
+        description="The explicitly requested or selected transfer method. A recipient's card or account reference alone does not select a transfer method.",
+    )
+    source: Text | None = Field(default=None, description="The source account or card reference explicitly supplied or selected by the user.")
 
 
 class InstallmentFields(Contract):
-    loan_reference: Text | None = None
-    installment_reference: Text | None = None
-    source_reference: Text | None = None
+    loan_reference: Text | None = Field(default=None, description="The loan name, alias, or identifier explicitly mentioned or selected by the user.")
+    installment_reference: Text | None = Field(default=None, description="The installment reference explicitly mentioned or selected by the user.")
+    source_reference: Text | None = Field(
+        default=None,
+        description="The account or card from which the installment should be paid, explicitly mentioned or selected by the user.",
+    )
 
 
 class BalanceInput(BalanceFields):
-    task_id: Identifier | None = None
+    task_id: Identifier | None = Field(default=None, description="Existing balance task ID when continuing that task. Omit when starting a new inquiry.")
 
 
 class MoneyTransferInput(TransferFields):
-    task_id: Identifier | None = None
+    task_id: Identifier | None = Field(
+        default=None,
+        description="Existing money transfer task ID when supplying missing information, answering clarification, or selecting an offered option. Omit when starting a new task.",
+    )
 
 
 class InstallmentPaymentInput(InstallmentFields):
-    task_id: Identifier | None = None
+    task_id: Identifier | None = Field(default=None, description="Existing installment payment task ID when continuing the task. Omit when starting a new task.")
 
 
 class BalanceChanges(BalanceFields):
-    tool: Literal["balance"]
+    tool: Literal["balance"] = Field(description="The existing task's tool, balance.")
 
 
 class TransferChanges(TransferFields):
-    tool: Literal["money_transfer"]
+    tool: Literal["money_transfer"] = Field(description="The existing task's tool, money_transfer.")
 
 
 class InstallmentChanges(InstallmentFields):
-    tool: Literal["installment_payment"]
+    tool: Literal["installment_payment"] = Field(description="The existing task's tool, installment_payment.")
 
 
 TaskChanges = Annotated[BalanceChanges | TransferChanges | InstallmentChanges, Field(discriminator="tool")]
 
 
 class UpdateTaskInput(Contract):
-    task_id: Identifier
-    changes: TaskChanges
+    task_id: Identifier = Field(description="Existing task ID containing an established value that the user explicitly intends to correct.")
+    changes: TaskChanges = Field(
+        description="Only the established fields that the user explicitly requests to change. Do not use this object to fill missing fields or resolve pending clarification.",
+    )
 
     @model_validator(mode="after")
     def require_change(self):
@@ -73,7 +92,7 @@ class UpdateTaskInput(Contract):
 
 
 class TaskReferenceInput(Contract):
-    task_id: Identifier
+    task_id: Identifier = Field(description="Existing task ID explicitly targeted by the current confirmation or cancellation intent.")
 
 
 class ToolResultStatus(StrEnum):
@@ -208,17 +227,27 @@ class ToolRegistry:
 def initial_registry() -> ToolRegistry:
     registry = ToolRegistry()
     tools = (
-        BaseTool("balance", "Start a balance inquiry or fill missing information using an existing task ID.",
+        BaseTool("balance", "Retrieve the balance of a user's account or card. Start a new inquiry or continue an "
+                 "existing balance task by supplying missing or clarified information. Include the account or card "
+                 "reference explicitly mentioned by the user.",
                  BalanceInput, BalanceResultData, ToolMetadata("read")),
-        BaseTool("money_transfer", "Start a transfer or fill missing information using an existing task ID. A recipient reference does not select a transfer method.",
+        BaseTool("money_transfer", "Start or continue a money transfer task. Use this tool for missing information, "
+                 "clarification answers, and selected options, including amount, recipient, transfer method, and source. "
+                 "Use the existing task ID when continuing. Do not use update_task merely to fill missing or unresolved information.",
                  MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True)),
-        BaseTool("installment_payment", "Start an installment payment task or fill missing information using an existing task ID.",
+        BaseTool("installment_payment", "Start or continue a loan installment payment task. Include any explicitly "
+                 "mentioned loan, installment, and funding source. Call this tool even when some information is missing. "
+                 "Use the existing task ID when continuing.",
                  InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True)),
-        BaseTool("update_task", "Request an explicit correction to editable input on an existing task.",
+        BaseTool("update_task", "Correct an already established value in an existing task when the user explicitly "
+                 "requests a change. Do not use this tool to answer a pending question, resolve an ambiguity, "
+                 "select an offered option, or fill a missing field.",
                  UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),
-        BaseTool("confirm_task", "Propose confirmation of a previously presented summary for an existing task. This does not authorize execution.",
+        BaseTool("confirm_task", "Propose confirmation of an existing task only when the user explicitly approves "
+                 "an already presented operation summary. This proposal does not authorize financial execution.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management", True)),
-        BaseTool("cancel_task", "Request cancellation of an existing task.",
+        BaseTool("cancel_task", "Cancel an existing task when the user explicitly intends to abandon or cancel that task. "
+                 "Do not cancel unrelated tasks.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management")),
     )
     for tool in tools:

@@ -72,9 +72,17 @@ def test_registry_schema_and_native_defaults():
     update = definitions["update_task"]
     assert update["additionalProperties"] is False and set(update["required"]) == {"task_id", "changes"}
     assert len(update["properties"]["changes"]["oneOf"]) == 3
+    assert update["properties"]["changes"]["discriminator"]["propertyName"] == "tool"
+    assert "Only the established fields" in update["properties"]["changes"]["description"]
     assert all(item["additionalProperties"] is False for item in update["$defs"].values())
     amount = definitions["money_transfer"]["properties"]["amount"]
     assert {"type": "null"} in amount["anyOf"]
+    assert amount["default"] is None and "Do not calculate or convert it." in amount["description"]
+    assert update["$defs"]["TransferChanges"]["properties"]["amount"]["description"] == amount["description"]
+    method = definitions["money_transfer"]["properties"]["transfer_method"]
+    assert method["anyOf"][0]["enum"] == ["CARD_TO_CARD", "PAYA", "SATNA", "INTERNAL_TRANSFER"]
+    transfer = next(tool["function"] for tool in payload["tools"] if tool["function"]["name"] == "money_transfer")
+    assert "Do not use update_task merely to fill missing or unresolved information." in transfer["description"]
 
 
 @pytest.mark.parametrize("answer,calls", [
