@@ -15,7 +15,10 @@ let session = null;
 let attemptedId = null;
 let configuration = null;
 let bankingSnapshot = null;
+let bankLoad = null;
 const bankRefresh = byId("v2-bank-refresh");
+const bankStatus = byId("v2-bank-status");
+const bankContent = byId("v2-bank-content");
 const { node, detail, empty } = studioViews;
 const inspector = byId("v2-sections");
 const primary = new Map();
@@ -211,16 +214,37 @@ function renderPrimary(trace, transport) {
   summaries("state", state);
 }
 
+function setSession(snapshot) {
+  if (typeof snapshot?.session_id !== "string" || !snapshot.session_id.trim()
+      || !Array.isArray(snapshot.chat) || !Array.isArray(snapshot.actions) || !Array.isArray(snapshot.state?.tasks)) {
+    throw new Error("Invalid V2 session response.");
+  }
+  session = snapshot;
+  updateControls();
+}
+
+function validateBanking(snapshot) {
+  const lists = ["accounts", "cards", "recipients", "loans", "installments", "transactions", "execution_status"];
+  if (typeof snapshot?.customer?.customer_id !== "string" || typeof snapshot.customer.name !== "string"
+      || lists.some((key) => !Array.isArray(snapshot[key])
+        || snapshot[key].some((record) => record === null || typeof record !== "object" || Array.isArray(record)))
+      || snapshot.transactions.some((record) => typeof record.operation?.arguments?.tool !== "string")) {
+    throw new Error("Invalid banking response.");
+  }
+}
+
 async function refreshBank() {
-  const bankStatus = byId("v2-bank-status");
-  const content = byId("v2-bank-content");
+  // Track the active fetch separately from conversation and Inspector work.
+  const load = { sessionId: session.session_id };
+  bankLoad = load;
   bankStatus.textContent = "Refreshing current banking state…";
+  updateControls();
   try {
     const snapshot = await api("banking");
-    content.replaceChildren(studioViews.banking(snapshot));
-    data("bank", snapshot);
+    if (bankLoad !== load || session.session_id !== load.sessionId) return;
+    validateBanking(snapshot);
+    const view = studioViews.banking(snapshot);
     const previous = bankingSnapshot;
-    bankingSnapshot = snapshot;
     const changes = previous ? [
       ["accounts", "Account balances", "account_id", "balance_rial"],
       ["loans", "Loan debt", "loan_id", "remaining_debt_rial"],
@@ -230,10 +254,20 @@ async function refreshBank() {
       const values = new Map(previous[key].map((item) => [item[id], item[field]]));
       return values.size !== snapshot[key].length || snapshot[key].some((item) => values.get(item[id]) !== item[field]);
     }).map(([, label]) => label) : [];
+    bankContent.replaceChildren(view);
+    data("bank", snapshot);
+    bankingSnapshot = snapshot;
     bankStatus.textContent = "Current synthetic banking state · " + new Date().toLocaleTimeString()
       + (changes.length ? " · Observed snapshot changes: " + changes.join(", ") : "");
   } catch (error) {
-    bankStatus.textContent = (content.childNodes.length ? "Snapshot may be stale · " : "Banking data unavailable · ") + error.message;
+    if (bankLoad === load && session.session_id === load.sessionId) {
+      bankStatus.textContent = (bankContent.childNodes.length ? "Snapshot may be stale · " : "Banking data unavailable · ") + error.message;
+    }
+  } finally {
+    if (bankLoad === load) {
+      bankLoad = null;
+      updateControls();
+    }
   }
 }
 
@@ -280,7 +314,7 @@ function updateControls() {
   send.disabled = input.disabled;
   reset.disabled = busy || !session;
   discover.disabled = busy;
-  bankRefresh.disabled = busy || !session;
+  bankRefresh.disabled = !session || bankLoad !== null;
   for (const button of log.querySelectorAll("[data-turn-action]")) button.disabled = busy || !ready;
 }
 
@@ -323,7 +357,7 @@ async function submit(message, action) {
 
 form.addEventListener("submit", (event) => { event.preventDefault(); submit(input.value); });
 reset.addEventListener("click", () => perform(async () => {
-  session = await post("reset");
+  setSession(await post("reset"));
   input.value = "";
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);
@@ -343,23 +377,37 @@ discover.addEventListener("click", () => perform(async () => {
 }, "Checking advertised capability…"));
 
 perform(async () => {
-  const state = await api("readiness");
-  renderReadiness(state);
-  if (state.status === "disabled" || state.status === "invalid_model") return messages[state.status];
-  ready = state.status === "advertised_ready";
-  session = await post("session");
+  let state;
+  try {
+    state = await api("readiness");
+    renderReadiness(state);
+    if (state.status === "disabled" || state.status === "invalid_model") {
+      bankStatus.textContent = messages[state.status];
+      return messages[state.status];
+    }
+    ready = state.status === "advertised_ready";
+    setSession(await post("session"));
+  } catch (error) {
+    bankStatus.textContent = "Session unavailable · " + error.message;
+    throw error;
+  }
+  const banking = refreshBank();
+  const [inspection] = await Promise.allSettled([initializeInspection(), banking]);
+  if (inspection.status === "rejected") throw inspection.reason;
+  return messages[state.status] || state.status;
+});
+
+async function initializeInspection() {
+  renderState();
   configuration = await api("configuration");
   byId("v2-model").textContent = configuration.settings.model;
   byId("v2-provider").textContent = configuration.provider + " · Native Tool Calling";
   data("config", configuration);
-  renderState();
-  await Promise.all([renderInspection(), refreshBank()]);
-  return messages[state.status] || state.status;
-});
+  await renderInspection();
+}
 
-bankRefresh.addEventListener("click", () => perform(async () => {
-  await refreshBank();
-  return byId("v2-bank-status").textContent;
-}));
+bankRefresh.addEventListener("click", () => {
+  if (session && !bankLoad) void refreshBank();
+});
 renderPrimary(null);
 

@@ -417,6 +417,8 @@ The Inspector starts with Request Overview and ordered Selected Tool Calls. Each
 
 The banking panel refreshes on initialization, after a chat attempt or successful reconciliation, and on manual refresh. It displays exact safe-integer rials, counts each account once, and uses the linked account's balance for each card. Ledger details come from the existing read-only endpoint. Refresh failures leave the old snapshot visible with a stale indicator. Observed differences between snapshots have no implied causal link to the selected request.
 
+Banking initialization starts after the V2 session response is validated, independently of Inspector configuration and trace loading. Refresh is available with a valid session whenever a banking fetch is idle, even before Ollama is advertised ready. An invalid session or banking payload is reported in the banking panel.
+
 Conversation reset retains the ledger and requires reconciliation of unresolved writes first. Synthetic banking reset has no Playground action. Restarting the single-process server recreates its in-memory fixtures and also loses sessions and traces. V2.7 still needs manual verification of the installed model's tool production, task targeting and choice-following, explicit approval, ledger changes, stale/duplicate refusal, reconciliation, and exact Inspector output.
 
 | Path | Responsibility |

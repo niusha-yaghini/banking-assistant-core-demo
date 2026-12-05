@@ -431,3 +431,75 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
     expect(page.locator("#v2-inspector-panel")).to_be_hidden()
     page.get_by_role("link", name="Switch to V1").click()
     expect(page.get_by_role("heading", name="Niusha Planner Playground")).to_be_visible()
+
+
+def test_v2_banking_loads_before_chat_when_inspector_initialization_fails(browser_page):
+    page, origin, expect = browser_page
+    session = {"architecture": "V2", "session_id": "initial-session", "state": {"version": 0, "tasks": []},
+               "chat": [], "actions": [], "latest_committed_request_id": None}
+    bank = {"customer": {"customer_id": "customer", "name": "Synthetic Customer", "status": "ACTIVE"},
+            "accounts": [{"account_id": "account", "alias": "Main", "balance_rial": 125, "status": "ACTIVE"}],
+            "cards": [], "recipients": [], "loans": [], "installments": [], "transactions": [], "execution_status": []}
+    bank_reads = []
+
+    def intercept(route):
+        path = route.request.url.split("/api/v2/")[1]
+        if path == "readiness":
+            route.fulfill(json={"status": "configured"})
+        elif path == "session":
+            route.fulfill(json=session)
+        elif path == "configuration":
+            route.fulfill(status=503, json={"detail": "Inspector unavailable"})
+        elif path == "banking":
+            bank_reads.append(path)
+            if len(bank_reads) == 2:
+                route.fulfill(json={"data": bank})
+            elif len(bank_reads) == 3:
+                route.fulfill(status=404, json={"detail": "V2_SESSION_UNAVAILABLE"})
+            else:
+                route.fulfill(json=bank)
+        elif path == "reset":
+            route.fulfill(json={**session, "session_id": "reset-session"})
+        elif path == "trace":
+            route.fulfill(json={"trace": None})
+        else:
+            pytest.fail(f"Unexpected request: {path}")
+
+    page.route("**/api/v2/**", intercept)
+    page.goto(origin + "/v2")
+    refresh = page.locator("#v2-bank-refresh")
+    status = page.locator("#v2-bank-status")
+    content = page.locator("#v2-bank-content")
+    expect(content).to_contain_text("Synthetic Customer")
+    expect(content).to_contain_text("125 rial")
+    expect(page.locator("#v2-send")).to_be_disabled()
+    expect(refresh).to_be_enabled()
+    assert len(bank_reads) == 1
+
+    refresh.click()
+    expect(status).to_contain_text("Snapshot may be stale · Invalid banking response.")
+    expect(content).to_contain_text("125 rial")
+    refresh.click()
+    expect(status).to_contain_text("Snapshot may be stale · The V2 session is unavailable.")
+    expect(refresh).to_be_enabled()
+
+    page.get_by_role("button", name="Reset Conversation").click()
+    expect(status).to_contain_text("Current synthetic banking state")
+    expect(content).to_contain_text("125 rial")
+    assert len(bank_reads) == 4
+
+
+def test_v2_banking_reports_invalid_session_without_fetching_bank(browser_page):
+    page, origin, expect = browser_page
+    requests = []
+
+    def intercept(route):
+        path = route.request.url.split("/api/v2/")[1]
+        requests.append(path)
+        route.fulfill(json={"status": "configured"} if path == "readiness" else {"session_id": "incomplete"})
+
+    page.route("**/api/v2/**", intercept)
+    page.goto(origin + "/v2")
+    expect(page.locator("#v2-bank-status")).to_have_text("Session unavailable · Invalid V2 session response.")
+    expect(page.locator("#v2-bank-refresh")).to_be_disabled()
+    assert requests == ["readiness", "session"]

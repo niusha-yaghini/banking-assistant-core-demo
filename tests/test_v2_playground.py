@@ -168,6 +168,22 @@ def test_explicit_activation_v1_isolation_and_provider_lifespan(monkeypatch):
     assert script.closed
 
 
+def test_banking_read_requires_session_but_not_ollama_readiness(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        assert client.get("/api/v2/banking").status_code == 404
+        initialized = client.post("/api/v2/session").json()
+        assert initialized["chat"] == []
+        before = client.get("/api/v2/banking").json()
+        assert before["customer"]["customer_id"] == PRIMARY_CUSTOMER
+        reset = client.post("/api/v2/reset").json()
+        assert reset["session_id"] != initialized["session_id"]
+        assert client.get("/api/v2/banking").json() == before
+        client.cookies.clear()
+        assert client.get("/api/v2/banking").status_code == 404
+        assert not script.requests
+
+
 @pytest.mark.parametrize("clicked", [True, False])
 def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkeypatch, clicked):
     script = Script()

@@ -256,6 +256,11 @@ const studioViews = (() => {
       ? balances.reduce((sum, value) => sum + BigInt(value), 0n).toLocaleString("en-US") + " rial" : unavailable;
     if (customer) result.append(node("h3", customer.name),
       table(null, [["Customer", customer.customer_id], ["Status", customer.status], ["Total account balance", total]]));
+    if (![snapshot.accounts, snapshot.cards, snapshot.recipients, snapshot.loans, snapshot.installments,
+      snapshot.transactions, snapshot.execution_status].some((records) => records.length)) {
+      result.append(empty("No banking records for this synthetic customer."));
+      return result;
+    }
     result.append(node("h3", "Accounts"), table(["Account", "Balance", "Status"], [...accounts.values()].map((account) =>
       [account.alias + "\n" + account.account_id, amount(account.balance_rial), account.status])));
     result.append(node("h3", "Cards"));
