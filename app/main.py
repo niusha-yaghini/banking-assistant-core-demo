@@ -26,6 +26,7 @@ from .v2.context import InputProfile
 from .v2.ollama_provider import OllamaConfig as V2OllamaConfig, OllamaProvider as V2OllamaProvider
 from .v2.ollama_provider import DEFAULT_MODEL as V2_DEFAULT_MODEL
 from .v2.ollama_provider import DEFAULT_BASE_URL as V2_DEFAULT_BASE_URL
+from .v2.ollama_provider import DEFAULT_MAX_OUTPUT_TOKENS as V2_DEFAULT_MAX_OUTPUT_TOKENS
 from .v2.persian_text import PersianTextUnavailable
 from .v2.playground import Playground as V2Playground, install_routes as install_v2_routes
 
@@ -82,12 +83,20 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
     if v2_enabled:
         try:
             v2_input_profile = InputProfile(environment.get("NIUSHA_V2_INPUT_PROFILE", InputProfile.COMPACT))
-            v2_config = V2OllamaConfig(model=(environment.get("NIUSHA_V2_MODEL", V2_DEFAULT_MODEL) or "").strip(),
-                                       base_url=environment.get("NIUSHA_V2_BASE_URL", V2_DEFAULT_BASE_URL),
-                                       capture_synthetic_transport=v2_capture)
+            v2_config = V2OllamaConfig.model_validate({
+                "model": (environment.get("NIUSHA_V2_MODEL", V2_DEFAULT_MODEL) or "").strip(),
+                "base_url": environment.get("NIUSHA_V2_BASE_URL", V2_DEFAULT_BASE_URL),
+                "max_output_tokens": environment.get("NIUSHA_V2_MAX_TOKENS", V2_DEFAULT_MAX_OUTPUT_TOKENS),
+                "capture_synthetic_transport": v2_capture,
+            })
         except ValidationError as error:
-            v2_configuration_error = ("invalid_base_url" if any(item["loc"] == ("base_url",) for item in error.errors())
-                                      else "invalid_model")
+            locations = {item["loc"] for item in error.errors()}
+            if ("base_url",) in locations:
+                v2_configuration_error = "invalid_base_url"
+            elif ("max_output_tokens",) in locations:
+                v2_configuration_error = "invalid_max_tokens"
+            else:
+                v2_configuration_error = "invalid_model"
         except ValueError:
             v2_configuration_error = "invalid_input_profile"
 

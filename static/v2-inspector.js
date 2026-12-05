@@ -317,7 +317,7 @@ const studioViews = (() => {
         ? trace.stages.input_profile === "compact" : config.compact_tool_schemas ?? unavailable],
       ["Serialized request bytes", trace?.stages.serialized_request_bytes ?? unavailable],
       ["Temperature", options.temperature], ["Top-p", options.top_p], ["Top-k", options.top_k], ["Min-p", options.min_p],
-      ["Seed", options.seed], ["Output budget", options.num_predict], ["Context window", options.num_ctx],
+      ["Seed", options.seed], ["Output token budget (num_predict)", options.num_predict], ["Context window", options.num_ctx],
       ["CPU threads", options.num_thread ?? "Server-managed"], ["GPU layers", options.num_gpu ?? "Server-managed"],
       ["Keep-alive", sent?.keep_alive ?? settings.keep_alive],
       ["Timeout", settings.timeout_seconds + " s"], ["Thinking", (sent ? sent.think : settings.think) ?? "Server default (omitted)"],

@@ -20,6 +20,7 @@ _RESPONSE_LIMIT = 2 * 1024 * 1024
 _GENERATED_PREFIX = "ollama-generated:"
 DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+DEFAULT_MAX_OUTPUT_TOKENS = 512
 TRUSTED_REMOTE_ORIGIN = "http://192.168.250.223:11434"
 
 
@@ -34,13 +35,24 @@ class OllamaConfig(Contract):
     top_k: int = Field(default=20, ge=0, le=2**31 - 1)
     min_p: float = Field(default=0.0, ge=0, le=1)
     seed: int = Field(default=42, ge=0, le=2**31 - 1)
-    max_output_tokens: int = Field(default=256, gt=0, le=2**31 - 1)
+    max_output_tokens: int = Field(default=DEFAULT_MAX_OUTPUT_TOKENS, gt=0, le=2**31 - 1)
     num_thread: int = Field(default=8, gt=0)
     num_gpu: int = Field(default=0, ge=0)
     num_ctx: int = Field(default=4096, gt=0)
     keep_alive: str = Field(default="30m", pattern=r"^(?:0|-1|[0-9]+(?:ms|s|m|h))$")
     think: bool | Identifier | None = None
     capture_synthetic_transport: bool = False
+
+    @field_validator("max_output_tokens", mode="before")
+    @classmethod
+    def parse_output_budget(cls, value: object) -> object:
+        if isinstance(value, str):
+            digits = value.strip()
+            if re.fullmatch(r"[0-9]+", digits):
+                significant = digits.lstrip("0") or "0"
+                if len(significant) <= 10:
+                    return int(significant)
+        return value
 
     @field_validator("base_url")
     @classmethod

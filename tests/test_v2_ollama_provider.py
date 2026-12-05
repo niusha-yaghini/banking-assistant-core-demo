@@ -64,7 +64,7 @@ def test_registry_schema_and_native_defaults():
     assert set(payload) == {"model", "messages", "tools", "stream", "options", "keep_alive"}
     assert payload["stream"] is False and payload["keep_alive"] == "30m"
     assert payload["options"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0,
-                                  "seed": 42, "num_predict": 256, "num_thread": 8, "num_gpu": 0, "num_ctx": 4096}
+                                  "seed": 42, "num_predict": 512, "num_thread": 8, "num_gpu": 0, "num_ctx": 4096}
     assert len(payload["tools"]) == 6
     assert payload["tools"] == [{"type": "function", "function": item.model_dump(mode="json")} for item in request.tools]
     definitions = {item["function"]["name"]: item["function"]["parameters"] for item in payload["tools"]}
@@ -112,6 +112,9 @@ def test_preserves_answer_call_order_and_id_sources(answer, calls):
     (wire(native(type="unsupported")), "MALFORMED_OLLAMA_TOOL_CALL"),
     ({**wire(native()), "done": False}, "OLLAMA_INCOMPLETE_GENERATION"),
     ({**wire(native()), "done_reason": "length"}, "OLLAMA_INCOMPLETE_GENERATION"),
+    ({"done": True, "done_reason": "length", "eval_count": 512,
+      "message": {"role": "assistant", "thinking": "truncated reasoning", "content": ""}},
+     "OLLAMA_INCOMPLETE_GENERATION"),
     (b'{"message":', "INVALID_OLLAMA_RESPONSE"),
     (httpx.ReadTimeout, "OLLAMA_TIMEOUT"),
     (httpx.ConnectError, "OLLAMA_CONNECTION_FAILED"),
@@ -179,7 +182,7 @@ def test_trusted_remote_uses_server_hardware_and_preserves_exact_capture():
     body = json.loads(requests[1].content)
     assert "think" not in body
     assert body["options"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0,
-                               "seed": 42, "num_predict": 256, "num_ctx": 4096}
+                               "seed": 42, "num_predict": 512, "num_ctx": 4096}
     assert captured == {"request": requests[1].content, "response": raw}
     assert result.answer is None and result.tool_calls[0].arguments == {"source_reference": "حساب اصلی"}
     assert "untrusted reasoning" not in result.model_dump_json()

@@ -59,13 +59,17 @@ class Script:
 
 
 def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None,
-               base_url=None, input_profile="full"):
+               base_url=None, input_profile="full", max_tokens=None, v1_max_tokens=None):
     settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower(),
                 "LLM_PROVIDER": "ollama", "LLM_MODEL": "qwen3:1.7b"}
     if model is not None:
         settings["NIUSHA_V2_MODEL"] = model
     if input_profile is not None:
         settings["NIUSHA_V2_INPUT_PROFILE"] = input_profile
+    if max_tokens is not None:
+        settings["NIUSHA_V2_MAX_TOKENS"] = max_tokens
+    if v1_max_tokens is not None:
+        settings["LLM_MAX_TOKENS"] = v1_max_tokens
     if base_url is not None:
         settings["NIUSHA_V2_BASE_URL"] = base_url
         settings["LLM_BASE_URL"] = "http://127.0.0.1:11435"
@@ -221,6 +225,31 @@ def test_v2_model_selection_is_independent_of_v1(monkeypatch, model):
         trace = client.get("/api/v2/trace").json()
         assert trace["trace"]["request_id"] == turn["response"]["request_id"]
         assert trace["trace"]["stages"]["inference_invocations"] == 1
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 512), ("768", 768)])
+def test_v2_output_budget_configuration_and_serialization(monkeypatch, configured, expected):
+    script = Script()
+    with client_for(monkeypatch, script, capture=False, max_tokens=configured, v1_max_tokens="640") as client:
+        assert main.load_config().max_tokens == 640
+        boot(client)
+        assert client.get("/api/v2/configuration").json()["settings"]["max_output_tokens"] == expected
+        send(client, script, "سلام", "سلام")
+        chat, = script.chats()
+        body = json.loads(chat.content)
+        assert body["options"]["num_predict"] == expected
+        assert "think" not in body
+
+
+@pytest.mark.parametrize("configured", ["", "0", "-1", "5.12", "1e3", "2147483648", "invalid"])
+def test_invalid_v2_output_budget_blocks_v2_only(monkeypatch, configured):
+    script = Script()
+    with client_for(monkeypatch, script, max_tokens=configured, v1_max_tokens="640") as client:
+        assert client.post("/api/sessions").status_code == 201
+        assert main.load_config().max_tokens == 640
+        assert client.get("/api/v2/readiness").json() == {"status": "invalid_max_tokens"}
+        assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MAX_TOKENS"
+        assert not script.requests
 
 
 def test_invalid_v2_model_leaves_v1_available(monkeypatch):
