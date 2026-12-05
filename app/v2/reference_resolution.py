@@ -2,21 +2,20 @@
 
 from dataclasses import dataclass
 from typing import Generic, Literal, TypeVar
-from unicodedata import normalize
-
+from .banking_models import Account, Card
 from .contracts import Contract, Identifier, ResponseOption, SourceType, Text
+from .persian_text import persian_words, possessive_forms, reference_key
 from .state import PendingInput
 from .tools import ToolResultStatus
 
 
 RecordT = TypeVar("RecordT")
-_TRANSLITERATION = str.maketrans("يك۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩\u200c", "یک01234567890123456789 ")
 _TYPE_LABELS = {"account": "حساب", "card": "کارت"}
 _GENERIC_SOURCES = {"حساب", "کارتم", "حسابم", "کارت", "حساب من", "کارت من", "حساب م", "کارت م"}
 
 
 def normalized_reference(text: str) -> str:
-    return " ".join(normalize("NFKC", text).translate(_TRANSLITERATION).casefold().split())
+    return reference_key(text)
 
 
 @dataclass(frozen=True)
@@ -41,20 +40,6 @@ class ReferenceResolution(Contract):
     entity_label: Text | None = None
 
 
-def _persian_words(value: str) -> bool:
-    return bool(value) and all(character == " " or (character.isalpha() and "آ" <= character <= "ی")
-                               for character in value)
-
-
-def _possessive_forms(label: str) -> set[str]:
-    if " " not in label or not _persian_words(label):
-        return set()
-    forms = {label + " من", label + "م", label + " م"}
-    if label[-1] in "ایوه":
-        forms.update({label + "ام", label + " ام"})
-    return forms
-
-
 def _match_text(item, key, source_type, qualified_recipient):
     labels = {normalized_reference(label) for label in (item.label, *item.aliases)}
     if qualified_recipient:
@@ -66,14 +51,40 @@ def _match_text(item, key, source_type, qualified_recipient):
                 return None
     if key in labels or any(key == normalized_reference(alias) for alias in item.literal_aliases):
         return "label_or_alias"
-    if item.possessive and any(key in _possessive_forms(label) for label in labels):
+    if item.possessive and any(key in possessive_forms(label) for label in labels):
         return "possessive"
-    if (source_type is not None and _persian_words(key) and key not in _GENERIC_SOURCES
+    if (source_type is not None and persian_words(key) and key not in _GENERIC_SOURCES
             and key.split()[0] not in _TYPE_LABELS.values()):
         prefix = _TYPE_LABELS[source_type] + " "
         if prefix + key in labels:
             return "scoped_short"
     return None
+
+
+def source_candidates(bank, request, source_type: SourceType | None) -> list[Reference[Account | Card]]:
+    candidates: list[Reference[Account | Card]] = []
+    if source_type in (None, "account"):
+        candidates.extend(Reference(item.account_id, item.alias, item, item.reference_aliases,
+                                    selectable=item.status == "ACTIVE", possessive=True)
+                          for item in bank.get_customer_accounts(request))
+    if source_type in (None, "card"):
+        candidates.extend(Reference(item.card_id, item.alias, item, item.reference_aliases,
+                                    selectable=item.status == "ACTIVE", possessive=True,
+                                    literal_aliases=(item.masked_reference,))
+                          for item in bank.get_customer_cards(request))
+    return candidates
+
+
+def matching_references(raw, candidates, *, source_type=None, qualified_recipient=False):
+    matches = {item.identifier: (item, "identifier") for item in candidates if raw.strip() == item.identifier}
+    if matches:
+        return matches
+    key = normalized_reference(raw)
+    for item in candidates:
+        method = _match_text(item, key, source_type, qualified_recipient)
+        if method is not None:
+            matches.setdefault(item.identifier, (item, method))
+    return matches
 
 
 class NeedInput(Exception):
@@ -92,12 +103,7 @@ def require_reference(
     key = None
     if raw is not None:
         key = normalized_reference(raw)
-        matches = {item.identifier: (item, "identifier") for item in candidates if raw.strip() == item.identifier}
-        if not matches:
-            for item in candidates:
-                method = _match_text(item, key, source_type, qualified_recipient)
-                if method is not None:
-                    matches.setdefault(item.identifier, (item, method))
+        matches = matching_references(raw, candidates, source_type=source_type, qualified_recipient=qualified_recipient)
         if len(matches) == 1:
             item, method = next(iter(matches.values()))
             if diagnostics is not None:

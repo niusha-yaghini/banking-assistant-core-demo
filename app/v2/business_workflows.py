@@ -8,7 +8,7 @@ from .banking import (
 from .banking_models import Account, Card, Installment, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .financial_diagnostics import active_confirmation
-from .reference_resolution import NeedInput, Reference, require_reference
+from .reference_resolution import NeedInput, Reference, require_reference, source_candidates
 from .state import BalanceTaskData, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData
 from .tools import (
     BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
@@ -174,16 +174,7 @@ class _BankingWorkflow:
     def _source(
         self, context: WorkflowContext, field: str, reference: str | None, source_type: str | None = None,
     ) -> Account | Card:
-        candidates: list[Reference[Account | Card]] = []
-        if source_type in (None, "account"):
-            candidates.extend(Reference(item.account_id, item.alias, item, item.reference_aliases,
-                                        selectable=item.status == "ACTIVE", possessive=True)
-                              for item in self._bank.get_customer_accounts(context.request))
-        if source_type in (None, "card"):
-            candidates.extend(Reference(item.card_id, item.alias, item, item.reference_aliases,
-                                        selectable=item.status == "ACTIVE", possessive=True,
-                                        literal_aliases=(item.masked_reference,))
-                              for item in self._bank.get_customer_cards(context.request))
+        candidates = source_candidates(self._bank, context.request, source_type)
         return require_reference(field, reference, candidates, source_type=source_type,
                                  diagnostics=context.reference_resolutions)
 

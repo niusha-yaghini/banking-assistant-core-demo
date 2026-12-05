@@ -42,6 +42,13 @@ def persian_words(value: str) -> bool:
     )
 
 
+def eligible_reference_text(value: str) -> bool:
+    if len(value) > _MAX_REFERENCE:
+        return False
+    key = reference_key(value)
+    return persian_words(key) and len(key.split()) <= _MAX_WORDS and len(key.split()[-1]) <= _MAX_TOKEN
+
+
 def possessive_forms(label: str) -> set[str]:
     if " " not in label or not persian_words(label):
         return set()
@@ -61,7 +68,7 @@ class EvidenceSpan:
 
 def conflicting_source_type(message: str, start: int, value: str, source_type: str | None) -> bool:
     prefix = reference_key(message[:start]).split()
-    opposite = _TYPE_LABELS.get("card" if source_type == "account" else "account") if source_type else None
+    opposite = {"account": "کارت", "card": "حساب"}.get(source_type)
     return bool(opposite and prefix and prefix[-1] == opposite
                 and reference_key(value).partition(" ")[0] not in _TYPE_LABELS.values())
 
@@ -101,10 +108,9 @@ class PersianText:
         """Search only windows anchored to an already-authorized comparison base."""
         if len(message) > _MAX_MESSAGE or len(value) > _MAX_REFERENCE:
             return None, "comparison_limit"
-        key = reference_key(value)
-        words = key.split()
-        if not persian_words(key) or len(words) > _MAX_WORDS or len(words[-1]) > _MAX_TOKEN:
+        if not eligible_reference_text(value):
             return None, "protected_or_unsupported_reference"
+        words = reference_key(value).split()
         base = r"[\s\u200c]+".join(map(re.escape, words))
         pattern = rf"(?<![\w\u200c]){base}(?P<suffix>\u200c?(?:مه|مو|ام|م))?(?![\w\u200c])"
         windows = tuple(islice(re.finditer(pattern, message.translate(_LETTERS)), _MAX_WINDOWS + 1))

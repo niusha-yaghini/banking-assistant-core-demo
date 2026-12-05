@@ -8,11 +8,13 @@ from secrets import compare_digest
 
 from .amount_normalization import normalize_amount
 from .banking import InstallmentExecutionArguments, TransferExecutionArguments
+from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
-from .reference_resolution import normalized_reference
+from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key
+from .reference_resolution import matching_references, normalized_reference, source_candidates
 from .runtime import StagedArguments
-from .semantic_validation import _equivalent, _RAW_FIELDS
+from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .tools import BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TransferChanges, UpdateTaskInput
 
@@ -76,14 +78,14 @@ def projected_interaction() -> SelectedInteraction | None:
 
 def _source_span(message, value, *, reference=False, possessive=False):
     # Character offsets are from the original text. Normalize only digits and runs of whitespace.
-    words = _equivalent(value).split()
+    words = literal_key(value).split()
     if not words:
         return None
     suffix = r"(?:\u200c?م)?" if possessive and len(words) > 1 and all(
         character.isalpha() and "آ" <= character <= "ی" for word in words for character in word
     ) else ""
     pattern = r"(?<![\w\u200c])" + r"\s+".join(re.escape(word) for word in words) + suffix + r"(?![\w\u200c])"
-    canonical = message.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    canonical = fold_digits(message)
     for match in re.finditer(pattern, canonical):
         span = match.group()
         if reference and (
@@ -91,21 +93,45 @@ def _source_span(message, value, *, reference=False, possessive=False):
             or (span[-1].isdigit() and re.match(r"[\s./،٬-]+\d", canonical[match.end():]))
         ):
             continue
-        return message[match.start():match.end()]
+        original = message[match.start():match.end()]
+        category = "legacy_possessive" if literal_key(original) != literal_key(value) else (
+            "exact" if original == value else "digit_or_whitespace"
+        )
+        return EvidenceSpan(match.start(), match.end(), original, category)
     return None
 
 
-def _argument_evidence(request, args, task, field):
+def scoped_source_span(request, value, source_type, *, bank, persian):
+    if not eligible_reference_text(value):
+        return None, "protected_or_unsupported_reference"
+    candidates = source_candidates(bank, request.context, source_type)
+    matches = matching_references(value, candidates, source_type=source_type)
+    if len(matches) != 1:
+        return None, "ambiguous_scoped_reference" if matches else "unknown_scoped_reference"
+    item, method = next(iter(matches.values()))
+    if not item.selectable or method not in {"label_or_alias", "scoped_short"}:
+        return None, "ineligible_scoped_reference"
+    actual_type = "card" if isinstance(item.record, Card) else "account"
+    span, reason = persian.find_reference_span(request.message, value, actual_type)
+    if span is not None:
+        literal_matches = matching_references(span.original, candidates, source_type=source_type)
+        if literal_matches.keys() - {item.identifier}:
+            return None, "conflicting_scoped_alias"
+    return span, reason
+
+
+def _argument_evidence(request, args, task, field, *, source_span=None):
     value = getattr(args, field, None)
     if value is None:
-        return None
+        return None, None, "missing"
     chosen = bound(request)
     if chosen and chosen.field == field and task and chosen.task_id == task.task_id and chosen.value == value:
-        return FieldEvidence(value=value, original=request.message, request_id=request.context.request_id, source="choice")
+        return (FieldEvidence(value=value, original=request.message, request_id=request.context.request_id, source="choice"),
+                EvidenceSpan(0, len(request.message), request.message, "bound_choice"), "matched")
     if field == "transfer_method":
         label = METHOD_LABELS.get(value)
         if label is None:
-            return None
+            return None, None, "unsupported_method"
         message = normalized_reference(request.message).rstrip("!.").rstrip()
         if isinstance(args, TransferChanges):
             accepted = {f"روش انتقال را به {label} تغییر بده"}
@@ -117,14 +143,29 @@ def _argument_evidence(request, args, task, field):
             if task is not None and any(p.field == field for p in task.pending_inputs):
                 accepted.add(label)
         if message not in accepted:
-            return None
-        span = request.message
+            return None, None, "method_not_explicit"
+        span = EvidenceSpan(0, len(request.message), request.message, "explicit_method")
     else:
         span = _source_span(request.message, value, reference=field != "amount",
                             possessive=field in {"source", "source_reference"})
-    if span is None:
-        return None
-    return FieldEvidence(value=value, original=span, request_id=request.context.request_id, source="span")
+        reason = "no_literal_span"
+        if (source_span is not None and chosen is None and
+                ((isinstance(args, MoneyTransferInput) and field == "source")
+                 or (isinstance(args, (BalanceInput, InstallmentPaymentInput)) and field == "source_reference"))):
+            source_type = (args.source_type or (getattr(task.data, "source_type", None) if task else None)
+                           if isinstance(args, BalanceInput) else None)
+            if span and source_type and eligible_reference_text(value) and conflicting_source_type(
+                request.message, span.start, value, source_type,
+            ):
+                return None, None, "incompatible_source_qualifier"
+            if span is None or span.category == "legacy_possessive":
+                scoped, reason = source_span(request, value, source_type)
+                if scoped is None or span is None or (scoped.start, scoped.end) != (span.start, span.end):
+                    span = scoped
+        if span is None:
+            return None, None, reason
+    return (FieldEvidence(value=value, original=span.original, request_id=request.context.request_id, source="span"),
+            span, "matched")
 
 
 def _prepared_is_grounded(task, *, require_confirmation=True):
@@ -150,11 +191,12 @@ def validate_playground_preparation(task):
     return None
 
 
-def stage_playground_arguments(request, arguments, task):
+def stage_playground_arguments(request, arguments, task, *, source_span=None):
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
     if bound(request) or not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
         return None
     grounded, missing, unresolved = [], [], []
+    observations = {}
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field not in type(arguments).model_fields:
             continue
@@ -163,15 +205,22 @@ def stage_playground_arguments(request, arguments, task):
         if value is None:
             if task is None or getattr(task.data, field) is None:
                 missing.append(field)
-        elif (old and old.value == value) or _argument_evidence(request, arguments, task, field):
+        elif old and old.value == value:
             grounded.append(field)
         else:
-            unresolved.append(field)
+            evidence, span, reason = _argument_evidence(request, arguments, task, field, source_span=source_span)
+            if evidence is None:
+                unresolved.append(field)
+                observations[field] = {"reason": reason}
+            else:
+                grounded.append(field)
+                observations[field] = {"original": span.original, "start": span.start, "end": span.end,
+                                       "match_category": span.category}
     effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
-    return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved))
+    return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations)
 
 
-def validate_playground_evidence(request, tool, arguments, task):
+def validate_playground_evidence(request, tool, arguments, task, *, source_span=None):
     chosen = bound(request)
     if chosen:
         eligible = task and task.task_id == chosen.task_id and task.revision == chosen.revision
@@ -195,14 +244,18 @@ def validate_playground_evidence(request, tool, arguments, task):
         old = task.evidence.get(field) if task else None
         if value is None or (old and old.value == value):
             continue
-        evidence = None if chosen and chosen.field != field else _argument_evidence(request, args, task, field)
+        evidence = None
+        if not chosen or chosen.field == field:
+            evidence, _, _ = _argument_evidence(request, args, task, field, source_span=(
+                None if isinstance(arguments, UpdateTaskInput) else source_span
+            ))
         if evidence is None:
             return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="UNRESOLVED_SEMANTIC_EVIDENCE",
                                    message="اطلاعات پیشنهادی را صریح وارد کنید یا گزینهٔ مربوط را انتخاب کنید.")
     return None
 
 
-def record_playground_evidence(request, arguments, old, proposed):
+def record_playground_evidence(request, arguments, old, proposed, *, source_span=None):
     data = proposed.data
     previous = old.evidence if old is not None else {}
     evidence = {field: item for field, item in previous.items() if getattr(data, field, None) == item.value}
@@ -212,7 +265,9 @@ def record_playground_evidence(request, arguments, old, proposed):
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field in evidence:
             continue
-        item = _argument_evidence(request, args, old, field)
+        item, _, _ = _argument_evidence(request, args, old, field, source_span=(
+            None if isinstance(arguments, UpdateTaskInput) else source_span
+        ))
         if item and getattr(data, field, None) == item.value:
             evidence[field] = item
     return evidence

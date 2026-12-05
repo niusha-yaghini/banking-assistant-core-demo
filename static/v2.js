@@ -90,6 +90,8 @@ const messages = {
   invalid_input_profile: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
   V2_INVALID_INPUT_PROFILE: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
   V2_INVALID_BASE_URL: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
+  V2_PERSIAN_TEXT_UNAVAILABLE: "V2 requires Hazm 0.12.1 and its packaged linguistic resources.",
+  persian_text_unavailable: "V2 requires Hazm 0.12.1 and its packaged linguistic resources.",
   configured: "V2 configured. Check advertised readiness before sending messages.",
   advertised_ready: "Native tools advertised. Local behavior is unverified.",
   provider_unavailable: "Ollama is unavailable.",
@@ -408,7 +410,8 @@ perform(async () => {
   try {
     state = await api("readiness");
     renderReadiness(state);
-    if (["disabled", "invalid_model", "invalid_base_url", "invalid_input_profile"].includes(state.status)) {
+    if (["disabled", "invalid_model", "invalid_base_url", "invalid_input_profile", "persian_text_unavailable"]
+      .includes(state.status)) {
       bankStatus.textContent = messages[state.status];
       return messages[state.status];
     }

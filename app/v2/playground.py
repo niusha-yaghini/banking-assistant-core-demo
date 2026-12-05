@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from ipaddress import ip_address
 from re import compile as compile_pattern, escape
 from secrets import token_urlsafe
@@ -16,12 +17,13 @@ from .banking_fixtures import PRIMARY_CUSTOMER, Scenario, make_bank_seed
 from .banking_simulator import BankingSimulator
 from .banking_store import BankingDataStore
 from .context import CONFIRMATION_PHRASE_PREFIX, InputProfile, project_tool_catalog
+from .persian_text import load_persian_text
 from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
 from .intelligence import ProviderError
 from .ollama_provider import OllamaConfig, OllamaProvider
 from .playground_evidence import (
     BoundInteraction, Interaction, current_interaction, fingerprint, projected_interaction,
-    record_playground_evidence, validate_playground_evidence, verifies_approval,
+    record_playground_evidence, scoped_source_span, validate_playground_evidence, verifies_approval,
     stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
@@ -77,11 +79,14 @@ class Playground:
         self.provider = provider
         self.banking = BankingDataStore(make_bank_seed(scenario))
         self.bank = BankingSimulator(self.banking, scenario=scenario)
+        source_span = partial(scoped_source_span, bank=self.bank, persian=load_persian_text())
         self.runtime = build_runtime(
             provider, self.bank, model=provider.config.model, input_profile=input_profile, verify_approval=verifies_approval,
-            validate_semantics=validate_playground_evidence, record_evidence=record_playground_evidence,
+            validate_semantics=partial(validate_playground_evidence, source_span=source_span),
+            record_evidence=partial(record_playground_evidence, source_span=source_span),
             interaction_context=projected_interaction,
-            stage_arguments=stage_playground_arguments, validate_preparation=validate_playground_preparation,
+            stage_arguments=partial(stage_playground_arguments, source_span=source_span),
+            validate_preparation=validate_playground_preparation,
         )
         self.lock = Lock()
         self.readiness_lock = Lock()
@@ -264,7 +269,7 @@ def _allow_local(request):
             and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}"))
 
 
-def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_error=None):
+def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_error):
     def no_store(response: Response):
         response.headers["Cache-Control"] = "no-store"
 
@@ -278,7 +283,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         local(request)
         active = get_playground()
         if active is None:
-            raise HTTPException(503, detail=f"V2_{(configuration_error or 'disabled').upper()}")
+            raise HTTPException(503, detail=f"V2_{(configuration_error() or 'disabled').upper()}")
         return active
 
     def session_for(active, request):
@@ -301,7 +306,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         local(request)
         active = get_playground()
         return active.readiness_status() if active else {
-            "status": configuration_error or "disabled",
+            "status": configuration_error() or "disabled",
         }
 
     @router.post("/api/v2/readiness")

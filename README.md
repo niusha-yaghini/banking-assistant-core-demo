@@ -486,6 +486,21 @@ For manual synthetic verification, start the existing configured loopback Playgr
 
 The Normal scenario may complete without reconciliation. Use the offline regression sources for timeout, failed publication, mismatch, and recovery cases. Diagnostics describe what this process observed. A missing result or generic exception alone establishes no financial outcome. The previously observed PAYA attempt has no verified ledger outcome in this phase.
 
+### V2.7.5.2.2-C Persian reference evidence
+
+V2 requires `hazm==0.12.1` and its packaged word and verb resources. The Windows development target is Python 3.12. The first enabled V2 lifespan initializes a reusable Normalizer, WordTokenizer, and InformalNormalizer per process. Initialization and library calls are synchronized. V2 readiness reports `persian_text_unavailable` if the dependency or packaged resources fail to initialize. V1 can start independently. This path requests no external NLP resources and uses no POS tagging, parsing, embeddings, external services, or neural inference.
+
+Evidence checks use the model's existing argument and preserve the original user message, proposed value, and Unicode character offsets. Ordinary unbound source collection can compare Persian and Arabic Yeh/Kaf, whitespace and ZWNJ, and a small set of suffixes on a reference already compatible with a unique selectable customer-scoped account or card label or alias. Hazm supplies candidates for local colloquial endings such as `مه` and `مو`; the observed suffix and an explicit allowed expansion must agree. The shared resolver retains exact identifier precedence, qualified recipients, registered aliases, and ambiguity handling. General stemming, shared lemmas, arbitrary substring matches, omitted-argument extraction, and broad sentence normalization are outside this policy. Hazm's internal lexical helpers supply candidates only.
+
+Comparison is limited to messages of 4,000 characters, references of 80 characters and eight words, informal tokens of 32 characters, and eight span windows or returned informal candidates before rejecting overflow. It expands only the terminal token and retains no user-text cache. The literal policy still governs monetary phrases, recipient and loan references, and protected identifiers. Bound choices and amendments retain their existing evidence rules. Matching a span cannot establish intent, resolve negation or modality, or authorize a financial operation.
+
+**Manual verification**
+
+1. In the project Python 3.12 environment run `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` and `.\.venv\Scripts\python.exe -m pip check`. Use the loopback V2 startup command shown above and open `http://127.0.0.1:8000/v2`.
+2. For separate synthetic balance requests, enter `توی کارت حقوقم چقد پول هست`, `چقد پول تو کارت حقوقمه`, `موجودی کارت حقوقیمو بگو`, and `تو حساب پس اندازم چقد پول دارم`. The expected results with the corresponding correct proposals are the salary card for the first three and the savings account for the fourth.
+3. To check continuation, start with `موجودی کارتم`. Once a balance task is awaiting a source, type `کارت حقوقیمو گفتم`. Check that the proposed task ID matches the pending task and its existing State entry is completed.
+4. Open **Advanced Diagnostics** and inspect the original argument and request, the effective argument, the source span and offsets in `field_evidence`, and the reference-resolution outcome. Compare a successful observation with `کارت حقوقمند` or a conflicting qualifier. If the model sends a different or missing argument, inspect that proposal independently of the evidence matcher.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |

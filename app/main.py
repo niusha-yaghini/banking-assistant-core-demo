@@ -26,6 +26,7 @@ from .v2.context import InputProfile
 from .v2.ollama_provider import OllamaConfig as V2OllamaConfig, OllamaProvider as V2OllamaProvider
 from .v2.ollama_provider import DEFAULT_MODEL as V2_DEFAULT_MODEL
 from .v2.ollama_provider import DEFAULT_BASE_URL as V2_DEFAULT_BASE_URL
+from .v2.persian_text import PersianTextUnavailable
 from .v2.playground import Playground as V2Playground, install_routes as install_v2_routes
 
 
@@ -92,7 +93,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal runtime, v2
+        nonlocal runtime, v2, v2_configuration_error
         if isinstance(config, OllamaConfig):
             runtime = OllamaRuntime(config, transport)
         elif config is not None:
@@ -101,7 +102,13 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
         try:
             if v2_config is not None:
                 v2_provider = V2OllamaProvider(v2_config, transport=v2_transport)
-                v2 = V2Playground(v2_provider, input_profile=v2_input_profile)
+                v2_configuration_error = None
+                try:
+                    v2 = V2Playground(v2_provider, input_profile=v2_input_profile)
+                except PersianTextUnavailable:
+                    v2_configuration_error = "persian_text_unavailable"
+                    v2_provider.close()
+                    v2_provider = None
             yield
         finally:
             v2 = None
@@ -113,7 +120,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
 
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
     install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text,
-                      configuration_error=v2_configuration_error)
+                      configuration_error=lambda: v2_configuration_error)
 
     def allows_local_io(request: Request) -> bool:
         server = request.scope.get("server")

@@ -11,6 +11,7 @@ from app import main, ollama
 from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario
 from app.v2.playground import Playground
 from app.v2.ollama_provider import DEFAULT_MODEL
+from app.v2.persian_text import PersianTextUnavailable
 
 
 def native(name, **arguments):
@@ -119,6 +120,29 @@ def test_invalid_v2_model_leaves_v1_available(monkeypatch):
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_model"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MODEL"
         assert not script.requests
+
+
+def test_hazm_initialization_failure_leaves_v1_available(monkeypatch):
+    def unavailable():
+        raise PersianTextUnavailable("private initialization detail")
+
+    monkeypatch.setattr("app.v2.playground.load_persian_text", unavailable)
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        assert client.post("/api/sessions").status_code == 201
+        assert client.get("/api/v2/readiness").json() == {"status": "persian_text_unavailable"}
+        assert client.post("/api/v2/session").json()["detail"] == "V2_PERSIAN_TEXT_UNAVAILABLE"
+        assert not script.requests
+
+
+def test_disabled_v2_does_not_initialize_hazm(monkeypatch):
+    def unexpected():
+        pytest.fail("V1 must not initialize V2 linguistic resources")
+
+    monkeypatch.setattr("app.v2.playground.load_persian_text", unexpected)
+    with client_for(monkeypatch, Script(), enabled=False) as client:
+        assert client.post("/api/sessions").status_code == 201
+        assert client.get("/api/v2/readiness").json() == {"status": "disabled"}
 
 
 def test_remote_v2_origin_is_independent_of_v1_and_inbound_access(monkeypatch):
@@ -442,8 +466,75 @@ def test_savings_possessive_span_resolves_scoped_alias(monkeypatch):
         assert trace["tool_records"][0]["result"]["data"]["balance_rial"] == 800_000_000
 
 
+@pytest.mark.parametrize(("message", "source_type", "reference", "observed", "entity", "category"), [
+    ("توی کارت حقوقم چقد پول هست", "card", "حقوق", "حقوقم", "SYN-CARD-SALARY", "possessive"),
+    ("چقد پول تو کارت حقوقمه", "card", "حقوق", "حقوقمه", "SYN-CARD-SALARY", "informal_possessive"),
+    ("موجودی کارت حقوقیمو بگو", "card", "کارت حقوقی", "کارت حقوقیمو", "SYN-CARD-SALARY", "informal_possessive"),
+    ("تو حساب پس اندازم چقد پول دارم", "account", "پس انداز", "پس اندازم", "SYN-ACCOUNT-SAVINGS", "legacy_possessive"),
+    ("موجودی تو كارت\tحقوقي چقدره", "card", "کارت حقوقی", "كارت\tحقوقي", "SYN-CARD-SALARY", "character_or_spacing"),
+    ("موجودی پس‌انداز چقدره", "account", "پس انداز", "پس‌انداز", "SYN-ACCOUNT-SAVINGS", "character_or_spacing"),
+    ("موجودی کارت دومم چقدره", "card", "دوم", "دومم", "SYN-CARD-SECONDARY", "possessive"),
+])
+def test_scoped_persian_spans_use_real_hazm_through_playground(
+    monkeypatch, message, source_type, reference, observed, entity, category,
+):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, message, [native("balance", source_type=source_type, source_reference=reference)])
+        task, = turn["state"]["tasks"]
+        assert task["status"] == "COMPLETED"
+        assert task["evidence"]["source_reference"]["original"] == observed
+        lookup, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        evidence = lookup["field_evidence"]["source_reference"]
+        assert message[evidence["start"]:evidence["end"]] == evidence["original"] == observed
+        assert evidence["match_category"] == category
+        assert lookup["effective_arguments"]["source_reference"] == reference
+        assert lookup["reference_resolutions"][0]["entity_id"] == entity
+        assert len(script.chats()) == 1
+        assert json.loads(script.chats()[0].content)["messages"][-1]["content"] == message
+
+
+def test_colloquial_alias_continues_existing_task(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "موجودی کارتم", [native("balance", source_type="card")])
+        pending, = first["state"]["tasks"]
+        assert pending["data"]["source_reference"] is None
+        turn = send(client, script, "کارت حقوقیمو گفتم", [
+            native("balance", task_id=pending["task_id"], source_type="card", source_reference="کارت حقوقی"),
+        ])
+        task, = turn["state"]["tasks"]
+        assert task["task_id"] == pending["task_id"]
+        assert task["status"] == "COMPLETED"
+        assert task["evidence"]["source_reference"]["original"] == "کارت حقوقیمو"
+        assert len(script.chats()) == 2
+
+
+@pytest.mark.parametrize(("message", "kind", "proposal", "reason"), [
+    ("حساب حقوقم چقدره", "card", "حقوق", "incompatible_source_qualifier"),
+    ("کارت حقوقم یا حقوقمه", "card", "حقوق", "ambiguous_evidence_span"),
+    ("کارت حقوقمند چقدره", "card", "حقوق", "no_supported_span"),
+    ("موجودی کارت ناشناسم", "card", "ناشناس", "unknown_scoped_reference"),
+    ("موجودی حساب نمونه دومم", "account", "حساب نمونه دوم", "unknown_scoped_reference"),
+])
+def test_scoped_persian_evidence_omits_unresolved_candidates(monkeypatch, message, kind, proposal, reason):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, message, [native("balance", source_type=kind, source_reference=proposal)])
+        task, = turn["state"]["tasks"]
+        assert task["data"]["source_reference"] is None
+        assert task["pending_inputs"][0]["reason"] == "MISSING_REFERENCE"
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        assert preflight["field_evidence"]["source_reference"] == {"reason": reason}
+        assert len(script.chats()) == 1
+
+
 @pytest.mark.parametrize("message,reference,reason", [
     ("موجودی حساب اصلیم", "حساب", "NO_MATCH"),
+    ("موجودی حسابم", "حسابم", "NO_MATCH"),
     ("موجودی پس اندازمند", "پس انداز", "MISSING_REFERENCE"),
     ("موجودی 123-456", "123", "MISSING_REFERENCE"),
     ("موجودی را بگو", MAIN_ACCOUNT, "MISSING_REFERENCE"),

@@ -1,7 +1,7 @@
 ﻿"""Provider-independent single-inference session orchestration."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
 from typing import Callable, Protocol
@@ -43,6 +43,7 @@ class StagedArguments:
     grounded: tuple[str, ...]
     missing: tuple[str, ...]
     unresolved: tuple[str, ...]
+    observations: dict[str, dict[str, str | int]] = field(default_factory=dict)
 
 
 class AgentRuntime:
@@ -155,7 +156,8 @@ class AgentRuntime:
              "semantic_error": issue.code if issue and not structural[index][3] else None,
              **({"evidence": {"grounded": list(staged_by_index[index].grounded),
                                "missing": list(staged_by_index[index].missing),
-                               "unresolved": list(staged_by_index[index].unresolved)}}
+                               "unresolved": list(staged_by_index[index].unresolved)},
+                 "field_evidence": staged_by_index[index].observations}
                 if index in staged_by_index else {})}
             for index, (call, _, task, issue) in enumerate(batch)
         ]
