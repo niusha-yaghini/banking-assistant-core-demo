@@ -8,6 +8,10 @@ const send = byId("v2-send");
 const reset = byId("v2-reset");
 const statusNode = byId("v2-status");
 const discover = byId("v2-readiness");
+const feedback = byId("v2-feedback");
+const modeButton = byId("v2-mode");
+const panelButtons = [...document.querySelectorAll("[data-panel]")];
+const failedMessages = new Set();
 const sections = new Map();
 let busy = false;
 let ready = false;
@@ -42,6 +46,7 @@ const definitions = [
   ["confirmation", "Confirmation"], ["bank", "Banking State"],
   ["final", "Final Response"], ["metadata", "Metadata"],
 ];
+const transportBodies = node("div");
 for (const [key, label] of definitions) {
   const details = document.createElement("details");
   const title = document.createElement("summary");
@@ -49,6 +54,7 @@ for (const [key, label] of definitions) {
   const output = document.createElement("pre");
   output.tabIndex = 0;
   if (key === "request" || key === "response") {
+    details.className = "raw-body";
     const copy = document.createElement("button");
     copy.type = "button";
     copy.textContent = "Copy Exact Body";
@@ -64,8 +70,9 @@ for (const [key, label] of definitions) {
     sections.set(key, { output });
   }
   sections.get(key).details = details;
-  if (key === "request" || key === "response") inspector.append(details);
+  if (key === "request" || key === "response") transportBodies.append(details);
 }
+inspector.append(detail("Raw LLM Input / Output", transportBodies));
 addPrimary("state", "Agent State Summary");
 const advanced = node("div");
 for (const [key, part] of sections) {
@@ -74,13 +81,25 @@ for (const [key, part] of sections) {
 inspector.append(detail("Advanced Diagnostics", advanced));
 const summaries = (key, content) => primary.get(key).replaceChildren(content);
 
-for (const button of document.querySelectorAll("[data-panel]")) {
+for (const button of panelButtons) {
   button.addEventListener("click", () => {
     const panel = byId(button.dataset.panel);
     panel.hidden = !panel.hidden;
     button.setAttribute("aria-expanded", String(!panel.hidden));
   });
 }
+
+modeButton.addEventListener("click", () => {
+  const developer = modeButton.getAttribute("aria-pressed") !== "true";
+  modeButton.setAttribute("aria-pressed", String(developer));
+  modeButton.textContent = developer ? "حالت ارائه" : "حالت توسعه‌دهنده";
+  document.querySelector(".studio").dataset.mode = developer ? "developer" : "presentation";
+  byId("v2-workspace-controls").hidden = !developer;
+  for (const button of panelButtons) {
+    byId(button.dataset.panel).hidden = !developer || button.getAttribute("aria-expanded") !== "true";
+  }
+  discover.hidden = !developer && ready;
+});
 
 const messages = {
   disabled: "V2 disabled. Set NIUSHA_V2_ENABLED=true and restart to enable it.",
@@ -107,10 +126,23 @@ const messages = {
   RECONCILIATION_REQUIRED: "Reconcile the unresolved financial operation before resetting.",
 };
 
+const publicErrors = {
+  STALE_INTERACTION: "این گزینه دیگر معتبر نیست. از گزینه‌های فعلی استفاده کنید.",
+  SENSITIVE_INPUT: "فقط اطلاعات آزمایشی و غیرمحرمانه وارد کنید.",
+  V2_NOT_READY: "مدل برای دریافت پیام آماده نیست. آمادگی مدل را بررسی کنید.",
+  V2_SESSION_UNAVAILABLE: "نشست در دسترس نیست. صفحه را دوباره بار کنید.",
+  RECONCILIATION_REQUIRED: "پیش از شروع گفت‌وگوی جدید، نتیجهٔ عملیات نامشخص را بررسی کنید.",
+  OUTCOME_UNAVAILABLE: "نتیجهٔ عملیات هنوز در دسترس نیست.",
+};
+
 async function api(path, options = {}) {
   const response = await fetch("/api/v2/" + path, { cache: "no-store", ...options });
   const body = await response.json();
-  if (!response.ok) throw new Error(messages[body.detail] || (typeof body.detail === "string" ? body.detail : "Request failed."));
+  if (!response.ok) {
+    const error = new Error(messages[body.detail] || (typeof body.detail === "string" ? body.detail : "Request failed."));
+    error.publicMessage = publicErrors[body.detail];
+    throw error;
+  }
   return body;
 }
 
@@ -142,6 +174,56 @@ function raw(key, capture) {
     + (capture?.error ? " (" + capture.error + ")" : "");
 }
 
+const persianNumber = new Intl.NumberFormat("fa-IR");
+const bankingId = /\bSYN-(?:RECIPIENT|ACCOUNT|CARD|LOAN|INSTALLMENT)-[A-Z0-9-]+\b/g;
+const confirmationPhrase = /تأیید عملیات [a-p]{32}\b/g;
+const taskPrefix = /^کار ([a-f0-9]{32}) · /gm;
+
+function visibleText(text) {
+  return text.replace(/\s*\((SYN-(?:RECIPIENT|ACCOUNT|CARD|LOAN|INSTALLMENT)-[A-Z0-9-]+)\)/g, "")
+    .replace(bankingId, "مرجع ثبت‌شده").replace(confirmationPhrase, "تأیید عملیات");
+}
+
+function confirmationControl(action, task) {
+  const card = node("div", null, "confirmation-card");
+  const binding = task?.confirmation;
+  const operation = binding?.prepared_operation;
+  if (binding?.assistant_message_id === action.assistant_message_id && binding.task_revision === action.task_revision
+      && Number.isSafeInteger(operation?.arguments?.amount_rial) && Number.isSafeInteger(operation.fee_rial)) {
+    const values = node("dl", null, "summary-values");
+    for (const [label, value] of [["مبلغ", operation.arguments.amount_rial], ["کارمزد", operation.fee_rial]]) {
+      const item = node("div");
+      item.append(node("dt", label), node("dd", persianNumber.format(value) + " ریال"));
+      values.append(item);
+    }
+    card.append(values);
+  }
+  const button = node("button", "تأیید عملیات", "primary");
+  button.type = "button";
+  button.dataset.turnAction = "true";
+  button.addEventListener("click", () => submit(action.text, action.action));
+  const phrase = node("p", action.text, "approval-phrase");
+  phrase.dir = "rtl";
+  phrase.tabIndex = 0;
+  const copy = node("button", "کپی عبارت");
+  copy.type = "button";
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(action.text); }
+    catch { showFeedback("عبارت را از همین بخش انتخاب و کپی کنید."); }
+  });
+  const instructions = node("div");
+  instructions.append(node("p", "برای تأیید با پیام، همین عبارت را بدون تغییر ارسال کنید."), phrase, copy);
+  card.append(button, detail("عبارت تأیید برای ارسال دستی", instructions));
+  return card;
+}
+
+function renderWelcome() {
+  const welcome = node("div", null, "conversation-empty");
+  welcome.append(node("h3", "چطور می‌توانم کمک کنم؟"),
+    node("p", "موجودی حساب، پرداخت قسط یا انتقال وجه را با اطلاعات آزمایشی درخواست کنید."));
+  log.append(welcome);
+}
+
 function renderState() {
   if (!session) return;
   data("current", session.state);
@@ -150,37 +232,63 @@ function renderState() {
     if (!actions.has(action.assistant_message_id)) actions.set(action.assistant_message_id, []);
     actions.get(action.assistant_message_id).push(action);
   }
+  const tasks = new Map(session.state.tasks.map((task) => [task.task_id, task]));
   log.replaceChildren();
   for (const record of session.chat) {
     const row = document.createElement("article");
     row.className = "message"; row.dataset.role = record.role;
-    const text = document.createElement("p");
-    text.textContent = record.content;
+    if (failedMessages.has(record.message_id)) row.classList.add("message-error");
+    const rowActions = actions.get(record.message_id) || [];
+    const groups = new Map();
+    const taskNumbers = new Map();
+    const content = record.role === "assistant" ? record.content.replace(taskPrefix, (_, taskId) => {
+      if (!taskNumbers.has(taskId)) taskNumbers.set(taskId, taskNumbers.size + 1);
+      return "درخواست " + persianNumber.format(taskNumbers.get(taskId)) + " · ";
+    }) : record.content;
+    const text = node("p", visibleText(content), "message-text");
     text.dir = "auto";
     row.append(text);
-    for (const action of actions.get(record.message_id) || []) {
-      const group = document.createElement("div");
-      group.className = "actions";
-      const label = document.createElement("small");
-      label.textContent = "کار " + action.task_id + " · " + action.field;
-      label.dir = "ltr";
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.turnAction = "true";
-      button.textContent = action.text;
-      button.addEventListener("click", () => submit(action.text, action.action));
-      group.append(label, button);
+    for (const action of rowActions) {
+      if (!groups.has(action.task_id)) groups.set(action.task_id, []);
+      if (!taskNumbers.has(action.task_id)) taskNumbers.set(action.task_id, taskNumbers.size + 1);
+      groups.get(action.task_id).push(action);
+    }
+    for (const [taskId, options] of groups) {
+      const group = node("div", null, "message-options");
+      if (taskNumbers.size > 1) group.append(node("p", "درخواست " + persianNumber.format(taskNumbers.get(taskId)), "option-group-label"));
+      const choices = node("div", null, "actions option-buttons");
+      const labels = options.map((action) => visibleText(action.text));
+      const occurrences = new Map();
+      for (const [index, action] of options.entries()) {
+        if (action.field === "confirm") {
+          group.append(confirmationControl(action, tasks.get(taskId)));
+          continue;
+        }
+        const label = labels[index];
+        const count = (occurrences.get(label) ?? 0) + 1;
+        occurrences.set(label, count);
+        const duplicate = labels.filter((value) => value === label).length > 1;
+        const button = node("button", duplicate ? label + " · گزینهٔ " + persianNumber.format(count) : label);
+        button.type = "button";
+        button.dataset.turnAction = "true";
+        button.addEventListener("click", () => submit(action.text, action.action));
+        choices.append(button);
+      }
+      if (choices.childElementCount) group.append(choices);
       row.append(group);
     }
     log.append(row);
   }
-  if (!session.chat.length) log.append(empty("هنوز پیامی ثبت نشده است."));
-  for (const task of session.state.tasks) {
-    if (!["EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status)) continue;
+  if (!session.chat.length) renderWelcome();
+  const unresolved = session.state.tasks.filter((task) => ["EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status));
+  for (const [index, task] of unresolved.entries()) {
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.turnAction = "true";
-    button.textContent = "بررسی نتیجهٔ نامشخص · " + task.task_id;
+    const operation = task.prepared_operation?.arguments;
+    const amount = Number.isSafeInteger(operation?.amount_rial) ? " · " + persianNumber.format(operation.amount_rial) + " ریال" : "";
+    const number = unresolved.length > 1 ? " · درخواست " + persianNumber.format(index + 1) : "";
+    button.textContent = "بررسی نتیجهٔ نامشخص" + number + amount;
     button.addEventListener("click", () => perform(async () => {
       try {
         session = await post("reconcile", { task_id: task.task_id });
@@ -189,8 +297,17 @@ function renderState() {
         await renderInspection();
       }
       await refreshBank();
-      return "Banking outcome: " + session.outcome.status;
-    }));
+      const outcome = session.outcome;
+      const confirmedResult = {
+        SUCCEEDED: "نتیجهٔ ثبت‌شده: عملیات در شبیه‌ساز انجام شد."
+          + (outcome.transaction_id ? " شماره پیگیری: " + outcome.transaction_id : ""),
+        FAILED: "نتیجهٔ ثبت‌شده: عملیات انجام نشد.",
+        PENDING: "نتیجهٔ عملیات هنوز مشخص نیست.",
+        UNKNOWN: "نتیجهٔ عملیات هنوز مشخص نیست.",
+      };
+      showFeedback(confirmedResult[outcome.status] ?? "نتیجهٔ عملیات در دسترس نیست.");
+      return "Banking outcome: " + outcome.status;
+    }, "Checking banking outcome…", "در حال بررسی نتیجهٔ عملیات…"));
     log.append(button);
   }
   updateControls();
@@ -202,6 +319,7 @@ function renderReadiness(readiness) {
   badge.textContent = (readiness.status || "unavailable").replaceAll("_", " ");
   badge.dataset.tone = readiness.status === "advertised_ready" ? "good" : "";
   badge.title = messages[readiness.status] ?? badge.textContent;
+  discover.hidden = modeButton.getAttribute("aria-pressed") !== "true" && readiness.status === "advertised_ready";
 }
 
 function renderPrimary(trace, transport) {
@@ -350,14 +468,29 @@ function updateControls() {
   for (const button of log.querySelectorAll("[data-turn-action]")) button.disabled = busy || !ready;
 }
 
-async function perform(operation, loading = "Loading…") {
+function showFeedback(message, tone = "") {
+  feedback.textContent = message;
+  feedback.dataset.tone = tone;
+  feedback.hidden = !message;
+}
+
+async function perform(operation, loading = "Loading…", conversationLoading = "") {
   if (busy) return;
   busy = true;
   updateControls();
   statusNode.textContent = loading;
   statusNode.classList.remove("error-text");
-  try { statusNode.textContent = await operation(); }
-  catch (error) { statusNode.textContent = error.message; statusNode.classList.add("error-text"); }
+  if (conversationLoading) showFeedback(conversationLoading, "loading");
+  try {
+    statusNode.textContent = await operation();
+    if (conversationLoading && feedback.dataset.tone === "loading") showFeedback("");
+  } catch (error) {
+    statusNode.textContent = error.message;
+    statusNode.classList.add("error-text");
+    if (conversationLoading) {
+      showFeedback(error.publicMessage ?? "درخواست پردازش نشد. لطفاً وضعیت را بررسی کنید.", "error");
+    }
+  }
   finally { busy = false; updateControls(); }
 }
 
@@ -374,27 +507,32 @@ async function submit(message, action) {
     } catch (error) {
       const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
       if (inspection.status === "rejected") {
-        throw new Error(error.message + " · Inspector: " + inspection.reason.message);
+        throw Object.assign(new Error(error.message + " · Inspector: " + inspection.reason.message),
+          { publicMessage: error.publicMessage });
       }
       throw error;
     }
     if (!action) input.value = "";
+    if (session.response.error && session.response.assistant_message_id) {
+      failedMessages.add(session.response.assistant_message_id);
+    }
     renderState();
     const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
     const result = session.response.error?.message ?? "Ready";
     if (session.response.error) statusNode.classList.add("error-text");
     return inspection.status === "rejected" ? result + " · Inspector: " + inspection.reason.message : result;
-  }, "Inference in progress…");
+  }, "Inference in progress…", "در حال بررسی درخواست شما…");
 }
 
 form.addEventListener("submit", (event) => { event.preventDefault(); submit(input.value); });
 reset.addEventListener("click", () => perform(async () => {
   setSession(await post("reset"));
   input.value = "";
+  failedMessages.clear();
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);
   return "Conversation reset. Synthetic banking data retained.";
-}));
+}, "Resetting conversation…", "در حال شروع گفت‌وگوی جدید…"));
 
 discover.addEventListener("click", () => perform(async () => {
   const result = await post("readiness?refresh=true");
@@ -406,8 +544,9 @@ discover.addEventListener("click", () => perform(async () => {
     await renderInspection(attemptedId);
   }
   return messages[result.status] || result.status;
-}, "Checking advertised capability…"));
+}, "Checking advertised capability…", "در حال بررسی آمادگی مدل…"));
 
+renderWelcome();
 perform(async () => {
   let state;
   try {
@@ -434,7 +573,9 @@ async function initializeInspection() {
   renderState();
   configuration = await api("configuration");
   byId("v2-model").textContent = configuration.settings.model;
-  byId("v2-provider").textContent = configuration.provider + " · Native Tool Calling";
+  byId("v2-provider").textContent = configuration.provider;
+  byId("v2-model").hidden = false;
+  byId("v2-provider").hidden = false;
   data("config", configuration);
   await renderInspection();
 }

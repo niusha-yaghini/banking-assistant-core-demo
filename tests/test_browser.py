@@ -388,9 +388,11 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
         "trace": {"trace": trace, "transport": {"request": {"status": "exact", "text": raw_request},
                                                "response": {"status": "exact", "text": raw_response}}},
     }
+    requests = []
 
     def intercept(route):
         path = route.request.url.split("/api/v2/")[1]
+        requests.append(path)
         if path == "messages":
             payload = route.request.post_data_json
             assert payload["message"] == "سلام"
@@ -407,6 +409,10 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
     page.goto(origin + "/v2")
     expect(page.locator(".studio-panels > .studio-panel")).to_have_count(3)
     expect(page.locator("#v2-model")).to_have_text("synthetic:v2")
+    expect(page.locator("#v2-inspector-panel")).to_be_hidden()
+    expect(page.locator("#v2-banking-panel")).to_be_hidden()
+    mode = page.get_by_role("button", name="حالت توسعه‌دهنده")
+    mode.click()
     expect(page.locator("#v2-correlation")).to_contain_text(request_id)
     expect(page.locator("[data-call-id]")).to_have_count(2)
     expect(page.locator('[data-call-id="first"]')).to_contain_text("Omitted")
@@ -414,14 +420,22 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
     expect(page.locator("#v2-bank-content")).to_contain_text("125 rial")
     page.get_by_text("Model Inputs", exact=True).click()
     expect(page.get_by_text("User Request", exact=True)).to_be_visible()
+    page.get_by_text("Raw LLM Input / Output", exact=True).click()
     for title, raw in [("LLM Input — Before Inference", raw_request), ("LLM Output — After Inference", raw_response)]:
         pane = page.get_by_text(title, exact=True)
         pane.click()
         assert pane.locator("..").locator("pre").text_content() == raw
         pane.locator("..").get_by_role("button", name="Copy Exact Body").click()
         assert page.evaluate("navigator.clipboard.readText()") == raw
-    page.get_by_label("User message").fill("سلام")
-    page.get_by_role("button", name="Send Message").click()
+    page.get_by_label("پیام شما").fill("سلام")
+    prior_requests = requests.copy()
+    mode.click()
+    expect(page.locator("#v2-inspector-panel")).to_be_hidden()
+    expect(page.get_by_label("پیام شما")).to_have_value("سلام")
+    mode.click()
+    expect(page.get_by_text("User Request", exact=True)).to_be_visible()
+    assert requests == prior_requests
+    page.get_by_role("button", name="ارسال", exact=True).click()
     expect(page.locator("#v2-status")).to_contain_text("Provider unavailable.")
     expect(page.locator("[data-call-id]")).to_have_count(0)
     expect(page.get_by_text("LLM Output — After Inference", exact=True).locator("..").locator("pre")).to_have_text(
@@ -467,6 +481,7 @@ def test_v2_banking_loads_before_chat_when_inspector_initialization_fails(browse
 
     page.route("**/api/v2/**", intercept)
     page.goto(origin + "/v2")
+    page.get_by_role("button", name="حالت توسعه‌دهنده").click()
     refresh = page.locator("#v2-bank-refresh")
     status = page.locator("#v2-bank-status")
     content = page.locator("#v2-bank-content")
@@ -483,7 +498,7 @@ def test_v2_banking_loads_before_chat_when_inspector_initialization_fails(browse
     expect(status).to_contain_text("Snapshot may be stale · The V2 session is unavailable.")
     expect(refresh).to_be_enabled()
 
-    page.get_by_role("button", name="Reset Conversation").click()
+    page.get_by_role("button", name="گفت‌وگوی جدید").click()
     expect(status).to_contain_text("Current synthetic banking state")
     expect(content).to_contain_text("125 rial")
     assert len(bank_reads) == 4

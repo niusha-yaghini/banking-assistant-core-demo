@@ -66,6 +66,7 @@ const studioViews = (() => {
     const metrics = node("div", null, "metrics");
     for (const [name, value] of [
       ["Runtime", ms(trace.stages.runtime_duration_ms)], ["Ollama total", ms(meta?.total_duration_ms)],
+      ["Model loading", ms(meta?.load_duration_ms)],
       ["Prompt evaluation", ms(meta?.prompt_eval_duration_ms)], ["Generation", ms(meta?.generation_duration_ms)],
       ["Prompt tokens", meta?.prompt_tokens], ["Generated tokens", meta?.completion_tokens],
       ["Inference invocations", trace.stages.inference_invocations], ["Proposed calls", calls?.length],
@@ -87,7 +88,7 @@ const studioViews = (() => {
         ["Suppression reason", policy.suppression_reason ?? "—"],
         ["Backend outcomes", policy.rendered_outcomes?.join(", ") || "—"],
         ["Final rendered response", trace.response?.message ?? unavailable],
-      ]), true));
+      ])));
     }
     if (trace.error?.message || trace.response?.error?.message) {
       result.append(node("p", trace.error?.message ?? trace.response.error.message, "error-text"));
@@ -357,27 +358,29 @@ const studioViews = (() => {
       result.append(empty("No banking records for this synthetic customer."));
       return result;
     }
-    result.append(node("h3", "Accounts"), table(["Account", "Balance", "Status"], [...accounts.values()].map((account) =>
-      [account.alias + "\n" + account.account_id, amount(account.balance_rial), account.status])));
-    result.append(node("h3", "Cards"));
+    result.append(detail("Accounts", table(["Account", "Balance", "Status"], [...accounts.values()].map((account) =>
+      [account.alias + "\n" + account.account_id, amount(account.balance_rial), account.status])), true));
+    const cards = node("div");
     for (const card of snapshot.cards) {
       const linked = accounts.get(card.account_id);
       const item = node("article", null, "view-card");
       item.append(node("h4", card.alias), table(null, [["Masked reference", card.masked_reference],
         ["Status", card.status], ["Linked account", linked?.alias ?? card.account_id], ["Linked balance", amount(linked?.balance_rial)]]));
-      result.append(item);
+      cards.append(item);
     }
-    result.append(node("h3", "Recipients"), table(["Recipient", "Destination", "Status"], snapshot.recipients.map((item) =>
-      [item.name + "\n" + item.recipient_id, item.destination_type, item.active ? "Active" : "Inactive"])));
-    result.append(node("h3", "Loans and Installments"));
+    result.append(detail("Cards", cards.childElementCount ? cards : empty("No cards.")));
+    result.append(detail("Recipients", table(["Recipient", "Destination", "Status"], snapshot.recipients.map((item) =>
+      [item.name + "\n" + item.recipient_id, item.destination_type, item.active ? "Active" : "Inactive"]))));
+    const loans = node("div");
     for (const loan of snapshot.loans) {
       const entries = snapshot.installments.filter((item) => item.loan_id === loan.loan_id);
-      result.append(detail(loan.alias + " · " + amount(loan.remaining_debt_rial) + " · " + loan.status,
+      loans.append(detail(loan.alias + " · " + amount(loan.remaining_debt_rial) + " · " + loan.status,
         entries.length ? table(["Amount", "Due", "Status", "Payment ref."], entries.map((item) =>
           [amount(item.amount_rial), item.due_date, item.status, item.payment_transaction_id ?? "—"])) : empty("No installments.")));
     }
-    result.append(node("h3", "Transaction Ledger"));
-    if (!snapshot.transactions.length) result.append(empty("No posted transactions."));
+    result.append(detail("Loans and Installments", loans.childElementCount ? loans : empty("No loans.")));
+    const ledger = node("div");
+    if (!snapshot.transactions.length) ledger.append(empty("No posted transactions."));
     for (const transaction of snapshot.transactions) {
       const op = transaction.operation;
       const args = op.arguments;
@@ -386,11 +389,12 @@ const studioViews = (() => {
         ["Amount", amount(args.amount_rial)], ["Fee", amount(op.fee_rial)], ["Source", args.source_account_id],
         ["Destination / Loan", args.destination_id ?? args.loan_id ?? unavailable], ["Outcome", transaction.status],
         ["Committed at", transaction.committed_at]]), original("Operation and postings", transaction));
-      result.append(detail(args.tool + " · " + amount(args.amount_rial) + " · " + transaction.status, body));
+      ledger.append(detail(args.tool + " · " + amount(args.amount_rial) + " · " + transaction.status, body));
     }
+    result.append(detail("Transaction Ledger", ledger));
     const unresolved = snapshot.execution_status.filter((item) => ["PENDING", "UNKNOWN"].includes(item.status));
-    if (unresolved.length) result.append(node("h3", "Unresolved outcomes"),
-      table(["Operation", "Status"], unresolved.map((item) => [item.operation_id, item.status])));
+    if (unresolved.length) result.append(detail("Unresolved outcomes",
+      table(["Operation", "Status"], unresolved.map((item) => [item.operation_id, item.status])), true));
     return result;
   }
 
