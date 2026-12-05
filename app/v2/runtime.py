@@ -264,8 +264,22 @@ class AgentRuntime:
             )
             records[index] = record
         trace.tool_records = [records[index] for index in range(len(batch))]
-        rendered = self.respond(context.request_id, message_id, [outcomes[i] for i in sorted(outcomes)],
-                                issues, response.answer if not batch else None)
+        rendered_outcomes = [outcomes[i] for i in sorted(outcomes)]
+        if self.respond is render_response:
+            policy = {}
+            selection = model_context["state"].get("selected_interaction")
+            if selection and selection["field"] == "confirm" and (
+                presentation is None or presentation.task_id != selection["task_id"]
+            ):
+                selection = None
+            rendered = self.respond(
+                context.request_id, message_id, rendered_outcomes, issues, response.answer,
+                state=state, selection=selection, native_call_count=len(response.tool_calls), diagnostics=policy,
+            )
+            trace.stages["response_policy"] = policy
+        else:
+            rendered = self.respond(context.request_id, message_id, rendered_outcomes,
+                                    issues, response.answer if not batch else None)
         rendered.confirmations = [
             PresentedConfirmation(task_id=task.task_id, confirmation_id=task.confirmation.confirmation_id)
             for task in state.tasks if task.confirmation and task.confirmation.assistant_message_id == message_id
@@ -340,6 +354,18 @@ class AgentRuntime:
 
     def _attempt_failure(self, trace, context, category, code, message):
         trace.error = error(category, code, message)
+        output = trace.intelligence_output
+        has_answer = output is not None and output.answer is not None
+        trace.stages["response_policy"] = {
+            "applied_policy": {
+                ErrorCategory.INVALID_INTELLIGENCE_OUTPUT: "unusable_intelligence_output",
+                ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME: "unknown_financial_outcome",
+            }.get(category, "backend_failure"),
+            "native_tool_call_count": len(output.tool_calls) if output is not None else None,
+            "rendered_outcomes": [code],
+            "model_text_disposition": "suppressed" if has_answer else "absent" if output is not None else "unavailable",
+            "suppression_reason": "backend_failure_takes_precedence" if has_answer else None,
+        }
         trace.response = self.respond(context.request_id, None, [], [trace.error])
         return trace.response
 

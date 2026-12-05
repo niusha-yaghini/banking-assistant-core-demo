@@ -10,11 +10,11 @@ from app.ollama_prompts import P2_5_1
 from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.contracts import AgentRequest, RequestContext
-from app.v2.intelligence import LLMMessage, LLMRequest, ProviderError
+from app.v2.intelligence import LLMMessage, LLMRequest, ProviderError, UNSUPPORTED_REQUEST_ANSWER
 from app.v2.ollama_provider import DEFAULT_MODEL, TRUSTED_REMOTE_ORIGIN, OllamaConfig, OllamaProvider
 from app.v2.runtime import build_runtime
 from app.v2.semantic_validation import validate_current_turn_evidence
-from app.v2.system_prompt import SYSTEM_PROMPT
+from app.v2.system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from app.v2.tools import MoneyTransferInput, initial_registry
 
 
@@ -273,7 +273,8 @@ def test_runtime_order_trace_and_financial_gate():
         messages = json.loads(calls[1].content)["messages"]
         assert [item["role"] for item in messages] == ["system", "user", "assistant", "user", "user"]
         assert messages[0]["content"] == SYSTEM_PROMPT
-        assert trace.stages["prompt_version"] == "v2.7.3.1"
+        assert messages[0]["content"].endswith(UNSUPPORTED_REQUEST_ANSWER)
+        assert trace.stages["prompt_version"] == PROMPT_VERSION
         assert trace.stages["llm_request"]["messages"][0]["content"] == messages[0]["content"]
         assert [item["content"] for item in messages].count("پیام آزمایشی انتقال") == 1
 

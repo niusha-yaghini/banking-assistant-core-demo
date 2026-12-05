@@ -2,9 +2,10 @@
 
 from .banking import ExecutionStatus
 from .contracts import AgentResponse
+from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type
-from .state import BalanceTaskData
+from .state import BalanceTaskData, TaskStatus
 from .tools import BalanceResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 
@@ -15,6 +16,8 @@ QUESTIONS = {
     "source_reference": "از کدام حساب یا کارت؟", "loan_reference": "کدام وام؟",
     "installment_reference": "کدام قسط؟",
 }
+_SAFE_CONVERSATION = {"سلام", "سلام!", "خوش آمدید.", "خداحافظ."}
+_PROCESSING_FAILURE = "متأسفانه نتوانستم درخواست شما را پردازش کنم."
 
 
 def _balance_source_prompt(task, pending):
@@ -38,9 +41,43 @@ def _balance_source_prompt(task, pending):
     return f"موجودی کدام {noun} را می‌خواهید؟" if noun else QUESTIONS["source_reference"]
 
 
-def render_response(request_id, message_id, outcomes, errors, answer=None):
+def _answer_only(answer, state, selection):
+    text = answer.strip() if answer else ""
+    if state is not None and selection:
+        field = selection["field"]
+        task = next((task for task in state.tasks if task.task_id == selection["task_id"]), None)
+        if task is not None:
+            if field == "confirm" and task.status == TaskStatus.AWAITING_CONFIRMATION:
+                return ("انتخاب شما پردازش نشد. برای ادامه از گزینهٔ همین خلاصه استفاده کنید.",
+                        "trusted_selection_unprocessed", "native_call_missing_for_selection")
+            if task.status == TaskStatus.COLLECTING_INFORMATION and any(
+                item.field == field for item in task.pending_inputs
+            ):
+                prompt = QUESTIONS.get(field, "اطلاعات این کار را مشخص کنید.")
+                return (f"انتخاب شما پردازش نشد. {prompt}",
+                        "trusted_selection_unprocessed", "native_call_missing_for_selection")
+    if text == UNSUPPORTED_REQUEST_ANSWER:
+        return UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported", None
+    if text in _SAFE_CONVERSATION:
+        return text, "safe_conversation", None
+    if state is not None and state.focus is not None:
+        focus = state.focus
+        task = next((task for task in state.tasks if (task.task_id, task.revision) ==
+                     (focus.task_id, focus.task_revision)), None)
+        if task is not None and task.status == TaskStatus.COLLECTING_INFORMATION and any(
+            item.field == focus.awaiting_field for item in task.pending_inputs
+        ):
+            question = QUESTIONS.get(focus.awaiting_field, "اطلاعات این کار را مشخص کنید.")
+            return (f"{_PROCESSING_FAILURE} اگر می‌خواهید کار قبلی را ادامه دهید، {question}",
+                    "pending_task_clarification", "unrecognized_answer_only")
+    return _PROCESSING_FAILURE, "unusable_answer_only", "unrecognized_answer_only"
+
+
+def render_response(request_id, message_id, outcomes, errors, answer=None, *, state=None, selection=None,
+                    native_call_count=0, diagnostics=None):
     lines = []
     options = []
+    rendered_outcomes = []
     distinguish_tasks = sum(bool(item.prepared_summary or item.result.required_inputs) for item in outcomes) > 1
     for workflow in outcomes:
         result = workflow.result
@@ -50,6 +87,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
         execution = getattr(data, "execution", None)
         summary = workflow.prepared_summary
         if summary is not None:
+            rendered_outcomes.append("prepared_summary")
             args = summary.operation.arguments
             fee = summary.operation.fee_rial
             rail = getattr(args, "method", None)
@@ -58,6 +96,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
                          f"{args.amount_rial:,} ریال، روش {method}، کارمزد {fee:,} ریال، "
                          f"برداشت کل {args.amount_rial + fee:,} ریال. تأیید می‌کنید؟")
         elif result.required_inputs:
+            rendered_outcomes.extend(pending.reason for pending in result.required_inputs)
             for pending in result.required_inputs:
                 task = workflow.proposed_task
                 if pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
@@ -69,26 +108,43 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
                 lines.append(prefix + question)
                 options.extend(option.model_copy(update={"task_id": result.task_id}) for option in pending.options)
         elif execution is not None and execution.status == ExecutionStatus.SUCCEEDED:
+            rendered_outcomes.append("verified_execution")
             lines.append(f"عملیات در شبیه‌ساز انجام شد. شماره پیگیری: {execution.transaction_id}")
         elif execution is not None and execution.status in (ExecutionStatus.UNKNOWN, ExecutionStatus.PENDING):
+            rendered_outcomes.append("unknown_financial_outcome")
             lines.append("نتیجه عملیات هنوز مشخص نیست و باید بررسی شود.")
         elif balance is not None:
+            rendered_outcomes.append("verified_balance")
             lines.append(f"موجودی {balance.source_label}: {balance.balance_rial:,} ریال.")
         elif result.status == ToolResultStatus.CANCELLED:
+            rendered_outcomes.append("cancelled_task")
             lines.append("کار لغو شد.")
         elif result.error is not None:
+            rendered_outcomes.append(result.error.code)
             if any(item.status == "INELIGIBLE_REFERENCE" for item in workflow.reference_resolutions):
                 lines.append("این حساب یا کارت برای استعلام موجودی در دسترس نیست.")
             else:
                 lines.append("انجام این کار با خطا روبه‌رو شد.")
         elif result.status == ToolResultStatus.COMPLETED:
+            rendered_outcomes.append("processed_tool")
             lines.append("درخواست بررسی شد.")
     lines.extend(issue.message for issue in errors)
-    # Default answer-only policy admits bounded conversational replies.
-    safe_answer = answer.strip() if answer and answer.strip() in {"سلام", "سلام!", "خوش آمدید.", "خداحافظ."} else None
+    rendered_outcomes.extend(issue.code for issue in errors)
+    if outcomes or errors or native_call_count:
+        message = "\n".join(lines) or _PROCESSING_FAILURE
+        policy = "backend_tool_response" if outcomes else "backend_validation_response" if errors else "no_tool_result"
+        suppression = "native_calls_take_precedence" if native_call_count else "backend_result_takes_precedence"
+    else:
+        message, policy, suppression = _answer_only(answer, state, selection)
+    if diagnostics is not None:
+        diagnostics.update(
+            applied_policy=policy, native_tool_call_count=native_call_count, rendered_outcomes=rendered_outcomes,
+            model_text_disposition=("absent" if answer is None else "suppressed" if suppression else "accepted"),
+            suppression_reason=suppression if answer is not None else None,
+        )
     return AgentResponse(
         request_id=request_id, assistant_message_id=message_id,
-        message="\n".join(lines) or safe_answer or "چطور می‌توانم کمک کنم؟",
+        message=message,
         input_type="choice_or_text" if options else "text", options=options,
         error=errors[0] if errors else None,
     )

@@ -78,6 +78,17 @@ const studioViews = (() => {
     }
     const result = node("div");
     result.append(node("span", status, "badge"), metrics);
+    const policy = trace.stages.response_policy;
+    if (policy) {
+      result.append(detail("Response policy", table(null, [
+        ["Applied policy", policy.applied_policy],
+        ["Native tool calls", policy.native_tool_call_count ?? unavailable],
+        ["Model-generated text", policy.model_text_disposition],
+        ["Suppression reason", policy.suppression_reason ?? "—"],
+        ["Backend outcomes", policy.rendered_outcomes?.join(", ") || "—"],
+        ["Final rendered response", trace.response?.message ?? unavailable],
+      ]), true));
+    }
     if (trace.error?.message || trace.response?.error?.message) {
       result.append(node("p", trace.error?.message ?? trace.response.error.message, "error-text"));
     }

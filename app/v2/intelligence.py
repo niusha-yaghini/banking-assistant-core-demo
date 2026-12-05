@@ -7,6 +7,9 @@ from pydantic import Field, JsonValue, model_validator
 from .contracts import Contract, Identifier, StructuredError, Text
 
 
+UNSUPPORTED_REQUEST_ANSWER = "در حال حاضر این درخواست پشتیبانی نمی‌شود."
+
+
 class ProviderError(Exception):
     def __init__(self, error: StructuredError):
         super().__init__(error.message)

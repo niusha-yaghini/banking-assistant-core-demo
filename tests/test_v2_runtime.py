@@ -11,7 +11,7 @@ from app.v2.banking_fixtures import (
 )
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.contracts import AgentRequest, RequestContext
-from app.v2.intelligence import LLMResponse, LLMToolCall, ModelCapabilities
+from app.v2.intelligence import LLMResponse, LLMToolCall, ModelCapabilities, UNSUPPORTED_REQUEST_ANSWER
 from app.v2.memory_stores import MemoryStores
 from app.v2.runtime import build_runtime
 from app.v2.state import TaskStatus
@@ -96,7 +96,10 @@ def test_provider_exception_and_invalid_correlation_do_not_retry_or_commit():
         context = scope(number)
         result = runtime.process(AgentRequest(context=context, message="سلام"), context)
         assert result.error.code == expected
-        assert runtime.stores.traces.get(context).committed_state is None
+        trace = runtime.stores.traces.get(context)
+        assert trace.committed_state is None
+        assert trace.stages["response_policy"]["rendered_outcomes"] == [expected]
+        assert trace.stages["response_policy"]["native_tool_call_count"] is None
     assert len(provider.requests) == 2
     assert runtime.stores.history(scope(0)) == ((), ())
 
@@ -135,6 +138,23 @@ def test_independent_read_survives_rejections_and_model_financial_claim_is_suppr
     assert [item.call_status for item in history] == [ToolCallStatus.PROCESSED] + [ToolCallStatus.REJECTED] * 3
     assert [item.error.code for item in history[1:]] == ["UNKNOWN_TOOL", "INVALID_ARGUMENTS", "TASK_UNAVAILABLE"]
     assert send(runtime, provider, scope(2), answer="انتقال انجام شد").message != "انتقال انجام شد"
+
+
+def test_unsupported_marker_accompanying_native_call_has_no_effect():
+    runtime, provider, _, _ = setup()
+    response = send(runtime, provider, scope(1), call("balance", {"source_reference": MAIN_ACCOUNT}),
+                    answer=UNSUPPORTED_REQUEST_ANSWER)
+    trace = runtime.stores.trace(scope(1))
+    assert response.message == "موجودی حساب اصلی: 250,000,000 ریال."
+    assert trace.intelligence_output.answer == UNSUPPORTED_REQUEST_ANSWER
+    assert trace.stages["response_policy"] == {
+        "applied_policy": "backend_tool_response",
+        "native_tool_call_count": 1,
+        "rendered_outcomes": ["verified_balance"],
+        "model_text_disposition": "suppressed",
+        "suppression_reason": "native_calls_take_precedence",
+    }
+    assert len(provider.requests) == 1
 
 
 @pytest.mark.parametrize("other", ["update_task", "cancel_task", "confirm_task"])

@@ -12,6 +12,7 @@ from app.v2.banking_fixtures import (
     MAIN_ACCOUNT, MAIN_CARD, PRIMARY_CUSTOMER, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_CUSTOMER,
     Scenario, make_bank_seed,
 )
+from app.v2.intelligence import UNSUPPORTED_REQUEST_ANSWER
 from app.v2.playground import Playground
 from app.v2.ollama_provider import DEFAULT_MODEL
 from app.v2.persian_text import PersianTextUnavailable
@@ -99,6 +100,112 @@ def balance(client):
 
 def by_field(turn, field):
     return next(item for item in turn["actions"] if item["field"] == field)
+
+
+@pytest.mark.parametrize(("message", "answer", "expected", "policy"), [
+    ("آخرین تراکنشم رو بگو", UNSUPPORTED_REQUEST_ANSWER, UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported"),
+    ("نرخ ارز چنده؟", f"  {UNSUPPORTED_REQUEST_ANSWER}\n", UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported"),
+    ("سلام", "سلام!", "سلام!", "safe_conversation"),
+    ("خداحافظ", "خداحافظ.", "خداحافظ.", "safe_conversation"),
+    ("میخوام کارت به کارت کنم", "مبلغ را بفرمایید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("از طریق انتقال داخلی بفرست", "لطفاً مقصد را بگویید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("پایا بهتره یا ساتنا؟", "اطلاعات انتقال را وارد کنید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("کارت به کارت نکن", "انتقال لغو شد.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("موجودی حسابم چقدره", "موجودی شما ۴۸ میلیون ریال است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("آخرین تراکنشم", UNSUPPORTED_REQUEST_ANSWER + " انتقال هم انجام شد.",
+     "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+])
+def test_answer_only_response_policy_without_a_task(monkeypatch, message, answer, expected, policy):
+    script = Script()
+    with client_for(monkeypatch, script, input_profile="compact") as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, message, answer)
+        inspection = client.get("/api/v2/trace").json()
+        trace = inspection["trace"]
+        applied = trace["stages"]["response_policy"]
+        assert turn["response"]["message"] == trace["response"]["message"] == expected
+        assert trace["intelligence_output"]["answer"] == answer
+        assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
+        assert applied["applied_policy"] == policy and applied["native_tool_call_count"] == 0
+        assert applied["model_text_disposition"] == ("suppressed" if policy == "unusable_answer_only" else "accepted")
+        assert applied["suppression_reason"] == ("unrecognized_answer_only" if policy == "unusable_answer_only" else None)
+        assert not trace["tool_records"] and turn["state"]["tasks"] == []
+        assert not turn["response"]["confirmations"] and balance(client) == before
+        assert trace["stages"]["inference_invocations"] == len(script.chats()) == 1
+
+
+def test_unusable_answer_only_preserves_pending_task(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "به علی منتقل کن", [native("money_transfer", recipient="علی")])
+        reply = send(client, script, "۵۰۰ هزار تومان", "انتقال انجام شد.")
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert "مبلغ دقیق چقدر است؟" in reply["response"]["message"]
+        assert "انتقال انجام شد." not in reply["response"]["message"]
+        assert trace["stages"]["response_policy"]["applied_policy"] == "pending_task_clarification"
+        assert reply["state"]["tasks"] == first["state"]["tasks"] and not trace["tool_records"]
+        assert not reply["response"]["options"] and len(script.chats()) == 2
+        unsupported = send(client, script, "نرخ ارز چقدره؟", UNSUPPORTED_REQUEST_ANSWER)
+        assert unsupported["response"]["message"] == UNSUPPORTED_REQUEST_ANSWER
+        assert unsupported["state"]["tasks"] == first["state"]["tasks"] and len(script.chats()) == 3
+
+
+def test_answer_only_after_funding_selection_does_not_dispatch(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        first = send(client, script, "۵۰۰ هزار تومان با پایا به علی بفرست", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی", transfer_method="PAYA"),
+        ])
+        selection = by_field(first, "source")
+        reply = send(client, script, selection["text"], UNSUPPORTED_REQUEST_ANSWER, selection["action"])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert reply["response"]["message"] == "انتخاب شما پردازش نشد. از کدام حساب یا کارت؟"
+        assert reply["state"]["tasks"] == first["state"]["tasks"] and reply["actions"] == first["actions"]
+        assert trace["intelligence_output"]["answer"] == UNSUPPORTED_REQUEST_ANSWER
+        assert trace["stages"]["response_policy"]["suppression_reason"] == "native_call_missing_for_selection"
+        assert not trace["tool_records"] and not reply["response"]["confirmations"]
+        assert len(script.chats()) == 2 and balance(client) == before
+
+
+def test_answer_only_after_confirmation_does_not_consume_approval(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        _, _, prepared = prepare(client, script)
+        selection = by_field(prepared, "confirm")
+        reply = send(client, script, selection["text"], "انجام شد.", selection["action"])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert reply["response"]["message"].startswith("انتخاب شما پردازش نشد.")
+        assert reply["state"]["tasks"] == prepared["state"]["tasks"] and reply["actions"] == prepared["actions"]
+        assert trace["stages"]["response_policy"]["applied_policy"] == "trusted_selection_unprocessed"
+        assert "financial_attempt" not in trace["stages"] and not trace["tool_records"]
+        assert balance(client) == before and len(script.chats()) == 3
+
+
+def test_structural_and_semantic_rejections_keep_backend_response_policy(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        invalid = send(client, script, "انتقال بده", [native("money_transfer", amount=500_000)])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert invalid["response"]["error"]["code"] == "INVALID_ARGUMENTS"
+        assert trace["stages"]["preflight"][0]["structural_or_binding_error"] == "INVALID_ARGUMENTS"
+        assert trace["stages"]["response_policy"]["rendered_outcomes"] == ["INVALID_ARGUMENTS"]
+        first = send(client, script, "به علی منتقل کن", [native("money_transfer", recipient="علی")])
+        task, = first["state"]["tasks"]
+        denied = send(client, script, "مبلغ رو تغییر بده", [
+            native("update_task", task_id=task["task_id"], changes={"tool": "money_transfer", "amount": "۲۰ هزار تومان"}),
+        ])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert denied["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert trace["stages"]["response_policy"]["applied_policy"] == "backend_validation_response"
+        assert trace["stages"]["preflight"][0]["semantic_error"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert denied["state"]["tasks"] == first["state"]["tasks"] and len(script.chats()) == 3
 
 
 @pytest.mark.parametrize("model", [None, "qwen2.5:14b-instruct"])
@@ -376,6 +483,9 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch, profile):
         assert action["text"] not in structured_trace
         assert confirmation_inspection["transport"]["request"]["text"].encode() == script.chats()[-1].content
         assert unresolved["state"]["tasks"][0]["status"] == "RECONCILIATION_REQUIRED"
+        assert confirmation_inspection["trace"]["stages"]["response_policy"]["rendered_outcomes"] == [
+            "unknown_financial_outcome",
+        ]
         assert "نامشخص" in unresolved["response"]["message"] or "مشخص نیست" in unresolved["response"]["message"]
         assert client.post("/api/v2/reset").status_code == 409
         send(client, script, "سلام", "سلام")
@@ -591,6 +701,7 @@ def test_balance_response_distinguishes_reference_outcomes(monkeypatch, message,
         assert task["pending_inputs"][0]["reason"] == status
         trace = client.get("/api/v2/trace").json()["trace"]
         assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
+        assert trace["stages"]["response_policy"]["rendered_outcomes"] == [status]
         assert trace["tool_records"][0]["proposed_call"]["arguments"]["source_reference"] == reference
         assert len(script.chats()) == 1
 
@@ -692,6 +803,9 @@ def test_selected_method_keeps_continuation_and_correction_distinct(monkeypatch)
             native("update_task", task_id=task_id, changes={"tool": "money_transfer", "transfer_method": "INTERNAL_TRANSFER"}),
         ], choice["action"])
         assert rejected["response"]["error"]["code"] == "INTERACTION_PROPOSAL_MISMATCH"
+        policy = client.get("/api/v2/trace").json()["trace"]["stages"]["response_policy"]
+        assert policy["applied_policy"] == "backend_validation_response"
+        assert policy["rendered_outcomes"] == ["INTERACTION_PROPOSAL_MISMATCH"]
         assert rejected["state"]["tasks"] == turn["state"]["tasks"]
         continued = send(client, script, choice["text"], [
             native("money_transfer", task_id=task_id, transfer_method="INTERNAL_TRANSFER"),

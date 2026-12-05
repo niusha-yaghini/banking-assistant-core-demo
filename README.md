@@ -525,6 +525,16 @@ Missing proposals stay missing. Recipient and funding references supply no rail 
 
 Inspect the raw call, validated enum, `field_evidence.transfer_method`, effective arguments, task binding, and workflow result in **Advanced Diagnostics**. Method observations identify a grounded original span, a trusted choice, reused evidence, or a bounded failure reason. To verify manually, use independent synthetic turns for `میخوام کارت به کارت کنم`, `۵۰۰ هزار تومان با پایا بزن به حساب علی`, `مبلغ رو از طریق ساتنا بفرست`, and `از طریق انتقال داخلی بفرست`. Compare them with `۵۰۰ هزار تومان بزن به کارت علی` and `پایا یا ساتنا`. Then start a synthetic transfer with a specific amount and recipient but no method. When asked, type `از طریق پایا` using the same task, and compare with a server-issued choice in a separate task. Inspect the resulting summary and stop before financial confirmation.
 
+### V2.7.5.2.2-E unsupported requests and answer-only replies
+
+The V2 native prompt tells Intelligence to use exactly `در حال حاضر این درخواست پشتیبانی نمی‌شود.` with no tool call for an unsupported capability. The Runtime recognizes the full sentence after trimming surrounding whitespace. Unsupported capability recognition stays with Intelligence. For example, latest-transaction retrieval, transaction history, and exchange-rate requests have no corresponding current tool. No user-message keywords are used for routing.
+
+The approved conversational replies remain `سلام`, `سلام!`, `خوش آمدید.`, and `خداحافظ.`. Other answer-only text usually yields `متأسفانه نتوانستم درخواست شما را پردازش کنم.`. On a focused task with a pending field, the reply can also remind the user of the current question. If a trusted selection returns no native call, the reply explains that the selection was unprocessed, and the existing task and options remain available. A native call or a backend validation failure takes precedence over model-authored answer text. Only validated backend outcomes can render a banking result, cancellation, or uncertain financial outcome.
+
+The Inspector retains the model answer in **Selected Tool Calls** and shows **Response policy** in the attempt overview with the native-call count, text disposition, suppression reason, backend outcome codes, and final response. Existing exact transport capture and financial redaction still apply. The convention depends on model compliance. An unsupported marker on an unbound supported request can still be an Intelligence mistake, and a missing native call is never repaired automatically. A funding-selection mismatch is a separate task-revision, tool, field, or value validation error.
+
+For manual acceptance, use independent synthetic sessions for `آخرین تراکنشم رو بگو`, `نرخ ارز چقدره؟`, `سلام`, `میخوام کارت به کارت کنم`, `کارت به کارت نکن`, and `پایا بهتره یا ساتنا؟`. Compare the model answer and call count with the final policy. Then start a synthetic PAYA request with an amount and recipient and select one displayed funding option. If the model returns only text, check that the task, collected values, and original options remain available. If it returns a mismatched native proposal, inspect the separate validation code. Stop before financial confirmation.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |
