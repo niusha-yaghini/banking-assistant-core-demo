@@ -2,6 +2,9 @@
 
 from .banking import ExecutionStatus
 from .contracts import AgentResponse
+from .persian_text import eligible_reference_text, reference_key
+from .reference_resolution import generic_source_type
+from .state import BalanceTaskData
 from .tools import BalanceResultData, ToolResultStatus
 
 
@@ -15,6 +18,27 @@ METHOD_LABELS = {
     "CARD_TO_CARD": "کارت‌به‌کارت", "PAYA": "پایا", "SATNA": "ساتنا",
     "INTERNAL_TRANSFER": "انتقال داخلی",
 }
+
+
+def _balance_source_prompt(task, pending):
+    data = task.data
+    source_type = data.source_type or generic_source_type(data.source_reference)
+    noun = {"account": "حساب", "card": "کارت"}.get(source_type)
+    if pending.reason == "AMBIGUOUS_REFERENCE":
+        if pending.options:
+            return "کدام‌یک از گزینه‌های مطابق را در نظر دارید؟"
+        return "چند مرجع مطابق پیدا شد. مرجع موردنظر را دقیق‌تر مشخص کنید."
+    if pending.reason == "NO_MATCH":
+        evidence = task.evidence.get("source_reference")
+        if evidence is not None and evidence.value == data.source_reference:
+            qualifier = reference_key(evidence.value).partition(" ")[0]
+            if noun is None and qualifier in {"حساب", "کارت"}:
+                noun = qualifier
+            if noun:
+                reference = evidence.value if eligible_reference_text(evidence.value) else f"{noun} واردشده"
+                return f"{reference} در {noun}‌های ثبت‌شده شما پیدا نشد."
+            return "مرجع واردشده در حساب‌ها یا کارت‌های ثبت‌شده شما پیدا نشد."
+    return f"موجودی کدام {noun} را می‌خواهید؟" if noun else QUESTIONS["source_reference"]
 
 
 def render_response(request_id, message_id, outcomes, errors, answer=None):
@@ -37,7 +61,12 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
                          f"برداشت کل {args.amount_rial + fee:,} ریال. تأیید می‌کنید؟")
         elif result.required_inputs:
             for pending in result.required_inputs:
-                lines.append(prefix + QUESTIONS.get(pending.field, "اطلاعات این کار را مشخص کنید."))
+                task = workflow.proposed_task
+                if pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
+                    question = _balance_source_prompt(task, pending)
+                else:
+                    question = QUESTIONS.get(pending.field, "اطلاعات این کار را مشخص کنید.")
+                lines.append(prefix + question)
                 options.extend(option.model_copy(update={"task_id": result.task_id}) for option in pending.options)
         elif execution is not None and execution.status == ExecutionStatus.SUCCEEDED:
             lines.append(f"عملیات در شبیه‌ساز انجام شد. شماره پیگیری: {execution.transaction_id}")
@@ -48,7 +77,10 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
         elif result.status == ToolResultStatus.CANCELLED:
             lines.append("کار لغو شد.")
         elif result.error is not None:
-            lines.append("انجام این کار با خطا روبه‌رو شد.")
+            if any(item.status == "INELIGIBLE_REFERENCE" for item in workflow.reference_resolutions):
+                lines.append("این حساب یا کارت برای استعلام موجودی در دسترس نیست.")
+            else:
+                lines.append("انجام این کار با خطا روبه‌رو شد.")
         elif result.status == ToolResultStatus.COMPLETED:
             lines.append("درخواست بررسی شد.")
     lines.extend(issue.message for issue in errors)

@@ -101,15 +101,16 @@ def _source_span(message, value, *, reference=False, possessive=False):
     return None
 
 
-def scoped_source_span(request, value, source_type, *, bank, persian):
+def scoped_source_span(request, value, source_type, *, bank, persian, balance_lookup=False):
     if not eligible_reference_text(value):
         return None, "protected_or_unsupported_reference"
-    candidates = source_candidates(bank, request.context, source_type)
+    candidates = source_candidates(bank, request.context, source_type, check_linked_accounts=balance_lookup)
     matches = matching_references(value, candidates, source_type=source_type)
     if len(matches) != 1:
         return None, "ambiguous_scoped_reference" if matches else "unknown_scoped_reference"
     item, method = next(iter(matches.values()))
-    if not item.selectable or method not in {"label_or_alias", "scoped_short"}:
+    # A balance read still runs its eligibility check for an owned, grounded match.
+    if method not in {"label_or_alias", "scoped_short"} or (not item.selectable and not balance_lookup):
         return None, "ineligible_scoped_reference"
     actual_type = "card" if isinstance(item.record, Card) else "account"
     span, reason = persian.find_reference_span(request.message, value, actual_type)
@@ -159,7 +160,9 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
             ):
                 return None, None, "incompatible_source_qualifier"
             if span is None or span.category == "legacy_possessive":
-                scoped, reason = source_span(request, value, source_type)
+                scoped, reason = source_span(
+                    request, value, source_type, balance_lookup=isinstance(args, BalanceInput),
+                )
                 if scoped is None or span is None or (scoped.start, scoped.end) != (span.start, span.end):
                     span = scoped
         if span is None:

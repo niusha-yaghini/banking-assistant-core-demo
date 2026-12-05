@@ -10,7 +10,7 @@ from app.v2.banking import (
 )
 from app.v2.banking_fixtures import (
     ALI, HOUSING_INSTALLMENT, HOUSING_LOAN, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN,
-    MARYAM, PAID_INSTALLMENT, PRIMARY_CUSTOMER, SAVINGS_ACCOUNT, SECOND_ACCOUNT, SECONDARY_CARD,
+    MARYAM, PAID_INSTALLMENT, PRIMARY_CUSTOMER, SALARY_ACCOUNT, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_ACCOUNT,
     SECOND_CUSTOMER, Scenario, TimeoutPhase, make_bank_seed,
 )
 from app.v2.banking_models import SimulatorPolicy, TransferPolicy
@@ -54,10 +54,24 @@ def test_fixture_relationships_and_detached_snapshots(local_bank):
     bank, store = local_bank
     accounts = bank.get_customer_accounts(context())
     assert {item.account_id: item.balance_rial for item in accounts} == {
-        MAIN_ACCOUNT: 250_000_000, "SYN-ACCOUNT-SALARY": 120_000_000, SAVINGS_ACCOUNT: 800_000_000,
+        MAIN_ACCOUNT: 250_000_000, SALARY_ACCOUNT: 120_000_000, SAVINGS_ACCOUNT: 800_000_000,
     }
-    assert bank.get_card_balance(context(), MAIN_CARD) == bank.get_card_balance(context(), SECONDARY_CARD) == 250_000_000
+    assert sum(item.balance_rial for item in accounts) == 1_170_000_000
+    cards = bank.get_customer_cards(context())
+    assert {card.card_id: (card.alias, card.account_id, card.masked_reference) for card in cards} == {
+        MAIN_CARD: ("کارت اصلی", MAIN_ACCOUNT, "SYN-****-01"),
+        SALARY_CARD: ("کارت حقوق", SALARY_ACCOUNT, "SYN-****-02"),
+        SAVINGS_CARD: ("کارت پس انداز", SAVINGS_ACCOUNT, "SYN-****-03"),
+    }
+    balances = {account.account_id: account.balance_rial for account in accounts}
+    assert all(bank.get_card_balance(context(), card.card_id) == balances[card.account_id] for card in cards)
+    assert all("کارت دوم" not in card.reference_aliases for card in cards)
     seed = store.snapshot()
+    assert len({card.masked_reference for card in seed.cards.values()}) == len(seed.cards)
+    assert all(card.account_id in seed.accounts for card in seed.cards.values())
+    for item in (*seed.transactions.values(), *seed.idempotency.values()):
+        source_card_id = item.operation.arguments.source_card_id
+        assert source_card_id is None or source_card_id in seed.cards
     for loan in seed.loans.values():
         assert loan.remaining_debt_rial == sum(item.amount_rial for item in seed.installments.values()
                                               if item.loan_id == loan.loan_id and item.status == "UNPAID")
@@ -99,7 +113,8 @@ def test_internal_transfer_moves_both_account_balances_and_replays(local_bank):
     auth = grant(args)
     outcome = bank.execute_transfer(context(), auth)
     assert outcome.status == ExecutionStatus.SUCCEEDED
-    assert bank.get_card_balance(context(), MAIN_CARD) == bank.get_card_balance(context(), SECONDARY_CARD) == 230_000_000
+    assert bank.get_card_balance(context(), MAIN_CARD) == 230_000_000
+    assert bank.get_card_balance(context(), SAVINGS_CARD) == 800_000_000
     assert bank.get_account_balance(context(SECOND_CUSTOMER), SECOND_ACCOUNT) == 100_000_000
     receipt = store.snapshot().transactions[outcome.transaction_id]
     assert [(p.kind, p.delta_rial) for p in receipt.postings] == [

@@ -33,7 +33,7 @@ SAVINGS_ACCOUNT = "SYN-ACCOUNT-SAVINGS"
 SECOND_ACCOUNT = "SYN-ACCOUNT-OTHER"
 MAIN_CARD = "SYN-CARD-MAIN"
 SALARY_CARD = "SYN-CARD-SALARY"
-SECONDARY_CARD = "SYN-CARD-SECONDARY"
+SAVINGS_CARD = "SYN-CARD-SAVINGS"
 ALI = "SYN-RECIPIENT-ALI"
 MARYAM = "SYN-RECIPIENT-MARYAM"
 REZA = "SYN-RECIPIENT-REZA"
@@ -65,7 +65,7 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
              status="BLOCKED" if restricted else "ACTIVE"),
         Card(card_id=SALARY_CARD, account_id=SALARY_ACCOUNT, masked_reference="SYN-****-02", alias="کارت حقوق",
              reference_aliases=("کارت حقوقی",)),
-        Card(card_id=SECONDARY_CARD, account_id=MAIN_ACCOUNT, masked_reference="SYN-****-03", alias="کارت دوم"),
+        Card(card_id=SAVINGS_CARD, account_id=SAVINGS_ACCOUNT, masked_reference="SYN-****-03", alias="کارت پس انداز"),
         Card(card_id="SYN-CARD-OTHER", account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
     )
     recipients = [

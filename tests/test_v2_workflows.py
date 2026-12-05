@@ -265,7 +265,7 @@ def test_controlled_source_reference_variants(reference, source_type, entity, me
 
 
 @pytest.mark.parametrize("reference, source_type", [
-    ("کارتم", "card"), ("حسابم", "account"), ("کارت حقو", "card"),
+    ("کارت حقو", "card"),
     ("کارت حقوقم", "account"), ("حساب اصلی‌ام", "card"),
     ("SYN-****-02 من", "card"), ("SYN-CARD-OTHER", "card"),
 ])
@@ -276,6 +276,16 @@ def test_controlled_sources_leave_unsupported_references_unmatched(reference, so
     assert result.result.data is None
     assert result.result.required_inputs[0].reason == "NO_MATCH"
     assert result.reference_resolutions[0].status == "NO_MATCH"
+
+
+def test_generic_balance_reference_does_not_select_a_card():
+    _, _, registry = bank_and_tools()
+    result = invoke(registry, "balance", {"source_reference": "کارتم"}, new_task_id="SYN-GENERIC")
+    assert result.result.data is None
+    assert result.reference_resolutions[0].status == "GENERIC_REFERENCE"
+    pending, = result.result.required_inputs
+    assert pending.reason == "GENERIC_REFERENCE"
+    assert {option.label for option in pending.options} == {"کارت اصلی", "کارت حقوق", "کارت پس انداز"}
 
 
 def test_possessive_collision_includes_restricted_candidate_and_exact_id_still_wins():
@@ -297,6 +307,7 @@ def test_possessive_collision_includes_restricted_candidate_and_exact_id_still_w
     assert deduplicated.result.status == ToolResultStatus.COMPLETED
     blocked = invoke(registry, "balance", {"source_reference": "کارت اصلی من"}, new_task_id="SYN-BLOCKED")
     assert blocked.result.error is not None and blocked.result.data is None
+    assert blocked.reference_resolutions[0].status == "INELIGIBLE_REFERENCE"
 
 
 def test_financial_preparation_resolves_sources_and_loan_without_posting():

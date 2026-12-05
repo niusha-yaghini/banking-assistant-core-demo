@@ -11,6 +11,8 @@ _DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890
 _LETTERS = str.maketrans("يك", "یک")
 _REFERENCE = _DIGITS | _LETTERS | {ord("\u200c"): " "}
 _TYPE_LABELS = {"account": "حساب", "card": "کارت"}
+_INFORMAL_MARKERS = {"ه": "است", "و": "را"}
+_PLAIN_POSSESSIVE_ENDINGS = "ایوه"
 _MAX_MESSAGE = 4000
 _MAX_REFERENCE = 80
 _MAX_WORDS = 8
@@ -53,7 +55,7 @@ def possessive_forms(label: str) -> set[str]:
     if " " not in label or not persian_words(label):
         return set()
     forms = {label + " من", label + "م", label + " م"}
-    if label[-1] in "ایوه":
+    if label[-1] in _PLAIN_POSSESSIVE_ENDINGS:
         forms.update({label + "ام", label + " ام"})
     return forms
 
@@ -90,19 +92,29 @@ class PersianText:
         self._lock = Lock()
 
     def supports_informal_suffix(self, token: str, base: str, suffix: str) -> bool:
-        if (suffix not in {"مه", "مو"} or len(token) > _MAX_TOKEN
-                or not persian_words(token.replace("\u200c", ""))):
+        possessive, marker = suffix[:-1], suffix[-1:]
+        expansion = _INFORMAL_MARKERS.get(marker)
+        if (expansion is None or possessive not in {"م", "ام"}
+                or len(token) > _MAX_TOKEN or not persian_words(token.replace("\u200c", ""))):
             return False
-        expansion = "است" if suffix == "مه" else "را"
-        allowed = {f"{base}م {expansion}", f"{base} م {expansion}"}
+        if possessive == "ام" and base[-1:] not in _PLAIN_POSSESSIVE_ENDINGS:
+            return False
+        allowed = {f"{base}{possessive} {expansion}", f"{base} {possessive} {expansion}"}
         with self._lock:
             word = self._normalizer.normalize(token)
             if self._tokenizer.tokenize(word) != [word]:
                 return False
             candidates = tuple(islice(self._informal.normalized_word(word), _MAX_CANDIDATES + 1))
-        return len(candidates) <= _MAX_CANDIDATES and any(
-            len(candidate) <= _MAX_REFERENCE and reference_key(candidate) in allowed for candidate in candidates
-        )
+        if len(candidates) > _MAX_CANDIDATES:
+            return False
+        generated = {
+            reference_key(candidate) for candidate in candidates if len(candidate) <= _MAX_REFERENCE
+        }
+        # The attached object marker has a bounded compositional reading even
+        # when Hazm's dictionary does not produce it for a registered label.
+        if marker == "و" and reference_key(word) in {f"{base}{suffix}", f"{base} {suffix}"}:
+            generated.add(f"{base}{possessive} را")
+        return not allowed.isdisjoint(generated)
 
     def find_reference_span(self, message: str, value: str, source_type: str) -> tuple[EvidenceSpan | None, str]:
         """Search only windows anchored to an already-authorized comparison base."""
@@ -112,7 +124,7 @@ class PersianText:
             return None, "protected_or_unsupported_reference"
         words = reference_key(value).split()
         base = r"[\s\u200c]+".join(map(re.escape, words))
-        pattern = rf"(?<![\w\u200c]){base}(?P<suffix>\u200c?(?:مه|مو|ام|م))?(?![\w\u200c])"
+        pattern = rf"(?<![\w\u200c]){base}(?P<suffix>\u200c?(?:ام|م)[هو]?)?(?![\w\u200c])"
         windows = tuple(islice(re.finditer(pattern, message.translate(_LETTERS)), _MAX_WINDOWS + 1))
         if len(windows) > _MAX_WINDOWS:
             return None, "comparison_limit"
@@ -126,7 +138,7 @@ class PersianText:
         suffix = (match["suffix"] or "").lstrip("\u200c")
         category = "character_or_spacing"
         if suffix in {"م", "ام"}:
-            if suffix == "ام" and words[-1][-1] not in "ایوه":
+            if suffix == "ام" and words[-1][-1] not in _PLAIN_POSSESSIVE_ENDINGS:
                 return None, "unsupported_possessive"
             category = "possessive"
         elif suffix:

@@ -8,7 +8,7 @@ from .banking import (
 from .banking_models import Account, Card, Installment, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .financial_diagnostics import active_confirmation
-from .reference_resolution import NeedInput, Reference, require_reference, source_candidates
+from .reference_resolution import NeedInput, Reference, generic_source_type, require_reference, source_candidates
 from .state import BalanceTaskData, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData
 from .tools import (
     BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
@@ -174,8 +174,12 @@ class _BankingWorkflow:
     def _source(
         self, context: WorkflowContext, field: str, reference: str | None, source_type: str | None = None,
     ) -> Account | Card:
-        candidates = source_candidates(self._bank, context.request, source_type)
+        for_balance = self.tool == "balance"
+        generic_type = generic_source_type(reference) if for_balance else None
+        source_type = source_type or generic_type
+        candidates = source_candidates(self._bank, context.request, source_type, check_linked_accounts=for_balance)
         return require_reference(field, reference, candidates, source_type=source_type,
+                                 generic_source=generic_type is not None,
                                  diagnostics=context.reference_resolutions)
 
 
@@ -189,10 +193,17 @@ class BalanceWorkflow(_BankingWorkflow):
         data = draft.data
         assert isinstance(data, BalanceTaskData)
         source = self._source(context, "source_reference", data.source_reference, data.source_type)
-        if isinstance(source, Card):
-            balance = self._bank.get_card_balance(context.request, source.card_id)
-        else:
-            balance = self._bank.get_account_balance(context.request, source.account_id)
+        try:
+            if isinstance(source, Card):
+                balance = self._bank.get_card_balance(context.request, source.card_id)
+            else:
+                balance = self._bank.get_account_balance(context.request, source.account_id)
+        except BankingError as failure:
+            if failure.error.code in {"ACCOUNT_RESTRICTED", "CARD_BLOCKED", "RESOURCE_UNAVAILABLE"}:
+                context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(
+                    update={"status": "INELIGIBLE_REFERENCE"},
+                )
+            raise
         data = data.model_copy(update={
             "resolved_account_id": source.account_id, "source_type": "card" if isinstance(source, Card) else "account",
         })

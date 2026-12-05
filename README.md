@@ -501,6 +501,22 @@ Comparison is limited to messages of 4,000 characters, references of 80 characte
 3. To check continuation, start with `موجودی کارتم`. Once a balance task is awaiting a source, type `کارت حقوقیمو گفتم`. Check that the proposed task ID matches the pending task and its existing State entry is completed.
 4. Open **Advanced Diagnostics** and inspect the original argument and request, the effective argument, the source span and offsets in `field_evidence`, and the reference-resolution outcome. Compare a successful observation with `کارت حقوقمند` or a conflicting qualifier. If the model sends a different or missing argument, inspect that proposal independently of the evidence matcher.
 
+### V2.7.5.2.2-C.1 Persian reference stabilization and fixture topology
+
+The source matcher recognizes a bounded first-person possessive `م` or `ام`, optionally joined with ZWNJ, and controlled combinations with the colloquial object marker `و` or copula `ه`. The `ام` form requires a compatible base ending. The object marker can compose with a valid possessive for a registered label even when Hazm omits that candidate. The copula requires a matching Hazm expansion. Original text and Unicode character offsets remain available. The matcher does not infer omitted arguments, stem names, or rewrite amounts, identifiers, dates, or approval text.
+
+For balance inquiries, missing and generic references ask for an account or card choice. Ambiguity offers eligible matching choices. An explicitly grounded reference with no customer-scoped match gives a not-found explanation and can offer alternatives. An ungrounded proposal follows missing-reference clarification. An owned reference rejected by a banking eligibility check remains unavailable. Advanced Diagnostics separates the observed span and effective argument from the resolver reason, business result, and final response.
+
+| Synthetic account | Linked card | Account and card balance (rial) |
+| --- | --- | ---: |
+| حساب اصلی · `SYN-ACCOUNT-MAIN` | کارت اصلی · `SYN-CARD-MAIN` · `SYN-****-01` | 250,000,000 |
+| حساب حقوق · `SYN-ACCOUNT-SALARY` | کارت حقوق · `SYN-CARD-SALARY` · `SYN-****-02` | 120,000,000 |
+| حساب پس انداز · `SYN-ACCOUNT-SAVINGS` | کارت پس انداز · `SYN-CARD-SAVINGS` · `SYN-****-03` | 800,000,000 |
+
+The normal synthetic account total is **1,170,000,000 rial**. Cards display the balance of their linked account and do not add to that total.
+
+For manual acceptance, start the existing loopback V2 Playground in a fresh server process and open `http://127.0.0.1:8000/v2`. In separate balance requests, type `موجودی حساب اصلیامو بگو`, `موجودی کارت حقوقیمو بگو`, and `موجودی کارت پس‌اندازمو بگو`. With correct proposals, check for 250,000,000, 120,000,000, and 800,000,000 rial respectively. Type `موجودی کارت تجاری` and verify the not-found explanation. Then type `موجودی کارتم` and verify the three intended card choices. Compare the Inspector's original evidence and resolution statuses and verify the three links and total in **Mock Banking Data**. If a case produces a different model proposal, record that separately from the backend outcome.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |

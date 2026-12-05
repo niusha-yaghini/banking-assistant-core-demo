@@ -58,6 +58,23 @@ def test_informal_candidate_stream_and_windows_are_bounded(monkeypatch):
     assert len(candidates_read) == 9
 
 
+def test_object_marker_uses_bounded_composition_when_hazm_has_no_expansion(monkeypatch):
+    monkeypatch.setitem(modules, "hazm", SimpleNamespace(
+        Normalizer=lambda **options: SimpleNamespace(normalize=lambda word: word),
+        WordTokenizer=lambda **options: SimpleNamespace(tokenize=lambda word: [word]),
+        InformalNormalizer=lambda **options: SimpleNamespace(normalized_word=lambda word: [word]),
+    ))
+    processor = persian_text.PersianText()
+    for wording in ("اصلیامو", "اصلی‌امو", "اصلیمو"):
+        message = f"موجودی حساب {wording} بگو"
+        span, reason = processor.find_reference_span(message, "حساب اصلی", "account")
+        assert reason == "matched"
+        assert span.original == message[span.start:span.end] == f"حساب {wording}"
+    assert processor.find_reference_span("حقوقمه", "حقوق", "card") == (None, "unsupported_informal_suffix")
+    assert processor.find_reference_span("حقوقامو", "حقوق", "card") == (None, "unsupported_informal_suffix")
+    assert processor.find_reference_span("ناحقوقمو", "حقوق", "card") == (None, "no_supported_span")
+
+
 @pytest.mark.parametrize(("labels", "message", "expected"), [
     (("کارت حقوق", "کارت حقوق"), "کارت حقوقم", "ambiguous_scoped_reference"),
     (("کارت حقوق", "کارت حقوقم"), "کارت حقوقم", "conflicting_scoped_alias"),

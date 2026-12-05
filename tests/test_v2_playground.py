@@ -8,7 +8,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main, ollama
-from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario
+from app.v2.banking_fixtures import (
+    MAIN_ACCOUNT, MAIN_CARD, PRIMARY_CUSTOMER, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_CUSTOMER,
+    Scenario, make_bank_seed,
+)
 from app.v2.playground import Playground
 from app.v2.ollama_provider import DEFAULT_MODEL
 from app.v2.persian_text import PersianTextUnavailable
@@ -473,7 +476,14 @@ def test_savings_possessive_span_resolves_scoped_alias(monkeypatch):
     ("تو حساب پس اندازم چقد پول دارم", "account", "پس انداز", "پس اندازم", "SYN-ACCOUNT-SAVINGS", "legacy_possessive"),
     ("موجودی تو كارت\tحقوقي چقدره", "card", "کارت حقوقی", "كارت\tحقوقي", "SYN-CARD-SALARY", "character_or_spacing"),
     ("موجودی پس‌انداز چقدره", "account", "پس انداز", "پس‌انداز", "SYN-ACCOUNT-SAVINGS", "character_or_spacing"),
-    ("موجودی کارت دومم چقدره", "card", "دوم", "دومم", "SYN-CARD-SECONDARY", "possessive"),
+    ("موجودی حساب اصلی‌ام", "account", "حساب اصلی", "حساب اصلی‌ام", MAIN_ACCOUNT, "possessive"),
+    ("موجودی حساب اصلیم", "account", "حساب اصلی", "حساب اصلیم", MAIN_ACCOUNT, "legacy_possessive"),
+    ("موجودی حساب اصلیام", "account", "حساب اصلی", "حساب اصلیام", MAIN_ACCOUNT, "possessive"),
+    ("موجودی حساب اصلی‌امو", "account", "حساب اصلی", "حساب اصلی‌امو", MAIN_ACCOUNT, "informal_possessive"),
+    ("موجودی حساب اصلیامو بگو", "account", "حساب اصلی", "حساب اصلیامو", MAIN_ACCOUNT, "informal_possessive"),
+    ("موجودی حساب اصلیمو", "account", "حساب اصلی", "حساب اصلیمو", MAIN_ACCOUNT, "informal_possessive"),
+    ("موجودی حساب پس‌اندازمو", "account", "حساب پس انداز", "حساب پس‌اندازمو", SAVINGS_ACCOUNT, "informal_possessive"),
+    ("موجودی کارت پس‌اندازمو", "card", "کارت پس انداز", "کارت پس‌اندازمو", SAVINGS_CARD, "informal_possessive"),
 ])
 def test_scoped_persian_spans_use_real_hazm_through_playground(
     monkeypatch, message, source_type, reference, observed, entity, category,
@@ -491,6 +501,10 @@ def test_scoped_persian_spans_use_real_hazm_through_playground(
         assert evidence["match_category"] == category
         assert lookup["effective_arguments"]["source_reference"] == reference
         assert lookup["reference_resolutions"][0]["entity_id"] == entity
+        if entity == MAIN_ACCOUNT:
+            assert turn["response"]["message"] == "موجودی حساب اصلی: 250,000,000 ریال."
+        elif entity == SAVINGS_CARD:
+            assert turn["response"]["message"] == "موجودی کارت پس انداز: 800,000,000 ریال."
         assert len(script.chats()) == 1
         assert json.loads(script.chats()[0].content)["messages"][-1]["content"] == message
 
@@ -516,6 +530,8 @@ def test_colloquial_alias_continues_existing_task(monkeypatch):
     ("حساب حقوقم چقدره", "card", "حقوق", "incompatible_source_qualifier"),
     ("کارت حقوقم یا حقوقمه", "card", "حقوق", "ambiguous_evidence_span"),
     ("کارت حقوقمند چقدره", "card", "حقوق", "no_supported_span"),
+    ("حساب اصلیهو چقدره", "account", "حساب اصلی", "no_supported_span"),
+    ("موجودی حساب پس اندازامو", "account", "حساب پس انداز", "unsupported_informal_suffix"),
     ("موجودی کارت ناشناسم", "card", "ناشناس", "unknown_scoped_reference"),
     ("موجودی حساب نمونه دومم", "account", "حساب نمونه دوم", "unknown_scoped_reference"),
 ])
@@ -533,8 +549,8 @@ def test_scoped_persian_evidence_omits_unresolved_candidates(monkeypatch, messag
 
 
 @pytest.mark.parametrize("message,reference,reason", [
-    ("موجودی حساب اصلیم", "حساب", "NO_MATCH"),
-    ("موجودی حسابم", "حسابم", "NO_MATCH"),
+    ("موجودی حساب اصلیم", "حساب", "GENERIC_REFERENCE"),
+    ("موجودی حسابم", "حسابم", "GENERIC_REFERENCE"),
     ("موجودی پس اندازمند", "پس انداز", "MISSING_REFERENCE"),
     ("موجودی 123-456", "123", "MISSING_REFERENCE"),
     ("موجودی را بگو", MAIN_ACCOUNT, "MISSING_REFERENCE"),
@@ -552,6 +568,63 @@ def test_balance_clarifies_invented_partial_and_foreign_references(monkeypatch, 
             assert task["data"]["resolved_account_id"] is None
         else:
             assert task["data"]["resolved_account_id"] == MAIN_ACCOUNT
+
+
+@pytest.mark.parametrize(("message", "source_type", "reference", "status", "answer"), [
+    ("موجودی کارتم", "card", None, "MISSING_REFERENCE", "موجودی کدام کارت را می‌خواهید؟"),
+    ("موجودی کارتم", None, "کارتم", "GENERIC_REFERENCE", "موجودی کدام کارت را می‌خواهید؟"),
+    ("موجودی کارت تجاری", "card", "کارت تجاری", "NO_MATCH",
+     "کارت تجاری در کارت‌های ثبت‌شده شما پیدا نشد."),
+    ("موجودی کارتم", "card", "کارت تجاری", "MISSING_REFERENCE", "موجودی کدام کارت را می‌خواهید؟"),
+    ("موجودی کارت نمونه دوم", "card", "کارت نمونه دوم", "NO_MATCH",
+     "کارت نمونه دوم در کارت‌های ثبت‌شده شما پیدا نشد."),
+])
+def test_balance_response_distinguishes_reference_outcomes(monkeypatch, message, source_type, reference, status, answer):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, message, [native("balance", source_type=source_type, source_reference=reference)])
+        assert turn["response"]["message"] == answer
+        assert {option["value"] for option in turn["response"]["options"]} == {MAIN_CARD, SALARY_CARD, SAVINGS_CARD}
+        task, = turn["state"]["tasks"]
+        assert task["data"]["resolved_account_id"] is None
+        assert task["pending_inputs"][0]["reason"] == status
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
+        assert trace["tool_records"][0]["proposed_call"]["arguments"]["source_reference"] == reference
+        assert len(script.chats()) == 1
+
+
+def test_balance_ambiguity_lists_only_matching_cards(monkeypatch):
+    seed = make_bank_seed()
+    for card_id in (MAIN_CARD, SALARY_CARD):
+        seed.cards[card_id] = seed.cards[card_id].model_copy(update={"reference_aliases": ("کارت مشترک",)})
+    monkeypatch.setattr("app.v2.playground.make_bank_seed", lambda _: seed)
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "موجودی کارت مشترک", [
+            native("balance", source_type="card", source_reference="کارت مشترک"),
+        ])
+        assert turn["response"]["message"] == "کدام‌یک از گزینه‌های مطابق را در نظر دارید؟"
+        assert {option["value"] for option in turn["response"]["options"]} == {MAIN_CARD, SALARY_CARD}
+        assert turn["state"]["tasks"][0]["pending_inputs"][0]["reason"] == "AMBIGUOUS_REFERENCE"
+        assert len(script.chats()) == 1
+
+
+def test_balance_restricted_linked_card_is_not_a_missing_reference(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, scenario=Scenario.RESTRICTED_ACCESS) as client:
+        boot(client)
+        turn = send(client, script, "موجودی کارت پس‌اندازمو", [
+            native("balance", source_type="card", source_reference="کارت پس انداز"),
+        ])
+        assert turn["response"]["message"] == "این حساب یا کارت برای استعلام موجودی در دسترس نیست."
+        assert turn["response"]["options"] == []
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == "INELIGIBLE_REFERENCE"
+        assert trace["tool_records"][0]["result"]["error"]["code"] == "ACCOUNT_RESTRICTED"
+        assert len(script.chats()) == 1
 
 
 def test_unresolved_values_do_not_prepare_and_ungrounded_amendment_stays_rejected(monkeypatch):
@@ -776,7 +849,8 @@ def test_unsupported_input_profile_leaves_v1_available(monkeypatch):
 
 @pytest.mark.parametrize("message, effective, status", [
     ("موجودی کارت حقوق", "حقوق", "RESOLVED"),
-    ("چقد پول تو کارت حقوقمه", None, "MISSING_REFERENCE"),
+    ("چقد پول تو کارت حقوقمه", "حقوق", "RESOLVED"),
+    ("چقد پول تو کارت حقوقمند", None, "MISSING_REFERENCE"),
 ])
 def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, message, effective, status):
     script = Script()
