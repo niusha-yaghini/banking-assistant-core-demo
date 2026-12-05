@@ -48,6 +48,7 @@ class StagedArguments:
     unresolved: tuple[str, ...]
     observations: dict[str, dict[str, str | int]] = field(default_factory=dict)
     error: StructuredError | None = None
+    argument_policy: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 class AgentRuntime:
@@ -167,7 +168,8 @@ class AgentRuntime:
              **({"evidence": {"grounded": list(staged_by_index[index].grounded),
                                "missing": list(staged_by_index[index].missing),
                                "unresolved": list(staged_by_index[index].unresolved)},
-                 "field_evidence": staged_by_index[index].observations}
+                 "field_evidence": staged_by_index[index].observations,
+                 "argument_policy": staged_by_index[index].argument_policy}
                 if index in staged_by_index else {})}
             for index, (call, _, task, issue) in enumerate(batch)
         ]

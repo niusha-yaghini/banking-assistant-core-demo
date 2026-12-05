@@ -2,7 +2,7 @@
 
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from secrets import compare_digest
 
@@ -19,7 +19,7 @@ from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .tools import BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TransferChanges, UpdateTaskInput
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
-from .trusted_selection import choice_is_current, selection_equivalence
+from .trusted_selection import argument_equivalence, choice_is_current, selection_equivalence
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,7 @@ INSTALLMENT_FIELDS = ("loan_reference", "installment_reference", "source_referen
 _CONTINUATION_TOOLS = {
     BalanceInput: "balance", MoneyTransferInput: "money_transfer", InstallmentPaymentInput: "installment_payment",
 }
+_ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
 
 
 def fingerprint(operation):
@@ -240,13 +241,102 @@ def _stage_choice(request, arguments, task, chosen, bank):
     return StagedArguments(effective, (field,), (), (), {field: observation})
 
 
+def _evidence_error():
+    return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="UNRESOLVED_SEMANTIC_EVIDENCE",
+                           message="اطلاعات پیشنهادی را صریح وارد کنید یا گزینهٔ مربوط را انتخاب کنید.")
+
+
+def _prior_evidence(task, field):
+    if task is None or any(item.field == field for item in task.pending_inputs):
+        return None
+    evidence = task.evidence.get(field)
+    return evidence if evidence is not None and getattr(task.data, field, None) == evidence.value else None
+
+
+def _stage_established(request, arguments, task, bank, *, selected=None):
+    if task is not None and (
+        (task.customer_id, task.session_id) != (request.context.customer_id, request.context.session_id)
+        or arguments.task_id != task.task_id or _CONTINUATION_TOOLS.get(type(arguments)) != task.tool
+    ):
+        return arguments, {}, _evidence_error()
+    policy = {}
+    updates = {}
+    issue = None
+    for field in _ARGUMENT_FIELDS:
+        if field == selected or field not in type(arguments).model_fields:
+            continue
+        proposed = getattr(arguments, field)
+        if proposed is None:
+            policy[field] = {"classification": "missing"}
+            continue
+        previous = getattr(task.data, field, None) if task else None
+        if field == "source_type":
+            if previous is not None and proposed != previous:
+                policy[field] = {"classification": "conflicting", "proposed_value": proposed,
+                                 "reason": "source_type_conflict"}
+                issue = _evidence_error()
+            else:
+                policy[field] = {"classification": "scope_constraint", "proposed_value": proposed,
+                                 "effective_value": proposed}
+            continue
+        prior = _prior_evidence(task, field)
+        if prior is None:
+            if selected or previous is not None:
+                reason = ("pending_field" if any(p.field == field for p in task.pending_inputs)
+                          else "no_matching_prior_evidence")
+                policy[field] = {"classification": "unresolved", "proposed_value": proposed, "reason": reason}
+                if not selected:
+                    policy[field]["prior_evidence_reason"] = reason
+            continue
+        if field == "transfer_method" and selected is None:
+            # Ordinary method staging still owns conflicts and reaffirmation.
+            if proposed != previous:
+                continue
+            span, reason = transfer_method_span(request.message, proposed, amendment=False, awaiting=False)
+            if span is None and reason != "no_method_mention":
+                continue
+        try:
+            method, reason = argument_equivalence(
+                bank, request.context, task, arguments, field, prior.value, proposed,
+            )
+        except BankingError:
+            method, reason = None, "resolver_unavailable"
+        if method is None:
+            policy[field] = {"classification": "conflicting", "proposed_value": proposed, "reason": reason}
+            issue = _evidence_error()
+        else:
+            policy[field] = {
+                "classification": "reused_established_exact" if method == "exact" else "reused_established_equivalent",
+                "proposed_value": proposed, "effective_value": prior.value, "equivalence_method": method,
+            }
+            if proposed != prior.value:
+                updates[field] = prior.value
+    effective = arguments.model_copy(update=updates) if updates and issue is None else arguments
+    if issue is not None:
+        for field in updates:
+            policy[field].pop("effective_value")
+    return effective, policy, issue
+
+
 def stage_playground_arguments(request, arguments, task, *, source_span=None, bank=None):
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
     chosen = bound(request)
     if chosen:
         if chosen.field == "confirm":
             return None
-        return _stage_choice(request, arguments, task, chosen, bank)
+        staged = _stage_choice(request, arguments, task, chosen, bank)
+        if staged.error is not None:
+            observation = staged.observations[chosen.field]
+            return replace(staged, argument_policy={chosen.field: {
+                "classification": "conflicting" if "proposed_value" in observation else "missing",
+                **{key: observation[key] for key in ("proposed_value", "reason") if key in observation},
+            }})
+        effective, policy, issue = _stage_established(request, staged.arguments, task, bank, selected=chosen.field)
+        policy[chosen.field] = {
+            "classification": "trusted_selection", "proposed_value": getattr(arguments, chosen.field),
+            "effective_value": chosen.value,
+        }
+        return replace(staged, arguments=effective, argument_policy=policy, error=issue)
     if current_interaction.get() is not None:
         return StagedArguments(arguments, (), (), (), error=_interaction_error())
     if isinstance(arguments, UpdateTaskInput):
@@ -256,13 +346,18 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         return StagedArguments(arguments, (), (), (), {"transfer_method": observation})
     if not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
         return None
+    effective, policy, issue = _stage_established(request, arguments, task, bank)
+    if issue is not None:
+        return StagedArguments(arguments, (), (), (), error=issue, argument_policy=policy)
+    arguments = effective
     grounded, missing, unresolved = [], [], []
     observations = {}
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field not in type(arguments).model_fields:
             continue
         value = getattr(arguments, field)
-        old = task.evidence.get(field) if task else None
+        if policy.get(field, {}).get("classification", "").startswith("reused_established_"):
+            continue
         reaffirm_method = field == "transfer_method" and task and any(
             item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
         )
@@ -270,29 +365,27 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
             if reaffirm_method:
                 unresolved.append(field)
                 observations[field] = {"reason": "method_reaffirmation_missing"}
+                policy[field] = {"classification": "unresolved", "reason": "method_reaffirmation_missing"}
             elif task is None or getattr(task.data, field) is None:
                 missing.append(field)
-        elif old and old.value == value and field != "transfer_method":
-            grounded.append(field)
         else:
             evidence, span, reason = _argument_evidence(request, arguments, task, field, source_span=source_span)
-            if (field == "transfer_method" and old and old.value == value and evidence is None and not reaffirm_method
-                    and reason == "no_method_mention"):
-                grounded.append(field)
-                observations[field] = {"source": "established_task", "match_category": "reused_method"}
-                continue
             observations[field] = _observation(evidence, span, reason)
+            policy.setdefault(field, {}).update(classification="unresolved", proposed_value=value, reason=reason)
             if evidence is None:
                 if _accepts_semantic_balance_reference(arguments, field, reason):
                     observations[field].update(
                         acceptance_policy="semantic_balance_reference", lexical_evidence="unavailable",
                     )
+                    policy[field].update(classification="semantic_balance_reference", effective_value=value)
                 else:
                     unresolved.append(field)
             else:
                 grounded.append(field)
+                policy[field].update(classification="newly_grounded", effective_value=value)
     effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
-    return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations)
+    return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations,
+                           argument_policy=policy)
 
 
 def validate_playground_evidence(request, tool, arguments, task, *, source_span=None):
@@ -317,7 +410,7 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
     args = arguments.changes if isinstance(arguments, UpdateTaskInput) else arguments
     for field in (*_RAW_FIELDS, "transfer_method"):
         value = getattr(args, field, None)
-        old = task.evidence.get(field) if task else None
+        old = _prior_evidence(task, field)
         if value is None or (old and old.value == value):
             continue
         evidence = None
@@ -329,8 +422,7 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
         if evidence is None and not (
             not chosen and tool == "balance" and _accepts_semantic_balance_reference(arguments, field, reason)
         ):
-            return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="UNRESOLVED_SEMANTIC_EVIDENCE",
-                                   message="اطلاعات پیشنهادی را صریح وارد کنید یا گزینهٔ مربوط را انتخاب کنید.")
+            return _evidence_error()
     return None
 
 

@@ -194,6 +194,15 @@ const studioViews = (() => {
             ["Selection check", match.selection_outcome + " · " + match.reason],
           ])));
         }
+        const policy = Object.entries(preflight.argument_policy ?? {});
+        if (policy.length) body.append(detail("Argument decisions", table(
+          ["Field", "Decision", "Proposed", "Effective", "Reason or equivalence"],
+          policy.map(([field, decision]) => [
+            field, decision.classification, decision.proposed_value ?? "—", decision.effective_value ?? "—",
+            [decision.reason ?? decision.equivalence_method, decision.prior_evidence_reason]
+              .filter(Boolean).join(" · ") || "—",
+          ]),
+        )));
         if (preflight.effective_arguments) body.append(original("Effective workflow arguments", preflight.effective_arguments));
         card.append(detail("Argument grounding", body));
       }

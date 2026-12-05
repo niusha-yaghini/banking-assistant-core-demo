@@ -600,6 +600,14 @@ After equivalence, only the chosen field is replaced with the exact server-selec
 
 To verify manually, start a synthetic transfer with `۵۰۰ هزار تومان منتقل کن` and click **علی** when the recipient is requested. In the Inspector, compare the proposed value, selected value, and effective canonical value. A proposed `علی` is accepted when it uniquely resolves to the selected `SYN-RECIPIENT-ALI`. In an equivalent funding case, click **کارت حقوق** and check that a uniquely resolving card name becomes the selected card ID. Review the actual proposal if the model chooses a different task, tool, or value. Check one inference per accepted message and stop before financial confirmation.
 
+### V2.7.6.0.4-C established argument equivalence
+
+For both typed continuations and trusted choices, the Playground can reuse a non-pending task field when its existing evidence matches its stored value. References must resolve uniquely to the same eligible customer-scoped record. Funding keeps account and card distinctions, recipient matching respects destination qualifiers, and installments stay within the established loan. Amounts must both resolve unambiguously to the same rial value. Transfer methods and source types use exact typed values. A method awaiting reaffirmation still requires current evidence. Changes to established values require the existing amendment path.
+
+The original inference proposal stays in the trace. Under **Argument decisions**, compare the proposed and effective values, the evidence category, and any rejection reason. After trusted-choice validation, the Backend restores equivalent repetitions to the stored representation before semantic validation, merging, and preparation. The stored evidence keeps its original text and request ID. Confirmation and authorization still use their own checks.
+
+For manual acceptance, start a fresh synthetic V2 session, enter `۵۰۰ میلیون تومان منتقل کن`, select **علی**, and then select **کارت به کارت**. If the model repeats `علی` and `۵۰۰ میلیون تومان` on the method turn, expect a trusted method selection, an equivalent recipient repetition with effective value `SYN-RECIPIENT-ALI`, and an exact amount repetition. The Inspector should show the raw proposal unchanged and the task should continue collecting funding. Stop before any financial confirmation. If the model omits the repetitions, the flow can progress without exercising this case. The mocked Playground source covers the exact proposal independently.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |

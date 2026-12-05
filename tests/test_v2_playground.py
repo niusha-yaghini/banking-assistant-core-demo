@@ -16,10 +16,12 @@ from app.v2.banking_fixtures import (
 from app.v2.intelligence import UNSUPPORTED_REQUEST_ANSWER
 from app.v2.contracts import AgentRequest, RequestContext
 from app.v2.playground import Playground
-from app.v2.playground_evidence import BoundInteraction, Interaction, current_interaction, stage_playground_arguments
+from app.v2.playground_evidence import (
+    BoundInteraction, Interaction, current_interaction, stage_playground_arguments, validate_playground_evidence,
+)
 from app.v2.ollama_provider import DEFAULT_MODEL
 from app.v2.persian_text import PersianTextUnavailable
-from app.v2.state import TaskState
+from app.v2.state import PendingInput, TaskState
 from app.v2.tools import MoneyTransferInput
 
 
@@ -857,8 +859,15 @@ def test_balance_selection_and_stale_task_do_not_use_semantic_policy(monkeypatch
         ], action["action"])
         assert other["response"]["error"]["code"] == "INTERACTION_PROPOSAL_MISMATCH"
         assert other["state"]["tasks"] == first["state"]["tasks"]
+        wrong_type = send(client, script, action["text"], [
+            native("balance", task_id=action["task_id"], source_type="account", source_reference=MAIN_CARD),
+        ], action["action"])
+        assert wrong_type["response"]["error"]["code"] == "INTERACTION_PROPOSAL_MISMATCH"
+        policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["argument_policy"]
+        assert policy["source_reference"]["reason"] == "source_type_conflict"
+        assert wrong_type["state"]["tasks"] == first["state"]["tasks"]
         completed = send(client, script, action["text"], [
-            native("balance", task_id=action["task_id"], source_reference=MAIN_CARD),
+            native("balance", task_id=action["task_id"], source_type="card", source_reference=MAIN_CARD),
         ], action["action"])
         assert completed["state"]["tasks"][0]["status"] == "COMPLETED"
         stale = client.post("/api/v2/messages", json={
@@ -869,7 +878,7 @@ def test_balance_selection_and_stale_task_do_not_use_semantic_policy(monkeypatch
             native("balance", task_id=action["task_id"], source_reference="حقوق"),
         ])
         assert terminal["response"]["error"]["code"] == "TASK_UNAVAILABLE"
-        assert terminal["state"]["tasks"] == completed["state"]["tasks"] and len(script.chats()) == 4
+        assert terminal["state"]["tasks"] == completed["state"]["tasks"] and len(script.chats()) == 5
 
 
 def test_balance_amendment_still_requires_lexical_evidence(monkeypatch):
@@ -1130,6 +1139,122 @@ def test_different_transfer_method_enum_is_not_equivalent_to_choice(monkeypatch)
         assert len(script.chats()) == 3
 
 
+@pytest.mark.parametrize(("scenario", "recipient", "amount", "field", "reason"), [
+    (Scenario.NORMAL, "علی", "۵۰۰ میلیون تومان", None, None),
+    (Scenario.NORMAL, "مریم", "۵۰۰ میلیون تومان", "recipient", "different_reference"),
+    (Scenario.NORMAL, "علی", "۵۰۰ هزار تومان", "amount", "different_amount"),
+    (Scenario.AMBIGUOUS_DATA, "علی", "۵۰۰ میلیون تومان", "recipient", "ambiguous_reference"),
+])
+def test_method_choice_checks_established_transfer_arguments(monkeypatch, scenario, recipient, amount, field, reason):
+    script = Script()
+    with client_for(monkeypatch, script, scenario=scenario) as client:
+        boot(client)
+        initial_balance = balance(client)
+        original_amount = "۵۰۰ میلیون تومان"
+        started = send(client, script, f"{original_amount} منتقل کن", [native("money_transfer", amount=original_amount)])
+        label = "علی" if scenario == Scenario.NORMAL else f"علی ({ALI})"
+        choice = next(item for item in started["actions"] if item["text"] == label)
+        established = send(client, script, label, [
+            native("money_transfer", task_id=choice["task_id"], recipient=ALI),
+        ], choice["action"])
+        previous, = established["state"]["tasks"]
+        method = next(item for item in established["actions"] if item["text"] == "کارت به کارت")
+        reply = send(client, script, method["text"], [
+            native("money_transfer", task_id=method["task_id"], amount=amount, recipient=recipient,
+                   transfer_method="CARD_TO_CARD"),
+        ], method["action"])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        preflight = trace["stages"]["preflight"][0]
+        policy = preflight["argument_policy"]
+        assert policy["transfer_method"]["classification"] == "trusted_selection"
+        assert preflight["evidence"]["grounded"] == ["transfer_method"]
+        original = trace["intelligence_output"]["tool_calls"][0]["arguments"]
+        assert original["recipient"] == recipient and original["amount"] == amount
+        if reason:
+            assert reply["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+            assert policy[field]["classification"] == "conflicting" and policy[field]["reason"] == reason
+            assert reply["state"]["tasks"] == [previous]
+        else:
+            task, = reply["state"]["tasks"]
+            assert reply["response"].get("error") is None
+            assert task["task_id"] == previous["task_id"]
+            assert task["data"]["transfer_method"] == "CARD_TO_CARD"
+            assert task["data"]["recipient"] == ALI and task["data"]["amount"] == original_amount
+            assert all(task["evidence"][name] == previous["evidence"][name] for name in ("recipient", "amount"))
+            assert policy["amount"]["classification"] == "reused_established_exact"
+            assert policy["recipient"]["classification"] == "reused_established_equivalent"
+            assert policy["recipient"]["proposed_value"] == "علی" and policy["recipient"]["effective_value"] == ALI
+            assert preflight["effective_arguments"]["recipient"] == ALI
+            assert not reply["response"]["confirmations"]
+        assert balance(client) == initial_balance and len(script.chats()) == 3
+
+
+def test_typed_continuation_reuses_equivalent_funding_and_amount(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        initial_balance = balance(client)
+        started = send(client, script, "۵۰۰ هزار تومان از کارت حقوق به علی انتقال بده", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", source="کارت حقوق", recipient="علی"),
+        ])
+        previous, = started["state"]["tasks"]
+        reply = send(client, script, "پایا", [
+            native("money_transfer", task_id=previous["task_id"], transfer_method="PAYA",
+                   amount="۵۰۰۰۰۰۰ ریال", source=SALARY_CARD),
+        ])
+        task, = reply["state"]["tasks"]
+        policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["argument_policy"]
+        for name in ("amount", "source"):
+            assert task["data"][name] == previous["data"][name]
+            assert task["evidence"][name] == previous["evidence"][name]
+            assert policy[name]["classification"] == "reused_established_equivalent"
+        assert policy["transfer_method"]["classification"] == "newly_grounded"
+        assert reply["response"]["confirmations"]
+        denied = send(client, script, "تأیید", [native("confirm_task", task_id=task["task_id"])])
+        assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert denied["state"]["tasks"] == [task]
+        assert balance(client) == initial_balance and len(script.chats()) == 3
+
+
+@pytest.mark.parametrize("proof", ["missing", "invalid", "pending"])
+def test_choice_cannot_reuse_recipient_without_established_evidence(monkeypatch, proof):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        started = send(client, script, "۵۰۰ هزار تومان به علی منتقل کن", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی"),
+        ])
+        task = TaskState.model_validate(started["state"]["tasks"][0])
+        method = next(item for item in started["actions"] if item["text"] == "کارت به کارت")
+        evidence = dict(task.evidence)
+        if proof == "missing":
+            del evidence["recipient"]
+        elif proof == "invalid":
+            evidence["recipient"] = evidence["recipient"].model_copy(update={"value": "مریم"})
+        else:
+            task = task.model_copy(update={
+                "pending_inputs": [*task.pending_inputs, PendingInput(field="recipient", reason="NO_MATCH")],
+            })
+        task = task.model_copy(update={"evidence": evidence})
+        context = RequestContext(request_id="r-bound", session_id=task.session_id, customer_id=task.customer_id)
+        request = AgentRequest(context=context, message=method["text"])
+        choice = Interaction("action", task.task_id, task.revision, "message",
+                             "transfer_method", method["text"], "CARD_TO_CARD")
+        arguments = MoneyTransferInput(task_id=task.task_id, recipient="علی", transfer_method="CARD_TO_CARD")
+        token = current_interaction.set(BoundInteraction(task.session_id, context.request_id, choice))
+        try:
+            staged = stage_playground_arguments(request, arguments, task)
+            assert staged.error is None and staged.arguments.recipient == "علی"
+            issue = validate_playground_evidence(request, task.tool, staged.arguments, task)
+        finally:
+            current_interaction.reset(token)
+        assert issue.code == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert staged.argument_policy["recipient"]["classification"] == "unresolved"
+        assert staged.argument_policy["recipient"]["reason"] == (
+            "pending_field" if proof == "pending" else "no_matching_prior_evidence"
+        )
+
+
 def test_choice_funding_equivalence_prepares_canonical_card_but_does_not_authorize(monkeypatch):
     script = Script()
     with client_for(monkeypatch, script) as client:
@@ -1178,6 +1303,20 @@ def test_loan_choice_and_installment_date_are_scoped_to_selected_loan(monkeypatc
         assert task["data"]["loan_reference"] == MARRIAGE_LOAN
         assert task["data"]["installment_reference"] == task["evidence"]["installment_reference"]["value"] == MARRIAGE_INSTALLMENT
         assert task["pending_inputs"][0]["field"] == "source_reference" and len(script.chats()) == 4
+        funding = next(item for item in dated["actions"] if item["text"] == "حساب اصلی")
+        initial_balance = balance(client)
+        prepared = send(client, script, funding["text"], [
+            native("installment_payment", task_id=loan["task_id"], source_reference=MAIN_ACCOUNT,
+                   loan_reference="وام ازدواج", installment_reference="2026-02-01"),
+        ], funding["action"])
+        updated, = prepared["state"]["tasks"]
+        policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["argument_policy"]
+        for field in ("loan_reference", "installment_reference"):
+            assert policy[field]["classification"] == "reused_established_equivalent"
+            assert updated["data"][field] == task["data"][field]
+            assert updated["evidence"][field] == task["evidence"][field]
+        assert prepared["response"]["confirmations"]
+        assert len(script.chats()) == 5 and balance(client) == initial_balance
 
 
 def test_amount_choice_requires_unambiguous_equal_rials(monkeypatch):
@@ -1348,11 +1487,18 @@ def test_conflicting_method_does_not_clear_established_method_or_drop_new_fields
         omitted = send(client, script, "ادامه بده", [native("money_transfer", task_id=old["task_id"])])
         assert omitted["state"]["tasks"][0]["pending_inputs"][0]["reason"] == "METHOD_REAFFIRMATION_REQUIRED"
         assert omitted["response"]["confirmations"] == []
+        repeated = send(client, script, "ادامه بده", [
+            native("money_transfer", task_id=old["task_id"], transfer_method="PAYA"),
+        ])
+        policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["argument_policy"]
+        assert policy["transfer_method"]["prior_evidence_reason"] == "pending_field"
+        assert repeated["state"]["tasks"][0]["pending_inputs"][0]["reason"] == "METHOD_REAFFIRMATION_REQUIRED"
+        assert repeated["response"]["confirmations"] == []
         affirmed = send(client, script, "از طریق پایا", [
             native("money_transfer", task_id=old["task_id"], transfer_method="PAYA"),
         ])
         assert affirmed["response"]["confirmations"] and balance(client) == before
-        assert len(script.chats()) == 4
+        assert len(script.chats()) == 5
 
 
 def test_explicit_method_amendment_retires_old_confirmation(monkeypatch):

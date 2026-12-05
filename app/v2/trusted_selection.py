@@ -1,4 +1,4 @@
-"""Field-aware equivalence for an already bound, server-issued choice."""
+"""Field-aware equivalence for trusted choices and evidenced task arguments."""
 
 from .amount_normalization import normalize_amount
 from .banking_models import Card
@@ -22,19 +22,23 @@ def choice_is_current(choice, task):
 
 
 def selection_equivalence(bank, context, task, arguments, field, selected, proposed):
-    """Return a comparison method and reason without inventing or resolving a proposal by label alone."""
+    return argument_equivalence(bank, context, task, arguments, field, selected, proposed, selected_id=True)
+
+
+def argument_equivalence(bank, context, task, arguments, field, established, proposed, *, selected_id=False):
+    """Compare two representations against the same field-specific authority."""
     if proposed is None:
         return None, "selected_argument_missing"
-    exact = selected == proposed
+    exact = established == proposed
     if field == "amount":
-        left, right = normalize_amount(selected), normalize_amount(proposed)
+        left, right = normalize_amount(established), normalize_amount(proposed)
         if left.status != "RESOLVED" or right.status != "RESOLVED":
             return None, "amount_not_unambiguous"
         if left.amount_rial != right.amount_rial:
             return None, "different_amount"
         return ("exact" if exact else "equal_normalized_rial"), "equivalent"
-    if field == "transfer_method":
-        return ("exact", "equivalent") if exact else (None, "different_transfer_method")
+    if field in {"transfer_method", "source_type"}:
+        return ("exact", "equivalent") if exact else (None, "different_" + field)
     if bank is None:
         return None, "resolver_unavailable"
 
@@ -44,14 +48,16 @@ def selection_equivalence(bank, context, task, arguments, field, selected, propo
         candidates = recipient_candidates(bank, context)
     elif field in {"source", "source_reference"}:
         if balance_lookup:
-            established, proposed_type = task.data.source_type, arguments.source_type
-            if established and proposed_type and established != proposed_type:
+            established_type, proposed_type = task.data.source_type, arguments.source_type
+            if established_type and proposed_type and established_type != proposed_type:
                 return None, "source_type_conflict"
-            scope = established or proposed_type
+            scope = established_type or proposed_type
         candidates = source_candidates(bank, context, scope, balance_lookup=balance_lookup)
     elif field == "loan_reference":
         candidates = loan_candidates(bank, context)
     elif field == "installment_reference":
+        if any(pending.field == "loan_reference" for pending in task.pending_inputs):
+            return None, "loan_scope_unresolved"
         loan = task.data.resolved_loan_id or task.data.loan_reference
         loans = matching_references(loan, loan_candidates(bank, context)) if loan else {}
         if len(loans) != 1 or not next(iter(loans.values()))[0].selectable:
@@ -60,7 +66,14 @@ def selection_equivalence(bank, context, task, arguments, field, selected, propo
     else:
         return None, "unsupported_selection_field"
 
-    target = next((item for item in candidates if item.identifier == selected), None)
+    rules = {"source_type": scope, "qualified_recipient": field == "recipient", "compose_balance": balance_lookup}
+    if selected_id:
+        target = next((item for item in candidates if item.identifier == established), None)
+    else:
+        baseline = matching_references(established, candidates, **rules)
+        if len(baseline) != 1:
+            return None, "ambiguous_established_reference" if baseline else "unknown_established_reference"
+        target = next(iter(baseline.values()))[0]
     if target is None or not target.selectable:
         return None, "selected_reference_unavailable"
     if isinstance(target.record, Card) and not balance_lookup:
@@ -71,10 +84,9 @@ def selection_equivalence(bank, context, task, arguments, field, selected, propo
             return None, "selected_reference_unavailable"
     if exact:
         return "exact", "equivalent"
-    matches = matching_references(proposed, candidates, source_type=scope,
-                                  qualified_recipient=field == "recipient", compose_balance=balance_lookup)
+    matches = matching_references(proposed, candidates, **rules)
     if len(matches) != 1:
         return None, "ambiguous_reference" if matches else "unknown_reference"
-    if selected not in matches:
+    if target.identifier not in matches:
         return None, "different_reference"
-    return matches[selected][1], "equivalent"
+    return matches[target.identifier][1], "equivalent"
