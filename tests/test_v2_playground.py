@@ -14,9 +14,13 @@ from app.v2.banking_fixtures import (
     Scenario, make_bank_seed,
 )
 from app.v2.intelligence import UNSUPPORTED_REQUEST_ANSWER
+from app.v2.contracts import AgentRequest, RequestContext
 from app.v2.playground import Playground
+from app.v2.playground_evidence import BoundInteraction, Interaction, current_interaction, stage_playground_arguments
 from app.v2.ollama_provider import DEFAULT_MODEL
 from app.v2.persian_text import PersianTextUnavailable
+from app.v2.state import TaskState
+from app.v2.tools import MoneyTransferInput
 
 
 def native(name, **arguments):
@@ -1071,12 +1075,37 @@ def test_recipient_choice_requires_original_session_task_and_tool(monkeypatch):
             assert reply["response"]["error"]["code"] == "TASK_UNAVAILABLE"
             assert reply["state"]["tasks"] == started["state"]["tasks"]
         client.cookies.clear()
-        boot(client)
+        assert client.post("/api/v2/session").status_code == 200
         stale = client.post("/api/v2/messages", json={
             "request_id": str(uuid4()), "message": choice["text"], "action": choice["action"],
         })
         assert stale.status_code == 409 and stale.json()["detail"] == "STALE_INTERACTION"
         assert len(script.chats()) == 3
+
+
+@pytest.mark.parametrize("binding", ["revision", "session", "request"])
+def test_choice_staging_rejects_stale_internal_binding(monkeypatch, binding):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        started = send(client, script, "۵۰۰ هزار تومان منتقل کن", [native("money_transfer", amount="۵۰۰ هزار تومان")])
+        task = TaskState.model_validate(started["state"]["tasks"][0])
+        context = RequestContext(request_id="r-bound", session_id=task.session_id, customer_id=task.customer_id)
+        request = AgentRequest(context=context, message="علی")
+        choice = Interaction("action", task.task_id, task.revision + (binding == "revision"), "message",
+                             "recipient", "علی", ALI)
+        token = current_interaction.set(BoundInteraction(
+            "different-session" if binding == "session" else task.session_id,
+            "different-request" if binding == "request" else context.request_id,
+            choice,
+        ))
+        try:
+            arguments = MoneyTransferInput(task_id=task.task_id, recipient=ALI)
+            staged = stage_playground_arguments(request, arguments, task)
+        finally:
+            current_interaction.reset(token)
+        assert staged.error.code == "INTERACTION_PROPOSAL_MISMATCH"
+        assert staged.arguments is arguments
 
 
 def test_different_transfer_method_enum_is_not_equivalent_to_choice(monkeypatch):
