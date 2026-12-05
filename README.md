@@ -535,6 +535,29 @@ The Inspector retains the model answer in **Selected Tool Calls** and shows **Re
 
 For manual acceptance, use independent synthetic sessions for `آخرین تراکنشم رو بگو`, `نرخ ارز چقدره؟`, `سلام`, `میخوام کارت به کارت کنم`, `کارت به کارت نکن`, and `پایا بهتره یا ساتنا؟`. Compare the model answer and call count with the final policy. Then start a synthetic PAYA request with an amount and recipient and select one displayed funding option. If the model returns only text, check that the task, collected values, and original options remain available. If it returns a mismatched native proposal, inspect the separate validation code. Stop before financial confirmation.
 
+### V2.7.6.0 Intelligence semantic contract
+
+The native catalog now distinguishes current balance inquiries from transaction retrieval and history, and installment payments from general loan inquiries. Call the original banking tool to start an intended operation, continue collecting details, or answer a pending clarification, even when every business argument is missing. Use `update_task` for explicit corrections to established values. Confirmation and cancellation require the explicitly targeted task and the corresponding user intent. The Backend controls clarification, approval and execution.
+
+Use field-specific extraction. Preserve monetary wording, scale and ambiguity, meaningful recipient and destination qualifiers, exact personal names, dates, masked references, and authoritative IDs. For account, card, funding, and loan references, keep identifying terms and remove only non-identifying grammar. Supply a source type or transfer method only when established by the request or targeted task. Recipient and funding qualifiers alone supply no rail. Omit unknown optional arguments. For an offered selection use its exact task ID and `selected_value` when present. A confirmation projection supplies the task ID and field. The Backend remains responsible for evidence and identity resolution.
+
+**Known Backend compatibility limits.** A scoped short balance reference such as `اصلی` can match a qualified registered account label and ground against a supported possessive span. The matcher does not compose all short aliases with possessives or derivational variants. In particular, `حقوق` from `حقوقیمو` can fail grounding, while scoped `حقوقی` or `کارت حقوقی` can match the registered alias. A literal unknown reference can reach the resolver as an explicit no-match, but a shortened unknown reference that requires morphological grounding can be omitted before resolution. Unqualified funding references do not get the balance tool’s typed short-alias expansion. Loan and installment evidence remains literal, and the resolver has no general short-loan-name, ordinal, or date interpretation. Destination qualifiers must match the registered destination type. These limits can produce clarification even when the extracted meaning is reasonable. The exact selection contract, overlapping State field-status projections, and the four-string conversational allowlist remain in place. The separate dialogue-act and response-category contract is deferred.
+
+**Manual evaluation.** With the configured compact V2 Playground, use fresh synthetic sessions for A–I. For J, select an option shown on a pending task. In **Advanced Diagnostics**, record the exact prompt version, raw native proposal, structural result, evidence span, effective arguments, and resolver outcome separately. Stop before any financial confirmation. A mocked proposal establishes contract compatibility only. Actual model accuracy and Backend completion are separate observations.
+
+| Case | Synthetic input | Expected Intelligence proposal |
+| --- | --- | --- |
+| A | موجودی کارت حقوقیمو بگو | `balance(source_type="card", source_reference="حقوق")` or an equivalent identifying reference |
+| B | موجودی حساب اصلیامو بگو | `balance(source_type="account", source_reference="اصلی")` |
+| C | میخوام کارت به کارت کنم | `money_transfer(transfer_method="CARD_TO_CARD")` |
+| D | میخوام پول انتقال بدم | `money_transfer({})` |
+| E | ۵۰۰ هزار تومن با پایا بزن به حساب علی | `money_transfer(amount="۵۰۰ هزار تومن", recipient="حساب علی", transfer_method="PAYA")` |
+| F | قسط وام ازدواجم رو پرداخت کن | `installment_payment(loan_reference="ازدواج")` |
+| G | آخرین تراکنشم رو بگو | No native call. Reply exactly `در حال حاضر این درخواست پشتیبانی نمی‌شود.` |
+| H | کارت به کارت نکن | No new transfer, unrelated cancellation, or execution. Acknowledgment handling remains under the current renderer. |
+| I | ۵۰ تومن انتقال بده | `money_transfer(amount="۵۰ تومن")`, leaving scale interpretation to the Backend |
+| J | Valid server-issued choice on a pending task | Original banking tool with the exact existing task ID and selected value |
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |

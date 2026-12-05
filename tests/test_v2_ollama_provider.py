@@ -73,16 +73,17 @@ def test_registry_schema_and_native_defaults():
     assert update["additionalProperties"] is False and set(update["required"]) == {"task_id", "changes"}
     assert len(update["properties"]["changes"]["oneOf"]) == 3
     assert update["properties"]["changes"]["discriminator"]["propertyName"] == "tool"
-    assert "Only the established fields" in update["properties"]["changes"]["description"]
+    assert "only established fields" in update["properties"]["changes"]["description"]
     assert all(item["additionalProperties"] is False for item in update["$defs"].values())
     amount = definitions["money_transfer"]["properties"]["amount"]
     assert {"type": "null"} in amount["anyOf"]
-    assert amount["default"] is None and "Do not calculate or convert it." in amount["description"]
+    assert amount["default"] is None and "Do not calculate, convert, reinterpret, or guess it." in amount["description"]
     assert update["$defs"]["TransferChanges"]["properties"]["amount"]["description"] == amount["description"]
     method = definitions["money_transfer"]["properties"]["transfer_method"]
     assert method["anyOf"][0]["enum"] == ["CARD_TO_CARD", "PAYA", "SATNA", "INTERNAL_TRANSFER"]
     transfer = next(tool["function"] for tool in payload["tools"] if tool["function"]["name"] == "money_transfer")
-    assert "Do not use update_task merely to fill missing or unresolved information." in transfer["description"]
+    assert "even if all business fields are missing" in transfer["description"]
+    assert "The proposal does not authorize execution." in transfer["description"]
 
 
 @pytest.mark.parametrize("answer,calls", [
@@ -274,7 +275,10 @@ def test_runtime_order_trace_and_financial_gate():
         assert [item["role"] for item in messages] == ["system", "user", "assistant", "user", "user"]
         assert messages[0]["content"] == SYSTEM_PROMPT
         assert messages[0]["content"].endswith(UNSUPPORTED_REQUEST_ANSWER)
-        assert trace.stages["prompt_version"] == PROMPT_VERSION
+        assert trace.stages["prompt_version"] == PROMPT_VERSION == "v2.7.6.0"
+        assert "exact selected_value" in messages[0]["content"]
+        assert "no empty strings, placeholders, or invented values" in messages[0]["content"]
+        assert len(calls) == 3
         assert trace.stages["llm_request"]["messages"][0]["content"] == messages[0]["content"]
         assert [item["content"] for item in messages].count("پیام آزمایشی انتقال") == 1
 

@@ -21,6 +21,61 @@ def test_registry_defines_all_six_tools_from_their_input_models():
         registry.get("execute_transfer")
 
 
+def test_model_facing_descriptions_distinguish_capabilities_and_fields():
+    registry = initial_registry()
+    tools = {definition.name: definition for definition in registry.definitions()}
+    for tool_name, fragments in {
+        "balance": ("current balance", "unspecified source", "Transaction retrieval and history"),
+        "money_transfer": ("even if all business fields are missing", "does not authorize execution"),
+        "installment_payment": ("even with missing loan", "General loan and account inquiries"),
+        "update_task": ("explicit correction to an established value", "original banking tool to fill missing"),
+        "confirm_task": ("explicit user approval", "previously presented operation summary", "independently"),
+        "cancel_task": ("explicitly requests cancellation", "Negation alone"),
+    }.items():
+        assert all(fragment in tools[tool_name].description for fragment in fragments)
+
+    for tool_name, field_fragments in {
+        "balance": {"source_type": "Omit if unknown", "source_reference": "non-identifying possessive"},
+        "money_transfer": {"amount": "unit, scale, and ambiguity", "recipient": "Preserve exact personal names",
+                           "transfer_method": "references alone do not establish", "source": "meaningful qualifiers"},
+        "installment_payment": {"loan_reference": "distinctions between loans",
+                                "installment_reference": "do not reinterpret dates",
+                                "source_reference": "meaningful qualifiers"},
+    }.items():
+        properties = tools[tool_name].parameters["properties"]
+        assert "Exact targeted" in properties["task_id"]["description"]
+        assert tools[tool_name].parameters.get("required", []) == []
+        for field, fragment in field_fragments.items():
+            assert fragment in properties[field]["description"]
+            assert {"type": "null"} in properties[field]["anyOf"]
+            assert properties[field]["default"] is None
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    pytest.param("balance", {"source_type": "card", "source_reference": "حقوق"}, id="semantic-card-A"),
+    pytest.param("balance", {"source_type": "account", "source_reference": "اصلی"}, id="semantic-account-B"),
+    pytest.param("money_transfer", {"transfer_method": "CARD_TO_CARD"}, id="rail-only-C"),
+    pytest.param("money_transfer", {}, id="incomplete-D"),
+    pytest.param("money_transfer", {"amount": "۵۰۰ هزار تومن", "recipient": "حساب علی", "transfer_method": "PAYA"},
+                 id="qualified-recipient-E"),
+    pytest.param("installment_payment", {"loan_reference": "ازدواج"}, id="semantic-loan-F"),
+    pytest.param("money_transfer", {"amount": "۵۰ تومن"}, id="ambiguous-amount-I"),
+    pytest.param("money_transfer", {"task_id": "SYN-TASK-EXACT", "source": "SYN-CARD-SALARY"},
+                 id="exact-selected-value-J"),
+])
+def test_manual_evaluation_proposals_fit_typed_inputs_without_rewriting(tool, arguments):
+    parsed = initial_registry().get(tool).validate_arguments(arguments)
+    assert parsed.model_dump(exclude_none=True) == arguments
+
+
+@pytest.mark.parametrize(("name", "field"), [
+    ("balance", "source_reference"), ("money_transfer", "recipient"), ("installment_payment", "loan_reference"),
+])
+def test_blank_optional_arguments_remain_invalid(name, field):
+    with pytest.raises(ValidationError):
+        initial_registry().get(name).validate_arguments({field: ""})
+
+
 @pytest.mark.parametrize("name", ["balance", "money_transfer", "installment_payment"])
 def test_incomplete_banking_inputs_are_valid(name):
     tool = initial_registry().get(name)
