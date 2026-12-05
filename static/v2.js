@@ -122,6 +122,7 @@ function data(key, value) {
 }
 
 const captureStatus = {
+  withheld_sensitive_destination: "Response capture withheld because the model proposed a potentially private destination number.",
   disabled: "Exact raw capture is disabled.",
   oversized: "The complete body exceeded the capture limit.",
   expired: "The exact body expired from the retention window.",

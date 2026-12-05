@@ -4,14 +4,14 @@ from .banking import ExecutionStatus
 from .contracts import AgentResponse
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
-from .reference_resolution import generic_source_type
-from .state import BalanceTaskData, TaskStatus
+from .reference_resolution import generic_source_type, recipient_name_and_qualifier
+from .state import BalanceTaskData, TaskStatus, TransferTaskData
 from .tools import BalanceResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 
 
 QUESTIONS = {
-    "amount": "مبلغ دقیق چقدر است؟", "recipient": "برای چه کسی؟",
+    "amount": "مبلغ دقیق چقدر است؟", "recipient": "برای چه کسی انتقال دهم؟",
     "transfer_method": "با چه روشی؟", "source": "از کدام حساب یا کارت؟",
     "source_reference": "از کدام حساب یا کارت؟", "loan_reference": "کدام وام؟",
     "installment_reference": "کدام قسط؟",
@@ -48,6 +48,33 @@ def _balance_source_prompt(task, pending):
     return f"موجودی کدام {noun} را می‌خواهید؟" if noun else QUESTIONS["source_reference"]
 
 
+def _transfer_recipient_prompt(task, pending):
+    reason = pending.reason
+    if reason == "AMBIGUOUS_REFERENCE":
+        return "چند گیرنده با این نام پیدا شد. لطفاً گیرنده موردنظر را مشخص کنید."
+    if reason == "INCOMPATIBLE_DESTINATION":
+        return "این گیرنده مقصد ثبت‌شده‌ای با نوع درخواستی ندارد. نوع مقصد یا گیرنده را مشخص کنید."
+    if reason == "DESTINATION_VALIDATION_UNAVAILABLE":
+        return "شناسهٔ آزمایشی فقط در همین درخواست نگه داشته شد. اعتبارسنجی یا انتقال به مقصد ثبت‌نشده در این مرحله در دسترس نیست."
+    collection = task.data.destination_collection
+    if collection is None:
+        if reason == "INVALID_DESTINATION_DETAILS":
+            return "مرجع مقصد قابل استفاده نیست. لطفاً نام گیرنده یا مرجع ثبت‌شدهٔ او را مشخص کنید."
+        return QUESTIONS["recipient"]
+    prompt = {
+        "card": "لطفاً برای شماره کارت مقصد فقط شناسهٔ آزمایشی مانند SYN-DEST-CARD-0001 وارد کنید.",
+        "account": "لطفاً برای شماره حساب مقصد فقط شناسهٔ آزمایشی مانند SYN-DEST-ACCOUNT-0001 وارد کنید.",
+    }.get(collection.qualifier, "لطفاً نوع مقصد و شناسهٔ آزمایشی کارت یا حساب مقصد را وارد کنید.")
+    if reason == "INVALID_DESTINATION_DETAILS":
+        return "شناسهٔ مقصد معتبر یا با نوع مقصد سازگار نیست. " + prompt
+    evidence = task.evidence.get("recipient")
+    if evidence and evidence.value == task.data.recipient:
+        name, _ = recipient_name_and_qualifier(evidence.value)
+        if eligible_reference_text(name):
+            return f"{name} در فهرست گیرندگان ثبت‌شده شما پیدا نشد. {prompt}"
+    return "گیرنده در فهرست گیرندگان ثبت‌شده شما پیدا نشد. " + prompt
+
+
 def _answer_only(answer, state, selection):
     text = answer.strip() if answer else ""
     if state is not None and selection:
@@ -75,6 +102,10 @@ def _answer_only(answer, state, selection):
             item.field == focus.awaiting_field for item in task.pending_inputs
         ):
             question = QUESTIONS.get(focus.awaiting_field, "اطلاعات این کار را مشخص کنید.")
+            if isinstance(task.data, TransferTaskData) and task.data.destination_collection is not None:
+                pending = next(item for item in task.pending_inputs if item.field == focus.awaiting_field)
+                if pending.field == "recipient":
+                    question = _transfer_recipient_prompt(task, pending)
             return (f"{_PROCESSING_FAILURE} اگر می‌خواهید کار قبلی را ادامه دهید، {question}",
                     "pending_task_clarification", "unrecognized_answer_only")
     return _PROCESSING_FAILURE, "unusable_answer_only", "unrecognized_answer_only"
@@ -108,6 +139,8 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                 task = workflow.proposed_task
                 if pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
                     question = _balance_source_prompt(task, pending)
+                elif pending.field == "recipient" and task and isinstance(task.data, TransferTaskData):
+                    question = _transfer_recipient_prompt(task, pending)
                 elif pending.reason == METHOD_REAFFIRMATION_REQUIRED:
                     question = "روش ثبت‌شدهٔ انتقال را دوباره مشخص کنید، یا صریح بگویید به چه روشی تغییر کند."
                 else:
@@ -128,7 +161,10 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             lines.append("کار لغو شد.")
         elif result.error is not None:
             rendered_outcomes.append(result.error.code)
-            if any(item.status == "INELIGIBLE_REFERENCE" for item in workflow.reference_resolutions):
+            if any(item.field == "recipient" and item.status == "INELIGIBLE_REFERENCE"
+                   for item in workflow.reference_resolutions):
+                lines.append("گیرندهٔ انتخاب‌شده برای انتقال در دسترس نیست.")
+            elif any(item.status == "INELIGIBLE_REFERENCE" for item in workflow.reference_resolutions):
                 lines.append("این حساب یا کارت برای استعلام موجودی در دسترس نیست.")
             else:
                 lines.append("انجام این کار با خطا روبه‌رو شد.")

@@ -11,6 +11,7 @@ from .banking import InstallmentExecutionArguments, TransferExecutionArguments
 from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
+from .destination_collection import synthetic_destination_span, synthetic_destination_type
 from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key
 from .reference_resolution import matching_references, source_candidates
 from .runtime import StagedArguments
@@ -137,6 +138,11 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
         )
         if span is None:
             return None, None, reason
+    elif field == "recipient" and synthetic_destination_type(value) is not None:
+        offsets = synthetic_destination_span(request.message, value)
+        if offsets is None:
+            return None, None, "no_exact_destination_span"
+        span = EvidenceSpan(*offsets, value, "exact_synthetic_destination")
     else:
         span = _source_span(request.message, value, reference=field != "amount",
                             possessive=field in {"source", "source_reference"})
@@ -171,7 +177,8 @@ def _prepared_is_grounded(task, *, require_confirmation=True):
     if any(field not in task.evidence or task.evidence[field].value != getattr(data, field) for field in fields):
         return False
     if isinstance(args, TransferExecutionArguments):
-        return (args.amount_rial == normalize_amount(data.amount).amount_rial == data.amount_rial
+        return (data.destination_collection is None
+                and args.amount_rial == normalize_amount(data.amount).amount_rial == data.amount_rial
                 and args.destination_id == data.resolved_destination_id
                 and args.source_account_id == data.resolved_source_account_id and args.method == data.transfer_method)
     return (isinstance(args, InstallmentExecutionArguments) and args.loan_id == data.resolved_loan_id

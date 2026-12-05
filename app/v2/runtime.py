@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
+from .destination_collection import contains_private_destination_number
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
@@ -134,6 +135,11 @@ class AgentRuntime:
         except (ValueError, TypeError):
             return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
                                          "INVALID_INTELLIGENCE_OUTPUT", "پاسخ مدل قابل استفاده نیست.")
+        if self._contains_private_destination_output(response, state):
+            trace.raw_response_body = None
+            trace.stages["transport_response"] = "withheld_sensitive_destination"
+            return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
+                                         "SENSITIVE_DESTINATION_OUTPUT", "برای مقصد فقط شناسهٔ آزمایشی وارد کنید.")
         trace.intelligence_output = response
         structural = list(preflight(state, response.tool_calls, self.registry))
         batch = []
@@ -340,6 +346,27 @@ class AgentRuntime:
     def _check_result(call, result):
         if (result.result.call_id, result.result.tool) != (call.call_id, call.name):
             raise ValueError("Tool result correlation mismatch.")
+
+    @staticmethod
+    def _contains_private_destination_output(response, state):
+        for call in response.tool_calls:
+            arguments = call.arguments
+            if call.name == "update_task":
+                arguments = arguments.get("changes")
+                if not isinstance(arguments, dict) or arguments.get("tool") != "money_transfer":
+                    continue
+            elif call.name != "money_transfer":
+                continue
+            reference = arguments.get("recipient")
+            if isinstance(reference, str) and contains_private_destination_number(reference):
+                return True
+        collecting = any(
+            getattr(task.data, "destination_collection", None) is not None
+            and task.status == Status.COLLECTING_INFORMATION
+            and any(item.field == "recipient" for item in task.pending_inputs)
+            for task in state.tasks
+        )
+        return bool(collecting and response.answer and contains_private_destination_number(response.answer))
 
     def _semantic_error(self, request, call, args, task):
         try:

@@ -394,7 +394,7 @@ def test_financial_preparation_resolves_sources_and_loan_without_posting():
     assert transfer.prepared_summary.operation.arguments.source_account_id == MAIN_ACCOUNT
     assert transfer.proposed_task.data.source == "حساب اصلی‌ام"
     recipient = prepare_transfer(registry, recipient="علیم")
-    assert recipient.result.required_inputs[0].reason == "NO_MATCH"
+    assert recipient.result.required_inputs[0].reason == "DESTINATION_DETAILS_REQUIRED"
     installment = invoke(registry, "installment_payment", {
         "loan_reference": "وام ازدواجم", "installment_reference": MARRIAGE_INSTALLMENT,
         "source_reference": "حساب اصلی من",
@@ -455,16 +455,16 @@ def test_scoped_alias_and_exact_text_collision_include_restricted_candidate():
 @pytest.mark.parametrize("recipient, status, method, pending", [
     ("علی", "RESOLVED", "label_or_alias", "transfer_method"),
     ("حساب علی", "RESOLVED", "destination_qualifier", "transfer_method"),
-    ("کارت علی", "NO_MATCH", None, "recipient"),
-    ("حساب مریم", "NO_MATCH", None, "recipient"),
-    ("حساب ناشناس", "NO_MATCH", None, "recipient"),
-    ("حساب گیرنده نمونه دوم", "NO_MATCH", None, "recipient"),
+    ("کارت علی", "INCOMPATIBLE_DESTINATION", None, "recipient"),
+    ("حساب مریم", "INCOMPATIBLE_DESTINATION", None, "recipient"),
+    ("حساب ناشناس", "UNREGISTERED_RECIPIENT", None, "recipient"),
+    ("SYN-RECIPIENT-OTHER", "INVALID_DESTINATION_DETAILS", None, "recipient"),
 ])
 def test_qualified_recipient_requires_authoritative_destination_type(recipient, status, method, pending):
     _, store, registry = bank_and_tools()
     before = store.snapshot()
     result = prepare_transfer(registry, recipient=recipient, transfer_method=None)
-    resolved, = result.reference_resolutions
+    resolved = result.reference_resolutions[0]
     assert (resolved.status, resolved.match_method) == (status, method)
     assert result.result.required_inputs[0].field == pending
     assert result.proposed_task.data.transfer_method is None

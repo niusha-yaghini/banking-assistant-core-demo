@@ -11,7 +11,7 @@ from pydantic import Field, JsonValue
 from .banking import ExecutionStatus
 from .contracts import BankingTool, Contract, Identifier, Text
 from .intelligence import LLMMessage, ToolDefinition
-from .state import SessionState, TaskRevision, TaskStatus
+from .state import SessionState, TaskRevision, TaskStatus, TransferTaskData
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
 from .tools import BalanceResultData, ToolResultStatus
@@ -140,6 +140,9 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
     for task in eligible.values():
         fields = {name: getattr(task.data, name) for name in _COLLECTION_FIELDS[task.tool]}
         pending = {item.field: item.reason for item in task.pending_inputs}
+        collected = {name: value for name, value in fields.items() if value is not None and name not in pending}
+        if isinstance(task.data, TransferTaskData) and task.data.destination_collection is not None:
+            collected["recipient"] = task.data.recipient
         tools = ["update_task", "cancel_task"]
         if task.status != TaskStatus.AWAITING_CONFIRMATION:
             tools.insert(0, task.tool)
@@ -148,7 +151,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             tools.append("confirm_task")
         tasks.append(ContextTask(
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
-            collected_fields={name: value for name, value in fields.items() if value is not None and name not in pending},
+            collected_fields=collected,
             missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"],
             unresolved_fields=[name for name in pending if fields.get(name) is not None
                                or not pending[name].startswith("MISSING")],

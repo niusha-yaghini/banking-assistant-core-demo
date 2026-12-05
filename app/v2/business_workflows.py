@@ -7,9 +7,16 @@ from .banking import (
 )
 from .banking_models import Account, Card, Installment, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
+from .destination_collection import synthetic_destination_type
 from .financial_diagnostics import active_confirmation
-from .reference_resolution import NeedInput, Reference, generic_source_type, require_reference, source_candidates
-from .state import BalanceTaskData, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData
+from .persian_text import eligible_reference_text
+from .reference_resolution import (
+    NeedInput, Reference, ReferenceResolution, generic_source_type, matching_references, recipient_name_and_qualifier,
+    require_reference, source_candidates,
+)
+from .state import (
+    BalanceTaskData, DestinationCollection, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData,
+)
 from .tools import (
     BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
@@ -101,7 +108,7 @@ class _BankingWorkflow:
                 if previous is not None and previous != value and not self._can_fill(task, field, previous, value):
                     raise _error(ErrorCategory.STATE_CONFLICT, "AMENDMENT_REQUIRED",
                                  "Use an explicit amendment to replace existing information.")
-            return self._advance(context, self._merge(task, changes), task)
+            return self._advance(context, self._merge_resume(task, changes), task)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
 
@@ -127,6 +134,9 @@ class _BankingWorkflow:
             "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
             "pending_inputs": [], "prepared_operation": None, "confirmation": None,
         })
+
+    def _merge_resume(self, task: TaskState, changes: dict) -> TaskState:
+        return self._merge(task, changes)
 
     def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges) -> WorkflowResult:
         try:
@@ -294,6 +304,52 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         "amount": ("amount_rial",), "recipient": ("resolved_destination_id",), "source": ("resolved_source_account_id",),
     }
 
+    def _can_fill(self, task, field, previous, value):
+        collection = task.data.destination_collection
+        if field == "recipient" and collection is not None and collection.status == "VALIDATION_UNAVAILABLE":
+            return False
+        return super()._can_fill(task, field, previous, value)
+
+    def _merge(self, task, changes):
+        draft = super()._merge(task, changes)
+        if "recipient" in changes and changes["recipient"] != task.data.recipient:
+            return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": None})})
+        return draft
+
+    def _merge_resume(self, task, changes):
+        collection = task.data.destination_collection
+        reference = changes.get("recipient")
+        if collection is None or reference is None or reference == task.data.recipient:
+            return super()._merge_resume(task, changes)
+        # Resolve the pending field without replacing the name or creating a banking identity.
+        kind = synthetic_destination_type(reference)
+        valid = kind is not None and (collection.qualifier is None or kind == collection.qualifier)
+        collection = DestinationCollection(
+            qualifier=(collection.qualifier or kind) if valid else collection.qualifier,
+            status="VALIDATION_UNAVAILABLE" if valid else "INVALID_DETAILS",
+            synthetic_reference=reference if valid else None,
+        )
+        draft = self._merge(task, {key: value for key, value in changes.items() if key != "recipient"})
+        return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": collection})})
+
+    def _destination_pending(self, context, draft, original, amount_rial, collection):
+        if collection.status == "DETAILS_REQUIRED":
+            reason = {
+                "card": "DESTINATION_CARD_REQUIRED", "account": "DESTINATION_ACCOUNT_REQUIRED",
+            }.get(collection.qualifier, "DESTINATION_DETAILS_REQUIRED")
+        else:
+            reason = "INVALID_DESTINATION_DETAILS" if collection.status == "INVALID_DETAILS" else "DESTINATION_VALIDATION_UNAVAILABLE"
+        context.reference_resolutions.append(ReferenceResolution(
+            field="destination_details", effective_reference=collection.synthetic_reference, normalized_reference=None,
+            status="DESTINATION_DETAILS_REQUIRED" if collection.status == "DETAILS_REQUIRED" else reason,
+        ))
+        pending = PendingInput(field="recipient", reason=reason)
+        data = draft.data.model_copy(update={"destination_collection": collection, "amount_rial": amount_rial})
+        collecting = draft.model_copy(update={
+            "data": data, "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [pending],
+        })
+        return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
+
     def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         data = draft.data
         assert isinstance(data, TransferTaskData)
@@ -307,12 +363,37 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             raise NeedInput(PendingInput(field="amount", reason=amount.status), ToolResultStatus.NEEDS_CLARIFICATION)
         if amount.amount_rial is None:
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
-        recipient = require_reference("recipient", data.recipient, [
+        if data.destination_collection is not None:
+            return self._destination_pending(context, draft, original, amount.amount_rial, data.destination_collection)
+        candidates = [
             Reference(item.recipient_id, item.name, item, selectable=item.active,
                       destination_types=("account",) if isinstance(item.destination, InternalDestination) else ())
             for item in self._bank.get_customer_recipients(context.request)
-        ], diagnostics=context.reference_resolutions, qualified_recipient=True)
+        ]
+        try:
+            recipient = require_reference("recipient", data.recipient, candidates,
+                                          diagnostics=context.reference_resolutions, qualified_recipient=True)
+        except NeedInput as need:
+            if need.pending.reason != "NO_MATCH" or data.recipient is None:
+                raise
+            name, qualifier = recipient_name_and_qualifier(data.recipient)
+            if qualifier and matching_references(name, candidates):
+                reason = "INCOMPATIBLE_DESTINATION"
+            elif not eligible_reference_text(name) or name in {"حساب", "کارت"}:
+                reason = "INVALID_DESTINATION_DETAILS"
+            else:
+                context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(
+                    update={"status": "UNREGISTERED_RECIPIENT"},
+                )
+                return self._destination_pending(
+                    context, draft, original, amount.amount_rial, DestinationCollection(qualifier=qualifier),
+                )
+            context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(update={"status": reason})
+            raise NeedInput(PendingInput(field="recipient", reason=reason), ToolResultStatus.NEEDS_CLARIFICATION) from None
         if not recipient.active:
+            context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(
+                update={"status": "INELIGIBLE_REFERENCE"},
+            )
             raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
         if data.transfer_method is None:
             options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()]

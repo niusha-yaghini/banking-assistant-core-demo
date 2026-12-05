@@ -7,6 +7,7 @@ from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
 from .contracts import BankingTool, Contract, Identifier, ResponseOption, SourceType, Text, TransferMethod
+from .destination_collection import synthetic_destination_type
 
 
 TaskRevision = Annotated[int, Field(ge=1)]
@@ -62,6 +63,22 @@ class BalanceTaskData(Contract):
     resolved_account_id: Identifier | None = None
 
 
+class DestinationCollection(Contract):
+    qualifier: SourceType | None = None
+    status: Literal["DETAILS_REQUIRED", "INVALID_DETAILS", "VALIDATION_UNAVAILABLE"] = "DETAILS_REQUIRED"
+    synthetic_reference: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_collection(self):
+        if self.status == "VALIDATION_UNAVAILABLE":
+            kind = synthetic_destination_type(self.synthetic_reference or "")
+            if kind is None or (self.qualifier is not None and kind != self.qualifier):
+                raise ValueError("Collected details require a compatible synthetic reference.")
+        elif self.synthetic_reference is not None:
+            raise ValueError("Store destination details only after synthetic format checks.")
+        return self
+
+
 class TransferTaskData(Contract):
     tool: Literal["money_transfer"] = "money_transfer"
     amount: Text | None = None
@@ -71,6 +88,7 @@ class TransferTaskData(Contract):
     source: Text | None = None
     resolved_source_account_id: Identifier | None = None
     resolved_destination_id: Identifier | None = None
+    destination_collection: DestinationCollection | None = None
 
 
 class InstallmentTaskData(Contract):
@@ -112,6 +130,11 @@ class TaskState(Contract):
     def check_binding(self):
         if self.data.tool != self.tool:
             raise ValueError("Task data must match the banking tool.")
+        if isinstance(self.data, TransferTaskData) and self.data.destination_collection is not None:
+            if (self.data.recipient is None or self.data.resolved_destination_id is not None
+                    or self.status not in {TaskStatus.COLLECTING_INFORMATION, TaskStatus.CANCELLED}
+                    or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))):
+                raise ValueError("An unverified destination can only be collected or cancelled.")
         if self.execution is not None and (
             self.execution.status == ExecutionStatus.UNKNOWN and self.status != TaskStatus.RECONCILIATION_REQUIRED
             or self.execution.status == ExecutionStatus.PENDING

@@ -190,6 +190,12 @@ const studioViews = (() => {
       }
       if (result) {
         card.append(node("span", result.status, "badge"));
+        const destination = trace.stages["workflow_" + index]?.proposed_task?.data?.destination_collection;
+        if (destination) card.append(detail("Destination collection", table(null, [
+          ["Qualifier", destination.qualifier ?? "Unspecified"],
+          ["Validation status", destination.status],
+          ["Synthetic details", destination.synthetic_reference ? "Collected · unverified" : "Not collected"],
+        ])));
         const balance = result.data?.balance ?? (result.data?.kind === "balance" ? result.data : null);
         const execution = result.data?.execution;
         const summary = trace.stages["workflow_" + index]?.prepared_summary;

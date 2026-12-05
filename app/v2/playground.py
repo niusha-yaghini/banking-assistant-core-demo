@@ -17,6 +17,7 @@ from .banking_fixtures import PRIMARY_CUSTOMER, Scenario, make_bank_seed
 from .banking_simulator import BankingSimulator
 from .banking_store import BankingDataStore
 from .context import CONFIRMATION_PHRASE_PREFIX, InputProfile, project_tool_catalog
+from .destination_collection import contains_private_destination_number
 from .persian_text import load_persian_text
 from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
 from .intelligence import ProviderError
@@ -27,7 +28,7 @@ from .playground_evidence import (
     stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
-from .state import TaskStatus
+from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 
 _COOKIE = "niusha_v2"
@@ -229,6 +230,14 @@ class Playground:
             return {"response": old[1], **self.snapshot(session)}
         # Stale browser actions fail before inference; the supplied handle alone never approves a write.
         state = self.runtime.stores.load(session.scope())
+        collecting_destination = any(
+            isinstance(task.data, TransferTaskData) and task.data.destination_collection is not None
+            and task.status == TaskStatus.COLLECTING_INFORMATION
+            and any(item.field == "recipient" for item in task.pending_inputs)
+            for task in state.tasks
+        )
+        if contains_private_destination_number(payload.message, require_label=not collecting_destination):
+            raise HTTPException(422, detail="SENSITIVE_INPUT")
         if payload.action is not None:
             item = session.presentations.get(payload.action)
             if item is None or item.label != payload.message or not self.is_current(item, state):

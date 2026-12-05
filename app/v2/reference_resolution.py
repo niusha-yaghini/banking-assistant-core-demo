@@ -1,6 +1,7 @@
 """Deterministic matching over customer-scoped banking references."""
 
 from dataclasses import dataclass
+import re
 from typing import Generic, Literal, TypeVar
 
 from pydantic import Field
@@ -56,6 +57,8 @@ class ReferenceResolution(Contract):
     normalized_reference: str | None
     status: Literal[
         "RESOLVED", "MISSING_REFERENCE", "GENERIC_REFERENCE", "AMBIGUOUS_REFERENCE", "NO_MATCH", "INELIGIBLE_REFERENCE",
+        "UNREGISTERED_RECIPIENT", "INCOMPATIBLE_DESTINATION", "DESTINATION_DETAILS_REQUIRED", "INVALID_DESTINATION_DETAILS",
+        "DESTINATION_VALIDATION_UNAVAILABLE",
     ]
     match_method: Literal[
         "identifier", "label_or_alias", "possessive", "scoped_short", "destination_qualifier",
@@ -69,12 +72,9 @@ class ReferenceResolution(Contract):
 def _match_text(item, key, source_type, qualified_recipient):
     labels = {normalized_reference(label) for label in (item.label, *item.aliases)}
     if qualified_recipient:
-        prefix, _, remainder = key.partition(" ")
-        for destination_type, label in _TYPE_LABELS.items():
-            if prefix == label and remainder:
-                if destination_type in item.destination_types and remainder in labels:
-                    return "destination_qualifier"
-                return None
+        name, destination_type = recipient_name_and_qualifier(key)
+        if destination_type is not None:
+            return "destination_qualifier" if destination_type in item.destination_types and name in labels else None
     if key in labels or any(key == normalized_reference(alias) for alias in item.literal_aliases):
         return "label_or_alias"
     if item.possessive and any(key in possessive_forms(label) for label in labels):
@@ -85,6 +85,19 @@ def _match_text(item, key, source_type, qualified_recipient):
         if prefix + key in labels:
             return "scoped_short"
     return None
+
+
+def recipient_name_and_qualifier(reference: str) -> tuple[str, SourceType | None]:
+    """Parse only a proposed reference; preserve its name text."""
+    raw = reference.strip()
+    without_preposition = re.sub(r"^به[\s\u200c]+", "", raw, count=1)
+    pieces = re.split(r"[\s\u200c]+", without_preposition, maxsplit=1)
+    if len(pieces) == 2:
+        prefix = reference_key(pieces[0])
+        for kind, label in (("card", "کارت"), ("account", "حساب")):
+            if prefix == label:
+                return pieces[1], kind
+    return raw, None
 
 
 def _composed_balance_match(item, key, source_type):

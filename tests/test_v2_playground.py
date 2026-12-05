@@ -1301,7 +1301,7 @@ def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, m
 
 @pytest.mark.parametrize("reference, status, pending", [
     ("حساب علی", "RESOLVED", "transfer_method"),
-    ("کارت علی", "NO_MATCH", "recipient"),
+    ("کارت علی", "INCOMPATIBLE_DESTINATION", "recipient"),
 ])
 def test_qualified_transfer_reference_preserves_grounding_and_does_not_infer_rail(monkeypatch, reference, status, pending):
     script = Script()
@@ -1319,4 +1319,154 @@ def test_qualified_transfer_reference_preserves_grounding_and_does_not_infer_rai
         assert trace["stages"]["preflight"][0]["effective_arguments"]["recipient"] == reference
         assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
         assert trace["stages"]["inference_invocations"] == 1
+
+
+def test_unregistered_card_recipient_keeps_amount_and_collects_only_synthetic_details(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, input_profile="compact") as client:
+        boot(client)
+        before = client.get("/api/v2/banking").json()
+        started = send(client, script, "500 تومن انتقال بده", [native("money_transfer", amount="500 تومن")])
+        task_id = started["state"]["tasks"][0]["task_id"]
+        assert started["state"]["tasks"][0]["pending_inputs"][0]["reason"] == "AMBIGUOUS_SCALE"
+        missing = send(client, script, "۵۰۰ میلیون تومان", [
+            native("money_transfer", task_id=task_id, amount="۵۰۰ میلیون تومان"),
+        ])
+        assert missing["response"]["message"] == "برای چه کسی انتقال دهم؟"
+        assert {option["label"] for option in missing["response"]["options"]} == {"علی", "مریم", "رضا"}
+        unknown = send(client, script, "به کارت ساسان", [
+            native("money_transfer", task_id=task_id, recipient="کارت ساسان"),
+        ])
+        collecting, = unknown["state"]["tasks"]
+        assert collecting["task_id"] == task_id and collecting["status"] == "COLLECTING_INFORMATION"
+        assert collecting["data"]["amount"] == "۵۰۰ میلیون تومان"
+        assert collecting["data"]["amount_rial"] == 5_000_000_000
+        assert collecting["data"]["transfer_method"] is None
+        assert collecting["data"]["resolved_destination_id"] is None
+        assert collecting["data"]["recipient"] == collecting["evidence"]["recipient"]["original"] == "کارت ساسان"
+        assert collecting["data"]["destination_collection"] == {
+            "qualifier": "card", "status": "DETAILS_REQUIRED", "synthetic_reference": None,
+        }
+        assert collecting["pending_inputs"][0]["reason"] == "DESTINATION_CARD_REQUIRED"
+        assert unknown["response"]["message"].startswith("ساسان در فهرست گیرندگان ثبت‌شده شما پیدا نشد.")
+        assert "شماره کارت مقصد" in unknown["response"]["message"] and not unknown["response"]["options"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert [item["status"] for item in trace["stages"]["preflight"][0]["reference_resolutions"]] == [
+            "UNREGISTERED_RECIPIENT", "DESTINATION_DETAILS_REQUIRED",
+        ]
+
+        invalid = send(client, script, "SYN-DEST-ACCOUNT-0001", [
+            native("money_transfer", task_id=task_id, recipient="SYN-DEST-ACCOUNT-0001"),
+        ])
+        assert invalid["state"]["tasks"][0]["data"]["destination_collection"]["status"] == "INVALID_DETAILS"
+        assert invalid["state"]["tasks"][0]["data"]["destination_collection"]["synthetic_reference"] is None
+        details = send(client, script, "SYN-DEST-CARD-0001", [
+            native("money_transfer", task_id=task_id, recipient="SYN-DEST-CARD-0001"),
+        ])
+        task, = details["state"]["tasks"]
+        assert task["task_id"] == task_id and task["data"]["recipient"] == "کارت ساسان"
+        assert task["data"]["amount_rial"] == 5_000_000_000
+        assert task["data"]["destination_collection"] == {
+            "qualifier": "card", "status": "VALIDATION_UNAVAILABLE", "synthetic_reference": "SYN-DEST-CARD-0001",
+        }
+        assert task["data"]["resolved_destination_id"] is None and task["prepared_operation"] is None
+        assert "اعتبارسنجی یا انتقال" in details["response"]["message"] and not details["response"]["confirmations"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["logical_context"]["state"]["tasks"][0]["collected_fields"]["recipient"] == "کارت ساسان"
+        assert trace["stages"]["preflight"][0]["field_evidence"]["recipient"]["match_category"] == "exact_synthetic_destination"
+        denied = send(client, script, "تأیید می‌کنم", [native("confirm_task", task_id=task_id)])
+        assert denied["response"]["error"]["code"] == "TASK_UNAVAILABLE"
+        assert denied["state"]["tasks"][0] == task
+        assert client.get("/api/v2/banking").json() == before and len(script.chats()) == 6
+
+
+@pytest.mark.parametrize(("recipient", "qualifier", "reason", "prompt"), [
+    ("به حساب نرگس", "account", "DESTINATION_ACCOUNT_REQUIRED", "شماره حساب مقصد"),
+    ("نرگس", None, "DESTINATION_DETAILS_REQUIRED", "نوع مقصد"),
+])
+def test_new_destination_preserves_established_method_and_funding(monkeypatch, recipient, qualifier, reason, prompt):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = client.get("/api/v2/banking").json()
+        started = send(client, script, f"۵۰۰ هزار تومان با پایا از حساب اصلی {recipient} بفرست", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", transfer_method="PAYA", source="حساب اصلی",
+                   recipient=recipient),
+        ])
+        old, = started["state"]["tasks"]
+        assert old["data"]["destination_collection"]["qualifier"] == qualifier
+        assert old["pending_inputs"][0]["reason"] == reason and prompt in started["response"]["message"]
+        result = send(client, script, "SYN-DEST-ACCOUNT-N01", [
+            native("money_transfer", task_id=old["task_id"], recipient="SYN-DEST-ACCOUNT-N01"),
+        ])
+        task, = result["state"]["tasks"]
+        assert task["task_id"] == old["task_id"]
+        assert task["data"]["recipient"] == recipient and task["data"]["transfer_method"] == "PAYA"
+        assert task["data"]["amount"] == "۵۰۰ هزار تومان" and task["data"]["source"] == "حساب اصلی"
+        assert task["evidence"] == old["evidence"]
+        assert task["data"]["destination_collection"]["status"] == "VALIDATION_UNAVAILABLE"
+        assert task["prepared_operation"] is None and not result["response"]["confirmations"]
+        assert client.get("/api/v2/banking").json() == before and len(script.chats()) == 2
+
+
+@pytest.mark.parametrize(("scenario", "reference", "status", "choice_count"), [
+    (Scenario.AMBIGUOUS_DATA, "علی", "AMBIGUOUS_REFERENCE", 2),
+    (Scenario.NORMAL, "کارت علی", "INCOMPATIBLE_DESTINATION", 0),
+    (Scenario.NORMAL, "SYN-RECIPIENT-OTHER", "INVALID_DESTINATION_DETAILS", 0),
+])
+def test_recipient_resolution_does_not_open_collection_for_ineligible_references(
+    monkeypatch, scenario, reference, status, choice_count,
+):
+    script = Script()
+    with client_for(monkeypatch, script, scenario=scenario) as client:
+        boot(client)
+        turn = send(client, script, f"۵۰۰ هزار تومان به {reference} بفرست", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient=reference),
+        ])
+        assert turn["state"]["tasks"][0]["data"]["destination_collection"] is None
+        assert len(turn["response"]["options"]) == choice_count and not turn["response"]["confirmations"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
+
+
+def test_inactive_saved_recipient_does_not_open_destination_collection(monkeypatch):
+    seed = make_bank_seed()
+    recipient_id = "SYN-RECIPIENT-ALI"
+    seed.recipients[recipient_id] = seed.recipients[recipient_id].model_copy(update={"active": False})
+    monkeypatch.setattr("app.v2.playground.make_bank_seed", lambda _: seed)
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "۵۰۰ هزار تومان به علی بفرست", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی"),
+        ])
+        assert turn["response"]["message"] == "گیرندهٔ انتخاب‌شده برای انتقال در دسترس نیست."
+        assert turn["state"]["tasks"][0]["data"]["destination_collection"] is None
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == "INELIGIBLE_REFERENCE"
+
+
+def test_private_destination_numbers_stay_out_of_model_input_and_inspector(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "۵۰۰ هزار تومان به کارت ساسان بفرست", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="کارت ساسان"),
+        ])
+        task, = turn["state"]["tasks"]
+        blocked = client.post("/api/v2/messages", json={
+            "request_id": str(uuid4()), "message": "شماره کارت مقصد ۰۰۰۰.۰۰۰۰.۰۰۰۰.۰۰۰۰",
+        })
+        assert blocked.status_code == 422 and blocked.json()["detail"] == "SENSITIVE_INPUT"
+        assert len(script.chats()) == 1
+        protected = "0000.0000.0000.0000"
+        rejected = send(client, script, "شناسه مقصد", [
+            native("money_transfer", task_id=task["task_id"], recipient=protected),
+        ])
+        assert rejected["response"]["error"]["code"] == "SENSITIVE_DESTINATION_OUTPUT"
+        assert rejected["state"]["tasks"] == turn["state"]["tasks"]
+        inspection = client.get("/api/v2/trace").json()
+        assert inspection["transport"]["response"]["status"] == "withheld_sensitive_destination"
+        assert protected not in json.dumps(inspection)
+        assert len(script.chats()) == 2
         assert balance(client) == before

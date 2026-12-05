@@ -578,6 +578,18 @@ The Inspector displays the effective and normalized reference, matching method, 
 
 For manual acceptance, submit `موجودی حساب حقوقیمو بگو` in a fresh synthetic V2 session. Given `balance(source_type="account", source_reference="حقوقی")`, expect `scoped_short`, entity `SYN-ACCOUNT-SALARY`, and **120,000,000 rial**. In separate sessions, compare a proposal of `حقوقیمو` in account scope with `کارت حقوقیمو` in card scope and inspect the composed method and returned entity. Submit `موجودی کارت تجاری` to verify the not-found explanation and card choices. Compare `موجودی کارتم` for ordinary clarification. Keep the model output, lexical evidence, and authoritative resolution separate when recording results.
 
+### V2.7.6.0.3-A recipient resolution and destination collection
+
+A missing recipient offers the customer's eligible saved recipients. Ambiguous references offer eligible matching recipients only. Incompatible qualifiers and ineligible recipients get their own explanations. A grounded name absent from the customer's saved list is preserved on the task and opens destination collection without unrelated choices. Card and account qualifiers determine which details to request. They supply no transfer-method evidence. A foreign identifier is treated as unavailable, and the workflow never checks other customers' names or discloses whether a name exists elsewhere.
+
+The existing `money_transfer.recipient` parameter carries either the intended recipient or, during the explicitly targeted pending task, an exact synthetic destination token. The internal `destination_collection` record stores the qualifier, collection status, and only a compatible synthetic token. The original recipient and its evidence remain on the task together with the amount and other collected fields. The compact projection retains the recipient and pending reason without adding a new top-level input or tool parameter.
+
+Use identifiers such as `SYN-DEST-CARD-0001` and `SYN-DEST-ACCOUNT-0001` for synthetic collection. Format checks are limited to the reserved prefix, a bounded ASCII uppercase alphanumeric suffix, and agreement with the requested qualifier. The V2 Playground rejects potential personal numbers during destination collection before inference, and the Runtime withholds adapted model output containing potentially private destination numbers. These are conservative checks. Use synthetic data for all Playground messages and captures.
+
+A collected token has status `VALIDATION_UNAVAILABLE`. It identifies no registered beneficiary, verified holder, or authorized destination. Phase A creates no banking record, publishes no confirmation, and performs no transfer for an unregistered recipient. Saved-recipient preparation and financial safeguards remain in place. Phase B requires an agreed typed destination and independent validation contract plus simulator support for authorized unsaved settlements. Saving a beneficiary would require a separate explicit policy.
+
+For manual acceptance, start the configured V2 Playground and send `500 تومن انتقال بده`, `۵۰۰ میلیون تومان`, and `به کارت ساسان` in the same synthetic session. Check that the task ID and amount persist, that the response requests a synthetic card identifier, and that no saved-recipient options appear. Submit `SYN-DEST-ACCOUNT-0001` to see a type mismatch, then `SYN-DEST-CARD-0001` to see the validation-unavailable response. Verify that the Inspector shows no resolved destination, prepared summary, or confirmation and that Mock Banking Data is unchanged.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |
