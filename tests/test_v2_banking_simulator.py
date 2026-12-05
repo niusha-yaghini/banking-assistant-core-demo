@@ -108,7 +108,7 @@ def test_reads_are_customer_scoped_and_hide_foreign_resources(local_bank):
 
 def test_internal_transfer_moves_both_account_balances_and_replays(local_bank):
     bank, store = local_bank
-    args = transfer(card=MAIN_CARD)
+    args = transfer()
     assert bank.validate_transfer(context(), args).debit_rial == 20_000_000
     auth = grant(args)
     outcome = bank.execute_transfer(context(), auth)
@@ -137,7 +137,7 @@ def test_external_credit_and_fee_are_balanced_ledger_postings(method):
     store = BankingDataStore(make_bank_seed())
     rule = TransferPolicy(limit_rial=50_000_000, fee_rial=1234)
     bank = BankingSimulator(store, policy=SimulatorPolicy(card_to_card=rule, paya=rule, satna=rule))
-    args = transfer(destination=MARYAM, method=method)
+    args = transfer(destination=MARYAM, method=method, card=MAIN_CARD if method == "CARD_TO_CARD" else None)
     assert bank.calculate_transfer_fee(context(), args) == 1234
     outcome = bank.execute_transfer(context(), grant(args, fee=1234))
     assert outcome.status == ExecutionStatus.SUCCEEDED
@@ -154,7 +154,7 @@ def test_limits_funds_scope_and_prepared_terms_prevent_writes(local_bank):
     original = store.snapshot()
     failures = (
         (transfer(destination=MARYAM), 0, "UNSUPPORTED_METHOD"),
-        (transfer(120_000_000, destination=MARYAM, method="CARD_TO_CARD"), 10_000, "TRANSFER_LIMIT"),
+        (transfer(120_000_000, destination=MARYAM, method="CARD_TO_CARD", card=MAIN_CARD), 10_000, "TRANSFER_LIMIT"),
         (transfer(250_000_000, destination=MARYAM, method="PAYA"), 20_000, "INSUFFICIENT_FUNDS"),
         (transfer(destination=MARYAM, method="PAYA"), 0, "PREPARED_TERMS_CHANGED"),
     )
@@ -179,7 +179,9 @@ def test_restricted_card_limits_and_explicit_scenarios():
     with pytest.raises(BankingError) as blocked:
         restricted.get_card_balance(context(), MAIN_CARD)
     assert blocked.value.error.code == "CARD_BLOCKED"
-    assert restricted.execute_transfer(context(), grant(transfer(card=MAIN_CARD))).error.code == "CARD_BLOCKED"
+    assert restricted.execute_transfer(
+        context(), grant(transfer(card=MAIN_CARD, method="CARD_TO_CARD"), fee=10_000),
+    ).error.code == "CARD_BLOCKED"
     assert restricted.execute_transfer(
         context(), grant(transfer(account=SAVINGS_ACCOUNT), operation="SYN-OP-2", key="SYN-KEY-2"),
     ).error.code == "ACCOUNT_RESTRICTED"
@@ -191,6 +193,42 @@ def test_restricted_card_limits_and_explicit_scenarios():
     with pytest.raises(BankingError) as failure:
         unavailable.execute_transfer(context(), grant(transfer()))
     assert failure.value.error.code == "SERVICE_UNAVAILABLE"
+
+
+@pytest.mark.parametrize(("method", "card"), [
+    ("CARD_TO_CARD", None), ("PAYA", MAIN_CARD), ("SATNA", MAIN_CARD), ("INTERNAL_TRANSFER", MAIN_CARD),
+])
+def test_transfer_funding_rule_applies_to_direct_quotes_and_execution(local_bank, method, card):
+    bank, store = local_bank
+    before = store.snapshot()
+    args = transfer(method=method, card=card)
+    for operation in (bank.validate_transfer, bank.calculate_transfer_fee):
+        with pytest.raises(BankingError) as rejected:
+            operation(context(), args)
+        assert rejected.value.error.code == "INCOMPATIBLE_FUNDING_SOURCE"
+    outcome = bank.execute_transfer(context(), grant(args))
+    assert outcome.status == ExecutionStatus.FAILED and outcome.error.code == "INCOMPATIBLE_FUNDING_SOURCE"
+    assert store.snapshot().accounts == before.accounts
+    assert store.snapshot().transactions == before.transactions
+
+
+def test_custom_limit_is_identical_for_amount_check_quote_and_final_execution():
+    limit = 7_654_321
+    policy = SimulatorPolicy(card_to_card=TransferPolicy(limit_rial=limit, fee_rial=123))
+    bank = BankingSimulator.from_scenario(policy=policy)
+    args = transfer(limit, method="CARD_TO_CARD", card=MAIN_CARD)
+    bank.validate_transfer_amount(context(), args.method, limit - 1)
+    bank.validate_transfer_amount(context(), args.method, limit)
+    assert bank.validate_transfer(context(), args).amount_rial == limit
+    over = args.model_copy(update={"amount_rial": limit + 1})
+    with pytest.raises(BankingError) as early:
+        bank.validate_transfer_amount(context(), over.method, over.amount_rial)
+    with pytest.raises(BankingError) as quote:
+        bank.validate_transfer(context(), over)
+    final = bank.execute_transfer(context(), grant(over, fee=123))
+    assert final.status == ExecutionStatus.FAILED
+    for error in (early.value.error, quote.value.error, final.error):
+        assert error.code == "TRANSFER_LIMIT" and error.transfer_limit_rial == limit
 
 
 def test_installment_payment_updates_debt_and_links_to_transaction(local_bank):

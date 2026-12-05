@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app import main, ollama
 from app.v2.banking_fixtures import (
     ALI, HOUSING_INSTALLMENT, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN,
-    PRIMARY_CUSTOMER, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_CUSTOMER,
+    PRIMARY_CUSTOMER, SALARY_ACCOUNT, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_CUSTOMER,
     Scenario, make_bank_seed,
 )
 from app.v2.intelligence import UNSUPPORTED_REQUEST_ANSWER
@@ -174,7 +174,7 @@ def test_answer_only_after_funding_selection_does_not_dispatch(monkeypatch):
         selection = by_field(first, "source")
         reply = send(client, script, selection["text"], UNSUPPORTED_REQUEST_ANSWER, selection["action"])
         trace = client.get("/api/v2/trace").json()["trace"]
-        assert reply["response"]["message"] == "انتخاب شما پردازش نشد. از کدام حساب یا کارت؟"
+        assert reply["response"]["message"] == "انتخاب شما پردازش نشد. از کدام حساب انتقال دهم؟"
         assert reply["state"]["tasks"] == first["state"]["tasks"] and reply["actions"] == first["actions"]
         assert trace["intelligence_output"]["answer"] == UNSUPPORTED_REQUEST_ANSWER
         assert trace["stages"]["response_policy"]["suppression_reason"] == "native_call_missing_for_selection"
@@ -1185,6 +1185,9 @@ def test_method_choice_checks_established_transfer_arguments(monkeypatch, scenar
             assert policy["recipient"]["classification"] == "reused_established_equivalent"
             assert policy["recipient"]["proposed_value"] == "علی" and policy["recipient"]["effective_value"] == ALI
             assert preflight["effective_arguments"]["recipient"] == ALI
+            assert task["pending_inputs"][0]["reason"] == "TRANSFER_LIMIT"
+            assert "100,000,000 ریال" in reply["response"]["message"]
+            assert not reply["actions"]
             assert not reply["response"]["confirmations"]
         assert balance(client) == initial_balance and len(script.chats()) == 3
 
@@ -1194,13 +1197,13 @@ def test_typed_continuation_reuses_equivalent_funding_and_amount(monkeypatch):
     with client_for(monkeypatch, script) as client:
         boot(client)
         initial_balance = balance(client)
-        started = send(client, script, "۵۰۰ هزار تومان از کارت حقوق به علی انتقال بده", [
-            native("money_transfer", amount="۵۰۰ هزار تومان", source="کارت حقوق", recipient="علی"),
+        started = send(client, script, "۵۰۰ هزار تومان از حساب حقوق به علی انتقال بده", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", source="حساب حقوق", recipient="علی"),
         ])
         previous, = started["state"]["tasks"]
         reply = send(client, script, "پایا", [
             native("money_transfer", task_id=previous["task_id"], transfer_method="PAYA",
-                   amount="۵۰۰۰۰۰۰ ریال", source=SALARY_CARD),
+                   amount="۵۰۰۰۰۰۰ ریال", source=SALARY_ACCOUNT),
         ])
         task, = reply["state"]["tasks"]
         policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["argument_policy"]
@@ -1260,8 +1263,8 @@ def test_choice_funding_equivalence_prepares_canonical_card_but_does_not_authori
     with client_for(monkeypatch, script) as client:
         boot(client)
         before = balance(client)
-        started = send(client, script, "۵۰۰ هزار تومان با روش انتقال داخلی انتقال بده به علی", [
-            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی", transfer_method="INTERNAL_TRANSFER"),
+        started = send(client, script, "۵۰۰ هزار تومان به علی کارت به کارت کن", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی", transfer_method="CARD_TO_CARD"),
         ])
         choice = next(item for item in started["actions"] if item["text"] == "کارت حقوق")
         mismatch = send(client, script, choice["text"], [
@@ -1280,6 +1283,77 @@ def test_choice_funding_equivalence_prepares_canonical_card_but_does_not_authori
         assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
         assert denied["state"]["tasks"] == prepared["state"]["tasks"]
         assert len(script.chats()) == 4 and balance(client) == before
+
+
+def test_typed_account_cannot_ground_a_card_via_an_unqualified_model_reference(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        started = send(client, script, "۵۰۰ هزار تومان به علی کارت به کارت کن", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی", transfer_method="CARD_TO_CARD"),
+        ])
+        task_id = started["state"]["tasks"][0]["task_id"]
+        rejected = send(client, script, "از حساب اصلی", [
+            native("money_transfer", task_id=task_id, source="اصلی"),
+        ])
+        task, = rejected["state"]["tasks"]
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        assert preflight["field_evidence"]["source"]["reason"] == "incompatible_source_qualifier"
+        assert task["data"]["source"] is None and task["prepared_operation"] is None
+        assert rejected["response"]["message"] == "از کدام کارت انتقال دهم؟"
+        assert len(script.chats()) == 2
+
+
+def test_method_amendment_retires_card_funding_and_old_confirmation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        prepared = send(client, script, "۵۰۰ هزار تومان از کارت حقوق به علی کارت به کارت کن", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی", source="کارت حقوق",
+                   transfer_method="CARD_TO_CARD"),
+        ])
+        old = by_field(prepared, "confirm")
+        previous, = prepared["state"]["tasks"]
+        amended = send(client, script, "روش انتقال را به پایا تغییر بده", [
+            native("update_task", task_id=old["task_id"], changes={"tool": "money_transfer", "transfer_method": "PAYA"}),
+        ])
+        task, = amended["state"]["tasks"]
+        assert task["task_id"] == previous["task_id"] and task["data"]["transfer_method"] == "PAYA"
+        assert task["data"]["source"] is None and task["data"]["resolved_source_account_id"] is None
+        assert "source" not in task["evidence"] and task["prepared_operation"] is None
+        assert amended["response"]["message"] == "از کدام حساب انتقال دهم؟"
+        assert not amended["response"]["confirmations"]
+        assert {option["value"] for option in amended["response"]["options"]} == {
+            MAIN_ACCOUNT, SALARY_ACCOUNT, SAVINGS_ACCOUNT,
+        }
+        stale = client.post("/api/v2/messages", json={
+            "request_id": str(uuid4()), "message": old["text"], "action": old["action"],
+        })
+        assert stale.status_code == 409
+        assert balance(client) == before and len(script.chats()) == 2
+
+
+def test_limit_does_not_clear_method_reaffirmation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        started = send(client, script, "با پایا پول بفرست", [native("money_transfer", transfer_method="PAYA")])
+        task_id = started["state"]["tasks"][0]["task_id"]
+        held = send(client, script, "۵۰۰ میلیون تومان به علی بفرست", [
+            native("money_transfer", task_id=task_id, amount="۵۰۰ میلیون تومان", recipient="علی",
+                   transfer_method="SATNA"),
+        ])
+        task, = held["state"]["tasks"]
+        assert task["data"]["transfer_method"] == "PAYA"
+        assert task["pending_inputs"][0]["reason"] == "METHOD_REAFFIRMATION_REQUIRED"
+        assert task["prepared_operation"] is None and not held["response"]["confirmations"]
+        reaffirmed = send(client, script, "پایا", [
+            native("money_transfer", task_id=task_id, transfer_method="PAYA"),
+        ])
+        assert reaffirmed["state"]["tasks"][0]["pending_inputs"][0]["reason"] == "TRANSFER_LIMIT"
+        assert "500,000,000 ریال" in reaffirmed["response"]["message"]
+        assert not reaffirmed["actions"] and len(script.chats()) == 3
 
 
 def test_loan_choice_and_installment_date_are_scoped_to_selected_loan(monkeypatch):

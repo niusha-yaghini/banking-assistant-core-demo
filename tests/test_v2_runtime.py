@@ -297,7 +297,7 @@ def test_reconciliation_recovers_verified_failure_without_postings():
 def test_fee_bearing_paya_diagnostics(scenario, phase, observed, posted):
     runtime, provider, bank, approved = setup(approve=True, scenario=scenario, timeout_phase=phase)
     ref, message = prepare(runtime, provider, {
-        "amount": "۵۰۰ هزار تومان", "recipient": "علی", "source": "کارت حقوق", "transfer_method": "PAYA",
+        "amount": "۵۰۰ هزار تومان", "recipient": "علی", "source": "حساب حقوق", "transfer_method": "PAYA",
     })
     context = scope(2, reply=message, confirmation=ref.confirmation_id)
     approved.add((context.request_id, ref.confirmation_id))

@@ -7,10 +7,14 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import ConfigDict, Field, model_validator
 
-from .contracts import Contract, Identifier, RequestContext, StructuredError, TransferMethod
+from .contracts import Contract, Identifier, RequestContext, SourceType, StructuredError, TransferMethod
 
 if TYPE_CHECKING:
     from .banking_models import Account, Card, Installment, Loan, Recipient
+
+
+def transfer_source_type(method: TransferMethod) -> SourceType:
+    return {"CARD_TO_CARD": "card", "PAYA": "account", "SATNA": "account", "INTERNAL_TRANSFER": "account"}[method]
 
 
 class TransferExecutionArguments(Contract):
@@ -113,6 +117,7 @@ class BankingService(Protocol):
         self, context: RequestContext, *, transaction_id: Identifier | None = None,
         idempotency_key: Identifier | None = None, reconciliation_id: Identifier | None = None,
     ) -> ExecutionOutcome: ...
+    def validate_transfer_amount(self, context: RequestContext, method: TransferMethod, amount_rial: int) -> None: ...
     def validate_transfer(self, context: RequestContext, arguments: TransferExecutionArguments) -> ExecutionQuote: ...
     def calculate_transfer_fee(self, context: RequestContext, arguments: TransferExecutionArguments) -> int: ...
     def validate_installment_payment(

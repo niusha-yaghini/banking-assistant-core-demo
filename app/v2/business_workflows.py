@@ -3,7 +3,7 @@
 from .amount_normalization import normalize_amount, resolves_pending_amount, scale_options
 from .banking import (
     AuthorizedExecution, BankingError, BankingService, ExecutionStatus, InstallmentExecutionArguments,
-    PreparedOperation, TransferExecutionArguments,
+    PreparedOperation, TransferExecutionArguments, transfer_source_type,
 )
 from .banking_models import Account, Card
 from .contracts import ErrorCategory, ResponseOption, StructuredError
@@ -11,8 +11,9 @@ from .destination_collection import synthetic_destination_type
 from .financial_diagnostics import active_confirmation
 from .persian_text import eligible_reference_text
 from .reference_resolution import (
-    NeedInput, ReferenceResolution, generic_source_type, installment_candidates, installment_label, loan_candidates,
-    matching_references, recipient_candidates, recipient_name_and_qualifier, require_reference, source_candidates,
+    NeedInput, ReferenceResolution, explicit_source_type, generic_source_type, installment_candidates, installment_label,
+    loan_candidates, matching_references, recipient_candidates, recipient_name_and_qualifier, require_reference,
+    source_candidates, transfer_source_candidates,
 )
 from .state import (
     BalanceTaskData, DestinationCollection, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData,
@@ -302,6 +303,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
     data_model = TransferTaskData
     derived_by_field = {
         "amount": ("amount_rial",), "recipient": ("resolved_destination_id",), "source": ("resolved_source_account_id",),
+        "transfer_method": ("resolved_source_account_id",),
     }
 
     def _can_fill(self, task, field, previous, value):
@@ -311,6 +313,11 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         return super()._can_fill(task, field, previous, value)
 
     def _merge(self, task, changes):
+        previous_method, next_method = task.data.transfer_method, changes.get("transfer_method")
+        if (previous_method and next_method
+                and transfer_source_type(previous_method) != transfer_source_type(next_method)
+                and changes.get("source", task.data.source) == task.data.source):
+            changes = {**changes, "source": None}
         draft = super()._merge(task, changes)
         if "recipient" in changes and changes["recipient"] != task.data.recipient:
             return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": None})})
@@ -331,6 +338,32 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         )
         draft = self._merge(task, {key: value for key, value in changes.items() if key != "recipient"})
         return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": collection})})
+
+    def _transfer_source(self, context, method, reference, *, diagnostics=True):
+        scope = transfer_source_type(method)
+        candidates = transfer_source_candidates(self._bank, context.request, method)
+        incompatible = False
+        if reference is not None:
+            qualifier = explicit_source_type(reference)
+            opposite = "account" if scope == "card" else "card"
+            incompatible = qualifier == opposite
+            if qualifier is None:
+                other = source_candidates(self._bank, context.request, opposite)
+                # An unqualified name shared across types can still use the method's scope.
+                other_matches = matching_references(reference, other, source_type=opposite)
+                scoped_matches = matching_references(reference, candidates, source_type=scope)
+                incompatible = bool(
+                    any(match == "identifier" for _, match in other_matches.values())
+                    or (other_matches and not scoped_matches)
+                )
+        if incompatible:
+            try:
+                require_reference("source", None, candidates)
+            except NeedInput as need:
+                pending = need.pending.model_copy(update={"reason": "INCOMPATIBLE_FUNDING_SOURCE"})
+                raise NeedInput(pending, ToolResultStatus.NEEDS_CLARIFICATION) from None
+        return require_reference("source", reference, candidates, source_type=scope, selectable_only=True,
+                                 diagnostics=context.reference_resolutions if diagnostics else None)
 
     def _destination_pending(self, context, draft, original, amount_rial, collection):
         if collection.status == "DETAILS_REQUIRED":
@@ -363,6 +396,27 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             raise NeedInput(PendingInput(field="amount", reason=amount.status), ToolResultStatus.NEEDS_CLARIFICATION)
         if amount.amount_rial is None:
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
+        if data.transfer_method is not None:
+            try:
+                self._bank.validate_transfer_amount(context.request, data.transfer_method, amount.amount_rial)
+            except BankingError as error:
+                if error.error.code != "TRANSFER_LIMIT":
+                    raise
+                if data.source is not None and (original is None or
+                                                data.transfer_method != original.data.transfer_method or
+                                                data.source != original.data.source):
+                    try:
+                        self._transfer_source(context, data.transfer_method, data.source, diagnostics=False)
+                    except NeedInput as need:
+                        if need.pending.reason != "AMBIGUOUS_REFERENCE":
+                            data = data.model_copy(update={"source": None, "resolved_source_account_id": None})
+                data = data.model_copy(update={"amount_rial": amount.amount_rial})
+                collecting = draft.model_copy(update={
+                    "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
+                    "pending_inputs": [PendingInput(field="amount", reason="TRANSFER_LIMIT")],
+                })
+                return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting,
+                               original=original, error=error.error)
         if data.destination_collection is not None:
             return self._destination_pending(context, draft, original, amount.amount_rial, data.destination_collection)
         candidates = recipient_candidates(self._bank, context.request)
@@ -395,7 +449,15 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()]
             raise NeedInput(PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options),
                             ToolResultStatus.NEEDS_INPUT)
-        source = self._source(context, "source", data.source)
+        try:
+            source = self._transfer_source(context, data.transfer_method, data.source)
+        except NeedInput as need:
+            if need.pending.reason in {"INCOMPATIBLE_FUNDING_SOURCE", "INELIGIBLE_REFERENCE", "NO_MATCH"}:
+                data = data.model_copy(update={"source": None, "resolved_source_account_id": None})
+            collecting = draft.model_copy(update={
+                "data": data, "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [need.pending],
+            })
+            return _result(context, self.tool, need.status, task=collecting, original=original)
         args = TransferExecutionArguments(
             source_account_id=source.account_id, source_card_id=source.card_id if isinstance(source, Card) else None,
             destination_id=recipient.recipient_id, amount_rial=amount.amount_rial, method=data.transfer_method,

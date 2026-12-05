@@ -1,9 +1,11 @@
 """Field-aware equivalence for trusted choices and evidenced task arguments."""
 
 from .amount_normalization import normalize_amount
+from .banking import transfer_source_type
 from .banking_models import Card
 from .reference_resolution import (
-    installment_candidates, loan_candidates, matching_references, recipient_candidates, source_candidates,
+    explicit_source_type, installment_candidates, loan_candidates, matching_references, recipient_candidates,
+    source_candidates, transfer_source_candidates,
 )
 from .state import TaskStatus
 
@@ -47,12 +49,19 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
     if field == "recipient":
         candidates = recipient_candidates(bank, context)
     elif field in {"source", "source_reference"}:
+        transfer_method = task.data.transfer_method if field == "source" else None
         if balance_lookup:
             established_type, proposed_type = task.data.source_type, arguments.source_type
             if established_type and proposed_type and established_type != proposed_type:
                 return None, "source_type_conflict"
             scope = established_type or proposed_type
-        candidates = source_candidates(bank, context, scope, balance_lookup=balance_lookup)
+        if transfer_method is not None:
+            scope = transfer_source_type(transfer_method)
+            if any(explicit_source_type(value) not in (None, scope) for value in (established, proposed)):
+                return None, "source_type_conflict"
+            candidates = transfer_source_candidates(bank, context, transfer_method)
+        else:
+            candidates = source_candidates(bank, context, scope, balance_lookup=balance_lookup)
     elif field == "loan_reference":
         candidates = loan_candidates(bank, context)
     elif field == "installment_reference":

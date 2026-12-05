@@ -9,17 +9,19 @@ from app.v2.banking_fixtures import (
     PRIMARY_CUSTOMER, SALARY_ACCOUNT, SALARY_CARD, SAVINGS_ACCOUNT, SECOND_CUSTOMER, Scenario, make_bank_seed,
 )
 from app.v2.banking_simulator import BankingSimulator
+from app.v2.banking_models import SimulatorPolicy, TransferPolicy
 from app.v2.banking_store import BankingDataStore
-from app.v2.contracts import AgentRequest, RequestContext
+from app.v2.contracts import AgentRequest, ErrorCategory, RequestContext, StructuredError
 from app.v2.playground_evidence import validate_playground_evidence
 from app.v2.reference_resolution import NeedInput, Reference, require_reference
+from app.v2.response_generator import render_response
 from app.v2.state import ConfirmationState, TaskState, TaskStatus
 from app.v2.tool_composition import (
     BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, MoneyTransferTool, UpdateTaskTool,
     build_tool_registry,
 )
-from app.v2.tools import TaskReferenceInput, ToolResultStatus, initial_registry
-from app.v2.workflows import VerifiedApproval
+from app.v2.tools import TaskReferenceInput, ToolResult, ToolResultStatus, initial_registry
+from app.v2.workflows import VerifiedApproval, WorkflowResult
 
 
 def request(number=1, *, session="SYN-SESSION-1", customer=PRIMARY_CUSTOMER, reply=None):
@@ -112,6 +114,71 @@ def test_balance_resolution_and_actual_read(reference):
     assert result.proposed_task.status == TaskStatus.COMPLETED
     assert result.expected_task_revision == missing.proposed_task.revision
     assert store.snapshot() == before
+
+
+@pytest.mark.parametrize(("method", "eligible", "opposite", "question"), [
+    ("CARD_TO_CARD", {SALARY_CARD}, "حساب حقوق", "از کدام کارت انتقال دهم؟"),
+    ("PAYA", {MAIN_ACCOUNT, SALARY_ACCOUNT}, "کارت حقوق", "از کدام حساب انتقال دهم؟"),
+    ("SATNA", {MAIN_ACCOUNT, SALARY_ACCOUNT}, "کارت حقوق", "از کدام حساب انتقال دهم؟"),
+    ("INTERNAL_TRANSFER", {MAIN_ACCOUNT, SALARY_ACCOUNT}, "کارت حقوق", "از کدام حساب انتقال دهم؟"),
+])
+def test_transfer_asks_only_for_eligible_funding_and_never_converts_reference(method, eligible, opposite, question):
+    _, store, registry = bank_and_tools(Scenario.RESTRICTED_ACCESS)
+    before = store.snapshot()
+    collecting = prepare_transfer(registry, transfer_method=method, source=None)
+    pending, = collecting.result.required_inputs
+    assert {option.value for option in pending.options} == eligible
+    assert render_response("request", "message", [collecting], []).message == question
+    rejected = invoke(registry, "money_transfer", {"source": opposite}, task=collecting.proposed_task, number=2)
+    pending, = rejected.result.required_inputs
+    assert pending.reason == "INCOMPATIBLE_FUNDING_SOURCE"
+    assert {option.value for option in pending.options} == eligible
+    assert rejected.proposed_task.data.source is None and rejected.prepared_summary is None
+    assert render_response("request", "message", [rejected], []).message == (
+        "نوع مبدأ با روش انتقال سازگار نیست. " + question
+    )
+    assert store.snapshot() == before
+
+
+def test_limit_uses_effective_policy_and_allows_explicit_amount_correction():
+    store = BankingDataStore(make_bank_seed())
+    policy = SimulatorPolicy(card_to_card=TransferPolicy(limit_rial=7_654_321, fee_rial=123))
+    registry = build_tool_registry(BankingSimulator(store, policy=policy))
+    before = store.snapshot()
+    limited = prepare_transfer(registry, transfer_method="CARD_TO_CARD", source=None, amount="۷۶۵۴۳۲۲ ریال")
+    pending, = limited.result.required_inputs
+    task = limited.proposed_task
+    assert (pending.field, pending.reason, pending.options) == ("amount", "TRANSFER_LIMIT", [])
+    assert task.data.amount == "۷۶۵۴۳۲۲ ریال" and task.data.recipient == "علی" and task.data.source is None
+    assert task.status == TaskStatus.COLLECTING_INFORMATION and task.prepared_operation is None
+    assert limited.result.error.transfer_limit_rial == policy.card_to_card.limit_rial
+    assert render_response("request", "message", [limited], []).message == (
+        "سقف این روش انتقال 7,654,321 ریال است. لطفاً مبلغ یا روش انتقال را اصلاح کنید."
+    )
+    corrected = invoke(registry, "update_task", {"task_id": task.task_id, "changes": {
+        "tool": "money_transfer", "amount": "۷۶۵۴۳۲۱ ریال",
+    }}, task=task, number=2)
+    assert corrected.result.required_inputs[0].field == "source"
+    assert corrected.proposed_task.data.amount == "۷۶۵۴۳۲۱ ریال"
+    assert corrected.prepared_summary is None and store.snapshot() == before
+
+
+@pytest.mark.parametrize(("code", "message"), [
+    ("INSUFFICIENT_FUNDS", "موجودی برای پرداخت مبلغ و کارمزد کافی نیست."),
+    ("ACCOUNT_RESTRICTED", "حساب موردنظر برای این عملیات در دسترس نیست."),
+    ("CARD_BLOCKED", "کارت موردنظر برای این عملیات در دسترس نیست."),
+    ("INVALID_DESTINATION", "مقصد انتقال معتبر نیست یا در دسترس نیست."),
+    ("INVALID_AMOUNT", "مبلغ انتقال معتبر نیست. مبلغ مثبت و دقیق را وارد کنید."),
+    ("INSTALLMENT_ALREADY_PAID", "این قسط قبلاً پرداخت شده است."),
+    ("SERVICE_UNAVAILABLE", "سرویس بانکی در حال حاضر در دسترس نیست."),
+    ("UNRECOGNIZED_FAILURE", "انجام این کار با خطا روبه‌رو شد."),
+])
+def test_renderer_localizes_allowlisted_errors_without_using_internal_text(code, message):
+    error = StructuredError(category=ErrorCategory.BUSINESS_ERROR, code=code, message="internal diagnostic")
+    outcome = WorkflowResult(result=ToolResult(
+        call_id="call", tool="money_transfer", status=ToolResultStatus.REJECTED, error=error,
+    ))
+    assert render_response("request", "message", [outcome], []).message == message
 
 
 def test_transfer_ambiguous_amount_and_recipient_require_choices():

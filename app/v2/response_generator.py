@@ -1,6 +1,6 @@
 ﻿"""Conservative deterministic response rendering."""
 
-from .banking import ExecutionStatus
+from .banking import ExecutionStatus, transfer_source_type
 from .contracts import AgentResponse
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
@@ -18,6 +18,42 @@ QUESTIONS = {
 }
 _SAFE_CONVERSATION = {"سلام", "سلام!", "خوش آمدید.", "خداحافظ."}
 _PROCESSING_FAILURE = "متأسفانه نتوانستم درخواست شما را پردازش کنم."
+_BANKING_ERRORS = {
+    "INSUFFICIENT_FUNDS": "موجودی برای پرداخت مبلغ و کارمزد کافی نیست.",
+    "INCOMPATIBLE_FUNDING_SOURCE": "نوع مبدأ با روش انتقال سازگار نیست.",
+    "RESOURCE_UNAVAILABLE": "حساب، کارت یا مقصد موردنظر در دسترس نیست.",
+    "ACCOUNT_RESTRICTED": "حساب موردنظر برای این عملیات در دسترس نیست.",
+    "CARD_BLOCKED": "کارت موردنظر برای این عملیات در دسترس نیست.",
+    "INVALID_DESTINATION": "مقصد انتقال معتبر نیست یا در دسترس نیست.",
+    "UNSUPPORTED_METHOD": "این روش برای مقصد انتخاب‌شده قابل استفاده نیست.",
+    "INVALID_AMOUNT": "مبلغ انتقال معتبر نیست. مبلغ مثبت و دقیق را وارد کنید.",
+    "AMENDMENT_REQUIRED": "لطفاً مشخص کنید کدام‌یک از اطلاعات ثبت‌شده را می‌خواهید تغییر دهید.",
+    "INSTALLMENT_ALREADY_PAID": "این قسط قبلاً پرداخت شده است.",
+    "SERVICE_UNAVAILABLE": "سرویس بانکی در حال حاضر در دسترس نیست.",
+}
+
+
+def _banking_error(error):
+    if error.code == "TRANSFER_LIMIT":
+        limit = error.transfer_limit_rial
+        message = f"سقف این روش انتقال {limit:,} ریال است." if limit is not None else "مبلغ از سقف این روش بیشتر است."
+        return message + " لطفاً مبلغ یا روش انتقال را اصلاح کنید."
+    return _BANKING_ERRORS.get(error.code)
+
+
+def _transfer_source_prompt(task, pending):
+    method = task.data.transfer_method
+    question = ("از کدام کارت انتقال دهم؟" if transfer_source_type(method) == "card"
+                else "از کدام حساب انتقال دهم؟") if method else QUESTIONS["source"]
+    notice = {
+        "INCOMPATIBLE_FUNDING_SOURCE": _BANKING_ERRORS["INCOMPATIBLE_FUNDING_SOURCE"],
+        "INELIGIBLE_REFERENCE": "مبدأ انتخاب‌شده برای انتقال در دسترس نیست.",
+        "NO_MATCH": "مبدأ واردشده در فهرست منابع شما پیدا نشد.",
+    }.get(pending.reason)
+    if not pending.options and pending.reason in {"MISSING_REFERENCE", "INCOMPATIBLE_FUNDING_SOURCE",
+                                                   "INELIGIBLE_REFERENCE", "NO_MATCH"}:
+        return "حساب یا کارت واجد شرایط برای این روش انتقال در دسترس نیست."
+    return f"{notice} {question}" if notice else question
 
 
 def _balance_source_prompt(task, pending):
@@ -88,6 +124,9 @@ def _answer_only(answer, state, selection):
                 item.field == field for item in task.pending_inputs
             ):
                 prompt = QUESTIONS.get(field, "اطلاعات این کار را مشخص کنید.")
+                if field == "source" and isinstance(task.data, TransferTaskData):
+                    pending = next(item for item in task.pending_inputs if item.field == field)
+                    prompt = _transfer_source_prompt(task, pending)
                 return (f"انتخاب شما پردازش نشد. {prompt}",
                         "trusted_selection_unprocessed", "native_call_missing_for_selection")
     if text == UNSUPPORTED_REQUEST_ANSWER:
@@ -102,10 +141,14 @@ def _answer_only(answer, state, selection):
             item.field == focus.awaiting_field for item in task.pending_inputs
         ):
             question = QUESTIONS.get(focus.awaiting_field, "اطلاعات این کار را مشخص کنید.")
-            if isinstance(task.data, TransferTaskData) and task.data.destination_collection is not None:
+            if isinstance(task.data, TransferTaskData):
                 pending = next(item for item in task.pending_inputs if item.field == focus.awaiting_field)
-                if pending.field == "recipient":
+                if pending.field == "recipient" and task.data.destination_collection is not None:
                     question = _transfer_recipient_prompt(task, pending)
+                elif pending.field == "source":
+                    question = _transfer_source_prompt(task, pending)
+                elif pending.reason == "TRANSFER_LIMIT":
+                    question = "لطفاً مبلغ یا روش انتقال را اصلاح کنید."
             return (f"{_PROCESSING_FAILURE} اگر می‌خواهید کار قبلی را ادامه دهید، {question}",
                     "pending_task_clarification", "unrecognized_answer_only")
     return _PROCESSING_FAILURE, "unusable_answer_only", "unrecognized_answer_only"
@@ -141,6 +184,10 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                     question = _balance_source_prompt(task, pending)
                 elif pending.field == "recipient" and task and isinstance(task.data, TransferTaskData):
                     question = _transfer_recipient_prompt(task, pending)
+                elif pending.field == "source" and task and isinstance(task.data, TransferTaskData):
+                    question = _transfer_source_prompt(task, pending)
+                elif pending.reason == "TRANSFER_LIMIT" and result.error and result.error.code == "TRANSFER_LIMIT":
+                    question = _banking_error(result.error)
                 elif pending.reason == METHOD_REAFFIRMATION_REQUIRED:
                     question = "روش ثبت‌شدهٔ انتقال را دوباره مشخص کنید، یا صریح بگویید به چه روشی تغییر کند."
                 else:
@@ -164,14 +211,16 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             if any(item.field == "recipient" and item.status == "INELIGIBLE_REFERENCE"
                    for item in workflow.reference_resolutions):
                 lines.append("گیرندهٔ انتخاب‌شده برای انتقال در دسترس نیست.")
-            elif any(item.status == "INELIGIBLE_REFERENCE" for item in workflow.reference_resolutions):
+            elif result.tool == "balance" and any(
+                item.status == "INELIGIBLE_REFERENCE" for item in workflow.reference_resolutions
+            ):
                 lines.append("این حساب یا کارت برای استعلام موجودی در دسترس نیست.")
             else:
-                lines.append("انجام این کار با خطا روبه‌رو شد.")
+                lines.append(_banking_error(result.error) or "انجام این کار با خطا روبه‌رو شد.")
         elif result.status == ToolResultStatus.COMPLETED:
             rendered_outcomes.append("processed_tool")
             lines.append("درخواست بررسی شد.")
-    lines.extend(issue.message for issue in errors)
+    lines.extend(_banking_error(issue) or issue.message for issue in errors)
     rendered_outcomes.extend(issue.code for issue in errors)
     if outcomes or errors or native_call_count:
         message = "\n".join(lines) or _PROCESSING_FAILURE

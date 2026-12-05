@@ -7,14 +7,14 @@ from pydantic import ValidationError
 
 from .banking import (
     AuthorizedExecution, BankingError, ExecutionOutcome, ExecutionQuote, ExecutionStatus,
-    InstallmentExecutionArguments, TransferExecutionArguments,
+    InstallmentExecutionArguments, TransferExecutionArguments, transfer_source_type,
 )
 from .banking_fixtures import SEED_TIME, Scenario, TimeoutPhase, make_bank_seed
 from .banking_models import (
     Account, Card, Installment, InternalDestination, Loan, Posting, Recipient, SimulatorPolicy, Transaction,
 )
 from .banking_store import BankingDataStore, BankingState, IdempotencyRecord
-from .contracts import Contract, ErrorCategory, RequestContext, StructuredError
+from .contracts import Contract, ErrorCategory, RequestContext, StructuredError, TransferMethod
 
 
 def _error(code: str, message: str, category: ErrorCategory = ErrorCategory.BUSINESS_ERROR) -> BankingError:
@@ -166,17 +166,17 @@ class BankingSimulator:
     def _transfer_quote(
         self, state: BankingState, context: RequestContext, args: TransferExecutionArguments, *, check_funds: bool,
     ) -> tuple[ExecutionQuote, Posting]:
+        rule = self._policy.for_method(args.method)
+        self._check_transfer_amount(args.amount_rial, rule.limit_rial)
+        actual_type = "card" if args.source_card_id is not None else "account"
+        if actual_type != transfer_source_type(args.method):
+            raise _error("INCOMPATIBLE_FUNDING_SOURCE", "The funding source type is incompatible with the method.")
         source = self._debit_account(state, context, args)
         recipient = state.recipients.get(args.destination_id)
         if recipient is None or recipient.customer_id != context.customer_id:
             raise _unavailable_resource()
         if not recipient.active:
             raise _error("INVALID_DESTINATION", "The transfer destination is unavailable.")
-        if args.amount_rial <= 0:
-            raise _error("INVALID_AMOUNT", "The transfer amount must be positive.", ErrorCategory.INVALID_ARGUMENTS)
-        rule = self._policy.for_method(args.method)
-        if args.amount_rial > rule.limit_rial:
-            raise _error("TRANSFER_LIMIT", "The amount exceeds the synthetic method limit.")
         destination = recipient.destination
         if isinstance(destination, InternalDestination):
             target = state.accounts[destination.account_id]
@@ -191,6 +191,20 @@ class BankingSimulator:
         if check_funds:
             self._require_funds(source, quote)
         return quote, credit
+
+    @staticmethod
+    def _check_transfer_amount(amount_rial: int, limit_rial: int) -> None:
+        if type(amount_rial) is not int or amount_rial <= 0:
+            raise _error("INVALID_AMOUNT", "The transfer amount must be positive.", ErrorCategory.INVALID_ARGUMENTS)
+        if amount_rial > limit_rial:
+            raise BankingError(StructuredError(
+                category=ErrorCategory.BUSINESS_ERROR, code="TRANSFER_LIMIT",
+                message="The amount exceeds the synthetic method limit.", transfer_limit_rial=limit_rial,
+            ))
+
+    def validate_transfer_amount(self, context: RequestContext, method: TransferMethod, amount_rial: int) -> None:
+        self._read(context)
+        self._check_transfer_amount(amount_rial, self._policy.for_method(method).limit_rial)
 
     def validate_transfer(self, context: RequestContext, arguments: TransferExecutionArguments) -> ExecutionQuote:
         args = _validated_record(arguments, TransferExecutionArguments)

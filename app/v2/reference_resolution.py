@@ -6,6 +6,7 @@ from typing import Generic, Literal, TypeVar
 
 from pydantic import Field
 
+from .banking import transfer_source_type
 from .banking_models import Account, Card, Installment, InternalDestination, Loan, Recipient
 from .contracts import Contract, Identifier, ResponseOption, SourceType, Text
 from .persian_text import (
@@ -37,6 +38,11 @@ def generic_source_type(raw: str | None) -> SourceType | None:
 
 def normalized_reference(text: str) -> str:
     return reference_key(text)
+
+
+def explicit_source_type(raw: str) -> SourceType | None:
+    prefix = normalized_reference(raw).partition(" ")[0]
+    return generic_source_type(raw) or {"حساب": "account", "کارت": "card"}.get(prefix)
 
 
 @dataclass(frozen=True)
@@ -121,10 +127,10 @@ def _composed_balance_match(item, key, source_type):
 
 
 def source_candidates(
-    bank, request, source_type: SourceType | None, *, balance_lookup: bool = False,
+    bank, request, source_type: SourceType | None, *, balance_lookup: bool = False, linked_cards: bool = False,
 ) -> list[Reference[Account | Card]]:
     candidates: list[Reference[Account | Card]] = []
-    accounts = bank.get_customer_accounts(request) if source_type != "card" or balance_lookup else ()
+    accounts = bank.get_customer_accounts(request) if source_type != "card" or balance_lookup or linked_cards else ()
     if source_type in (None, "account"):
         candidates.extend(Reference(item.account_id, item.alias, item,
                                     item.reference_aliases + (item.balance_reference_aliases if balance_lookup else ()),
@@ -134,11 +140,15 @@ def source_candidates(
         active_accounts = {item.account_id for item in accounts if item.status == "ACTIVE"}
         candidates.extend(Reference(item.card_id, item.alias, item, item.reference_aliases,
                                     selectable=item.status == "ACTIVE" and (
-                                        not balance_lookup or item.account_id in active_accounts
+                                        not (balance_lookup or linked_cards) or item.account_id in active_accounts
                                     ), possessive=True,
                                     literal_aliases=(item.masked_reference,))
                           for item in bank.get_customer_cards(request))
     return candidates
+
+
+def transfer_source_candidates(bank, request, method):
+    return source_candidates(bank, request, transfer_source_type(method), linked_cards=True)
 
 
 def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
@@ -194,10 +204,11 @@ def require_reference(
     field: str, raw: str | None, candidates: list[Reference[RecordT]],
     *, diagnostics: list[ReferenceResolution] | None = None,
     source_type: SourceType | None = None, qualified_recipient: bool = False,
-    generic_source: bool = False, compose_balance: bool = False,
+    generic_source: bool = False, compose_balance: bool = False, selectable_only: bool = False,
 ) -> RecordT:
     matches = {}
     key = None
+    reason = "MISSING_REFERENCE"
     if raw is not None:
         key = normalized_reference(raw)
         matches = matching_references(raw, candidates, source_type=source_type, qualified_recipient=qualified_recipient,
@@ -206,21 +217,23 @@ def require_reference(
             matches = {identifier: match for identifier, match in matches.items() if match[1] == "identifier"}
         if len(matches) == 1:
             item, method = next(iter(matches.values()))
-            if diagnostics is not None:
-                diagnostics.append(ReferenceResolution(field=field, effective_reference=raw, normalized_reference=key,
-                                                       status="RESOLVED", match_method=method,
-                                                       comparison_operations=_COMPARISON_OPERATIONS.get(method, []),
-                                                       entity_id=item.identifier, entity_label=item.label))
-            return item.record
+            if selectable_only and not item.selectable:
+                reason = "INELIGIBLE_REFERENCE"
+            else:
+                if diagnostics is not None:
+                    diagnostics.append(ReferenceResolution(field=field, effective_reference=raw, normalized_reference=key,
+                                                           status="RESOLVED", match_method=method,
+                                                           comparison_operations=_COMPARISON_OPERATIONS.get(method, []),
+                                                           entity_id=item.identifier, entity_label=item.label))
+                return item.record
+            matches = {}
+        else:
+            reason = "AMBIGUOUS_REFERENCE" if matches else "NO_MATCH"
+    if generic_source:
+        reason = "GENERIC_REFERENCE"
     choices = [item for item, _ in matches.values()] if matches else list(
         {item.identifier: item for item in candidates}.values()
     )
-    if raw is None:
-        reason = "MISSING_REFERENCE"
-    elif generic_source:
-        reason = "GENERIC_REFERENCE"
-    else:
-        reason = "AMBIGUOUS_REFERENCE" if matches else "NO_MATCH"
     if diagnostics is not None:
         diagnostics.append(ReferenceResolution(field=field, effective_reference=raw, normalized_reference=key, status=reason))
     options = [

@@ -7,7 +7,7 @@ from hashlib import sha256
 from secrets import compare_digest
 
 from .amount_normalization import normalize_amount
-from .banking import BankingError, InstallmentExecutionArguments, TransferExecutionArguments
+from .banking import BankingError, InstallmentExecutionArguments, TransferExecutionArguments, transfer_source_type
 from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
@@ -152,11 +152,21 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
         span = _source_span(request.message, value, reference=field != "amount",
                             possessive=field in {"source", "source_reference"})
         reason = "no_literal_span"
+        source_type = None
+        if field == "source" and isinstance(args, (MoneyTransferInput, TransferChanges)):
+            method = task.data.transfer_method if task else None
+            if args.transfer_method is not None and _argument_evidence(request, args, task, "transfer_method")[0]:
+                method = args.transfer_method
+            source_type = transfer_source_type(method) if method else None
+            if span and any(conflicting_source_type(request.message, span.start, value, scope) for scope in (
+                (source_type,) if source_type else ("card", "account")
+            )):
+                return None, None, "incompatible_source_qualifier" if source_type else "source_qualifier_required"
         if (source_span is not None and chosen is None and
                 ((isinstance(args, MoneyTransferInput) and field == "source")
                  or (isinstance(args, (BalanceInput, InstallmentPaymentInput)) and field == "source_reference"))):
-            source_type = (args.source_type or (getattr(task.data, "source_type", None) if task else None)
-                           if isinstance(args, BalanceInput) else None)
+            if isinstance(args, BalanceInput):
+                source_type = args.source_type or (task.data.source_type if task else None)
             if span and source_type and eligible_reference_text(value) and conflicting_source_type(
                 request.message, span.start, value, source_type,
             ):
@@ -167,6 +177,10 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
                 )
                 if scoped is None or span is None or (scoped.start, scoped.end) != (span.start, span.end):
                     span = scoped
+            if (span and isinstance(args, MoneyTransferInput) and source_type is None
+                    and any(conflicting_source_type(request.message, span.start, value, scope)
+                            for scope in ("card", "account"))):
+                return None, None, "source_qualifier_required"
         if span is None:
             return None, None, reason
     return (FieldEvidence(value=value, original=span.original, request_id=request.context.request_id, source="span"),
@@ -294,6 +308,15 @@ def _stage_established(request, arguments, task, bank, *, selected=None):
                 continue
             span, reason = transfer_method_span(request.message, proposed, amendment=False, awaiting=False)
             if span is None and reason != "no_method_mention":
+                continue
+        if field == "source" and task.data.transfer_method is not None:
+            span = _source_span(request.message, proposed, reference=True, possessive=True)
+            if span and conflicting_source_type(
+                request.message, span.start, proposed, transfer_source_type(task.data.transfer_method),
+            ):
+                policy[field] = {"classification": "conflicting", "proposed_value": proposed,
+                                 "reason": "incompatible_source_qualifier"}
+                issue = _evidence_error()
                 continue
         try:
             method, reason = argument_equivalence(

@@ -49,6 +49,7 @@ class StructuredError(Contract):
     category: ErrorCategory
     code: Identifier
     message: Text
+    transfer_limit_rial: Annotated[int, Field(strict=True, gt=0)] | None = None
 
 
 class RequestContext(Contract):

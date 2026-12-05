@@ -228,23 +228,33 @@ class AgentRuntime:
                         })
                     if result.proposed_task is not None and result.proposed_task.tool != "balance":
                         diagnostic["preparation_eligible"] = False
-                        if result.prepared_summary is not None:
-                            stage = staged_by_index.get(index)
-                            if (stage is not None and stage.unresolved == ("transfer_method",)
-                                    and task is not None and task.tool == "money_transfer"):
-                                # Discard the read-only quote, retaining the collected fields and established method.
-                                pending = [PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED)]
-                                result = result.model_copy(update={
-                                    "proposed_task": with_task(result.proposed_task, status=Status.COLLECTING_INFORMATION,
-                                                               prepared_operation=None, pending_inputs=pending),
-                                    "prepared_summary": None,
-                                    "result": result.result.model_copy(update={
-                                        "status": ToolResultStatus.NEEDS_CLARIFICATION, "required_inputs": pending,
-                                        "confirmation": None,
-                                    }),
-                                })
-                                diagnostic["preparation_error"] = METHOD_REAFFIRMATION_REQUIRED
-                            elif stage is not None and stage.unresolved:
+                        stage = staged_by_index.get(index)
+                        had_method_hold = task is not None and task.tool == "money_transfer" and any(
+                            item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
+                        )
+                        unresolved = stage.unresolved if stage is not None else ()
+                        method_unresolved = "transfer_method" in unresolved
+                        limit_blocked = result.result.error is not None and result.result.error.code == "TRANSFER_LIMIT"
+                        amendment_keeps_hold = (had_method_hold and call.name == "update_task"
+                                                and getattr(args.changes, "transfer_method", None) is None)
+                        if (amendment_keeps_hold
+                                or task is not None and task.tool == "money_transfer" and method_unresolved
+                                and (had_method_hold or limit_blocked
+                                     or result.prepared_summary is not None and unresolved == ("transfer_method",))):
+                            # Keep the hold even if the early amount check prevented a quote.
+                            pending = [PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED)]
+                            result = result.model_copy(update={
+                                "proposed_task": with_task(result.proposed_task, status=Status.COLLECTING_INFORMATION,
+                                                           prepared_operation=None, pending_inputs=pending),
+                                "prepared_summary": None,
+                                "result": result.result.model_copy(update={
+                                    "status": ToolResultStatus.NEEDS_CLARIFICATION, "required_inputs": pending,
+                                    "confirmation": None, "error": None,
+                                }),
+                            })
+                            diagnostic["preparation_error"] = METHOD_REAFFIRMATION_REQUIRED
+                        elif result.prepared_summary is not None:
+                            if stage is not None and stage.unresolved:
                                 issue = error(ErrorCategory.CONFIRMATION_FAILURE, "PREPARATION_EVIDENCE_REQUIRED",
                                               "پیش از تأیید، اطلاعات نامشخص عملیات را روشن کنید.")
                             elif self.validate_preparation is not None:
@@ -434,8 +444,9 @@ class AgentRuntime:
             diagnostic.fail("bank_rejected")
             if failure.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}:
                 return self._invalidate_terms(task, state)
-            return None, state, state, error(failure.error.category, failure.error.code,
-                                             "شرایط بانکی این عملیات برقرار نیست.")
+            return None, state, state, failure.error.model_copy(update={
+                "message": "شرایط بانکی این عملیات برقرار نیست.",
+            })
         except Exception:
             diagnostic.fail("exception")
             raise
