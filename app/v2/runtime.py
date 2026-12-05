@@ -1,4 +1,4 @@
-﻿"""Provider-independent single-inference session orchestration."""
+"""Provider-independent single-inference session orchestration."""
 
 import json
 from dataclasses import dataclass, field
@@ -16,15 +16,15 @@ from .destination_collection import contains_private_destination_number
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
-from .response_generator import render_response
+from .response_generator import render_response, render_reconciliation_response
 from .state import ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
-from .tools import ToolResultStatus
+from .tools import TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
-from .workflows import VerifiedApproval
+from .workflows import VerifiedApproval, WorkflowResult
 
 
 class ApprovalVerifier(Protocol):
@@ -514,16 +514,101 @@ class AgentRuntime:
             if (proposed.execution.status == ExecutionStatus.FAILED and proposed.execution.error
                     and proposed.execution.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
                 return self._invalidate_terms(executing, checkpoint, result=result)
-        except Exception:
+        except Exception as failure:
             if diagnostic.current is not None:
                 diagnostic.fail("exception")
+            # Keep the private exception text out of the public trace. Known invariant
+            # failures have fixed, safe diagnostic codes; all other errors stay generic.
+            failure_codes = {
+                "Tool result correlation mismatch.": "TOOL_RESULT_CORRELATION_MISMATCH",
+                "Execution outcome unavailable.": "EXECUTION_OUTCOME_UNAVAILABLE",
+                "Invalid execution proposal revision.": "INVALID_EXECUTION_PROPOSAL_REVISION",
+                "Invalid task binding.": "INVALID_TASK_BINDING",
+                "Stale or incompatible task transition.": "STALE_TASK_TRANSITION",
+                "Invalid lifecycle transition.": "INVALID_LIFECYCLE_TRANSITION",
+                "Missing or inconsistent preparation.": "INCONSISTENT_PREPARATION",
+                "Invalid execution outcome.": "INVALID_EXECUTION_OUTCOME",
+                "Inconsistent financial outcome.": "INCONSISTENT_FINANCIAL_OUTCOME",
+            }
+            diagnostic.data["failure_reason"] = (
+                "CONTRACT_VALIDATION_ERROR" if isinstance(failure, ValidationError)
+                else failure_codes.get(str(failure), "UNCLASSIFIED_VALUE_ERROR")
+                if type(failure) is ValueError else "UNEXPECTED_EXCEPTION"
+            )
+            recovered = self._recover_confirmation_outcome(
+                context, call, checkpoint, executing, presentation, now, trace, diagnostic,
+            )
+            if recovered is not None:
+                return recovered
             unknown = pending.model_copy(update={"status": ExecutionStatus.UNKNOWN})
             updated = replace_task(checkpoint, with_task(executing, revision=revision + 1,
                                    status=Status.RECONCILIATION_REQUIRED, execution=unknown,
                                    confirmation=None), focus)
             return None, checkpoint, updated, error(ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME,
                                                      "RECONCILIATION_REQUIRED", "نتیجه عملیات باید بررسی شود.")
+        if proposed.execution.status in (ExecutionStatus.UNKNOWN, ExecutionStatus.PENDING):
+            recovered = self._recover_confirmation_outcome(
+                context, call, checkpoint, executing, presentation, now, trace, diagnostic,
+                reported=proposed.execution,
+            )
+            if recovered is not None:
+                return recovered
         return result, checkpoint, updated, None
+
+    def _recover_confirmation_outcome(self, context, call, checkpoint, executing,
+                                      presentation, now, trace, diagnostic, *, reported=None):
+        """One owner-scoped read, never another financial write or inference.
+
+        Resolve a post-checkpoint uncertainty before publishing the user response.
+        Retain original failure diagnostics; only authoritative terminal outcomes
+        that pass the ordinary transition checks may replace uncertainty.
+        """
+        recovery = {"status": "lookup_started"}
+        diagnostic.data["automatic_reconciliation"] = recovery
+        pending = executing.execution
+        try:
+            raw = self.bank.get_transaction_status(context, idempotency_key=pending.idempotency_key)
+            outcome = ExecutionOutcome.model_validate(raw.model_dump())
+            if ((outcome.operation_id, outcome.idempotency_key) !=
+                    (pending.operation_id, pending.idempotency_key)
+                    or (reported is not None and reported.transaction_id is not None
+                        and reported.transaction_id != outcome.transaction_id)):
+                recovery["status"] = "correlation_mismatch"
+                return None
+            if outcome.status not in (ExecutionStatus.SUCCEEDED, ExecutionStatus.FAILED):
+                recovery["status"] = "still_unresolved"
+                return None
+            if outcome.status == ExecutionStatus.SUCCEEDED and not outcome.transaction_id:
+                recovery["status"] = "missing_transaction_reference"
+                return None
+            succeeded = outcome.status == ExecutionStatus.SUCCEEDED
+            proposed = with_task(
+                executing, status=Status.COMPLETED if succeeded else Status.FAILED,
+                execution=outcome, confirmation=None, pending_inputs=[],
+            )
+            result = WorkflowResult(
+                result=ToolResult[ToolResultData](
+                    call_id=call.call_id, tool=call.name, task_id=executing.task_id,
+                    status=ToolResultStatus.COMPLETED if succeeded else ToolResultStatus.FAILED,
+                    data=TaskActionResultData(execution=outcome), error=outcome.error,
+                ),
+                proposed_task=proposed, expected_task_revision=executing.revision,
+            )
+            self._check_result(call, result)
+            updated = apply_transition(checkpoint, executing, result, context,
+                                       presentation.assistant_message_id, now)
+            trace.stages["financial_outcome"] = outcome.model_dump(mode="json")
+            recovery["status"] = "verified_terminal_outcome"
+            recovery["banking_outcome_status"] = outcome.status.value
+            if (not succeeded and outcome.error is not None and outcome.error.code in
+                    {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
+                return self._invalidate_terms(executing, checkpoint, result=result)
+            return result, checkpoint, updated, None
+        except Exception as failure:
+            recovery["status"] = ("lookup_rejected" if isinstance(failure, BankingError)
+                                  else "invalid_result" if isinstance(failure, ValidationError)
+                                  else "recovery_failed")
+            return None
 
     @staticmethod
     def _invalidate_terms(task, state, *, result=None):
@@ -598,7 +683,22 @@ class AgentRuntime:
                 next_state = replace_task(state, updated, state.focus).model_copy(update={"version": state.version + 1})
                 diagnostic.complete()
                 diagnostic.begin("reconciliation_state_publication")
-                published = self.stores.publish(context, state.version, next_state)
+                # A terminal reconciliation is a runtime-generated conversation event,
+                # not a user message or a second inference. Publish it with the state.
+                rendered = None
+                if status in (Status.COMPLETED, Status.FAILED):
+                    message_id = uuid4().hex
+                    rendered = render_reconciliation_response(context.request_id, message_id, updated)
+                    messages = (ChatRecord(
+                        message_id=message_id, session_id=context.session_id,
+                        request_id=context.request_id, role="assistant", origin="runtime",
+                        content=rendered.message,
+                    ),)
+                    published = self.stores.publish(
+                        context, state.version, next_state, chat=messages, response=rendered,
+                    )
+                else:
+                    published = self.stores.publish(context, state.version, next_state)
             except Exception:
                 diagnostic.fail("exception")
                 raise
@@ -608,6 +708,15 @@ class AgentRuntime:
                 return None
             diagnostic.complete()
             trace.committed_state = next_state
+            if rendered is not None:
+                trace.response = rendered
+                trace.stages["response_policy"] = {
+                    "applied_policy": "backend_reconciliation_response",
+                    "native_tool_call_count": 0,
+                    "rendered_outcomes": [outcome.status.value],
+                    "model_text_disposition": "absent",
+                    "suppression_reason": None,
+                }
             diagnostic.data["state_publication"] = "published"
         else:
             diagnostic.data["state_publication"] = "unchanged"

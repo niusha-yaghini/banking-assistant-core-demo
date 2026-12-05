@@ -3,9 +3,9 @@
 from .amount_normalization import normalize_amount, resolves_pending_amount, scale_options
 from .banking import (
     AuthorizedExecution, BankingError, BankingService, ExecutionStatus, InstallmentExecutionArguments,
-    PreparedOperation, TransferExecutionArguments, transfer_source_type,
+    PreparedOperation, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type,
 )
-from .banking_models import Account, Card
+from .banking_models import Account, Card, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .destination_collection import synthetic_destination_type
 from .financial_diagnostics import active_confirmation
@@ -302,8 +302,9 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
     input_model = MoneyTransferInput
     data_model = TransferTaskData
     derived_by_field = {
-        "amount": ("amount_rial",), "recipient": ("resolved_destination_id",), "source": ("resolved_source_account_id",),
-        "transfer_method": ("resolved_source_account_id",),
+        "amount": ("amount_rial",), "recipient": ("resolved_destination_id", "resolved_destination_reference_id"),
+        "source": ("resolved_source_account_id",),
+        "transfer_method": ("resolved_source_account_id", "resolved_destination_reference_id"),
     }
 
     def _can_fill(self, task, field, previous, value):
@@ -383,6 +384,19 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         })
         return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
 
+    def _recipient_pending(self, context, draft, original, reason, choices=()):
+        options = [ResponseOption(label=item.label + (f" ({item.identifier})" if sum(
+            candidate.label == item.label for candidate in choices
+        ) > 1 else ""), value=item.identifier) for item in choices if item.selectable]
+        data = draft.data.model_copy(update={"resolved_destination_id": None, "resolved_destination_reference_id": None})
+        collecting = draft.model_copy(update={
+            "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
+            "pending_inputs": [PendingInput(field="recipient", reason=reason, options=options)],
+        })
+        if context.reference_resolutions and context.reference_resolutions[-1].field == "recipient":
+            context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(update={"status": reason})
+        return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
+
     def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         data = draft.data
         assert isinstance(data, TransferTaskData)
@@ -420,15 +434,40 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         if data.destination_collection is not None:
             return self._destination_pending(context, draft, original, amount.amount_rial, data.destination_collection)
         candidates = recipient_candidates(self._bank, context.request)
+        beneficiaries = [item for item in candidates if item.registered_destination is None]
+        matches = matching_references(data.recipient, candidates, qualified_recipient=True) if data.recipient else {}
+        destination_matches = any(item.registered_destination for item, _ in matches.values())
+        scope = candidates if destination_matches else beneficiaries
+
+        def compatible(item):
+            return data.transfer_method is None or transfer_destination_compatible(
+                data.transfer_method, item.destination_type, internal=isinstance(item.settlement, InternalDestination),
+            )
         try:
-            recipient = require_reference("recipient", data.recipient, candidates,
+            recipient = require_reference("recipient", data.recipient, scope,
                                           diagnostics=context.reference_resolutions, qualified_recipient=True)
         except NeedInput as need:
+            if destination_matches and need.pending.reason == "AMBIGUOUS_REFERENCE":
+                choices = [item for item, _ in matches.values()]
+                eligible = [item for item in choices if compatible(item.registered_destination)]
+                if not eligible:
+                    owners = {item.record.recipient_id for item in choices}
+                    alternatives = [item for item in candidates if item.record.recipient_id in owners
+                                    and item.registered_destination is not None
+                                    and compatible(item.registered_destination)]
+                    return self._recipient_pending(context, draft, original, "DESTINATION_METHOD_CONFLICT", alternatives)
+                if len({item.record.recipient_id for item in choices}) == 1:
+                    return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", eligible)
+                return self._recipient_pending(context, draft, original, "AMBIGUOUS_REFERENCE", eligible)
             if need.pending.reason != "NO_MATCH" or data.recipient is None:
                 raise
             name, qualifier = recipient_name_and_qualifier(data.recipient)
-            if qualifier and matching_references(name, candidates):
-                reason = "INCOMPATIBLE_DESTINATION"
+            recognized = matching_references(name, beneficiaries)
+            if qualifier and recognized:
+                options = [item for item in candidates if item.registered_destination is not None
+                           and item.record.recipient_id in recognized
+                           and compatible(item.registered_destination)]
+                return self._recipient_pending(context, draft, original, "INCOMPATIBLE_DESTINATION", options)
             elif not eligible_reference_text(name) or name in {"حساب", "کارت"}:
                 reason = "INVALID_DESTINATION_DETAILS"
             else:
@@ -445,10 +484,33 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 update={"status": "INELIGIBLE_REFERENCE"},
             )
             raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
+        selected = next(iter(matches.values()))[0].registered_destination
+        alternatives = [item for item in candidates if item.record.recipient_id == recipient.recipient_id
+                        and item.registered_destination is not None
+                        and compatible(item.registered_destination)]
+        if selected is not None and not selected.active:
+            return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
+        if data.transfer_method is not None:
+            if selected is not None and not compatible(selected):
+                return self._recipient_pending(context, draft, original, "DESTINATION_METHOD_CONFLICT", alternatives)
+            if selected is None:
+                destinations = [item for item in recipient.destinations() if compatible(item)]
+                if len(destinations) != 1:
+                    reason = "AMBIGUOUS_DESTINATION" if destinations else "DESTINATION_METHOD_CONFLICT"
+                    return self._recipient_pending(context, draft, original, reason, alternatives)
+                selected = destinations[0]
+                if not selected.active:
+                    return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
+        data = data.model_copy(update={
+            "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
+            "resolved_destination_reference_id": selected.reference_id if selected else None,
+        })
+        draft = draft.model_copy(update={"data": data})
         if data.transfer_method is None:
             options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()]
-            raise NeedInput(PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options),
-                            ToolResultStatus.NEEDS_INPUT)
+            collecting = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
+                "pending_inputs": [PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options)]})
+            return _result(context, self.tool, ToolResultStatus.NEEDS_INPUT, task=collecting, original=original)
         try:
             source = self._transfer_source(context, data.transfer_method, data.source)
         except NeedInput as need:
@@ -460,14 +522,19 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             return _result(context, self.tool, need.status, task=collecting, original=original)
         args = TransferExecutionArguments(
             source_account_id=source.account_id, source_card_id=source.card_id if isinstance(source, Card) else None,
-            destination_id=recipient.recipient_id, amount_rial=amount.amount_rial, method=data.transfer_method,
+            destination_id=recipient.recipient_id, destination_reference_id=selected.reference_id,
+            destination_binding=selected.binding(), amount_rial=amount.amount_rial, method=data.transfer_method,
         )
         quote = self._bank.validate_transfer(context.request, args)
         draft = draft.model_copy(update={"data": data.model_copy(update={
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_source_account_id": source.account_id,
         })})
-        return self._prepared(context, draft, original, args, quote.fee_rial, source.alias, recipient.name)
+        label = {"card": "کارت ", "account": "حساب ", None: ""}[selected.destination_type] + recipient.name
+        same_kind = [item for item in recipient.destinations() if item.destination_type == selected.destination_type]
+        if len(same_kind) > 1:
+            label += f" · گزینهٔ {same_kind.index(selected) + 1}"
+        return self._prepared(context, draft, original, args, quote.fee_rial, source.alias, label)
 
 
 class InstallmentPaymentWorkflow(_FinancialWorkflow):

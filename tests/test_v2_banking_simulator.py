@@ -212,6 +212,31 @@ def test_transfer_funding_rule_applies_to_direct_quotes_and_execution(local_bank
     assert store.snapshot().transactions == before.transactions
 
 
+def test_registered_destination_is_bound_to_the_beneficiary_and_to_the_settlement(local_bank):
+    bank, store = local_bank
+    before = store.snapshot()
+    _, target = before.recipients[ALI].registered_destinations
+    args = transfer(method="CARD_TO_CARD", card=MAIN_CARD).model_copy(update={
+        "destination_reference_id": target.reference_id, "destination_binding": target.binding(),
+    })
+    assert bank.validate_transfer(context(), args).amount_rial == args.amount_rial
+    for changed, expected in (
+        (args.model_copy(update={"destination_id": "SYN-RECIPIENT-OTHER"}), "RESOURCE_UNAVAILABLE"),
+        (args.model_copy(update={"destination_id": MARYAM}), "PREPARED_TERMS_CHANGED"),
+        (args.model_copy(update={"destination_binding": "changed-target"}), "PREPARED_TERMS_CHANGED"),
+    ):
+        with pytest.raises(BankingError) as rejected:
+            bank.validate_transfer(context(), changed)
+        assert rejected.value.error.code == expected
+    auth = grant(args, fee=10_000)
+    outcome = bank.execute_transfer(context(), auth)
+    receipt = store.snapshot().transactions[outcome.transaction_id]
+    assert receipt.operation.arguments == args
+    assert any(item.reference == SECOND_ACCOUNT and item.delta_rial == args.amount_rial for item in receipt.postings)
+    assert bank.execute_transfer(context(), auth) == outcome
+    assert len(store.snapshot().transactions) == len(before.transactions) + 1
+
+
 def test_custom_limit_is_identical_for_amount_check_quote_and_final_execution():
     limit = 7_654_321
     policy = SimulatorPolicy(card_to_card=TransferPolicy(limit_rial=limit, fee_rial=123))

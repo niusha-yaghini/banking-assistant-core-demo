@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from .banking import (
     AuthorizedExecution, BankingError, ExecutionOutcome, ExecutionQuote, ExecutionStatus,
-    InstallmentExecutionArguments, TransferExecutionArguments, transfer_source_type,
+    InstallmentExecutionArguments, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type,
 )
 from .banking_fixtures import SEED_TIME, Scenario, TimeoutPhase, make_bank_seed
 from .banking_models import (
@@ -125,7 +125,25 @@ class BankingSimulator:
         return account
 
     def get_customer_recipients(self, context: RequestContext) -> tuple[Recipient, ...]:
-        return tuple(item for item in self._read(context).recipients.values() if item.customer_id == context.customer_id)
+        state = self._read(context)
+        return tuple(item.model_copy(update={"registered_destinations": tuple(
+            destination.model_copy(update={"active": self.destination_available(state, destination)})
+            for destination in item.destinations()
+        )}) for item in state.recipients.values() if item.customer_id == context.customer_id)
+
+    @staticmethod
+    def destination_available(state, destination):
+        if not destination.active:
+            return False
+        if not isinstance(destination.settlement, InternalDestination):
+            return True
+        account = state.accounts.get(destination.settlement.account_id)
+        if account is None or account.status != "ACTIVE":
+            return False
+        if destination.card_id is None:
+            return True
+        card = state.cards.get(destination.card_id)
+        return bool(card and card.status == "ACTIVE" and card.account_id == account.account_id)
 
     def get_customer_loans(self, context: RequestContext) -> tuple[Loan, ...]:
         return tuple(item for item in self._read(context).loans.values() if item.customer_id == context.customer_id)
@@ -177,15 +195,33 @@ class BankingSimulator:
             raise _unavailable_resource()
         if not recipient.active:
             raise _error("INVALID_DESTINATION", "The transfer destination is unavailable.")
-        destination = recipient.destination
+        if args.destination_reference_id is None:
+            matches = [item for item in recipient.destinations() if transfer_destination_compatible(
+                args.method, item.destination_type, internal=isinstance(item.settlement, InternalDestination),
+            )]
+            if not matches and args.method == "INTERNAL_TRANSFER" and isinstance(recipient.destination, ExternalDestination):
+                raise _error("UNSUPPORTED_METHOD", "This method requires an internal destination.")
+            if len(matches) != 1:
+                raise _error("INVALID_DESTINATION", "A unique compatible destination is required.")
+            selected = matches[0]
+        else:
+            selected = next((item for item in recipient.destinations() if item.reference_id == args.destination_reference_id), None)
+            if selected is None or selected.binding() != args.destination_binding:
+                raise _error("PREPARED_TERMS_CHANGED", "The registered destination binding changed.",
+                             ErrorCategory.CONFIRMATION_FAILURE)
+        if not transfer_destination_compatible(
+            args.method, selected.destination_type, internal=isinstance(selected.settlement, InternalDestination),
+        ):
+            raise _error("UNSUPPORTED_METHOD", "This method is incompatible with the registered destination.")
+        if not self.destination_available(state, selected):
+            raise _error("INVALID_DESTINATION", "The registered destination is unavailable.")
+        destination = selected.settlement
         if isinstance(destination, InternalDestination):
             target = state.accounts[destination.account_id]
             if target.account_id == source.account_id or target.status != "ACTIVE":
                 raise _error("INVALID_DESTINATION", "The transfer destination is unavailable.")
             credit = Posting(kind="ACCOUNT", reference=target.account_id, delta_rial=args.amount_rial)
         else:
-            if args.method == "INTERNAL_TRANSFER":
-                raise _error("UNSUPPORTED_METHOD", "This method requires an internal destination.")
             credit = Posting(kind="EXTERNAL_SETTLEMENT", reference=destination.reference, delta_rial=args.amount_rial)
         quote = ExecutionQuote(amount_rial=args.amount_rial, fee_rial=rule.fee_rial)
         if check_funds:

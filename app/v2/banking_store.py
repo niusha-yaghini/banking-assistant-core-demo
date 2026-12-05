@@ -42,9 +42,19 @@ class BankingState(Contract):
             raise ValueError("Banking entities must belong to known customers.")
         if any(card.account_id not in self.accounts for card in self.cards.values()):
             raise ValueError("Cards must reference existing accounts.")
-        if any(isinstance(item.destination, InternalDestination) and item.destination.account_id not in self.accounts
-               for item in self.recipients.values()):
-            raise ValueError("Internal recipients must reference existing accounts.")
+        destinations = [destination for item in self.recipients.values() for destination in item.destinations()]
+        ids = [destination.reference_id for destination in destinations]
+        if len(set(ids)) != len(ids) or set(ids) & self.recipients.keys():
+            raise ValueError("Registered destinations require distinct reference IDs.")
+        for destination in destinations:
+            if isinstance(destination.settlement, InternalDestination):
+                account_id = destination.settlement.account_id
+                if account_id not in self.accounts:
+                    raise ValueError("Internal recipients must reference existing accounts.")
+                if destination.card_id is not None and (
+                    destination.card_id not in self.cards or self.cards[destination.card_id].account_id != account_id
+                ):
+                    raise ValueError("A destination card must link to the settlement account.")
         outstanding = dict.fromkeys(self.loans, 0)
         for item in self.installments.values():
             if item.loan_id not in self.loans:

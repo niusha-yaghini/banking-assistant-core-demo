@@ -369,8 +369,10 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
                "actions": [], "latest_committed_request_id": request_id}
     config = {"provider": "ollama", "settings": {"model": "synthetic:v2", "timeout_seconds": 180}}
     bank = {"customer": {"name": "مشتری آزمایشی", "customer_id": "customer", "status": "ACTIVE"},
-            "accounts": [{"account_id": "a", "alias": "حساب اصلی", "balance_rial": 125, "status": "ACTIVE"}],
-            "cards": [{"account_id": "a", "alias": "کارت اصلی", "masked_reference": "***1", "status": "ACTIVE"}],
+            "accounts": [{"account_id": "a", "alias": "حساب اصلی", "balance_rial": 125, "status": "ACTIVE"},
+                         {"account_id": "b", "alias": "حساب دوم", "balance_rial": 25, "status": "RESTRICTED"}],
+            "cards": [{"card_id": "c1", "account_id": "a", "alias": "کارت اصلی", "masked_reference": "***1", "status": "ACTIVE"},
+                      {"card_id": "c2", "account_id": "a", "alias": "کارت دوم", "masked_reference": "***2", "status": "BLOCKED"}],
             "recipients": [], "loans": [], "installments": [], "transactions": [], "execution_status": []}
     trace = {"request_id": request_id, "stages": {"logical_context": {
         "user_request": "موجودی", "chat_history": [], "state": {"tasks": []},
@@ -418,6 +420,15 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
     expect(page.locator('[data-call-id="first"]')).to_contain_text("Omitted")
     expect(page.locator('[data-call-id="second"]')).to_contain_text("Not validated")
     expect(page.locator("#v2-bank-content")).to_contain_text("125 rial")
+    accounts = page.locator("#v2-bank-content .bank-account")
+    expect(accounts).to_have_count(2)
+    expect(accounts.nth(0)).to_contain_text("کارت اصلی")
+    expect(accounts.nth(0)).to_contain_text("کارت دوم")
+    expect(accounts.nth(0)).to_contain_text("BLOCKED")
+    expect(accounts.nth(0).get_by_text("125 rial", exact=True)).to_have_count(1)
+    expect(accounts.nth(1)).to_contain_text("RESTRICTED")
+    expect(accounts.nth(1)).to_contain_text("No linked cards.")
+    expect(page.locator("#v2-bank-content")).to_contain_text("150 rial")
     page.get_by_text("Model Inputs", exact=True).click()
     expect(page.get_by_text("User Request", exact=True)).to_be_visible()
     page.get_by_text("Raw LLM Input / Output", exact=True).click()
@@ -471,7 +482,10 @@ def test_v2_banking_loads_before_chat_when_inspector_initialization_fails(browse
             elif len(bank_reads) == 3:
                 route.fulfill(status=404, json={"detail": "V2_SESSION_UNAVAILABLE"})
             else:
-                route.fulfill(json=bank)
+                accounts = bank["accounts"] if len(bank_reads) == 1 else [
+                    {**bank["accounts"][0], "balance_rial": 90},
+                ]
+                route.fulfill(json={**bank, "accounts": accounts})
         elif path == "reset":
             route.fulfill(json={**session, "session_id": "reset-session"})
         elif path == "trace":
@@ -500,7 +514,8 @@ def test_v2_banking_loads_before_chat_when_inspector_initialization_fails(browse
 
     page.get_by_role("button", name="گفت‌وگوی جدید").click()
     expect(status).to_contain_text("Current synthetic banking state")
-    expect(content).to_contain_text("125 rial")
+    expect(status).to_contain_text("Observed snapshot changes: Account balances")
+    expect(content).to_contain_text("90 rial")
     assert len(bank_reads) == 4
 
 

@@ -522,8 +522,13 @@ def test_scoped_alias_and_exact_text_collision_include_restricted_candidate():
 @pytest.mark.parametrize("recipient, status, method, pending", [
     ("علی", "RESOLVED", "label_or_alias", "transfer_method"),
     ("حساب علی", "RESOLVED", "destination_qualifier", "transfer_method"),
-    ("کارت علی", "INCOMPATIBLE_DESTINATION", None, "recipient"),
-    ("حساب مریم", "INCOMPATIBLE_DESTINATION", None, "recipient"),
+    ("کارت علی", "RESOLVED", "destination_qualifier", "transfer_method"),
+    ("به کارت علی بزن", "RESOLVED", "destination_qualifier", "transfer_method"),
+    ("به علی بزن", "RESOLVED", "label_or_alias", "transfer_method"),
+    ("به حساب علی انتقال بده", "RESOLVED", "destination_qualifier", "transfer_method"),
+    ("حساب مریم", "RESOLVED", "destination_qualifier", "transfer_method"),
+    ("کارت مریم", "RESOLVED", "destination_qualifier", "transfer_method"),
+    ("حساب رضا", "RESOLVED", "destination_qualifier", "transfer_method"),
     ("حساب ناشناس", "UNREGISTERED_RECIPIENT", None, "recipient"),
     ("SYN-RECIPIENT-OTHER", "INVALID_DESTINATION_DETAILS", None, "recipient"),
 ])
@@ -548,7 +553,50 @@ def test_qualified_recipients_with_same_compatible_name_stay_ambiguous():
     result = prepare_transfer(registry, recipient="حساب علی", transfer_method=None)
     pending, = result.result.required_inputs
     assert pending.reason == "AMBIGUOUS_REFERENCE"
-    assert {option.value for option in pending.options} == {ALI, alternative}
+    assert {option.value for option in pending.options} == {ALI + "-ACCOUNT", alternative + "-DEFAULT"}
+
+
+def test_multiple_registered_cards_require_a_destination_and_bind_the_chosen_one():
+    seed = make_bank_seed()
+    ali = seed.recipients[ALI]
+    account, card = ali.registered_destinations
+    alternate = card.model_copy(update={"reference_id": ALI + "-CARD-ALT"})
+    seed.recipients[ALI] = ali.model_copy(update={"registered_destinations": (account, card, alternate)})
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    first = prepare_transfer(registry, recipient="کارت علی", transfer_method="CARD_TO_CARD", source=MAIN_CARD)
+    pending, = first.result.required_inputs
+    assert pending.reason == "AMBIGUOUS_DESTINATION"
+    assert {option.value for option in pending.options} == {card.reference_id, alternate.reference_id}
+    next_turn = invoke(registry, "money_transfer", {"recipient": alternate.reference_id}, task=first.proposed_task, number=2)
+    prepared = next_turn.prepared_summary.operation.arguments
+    assert prepared.destination_id == ALI and prepared.destination_reference_id == alternate.reference_id
+    assert prepared.destination_binding == alternate.binding()
+    assert next_turn.prepared_summary.destination_label == "کارت علی · گزینهٔ 2"
+
+
+def test_incompatible_method_and_missing_registered_type_require_explicit_resolution():
+    seed = make_bank_seed()
+    account, card = seed.recipients[ALI].registered_destinations
+    seed.recipients[ALI] = seed.recipients[ALI].model_copy(update={"registered_destinations": (account,)})
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    unavailable = prepare_transfer(registry, recipient="کارت علی", transfer_method=None)
+    pending, = unavailable.result.required_inputs
+    assert pending.reason == "INCOMPATIBLE_DESTINATION"
+    assert [option.value for option in pending.options] == [account.reference_id]
+    rejected = prepare_transfer(registry, recipient="حساب علی", transfer_method="CARD_TO_CARD", source=MAIN_CARD)
+    assert rejected.result.required_inputs[0].reason == "DESTINATION_METHOD_CONFLICT"
+    assert rejected.prepared_summary is None and rejected.proposed_task.data.recipient == "حساب علی"
+
+
+def test_inactive_registered_card_is_not_accepted_or_offered():
+    seed = make_bank_seed()
+    _, card = seed.recipients[ALI].registered_destinations
+    seed.cards[card.card_id] = seed.cards[card.card_id].model_copy(update={"status": "BLOCKED"})
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    rejected = prepare_transfer(registry, recipient="کارت علی", transfer_method=None)
+    pending, = rejected.result.required_inputs
+    assert pending.reason == "DESTINATION_UNAVAILABLE"
+    assert [option.value for option in pending.options] == [ALI + "-ACCOUNT"]
 
 
 def test_card_qualifier_requires_explicit_card_compatibility():

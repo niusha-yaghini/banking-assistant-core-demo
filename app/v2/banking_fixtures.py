@@ -6,7 +6,7 @@ from enum import StrEnum
 from .banking import InstallmentExecutionArguments, PreparedOperation
 from .banking_models import (
     Account, Card, Customer, ExternalDestination, Installment, InternalDestination,
-    Loan, Posting, Recipient, Transaction,
+    Loan, Posting, Recipient, RegisteredDestination, Transaction,
 )
 from .banking_store import BankingState, IdempotencyRecord
 
@@ -34,6 +34,7 @@ SECOND_ACCOUNT = "SYN-ACCOUNT-OTHER"
 MAIN_CARD = "SYN-CARD-MAIN"
 SALARY_CARD = "SYN-CARD-SALARY"
 SAVINGS_CARD = "SYN-CARD-SAVINGS"
+SECOND_CARD = "SYN-CARD-OTHER"
 ALI = "SYN-RECIPIENT-ALI"
 MARYAM = "SYN-RECIPIENT-MARYAM"
 REZA = "SYN-RECIPIENT-REZA"
@@ -43,6 +44,17 @@ PAID_INSTALLMENT = "SYN-INSTALLMENT-PAID"
 MARRIAGE_INSTALLMENT = "SYN-INSTALLMENT-MARRIAGE"
 HOUSING_INSTALLMENT = "SYN-INSTALLMENT-HOUSING"
 SEED_TIME = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _registered_recipient(identifier, name, settlement, *, card_id=None):
+    return Recipient(
+        recipient_id=identifier, customer_id=PRIMARY_CUSTOMER, name=name, destination=settlement,
+        registered_destinations=(
+            RegisteredDestination(reference_id=identifier + "-ACCOUNT", destination_type="account", settlement=settlement),
+            RegisteredDestination(reference_id=identifier + "-CARD", destination_type="card", settlement=settlement,
+                                  card_id=card_id),
+        ),
+    )
 
 
 def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
@@ -66,15 +78,12 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
         Card(card_id=SALARY_CARD, account_id=SALARY_ACCOUNT, masked_reference="SYN-****-02", alias="کارت حقوق",
              reference_aliases=("کارت حقوقی",)),
         Card(card_id=SAVINGS_CARD, account_id=SAVINGS_ACCOUNT, masked_reference="SYN-****-03", alias="کارت پس انداز"),
-        Card(card_id="SYN-CARD-OTHER", account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
+        Card(card_id=SECOND_CARD, account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
     )
     recipients = [
-        Recipient(recipient_id=ALI, customer_id=PRIMARY_CUSTOMER, name="علی",
-                  destination=InternalDestination(account_id=SECOND_ACCOUNT)),
-        Recipient(recipient_id=MARYAM, customer_id=PRIMARY_CUSTOMER, name="مریم",
-                  destination=ExternalDestination(reference="SYN-EXTERNAL-MARYAM")),
-        Recipient(recipient_id=REZA, customer_id=PRIMARY_CUSTOMER, name="رضا",
-                  destination=ExternalDestination(reference="SYN-EXTERNAL-REZA")),
+        _registered_recipient(ALI, "علی", InternalDestination(account_id=SECOND_ACCOUNT), card_id=SECOND_CARD),
+        _registered_recipient(MARYAM, "مریم", ExternalDestination(reference="SYN-EXTERNAL-MARYAM")),
+        _registered_recipient(REZA, "رضا", ExternalDestination(reference="SYN-EXTERNAL-REZA")),
         Recipient(recipient_id="SYN-RECIPIENT-OTHER", customer_id=SECOND_CUSTOMER, name="گیرنده نمونه دوم",
                   destination=ExternalDestination(reference="SYN-EXTERNAL-OTHER")),
     ]

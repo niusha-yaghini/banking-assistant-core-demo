@@ -17,6 +17,12 @@ def transfer_source_type(method: TransferMethod) -> SourceType:
     return {"CARD_TO_CARD": "card", "PAYA": "account", "SATNA": "account", "INTERNAL_TRANSFER": "account"}[method]
 
 
+def transfer_destination_compatible(method: TransferMethod, kind: SourceType | None, *, internal: bool) -> bool:
+    if method == "INTERNAL_TRANSFER" and not internal:
+        return False
+    return kind is None or kind == ("card" if method == "CARD_TO_CARD" else "account")
+
+
 class TransferExecutionArguments(Contract):
     model_config = ConfigDict(frozen=True)
 
@@ -24,8 +30,16 @@ class TransferExecutionArguments(Contract):
     source_account_id: Identifier
     source_card_id: Identifier | None = None
     destination_id: Identifier
+    destination_reference_id: Identifier | None = None
+    destination_binding: Identifier | None = None
     amount_rial: int = Field(gt=0)
     method: TransferMethod
+
+    @model_validator(mode="after")
+    def check_destination_binding(self):
+        if (self.destination_reference_id is None) != (self.destination_binding is None):
+            raise ValueError("Registered destination identity and binding must be supplied together.")
+        return self
 
 
 class InstallmentExecutionArguments(Contract):

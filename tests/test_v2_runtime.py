@@ -241,8 +241,10 @@ def test_authorized_execution_replay_and_reconciliation(scenario):
     assert after == before - 200_000
     assert runtime.process(AgentRequest(context=context, message="بازپخش"), context) == result
     if scenario == Scenario.TRANSACTION_TIMEOUT:
-        assert runtime.stores.load(context).tasks[0].status == TaskStatus.RECONCILIATION_REQUIRED
-        assert runtime.reconcile(scope(3), ref.task_id).status == ExecutionStatus.SUCCEEDED
+        trace = runtime.stores.trace(context)
+        recovery = trace.stages["confirmation_diagnostics"]["call-1"]["automatic_reconciliation"]
+        assert recovery["status"] == "verified_terminal_outcome"
+        assert "شماره پیگیری" in result.message
     assert runtime.stores.load(context).tasks[0].status == TaskStatus.COMPLETED
     assert len(provider.requests) == 2 and bank.get_account_balance(context, MAIN_ACCOUNT) == after
 
@@ -305,10 +307,9 @@ def test_fee_bearing_paya_diagnostics(scenario, phase, observed, posted):
     result = send(runtime, provider, context, call("confirm_task", {"task_id": ref.task_id}))
     after = bank._store.snapshot()
     trace = runtime.stores.trace(context)
-    assert trace.stages["confirmation_diagnostics"]["call-1"] == {
-        "last_completed_stage": "agent_state_transition_validation", "banking_outcome_status": observed,
-        "task_id": ref.task_id,
-    }
+    audit = trace.stages["confirmation_diagnostics"]["call-1"]
+    assert audit["last_completed_stage"] == "agent_state_transition_validation"
+    assert audit["banking_outcome_status"] == observed and audit["task_id"] == ref.task_id
     assert trace.stages["final_agent_state_publication"] == "published"
     if posted:
         receipt, = (receipt for key, receipt in after.transactions.items() if key not in before.transactions)
@@ -321,8 +322,8 @@ def test_fee_bearing_paya_diagnostics(scenario, phase, observed, posted):
     else:
         assert after.transactions == before.transactions and after.accounts == before.accounts
     if observed == "UNKNOWN":
-        assert runtime.reconcile(scope(3), ref.task_id).status == ExecutionStatus.SUCCEEDED
-        assert runtime.stores.trace(context) == trace
+        assert audit["automatic_reconciliation"]["banking_outcome_status"] == "SUCCEEDED"
+        assert "شماره پیگیری" in result.message
     assert runtime.process(AgentRequest(context=context, message="بازپخش"), context) == result
     assert bank._store.snapshot() == after and len(provider.requests) == 2
 
@@ -359,8 +360,12 @@ def test_confirmation_exception_stage(monkeypatch, failure, stage):
     assert audit["failure"] == {"stage": stage, "category": "exception"}
     assert audit["last_completed_stage"] != stage
     assert "private exception" not in original.model_dump_json()
-    assert reply.error.code == "RECONCILIATION_REQUIRED"
-    assert runtime.stores.load(context).tasks[0].status == TaskStatus.RECONCILIATION_REQUIRED
+    if failure == "outcome":
+        assert audit["automatic_reconciliation"]["status"] == "verified_terminal_outcome"
+        assert runtime.stores.load(context).tasks[0].status == TaskStatus.COMPLETED
+    else:
+        assert reply.error.code == "RECONCILIATION_REQUIRED"
+        assert runtime.stores.load(context).tasks[0].status == TaskStatus.RECONCILIATION_REQUIRED
     assert len(bank._store.snapshot().transactions) - len(before.transactions) == (0 if failure == "invoke" else 1)
     assert len(invocations) == 1 and len(provider.requests) == 2
 
@@ -373,6 +378,7 @@ def test_confirmation_exception_stage(monkeypatch, failure, stage):
 ])
 def test_reconciliation_failure_stages(monkeypatch, case, stage, category):
     runtime, provider, bank, approved = setup(approve=True, scenario=Scenario.TRANSACTION_TIMEOUT)
+    monkeypatch.setattr(runtime, "_recover_confirmation_outcome", lambda *args, **kwargs: None)
     ref, message = prepare(runtime, provider)
     context = scope(2, reply=message, confirmation=ref.confirmation_id)
     approved.add((context.request_id, ref.confirmation_id))
@@ -406,6 +412,7 @@ def test_reconciliation_failure_stages(monkeypatch, case, stage, category):
 
 def test_reconciliation_preserves_matching_unresolved_outcome(monkeypatch):
     runtime, provider, bank, approved = setup(approve=True, scenario=Scenario.TRANSACTION_TIMEOUT)
+    monkeypatch.setattr(runtime, "_recover_confirmation_outcome", lambda *args, **kwargs: None)
     ref, message = prepare(runtime, provider)
     context = scope(2, reply=message, confirmation=ref.confirmation_id)
     approved.add((context.request_id, ref.confirmation_id))

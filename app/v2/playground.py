@@ -1,6 +1,6 @@
-﻿"""Isolated loopback-only V2 Playground application boundary."""
+"""Isolated loopback-only V2 Playground application boundary."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from ipaddress import ip_address
@@ -37,6 +37,38 @@ _IN_FLIGHT = {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
 _PRIVATE_FIELDS = {"idempotency_key", "approval_reference", "reconciliation_id"}
 _TRACE_PRIVATE_FIELDS = _PRIVATE_FIELDS | {"confirmation_id", "reply_to_confirmation_id"}
 _CONFIRMATION_CODE = compile_pattern(escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
+
+
+# Deliberately bounded, whole-message approval policy for the synthetic Playground.
+# No substring matching, no model-only approval, no conditional or quoted approvals.
+_TYPED_APPROVALS = frozenset({
+    "تایید میکنم", "تایید می کنم", "تایید", "تایید عملیات",
+    "بله", "آره", "اره", "بلی", "حتما", "باشه", "اوکی",
+    "انجام بده", "انجامش بده", "بله انجام بده", "بله انجامش بده",
+    "آره انجام بده", "اره انجام بده", "باشه انجام بده", "اوکی انجام بده",
+    "بزن", "آره بزن", "اره بزن", "بله بزن", "انتقال بده",
+    "اوکی انتقال بده", "بله انتقال بده", "باشه انتقال بده",
+    "پرداخت کن", "بله پرداخت کن", "باشه پرداخت کن",
+    "بله تایید میکنم", "بله تایید می کنم", "بله تایید",
+    "موافقم", "بله موافقم", "تاییدش میکنم", "تاییدش می کنم",
+    "آره اوکیه", "اره اوکیه", "آره اوکی", "اره اوکی", "اوکیه",
+    "بله اوکیه", "بله اوکی", "باشه اوکیه", "آره تایید میکنم",
+    "اره تایید میکنم", "آره تایید می کنم", "اره تایید می کنم",
+    "انجامش بده لطفا", "لطفا انجام بده", "لطفا انجامش بده",
+    "تایید میکنم انجام بده", "تایید می کنم انجام بده",
+    "بله بفرست", "آره بفرست", "اره بفرست", "بفرست",
+    "آره انتقال بده", "اره انتقال بده", "آره پرداخت کن", "اره پرداخت کن",
+})
+
+
+def _is_typed_approval(message):
+    normalized = message.translate(str.maketrans({
+        "ي": "ی", "ى": "ی", "ك": "ک", "أ": "ا", "‌": " ", "،": " ", ",": " ",
+    }))
+    normalized = " ".join(normalized.split())
+    # Only sentence-ending full stops and exclamation marks are allowed.
+    # A question mark, quotation or any extra text must not match.
+    return normalized.rstrip(".!！").rstrip() in _TYPED_APPROVALS
 
 
 class MessageSubmission(Contract):
@@ -149,7 +181,12 @@ class Playground:
         loans = [item for item in state.loans.values() if item.customer_id == owner]
         loan_ids = {item.loan_id for item in loans}
         recipients = [{"recipient_id": item.recipient_id, "name": item.name,
-                       "destination_type": item.destination.kind, "active": item.active}
+                       "destination_type": item.destination.kind, "active": item.active,
+                       "registered_destinations": [
+                           {"type": target.destination_type, "settlement": target.settlement.kind,
+                            "available": item.active and self.bank.destination_available(state, target)}
+                           for target in item.destinations()
+                       ]}
                       for item in state.recipients.values() if item.customer_id == owner]
         transactions = []
         for item in state.transactions.values():
@@ -248,6 +285,32 @@ class Playground:
                 item is None and payload.message.startswith(CONFIRMATION_PHRASE_PREFIX)
             ):
                 raise HTTPException(409, detail="STALE_INTERACTION")
+            if item is None and _is_typed_approval(payload.message):
+                # A typed affirmation binds only to a unique, current confirmation
+                # that was the last assistant message actually published to chat.
+                candidates = [value for value in session.presentations.values()
+                              if value.field == "confirm" and self.is_current(value, state)]
+                chat, history = self.runtime.stores.history(session.scope())
+                candidate = candidates[0] if len(candidates) == 1 else None
+                # A rejected confirmation may leave a reminder as the last chat
+                # message. Only a recorded confirmation rejection for this same
+                # task and request can extend the original presentation context.
+                last = chat[-1] if chat and chat[-1].role == "assistant" else None
+                reminder = bool(candidate and last and last.content in {
+                    "برای تأیید از گزینه یا عبارت دقیق کنار همین خلاصه استفاده کنید.",
+                    "تأیید معتبر برای همین خلاصه لازم است.",
+                } and any(
+                    record.request_id == last.request_id
+                    and record.task_id == candidate.task_id
+                    and record.proposed_call.name == "confirm_task"
+                    and record.error is not None
+                    and record.error.code == "CONFIRMATION_REQUIRED"
+                    for record in history
+                ))
+                if candidate and last and (last.message_id == candidate.message_id or reminder):
+                    # Request-local evidence: retain every original binding field.
+                    # Never mutate the server-issued presentation or its action token.
+                    item = replace(candidate, label=payload.message)
         context = session.scope(request_id, item)
         marker = current_interaction.set(BoundInteraction(session.session_id, request_id, item) if item else None)
         try:

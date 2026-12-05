@@ -7,7 +7,7 @@ from typing import Generic, Literal, TypeVar
 from pydantic import Field
 
 from .banking import transfer_source_type
-from .banking_models import Account, Card, Installment, InternalDestination, Loan, Recipient
+from .banking_models import Account, Card, Installment, Loan, Recipient, RegisteredDestination
 from .contracts import Contract, Identifier, ResponseOption, SourceType, Text
 from .persian_text import (
     compound_possessive_suffix, eligible_reference_text, load_persian_text, persian_words, possessive_forms,
@@ -55,6 +55,7 @@ class Reference(Generic[RecordT]):
     possessive: bool = False
     literal_aliases: tuple[str, ...] = ()
     destination_types: tuple[SourceType, ...] = ()
+    registered_destination: RegisteredDestination | None = None
 
 
 class ReferenceResolution(Contract):
@@ -64,7 +65,8 @@ class ReferenceResolution(Contract):
     status: Literal[
         "RESOLVED", "MISSING_REFERENCE", "GENERIC_REFERENCE", "AMBIGUOUS_REFERENCE", "NO_MATCH", "INELIGIBLE_REFERENCE",
         "UNREGISTERED_RECIPIENT", "INCOMPATIBLE_DESTINATION", "DESTINATION_DETAILS_REQUIRED", "INVALID_DESTINATION_DETAILS",
-        "DESTINATION_VALIDATION_UNAVAILABLE",
+        "DESTINATION_VALIDATION_UNAVAILABLE", "DESTINATION_METHOD_CONFLICT", "DESTINATION_UNAVAILABLE",
+        "AMBIGUOUS_DESTINATION",
     ]
     match_method: Literal[
         "identifier", "label_or_alias", "possessive", "scoped_short", "destination_qualifier",
@@ -81,6 +83,9 @@ def _match_text(item, key, source_type, qualified_recipient):
         name, destination_type = recipient_name_and_qualifier(key)
         if destination_type is not None:
             return "destination_qualifier" if destination_type in item.destination_types and name in labels else None
+        if item.registered_destination is not None:
+            return None
+        key = name
     if key in labels or any(key == normalized_reference(alias) for alias in item.literal_aliases):
         return "label_or_alias"
     if item.possessive and any(key in possessive_forms(label) for label in labels):
@@ -97,13 +102,15 @@ def recipient_name_and_qualifier(reference: str) -> tuple[str, SourceType | None
     """Parse only a proposed reference; preserve its name text."""
     raw = reference.strip()
     without_preposition = re.sub(r"^به[\s\u200c]+", "", raw, count=1)
+    if without_preposition != raw:
+        without_preposition = re.sub(r"[\s\u200c]+(?:بزن|بفرست|انتقال بده|منتقل کن)[.!؟]?$", "", without_preposition)
     pieces = re.split(r"[\s\u200c]+", without_preposition, maxsplit=1)
     if len(pieces) == 2:
         prefix = reference_key(pieces[0])
         for kind, label in (("card", "کارت"), ("account", "حساب")):
             if prefix == label:
                 return pieces[1], kind
-    return raw, None
+    return without_preposition, None
 
 
 def _composed_balance_match(item, key, source_type):
@@ -152,11 +159,18 @@ def transfer_source_candidates(bank, request, method):
 
 
 def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
-    return [
-        Reference(item.recipient_id, item.name, item, selectable=item.active,
-                  destination_types=("account",) if isinstance(item.destination, InternalDestination) else ())
-        for item in bank.get_customer_recipients(request)
-    ]
+    candidates = []
+    for item in bank.get_customer_recipients(request):
+        candidates.append(Reference(item.recipient_id, item.name, item, selectable=item.active))
+        for destination in item.destinations():
+            kind = destination.destination_type
+            if kind is not None:
+                candidates.append(Reference(
+                    destination.reference_id, f"{_TYPE_LABELS[kind]} {item.name}", item, aliases=(item.name,),
+                    selectable=item.active and destination.active, destination_types=(kind,),
+                    registered_destination=destination,
+                ))
+    return candidates
 
 
 def loan_candidates(bank, request) -> list[Reference[Loan]]:

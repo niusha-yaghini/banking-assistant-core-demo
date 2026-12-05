@@ -88,6 +88,7 @@ class TransferTaskData(Contract):
     source: Text | None = None
     resolved_source_account_id: Identifier | None = None
     resolved_destination_id: Identifier | None = None
+    resolved_destination_reference_id: Identifier | None = None
     destination_collection: DestinationCollection | None = None
 
 
@@ -132,6 +133,7 @@ class TaskState(Contract):
             raise ValueError("Task data must match the banking tool.")
         if isinstance(self.data, TransferTaskData) and self.data.destination_collection is not None:
             if (self.data.recipient is None or self.data.resolved_destination_id is not None
+                    or self.data.resolved_destination_reference_id is not None
                     or self.status not in {TaskStatus.COLLECTING_INFORMATION, TaskStatus.CANCELLED}
                     or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))):
                 raise ValueError("An unverified destination can only be collected or cancelled.")

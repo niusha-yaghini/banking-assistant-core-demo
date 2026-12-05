@@ -13,7 +13,7 @@ from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
 from .destination_collection import synthetic_destination_span, synthetic_destination_type
 from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key
-from .reference_resolution import matching_references, source_candidates
+from .reference_resolution import matching_references, recipient_name_and_qualifier, source_candidates
 from .runtime import StagedArguments
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
@@ -151,6 +151,8 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
     else:
         span = _source_span(request.message, value, reference=field != "amount",
                             possessive=field in {"source", "source_reference"})
+        if field == "recipient" and _drops_recipient_qualifier(request.message, value, span):
+            return None, None, "recipient_qualifier_required"
         reason = "no_literal_span"
         source_type = None
         if field == "source" and isinstance(args, (MoneyTransferInput, TransferChanges)):
@@ -187,6 +189,12 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
             span, "matched")
 
 
+def _drops_recipient_qualifier(message, value, span):
+    return bool(span and recipient_name_and_qualifier(value)[1] is None and any(
+        conflicting_source_type(message, span.start, value, scope) for scope in ("card", "account")
+    ))
+
+
 def _prepared_is_grounded(task, *, require_confirmation=True):
     if task is None or task.prepared_operation is None or (require_confirmation and task.confirmation is None):
         return False
@@ -199,6 +207,8 @@ def _prepared_is_grounded(task, *, require_confirmation=True):
         return (data.destination_collection is None
                 and args.amount_rial == normalize_amount(data.amount).amount_rial == data.amount_rial
                 and args.destination_id == data.resolved_destination_id
+                and args.destination_reference_id is not None
+                and args.destination_reference_id == data.resolved_destination_reference_id
                 and args.source_account_id == data.resolved_source_account_id and args.method == data.transfer_method)
     return (isinstance(args, InstallmentExecutionArguments) and args.loan_id == data.resolved_loan_id
             and args.installment_id == data.resolved_installment_id and args.source_account_id == data.resolved_source_account_id)
@@ -318,6 +328,13 @@ def _stage_established(request, arguments, task, bank, *, selected=None):
                                  "reason": "incompatible_source_qualifier"}
                 issue = _evidence_error()
                 continue
+        if field == "recipient" and _drops_recipient_qualifier(
+            request.message, proposed, _source_span(request.message, proposed, reference=True),
+        ):
+            policy[field] = {"classification": "conflicting", "proposed_value": proposed,
+                             "reason": "recipient_qualifier_required"}
+            issue = _evidence_error()
+            continue
         try:
             method, reason = argument_equivalence(
                 bank, request.context, task, arguments, field, prior.value, proposed,

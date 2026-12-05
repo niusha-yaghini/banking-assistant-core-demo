@@ -1,12 +1,13 @@
 """Synthetic banking entities and balanced transaction postings."""
 
 from datetime import date
+from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, InstallmentExecutionArguments, PreparedOperation
-from .contracts import Contract, Identifier, Text, TransferMethod
+from .contracts import Contract, Identifier, SourceType, Text, TransferMethod
 
 
 class BankingRecord(Contract):
@@ -52,12 +53,42 @@ class ExternalDestination(BankingRecord):
     reference: Identifier
 
 
+class RegisteredDestination(BankingRecord):
+    reference_id: Identifier
+    destination_type: SourceType | None
+    settlement: Annotated[InternalDestination | ExternalDestination, Field(discriminator="kind")]
+    card_id: Identifier | None = None
+    active: bool = True
+
+    @model_validator(mode="after")
+    def check_card(self):
+        if self.destination_type is None and isinstance(self.settlement, InternalDestination):
+            raise ValueError("An internal destination requires an account or card type.")
+        if (self.card_id is not None) != (self.destination_type == "card" and isinstance(self.settlement, InternalDestination)):
+            raise ValueError("An internal card destination requires its linked card.")
+        return self
+
+    def binding(self) -> str:
+        return sha256(self.model_dump_json(exclude={"active"}).encode("utf-8")).hexdigest()
+
+
 class Recipient(BankingRecord):
     recipient_id: Identifier
     customer_id: Identifier
     name: Text
     destination: Annotated[InternalDestination | ExternalDestination, Field(discriminator="kind")]
     active: bool = True
+    registered_destinations: tuple[RegisteredDestination, ...] = ()
+
+    def destinations(self) -> tuple[RegisteredDestination, ...]:
+        if self.registered_destinations:
+            return self.registered_destinations
+        # Older synthetic records have a single settlement route and no registered card.
+        return (RegisteredDestination(
+            reference_id=self.recipient_id + "-DEFAULT",
+            destination_type="account" if isinstance(self.destination, InternalDestination) else None,
+            settlement=self.destination,
+        ),)
 
 
 class Loan(BankingRecord):

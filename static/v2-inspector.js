@@ -358,19 +358,34 @@ const studioViews = (() => {
       result.append(empty("No banking records for this synthetic customer."));
       return result;
     }
-    result.append(detail("Accounts", table(["Account", "Balance", "Status"], [...accounts.values()].map((account) =>
-      [account.alias + "\n" + account.account_id, amount(account.balance_rial), account.status])), true));
-    const cards = node("div");
+    const cardsByAccount = new Map();
     for (const card of snapshot.cards) {
-      const linked = accounts.get(card.account_id);
-      const item = node("article", null, "view-card");
-      item.append(node("h4", card.alias), table(null, [["Masked reference", card.masked_reference],
-        ["Status", card.status], ["Linked account", linked?.alias ?? card.account_id], ["Linked balance", amount(linked?.balance_rial)]]));
-      cards.append(item);
+      if (!cardsByAccount.has(card.account_id)) cardsByAccount.set(card.account_id, []);
+      cardsByAccount.get(card.account_id).push(card);
     }
-    result.append(detail("Cards", cards.childElementCount ? cards : empty("No cards.")));
-    result.append(detail("Recipients", table(["Recipient", "Destination", "Status"], snapshot.recipients.map((item) =>
-      [item.name + "\n" + item.recipient_id, item.destination_type, item.active ? "Active" : "Inactive"]))));
+    const accountCards = node("div");
+    for (const account of accounts.values()) {
+      const item = node("article", null, "view-card bank-account");
+      const title = node("h4", account.alias);
+      title.dir = "auto";
+      const linked = cardsByAccount.get(account.account_id) ?? [];
+      item.append(title, table(null, [["Balance", amount(account.balance_rial)], ["Account status", account.status]]),
+        linked.length ? table(["Linked card", "Masked reference", "Card status"], linked.map((card) =>
+          [card.alias, card.masked_reference, card.status])) : empty("No linked cards."),
+        original("Technical identities", {
+          account_id: account.account_id,
+          cards: linked.map((card) => ({card_id: card.card_id, account_id: card.account_id})),
+        }));
+      accountCards.append(item);
+    }
+    result.append(detail("Accounts & Linked Cards", accountCards.childElementCount ? accountCards : empty("No accounts."), true));
+    const types = { card: "Card", account: "Account" };
+    result.append(detail("Recipients", table(["Recipient", "Registered destinations", "Status"], snapshot.recipients.map((item) => [
+      item.name, item.registered_destinations?.map((target) =>
+        (types[target.type] ?? "Settlement") + " · " + (target.settlement === "INTERNAL" ? "Internal" : "External")
+          + " · " + (target.available ? "Available" : "Unavailable")
+      ).join("\n") || item.destination_type, item.active ? "Active" : "Inactive",
+    ]))));
     const loans = node("div");
     for (const loan of snapshot.loans) {
       const entries = snapshot.installments.filter((item) => item.loan_id === loan.loan_id);

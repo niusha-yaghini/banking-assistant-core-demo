@@ -418,6 +418,8 @@ These are not exposed as LLM tools. Signatures, typed response/error contracts a
 | Transfer | Collect amount, recipient, method and required source → normalize/resolve → validate route and limits → calculate fees/check funds → prepare summary | After separate valid confirmation, revalidate and execute idempotent transfer |
 | Installment | Resolve loan and installment → resolve source → read balance/validate payable status → prepare amount and summary | After separate valid confirmation, revalidate and execute payment; update ledger and debt |
 
+A transfer tracks beneficiary identity independently from a registered destination reference. An explicit destination qualifier scopes reference resolution without selecting a transfer method. Prepared terms include the exact registered reference and a binding to its settlement route. Quote and execution revalidate customer scope, method compatibility, availability, and internal card linkage. The settlement target, rather than the display label, drives ledger postings.
+
 For missing source, select only a trusted explicitly configured/default source if policy allows and it is shown in summary; otherwise ask. Do not silently choose among multiple loans, recipients, accounts or installments. Use domain-specific policies to determine next missing/ambiguous input. Balance inquiry can itself be a resumable task. Multiple cards for one account must not create inconsistent balances.
 
 ### 9.1 Illustrative conversation: transfer

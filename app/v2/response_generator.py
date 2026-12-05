@@ -88,8 +88,16 @@ def _transfer_recipient_prompt(task, pending):
     reason = pending.reason
     if reason == "AMBIGUOUS_REFERENCE":
         return "چند گیرنده با این نام پیدا شد. لطفاً گیرنده موردنظر را مشخص کنید."
+    if reason == "AMBIGUOUS_DESTINATION":
+        return "برای این گیرنده چند مقصد ثبت‌شده پیدا شد. لطفاً مقصد موردنظر را مشخص کنید."
+    if reason == "DESTINATION_METHOD_CONFLICT":
+        return "مقصد ثبت‌شده با روش انتقال سازگار نیست. مقصد دیگری انتخاب کنید یا صریحاً روش انتقال را تغییر دهید."
+    if reason == "DESTINATION_UNAVAILABLE":
+        return "مقصد ثبت‌شدهٔ انتخاب‌شده در دسترس نیست. لطفاً مقصد دیگری مشخص کنید."
     if reason == "INCOMPATIBLE_DESTINATION":
-        return "این گیرنده مقصد ثبت‌شده‌ای با نوع درخواستی ندارد. نوع مقصد یا گیرنده را مشخص کنید."
+        _, qualifier = recipient_name_and_qualifier(task.data.recipient or "")
+        kind = {"card": "کارت", "account": "حساب"}.get(qualifier, "مقصد")
+        return f"این گیرنده ثبت شده است، اما {kind} معتبری برای او ثبت نشده است. مقصد دیگری مشخص کنید."
     if reason == "DESTINATION_VALIDATION_UNAVAILABLE":
         return "شناسهٔ آزمایشی فقط در همین درخواست نگه داشته شد. اعتبارسنجی یا انتقال به مقصد ثبت‌نشده در این مرحله در دسترس نیست."
     collection = task.data.destination_collection
@@ -154,6 +162,51 @@ def _answer_only(answer, state, selection):
     return _PROCESSING_FAILURE, "unusable_answer_only", "unrecognized_answer_only"
 
 
+def _verified_receipt(task, execution):
+    """Render only correlated, definitively successful prepared terms."""
+    if execution.status != ExecutionStatus.SUCCEEDED or not execution.transaction_id:
+        raise ValueError("A receipt requires verified success.")
+    operation = task.prepared_operation if task is not None else None
+    if (task is None or task.status != TaskStatus.COMPLETED or task.execution != execution
+            or operation is None or operation.operation_id != execution.operation_id):
+        # The successful outcome is still authoritative; omit uncorrelated details.
+        return f"عملیات در شبیه‌ساز انجام شد. شماره پیگیری: {execution.transaction_id}"
+    args = operation.arguments
+    fee = operation.fee_rial
+    if args.tool == "money_transfer":
+        heading = "انتقال وجه در شبیه‌ساز با موفقیت انجام شد."
+        method = METHOD_LABELS.get(args.method, "انتقال وجه")
+    else:
+        heading = "پرداخت قسط در شبیه‌ساز با موفقیت انجام شد."
+        method = "پرداخت قسط"
+    return "\n".join((
+        heading,
+        f"روش: {method}",
+        f"مبلغ: {args.amount_rial:,} ریال",
+        f"کارمزد: {fee:,} ریال",
+        f"مجموع برداشت: {args.amount_rial + fee:,} ریال",
+        f"شماره پیگیری: {execution.transaction_id}",
+    ))
+
+
+def render_reconciliation_response(request_id, message_id, task):
+    """A verified terminal reconciliation needs no model call or tool proposal."""
+    execution = task.execution
+    if execution is None:
+        raise ValueError("Missing reconciliation outcome.")
+    if task.status == TaskStatus.COMPLETED and execution.status == ExecutionStatus.SUCCEEDED:
+        message = _verified_receipt(task, execution)
+    elif task.status == TaskStatus.FAILED and execution.status == ExecutionStatus.FAILED:
+        detail = _banking_error(execution.error) if execution.error is not None else None
+        message = "بررسی نتیجه عملیات پایان یافت؛ عملیات موفق نبود."
+        if detail:
+            message += " " + detail
+    else:
+        raise ValueError("Reconciliation response requires a terminal outcome.")
+    return AgentResponse(request_id=request_id, assistant_message_id=message_id,
+                         message=message, input_type="text", options=[])
+
+
 def render_response(request_id, message_id, outcomes, errors, answer=None, *, state=None, selection=None,
                     native_call_count=0, diagnostics=None):
     lines = []
@@ -196,7 +249,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                 options.extend(option.model_copy(update={"task_id": result.task_id}) for option in pending.options)
         elif execution is not None and execution.status == ExecutionStatus.SUCCEEDED:
             rendered_outcomes.append("verified_execution")
-            lines.append(f"عملیات در شبیه‌ساز انجام شد. شماره پیگیری: {execution.transaction_id}")
+            lines.append(_verified_receipt(workflow.proposed_task, execution))
         elif execution is not None and execution.status in (ExecutionStatus.UNKNOWN, ExecutionStatus.PENDING):
             rendered_outcomes.append("unknown_financial_outcome")
             lines.append("نتیجه عملیات هنوز مشخص نیست و باید بررسی شود.")

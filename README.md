@@ -624,7 +624,15 @@ Once the amount is unambiguous and the method is established, the workflow uses 
 
 To check the flow manually in a synthetic `/v2` session, select **کارت به کارت** for the 500-million-toman example above. The default simulator should display `100,000,000 ریال`, keep the task open, and offer neither funding choices nor confirmation. Explicitly correct the amount with `مبلغ را به ۵۰۰ هزار تومان تغییر بده` and check for `از کدام کارت انتقال دهم؟` with eligible cards. Enter `حساب حقوق` to verify it cannot become a funding card, then explicitly amend the method to PAYA and check for `از کدام حساب انتقال دهم؟` with eligible accounts. Stop before confirmation.
 
-Destination behavior is unchanged. Registered recipients still use the existing internal account or external settlement representation. Internal transfer requires an internal destination. The current fixtures do not certify card destinations or rail-specific external destination identifiers. Unregistered synthetic destination details remain unverified and cannot be used for execution.
+### V2.7.6.0.5-C registered destinations and mock banking data
+
+The synthetic registry has separate account and card destination references for Ali, Maryam, and Reza. Ali's card credits the account it is linked to. Maryam and Reza retain their existing external settlement targets. A plain name identifies a beneficiary. A qualified reference such as `کارت علی` or `حساب رضا` selects a uniquely matching registered destination and keeps the original evidence. Ambiguous choices, missing or inactive destinations, and incompatible methods prompt for clarification. An explicit qualifier never establishes a rail on its own.
+
+Card-to-card uses a card destination. PAYA, SATNA, and internal transfer use an account destination. Internal transfer also requires internal settlement. Legacy generic external settlement references retain their existing unqualified path. New transfer preparations bind both the beneficiary and the exact registered destination and settlement. The simulator rechecks the binding and destination availability at quote and execution. Unknown beneficiary details stay in the existing synthetic collection path and cannot execute.
+
+In Developer Mode, **Accounts & Linked Cards** groups cards by `account_id`, shows each account balance once, and displays account and card statuses independently. Totals come from accounts only. Technical identifiers and the original API snapshots remain available in the Inspector. Beneficiary rows show registered destination types and availability without exposing settlement identifiers.
+
+For manual acceptance in a fresh synthetic `/v2` session, enter `۵۰۰ هزار تومان منتقل کن` and then type `به کارت علی بزن`. Expect a method question. Select PAYA to inspect the compatibility clarification, then start a separate synthetic test with card-to-card and choose an eligible funding card. Verify that the summary names `کارت علی`, the trace binds the card destination, and the simulator creates one receipt only after explicit approval. Review the matching updated account balance in Developer Mode. In a separate test, type `به حساب علی انتقال بده` and verify the account destination stays distinct.
 
 | Path | Responsibility |
 | --- | --- |

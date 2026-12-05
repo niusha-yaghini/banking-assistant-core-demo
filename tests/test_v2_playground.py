@@ -408,7 +408,7 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
         assert stale.status_code == 409 and len(script.chats()) == 2
         action = by_field(prepared, "confirm")
         proposal = [native("confirm_task", task_id=action["task_id"])]
-        denied = send(client, script, "بله", proposal)
+        denied = send(client, script, "بله؟", proposal)
         assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
         assert_model_projection(client, script.chats()[-1])
         state = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]["state"]
@@ -500,6 +500,7 @@ def test_retention_and_disabled_capture(monkeypatch):
 
 @pytest.mark.parametrize("profile", ["full", "no_history", "compact"])
 def test_unknown_outcome_has_read_only_reconciliation(monkeypatch, profile):
+    monkeypatch.setattr("app.v2.runtime.AgentRuntime._recover_confirmation_outcome", lambda *args, **kwargs: None)
     script = Script()
     with client_for(monkeypatch, script, scenario=Scenario.TRANSACTION_TIMEOUT, input_profile=profile) as client:
         boot(client)
@@ -537,6 +538,7 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch, profile):
         assert action["text"] not in script.chats()[-1].content.decode()
         reconciled = client.post("/api/v2/reconcile", json={"task_id": action["task_id"]}).json()
         assert reconciled["outcome"]["status"] == "SUCCEEDED"
+        assert reconciled["outcome"]["transaction_id"] in reconciled["chat"][-1]["content"]
         reconciliation_inspection = client.get("/api/v2/trace").json()
         reconciliation_trace = reconciliation_inspection["trace"]
         assert reconciliation_trace["request_id"] != confirmation_request
@@ -1213,7 +1215,7 @@ def test_typed_continuation_reuses_equivalent_funding_and_amount(monkeypatch):
             assert policy[name]["classification"] == "reused_established_equivalent"
         assert policy["transfer_method"]["classification"] == "newly_grounded"
         assert reply["response"]["confirmations"]
-        denied = send(client, script, "تأیید", [native("confirm_task", task_id=task["task_id"])])
+        denied = send(client, script, "تأیید؟", [native("confirm_task", task_id=task["task_id"])])
         assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
         assert denied["state"]["tasks"] == [task]
         assert balance(client) == initial_balance and len(script.chats()) == 3
@@ -1279,7 +1281,7 @@ def test_choice_funding_equivalence_prepares_canonical_card_but_does_not_authori
         assert task["evidence"]["source"]["source"] == "choice"
         assert task["prepared_operation"]["arguments"]["source_card_id"] == SALARY_CARD
         assert prepared["response"]["confirmations"]
-        denied = send(client, script, "تأیید", [native("confirm_task", task_id=choice["task_id"])])
+        denied = send(client, script, "تأیید؟", [native("confirm_task", task_id=choice["task_id"])])
         assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
         assert denied["state"]["tasks"] == prepared["state"]["tasks"]
         assert len(script.chats()) == 4 and balance(client) == before
@@ -1768,7 +1770,7 @@ def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, m
 
 @pytest.mark.parametrize("reference, status, pending", [
     ("حساب علی", "RESOLVED", "transfer_method"),
-    ("کارت علی", "INCOMPATIBLE_DESTINATION", "recipient"),
+    ("کارت علی", "RESOLVED", "transfer_method"),
 ])
 def test_qualified_transfer_reference_preserves_grounding_and_does_not_infer_rail(monkeypatch, reference, status, pending):
     script = Script()
@@ -1786,6 +1788,76 @@ def test_qualified_transfer_reference_preserves_grounding_and_does_not_infer_rai
         assert trace["stages"]["preflight"][0]["effective_arguments"]["recipient"] == reference
         assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
         assert trace["stages"]["inference_invocations"] == 1
+
+
+def test_typed_card_destination_and_bound_choices_reach_one_verified_receipt(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, scenario=Scenario.TRANSACTION_TIMEOUT) as client:
+        boot(client)
+        before = balance(client)
+        started = send(client, script, "۵۰۰ هزار تومان منتقل کن", [
+            native("money_transfer", amount="۵۰۰ هزار تومان"),
+        ])
+        task_id = started["state"]["tasks"][0]["task_id"]
+        recipient = send(client, script, "به کارت علی بزن", [
+            native("money_transfer", task_id=task_id, recipient="کارت علی"),
+        ])
+        data = recipient["state"]["tasks"][0]["data"]
+        assert data["resolved_destination_id"] == ALI and data["resolved_destination_reference_id"] == ALI + "-CARD"
+        assert data["transfer_method"] is None
+        method = next(item for item in recipient["actions"] if item["text"] == "کارت به کارت")
+        collecting = send(client, script, method["text"], [
+            native("money_transfer", task_id=task_id, recipient="كارت علی", transfer_method="CARD_TO_CARD"),
+        ], method["action"])
+        policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["argument_policy"]
+        assert policy["recipient"]["classification"] == "reused_established_equivalent"
+        source = next(item for item in collecting["actions"] if item["text"] == "کارت اصلی")
+        prepared = send(client, script, source["text"], [
+            native("money_transfer", task_id=task_id, source=MAIN_CARD),
+        ], source["action"])
+        assert "به کارت علی" in prepared["response"]["message"] and balance(client) == before
+        operation = prepared["state"]["tasks"][0]["prepared_operation"]
+        assert operation["arguments"]["destination_reference_id"] == ALI + "-CARD"
+        request_id = str(uuid4())
+        completed = send(client, script, "بله", [native("confirm_task", task_id=task_id)], request_id=request_id)
+        task, = completed["state"]["tasks"]
+        assert task["status"] == "COMPLETED" and task["prepared_operation"] == operation
+        assert task["execution"]["transaction_id"] in completed["response"]["message"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["inference_invocations"] == 1
+        recovery, = trace["stages"]["confirmation_diagnostics"].values()
+        assert recovery["automatic_reconciliation"]["status"] == "verified_terminal_outcome"
+        receipt = client.post("/api/v2/messages", json={"request_id": request_id, "message": "بله"})
+        assert receipt.json() == completed and len(script.chats()) == 5
+        assert balance(client) == before - 5_010_000
+
+
+def test_destination_amendment_invalidates_the_old_presentation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        _, _, prepared = prepare(client, script)
+        old = by_field(prepared, "confirm")
+        corrected = send(client, script, "مقصد را به کارت علی تغییر بده", [
+            native("update_task", task_id=old["task_id"], changes={"tool": "money_transfer", "recipient": "کارت علی"}),
+        ])
+        task, = corrected["state"]["tasks"]
+        assert task["pending_inputs"][0]["reason"] == "DESTINATION_METHOD_CONFLICT"
+        assert task["prepared_operation"] is None and not corrected["response"]["confirmations"]
+        stale = client.post("/api/v2/messages", json={
+            "request_id": str(uuid4()), "message": old["text"], "action": old["action"],
+        })
+        assert stale.status_code == 409 and balance(client) == before and len(script.chats()) == 3
+        account = next(item for item in corrected["actions"] if item["text"] == "حساب علی")
+        restored = send(client, script, account["text"], [
+            native("money_transfer", task_id=old["task_id"], recipient="حساب علی"),
+        ], account["action"])
+        current, = restored["state"]["tasks"]
+        assert current["data"]["recipient"] == ALI + "-ACCOUNT"
+        assert current["prepared_operation"]["arguments"]["destination_reference_id"] == ALI + "-ACCOUNT"
+        assert by_field(restored, "confirm")["action"] != old["action"]
+        assert balance(client) == before and len(script.chats()) == 4
 
 
 def test_unregistered_card_recipient_keeps_amount_and_collects_only_synthetic_details(monkeypatch):
@@ -1878,7 +1950,6 @@ def test_new_destination_preserves_established_method_and_funding(monkeypatch, r
 
 @pytest.mark.parametrize(("scenario", "reference", "status", "choice_count"), [
     (Scenario.AMBIGUOUS_DATA, "علی", "AMBIGUOUS_REFERENCE", 2),
-    (Scenario.NORMAL, "کارت علی", "INCOMPATIBLE_DESTINATION", 0),
     (Scenario.NORMAL, "SYN-RECIPIENT-OTHER", "INVALID_DESTINATION_DETAILS", 0),
 ])
 def test_recipient_resolution_does_not_open_collection_for_ineligible_references(
