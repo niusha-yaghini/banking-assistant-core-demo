@@ -192,6 +192,8 @@ V2.7.1 defaults to `qwen3:4b-instruct-2507-q4_K_M`. Select another explicit loca
 
 V2.7.2 scopes Studio styling to `static/v2.css`. Render by attempt and call correlation, preserve omissions and explicit nulls in argument comparisons, and keep raw capture unmodified. Keep current Mock Banking Data on the existing read-only endpoint. Use authorized account balances for card displays and label differences between refreshes as observed snapshot changes.
 
+V2.7.3.1 directs the model to call registered tools for supported banking requests even with missing information, include explicit user-provided arguments, and omit accompanying text on tool turns. Keep clarification and banking responses runtime-owned. Record the exact prompt and its version per attempt. Prompt effectiveness remains unverified.
+
 Keep exact Ollama capture limited to direct loopback development for both submission and read. Exclude forwarded requests and remote providers. Production embeddings must disable this feature with `create_app(local_development=False)`. Capture only the serialized chat request body and assistant message content. Exclude headers, environment secrets, separate thinking fields, and unrestricted provider payloads. Keep replay manual and performed against loopback only.
 
 The LLM Input / Output inspector pairs the latest attempt's exact request and assistant text under one request ID without acknowledgement or content screening. Capture assistant text before proposal parsing. Keep ordinary input checks and the separately acknowledged, screened historical trace API intact. Historical traces retain at most 12 attempts per session with a 32 KiB cap per section. Both views read stored observations without inference, and reset clears them.

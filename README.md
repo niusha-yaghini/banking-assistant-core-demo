@@ -371,6 +371,8 @@ For explicitly synthetic local development, set `OllamaConfig(capture_synthetic_
 
 `semantic_validation.py` provides a standalone current-turn raw-evidence guard. V2.6 wires a separate local Playground policy with task-bound evidence and explicit approvals.
 
+V2.7.3.1 revises the native-tool system prompt to direct supported banking requests to registered tools even with missing arguments, preserve explicit user-provided values, and omit accompanying model text on tool turns. The runtime and workflows still own clarification and banking responses. The Inspector shows the prompt and version recorded for each attempt. Effects on native-call selection, extraction accuracy, and output tokens remain unverified.
+
 ### V2.6 Playground setup
 
 V1 remains at `/` with its own configuration and sessions. Enable V2 by adding `NIUSHA_V2_ENABLED=true` to the local `.env` manually. Add `NIUSHA_V2_CAPTURE=true` only for exact raw capture with synthetic inputs. Both flags default to `false`.

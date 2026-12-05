@@ -203,6 +203,8 @@ def test_runtime_order_trace_and_financial_gate():
         messages = json.loads(calls[1].content)["messages"]
         assert [item["role"] for item in messages] == ["system", "user", "assistant", "user", "user"]
         assert messages[0]["content"] == SYSTEM_PROMPT
+        assert trace.stages["prompt_version"] == "v2.7.3.1"
+        assert trace.stages["llm_request"]["messages"][0]["content"] == messages[0]["content"]
         assert [item["content"] for item in messages].count("پیام آزمایشی انتقال") == 1
 
 
