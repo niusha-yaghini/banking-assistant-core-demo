@@ -124,6 +124,7 @@ const captureStatus = {
   oversized: "The complete body exceeded the capture limit.",
   expired: "The exact body expired from the retention window.",
   provider_body_unavailable: "No body was available for this attempt.",
+  no_inference: "Reconciliation did not invoke the model.",
   non_utf8: "The exact body is unavailable as UTF-8 text.",
   nonlocal_response: "The body was withheld because Ollama reported a cloud-delegated model.",
 };
@@ -176,9 +177,13 @@ function renderState() {
     button.dataset.turnAction = "true";
     button.textContent = "بررسی نتیجهٔ نامشخص · " + task.task_id;
     button.addEventListener("click", () => perform(async () => {
-      session = await post("reconcile", { task_id: task.task_id });
-      renderState();
-      await Promise.all([renderInspection(), refreshBank()]);
+      try {
+        session = await post("reconcile", { task_id: task.task_id });
+        renderState();
+      } finally {
+        await renderInspection();
+      }
+      await refreshBank();
       return "Banking outcome: " + session.outcome.status;
     }));
     log.append(button);
@@ -288,6 +293,17 @@ async function renderInspection(requestId = null) {
   byId("v2-correlation").textContent =
     "Session " + session.session_id + " · Attempt " + (attemptedId ?? "—")
     + " · Latest committed " + (session.latest_committed_request_id ?? "—");
+  const original = trace?.stages.reconciliation?.confirmation_request_id;
+  if (original || requestId) {
+    const navigation = document.createElement("button");
+    navigation.type = "button";
+    navigation.textContent = original ? "View original confirmation" : "View latest attempt";
+    navigation.addEventListener("click", () => perform(async () => {
+      await renderInspection(original ?? null);
+      return original ? "Original confirmation attempt" : "Latest attempt";
+    }));
+    byId("v2-correlation").append(" ", navigation);
+  }
   raw("request", inspection.transport?.request);
   raw("response", inspection.transport?.response);
   data("context", trace?.stages.logical_context);
@@ -305,6 +321,12 @@ async function renderInspection(requestId = null) {
     tasks: (trace.committed_state ?? trace.state_before)?.tasks.filter((task) => task.confirmation),
     approval: trace.stages.approval, financial_attempt: trace.stages.financial_attempt,
     financial_outcome: trace.stages.financial_outcome, reconciliation: trace.stages.reconciliation,
+    confirmation_diagnostics: trace.stages.confirmation_diagnostics,
+    final_agent_state_publication: trace.stages.final_agent_state_publication,
+    published_financial_tasks: trace.committed_state?.tasks.filter((task) =>
+      task.task_id === trace.stages.reconciliation?.task_id ||
+      Object.values(trace.stages.confirmation_diagnostics ?? {}).some((call) => call.task_id === task.task_id)
+    ).map((task) => ({ task_id: task.task_id, revision: task.revision, status: task.status })),
   } : null);
   data("final", trace?.response);
   data("metadata", trace ? { provider: trace.intelligence_output?.metadata,

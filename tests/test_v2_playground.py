@@ -336,7 +336,18 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch, profile):
         before = balance(client)
         _, _, prepared = prepare(client, script)
         action = by_field(prepared, "confirm")
-        unresolved = send(client, script, action["text"], [native("confirm_task", task_id=action["task_id"])], action["action"])
+        confirmation_request = str(uuid4())
+        unresolved = send(client, script, action["text"], [native("confirm_task", task_id=action["task_id"])],
+                          action["action"], request_id=confirmation_request)
+        confirmation_inspection = client.get("/api/v2/trace").json()
+        assert confirmation_inspection["trace"]["request_id"] == confirmation_request
+        assert confirmation_inspection["trace"]["stages"]["inference_invocations"] == 1
+        structured_trace = json.dumps(confirmation_inspection["trace"], ensure_ascii=False)
+        for private_field in ('"idempotency_key"', '"approval_reference"', '"reconciliation_id"',
+                              '"confirmation_id"', '"reply_to_confirmation_id"'):
+            assert private_field not in structured_trace
+        assert action["text"] not in structured_trace
+        assert confirmation_inspection["transport"]["request"]["text"].encode() == script.chats()[-1].content
         assert unresolved["state"]["tasks"][0]["status"] == "RECONCILIATION_REQUIRED"
         assert "نامشخص" in unresolved["response"]["message"] or "مشخص نیست" in unresolved["response"]["message"]
         assert client.post("/api/v2/reset").status_code == 409
@@ -353,6 +364,16 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch, profile):
         assert action["text"] not in script.chats()[-1].content.decode()
         reconciled = client.post("/api/v2/reconcile", json={"task_id": action["task_id"]}).json()
         assert reconciled["outcome"]["status"] == "SUCCEEDED"
+        reconciliation_inspection = client.get("/api/v2/trace").json()
+        reconciliation_trace = reconciliation_inspection["trace"]
+        assert reconciliation_trace["request_id"] != confirmation_request
+        assert reconciliation_trace["stages"]["reconciliation"]["confirmation_request_id"] == confirmation_request
+        assert reconciliation_trace["stages"]["reconciliation"]["banking_outcome_status"] == "SUCCEEDED"
+        assert "inference_invocations" not in reconciliation_trace["stages"]
+        assert reconciliation_inspection["transport"]["request"]["status"] == "no_inference"
+        original = client.get("/api/v2/trace", params={"request_id": confirmation_request}).json()
+        assert original["trace"] == confirmation_inspection["trace"]
+        assert original["transport"] == confirmation_inspection["transport"]
         assert len(script.chats()) == 4
         send(client, script, "سلام", "سلام")
         inspection = client.get("/api/v2/trace").json()

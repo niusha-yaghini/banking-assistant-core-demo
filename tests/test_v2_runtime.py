@@ -6,7 +6,9 @@ from threading import Event, Lock
 import pytest
 
 from app.v2.banking import ExecutionStatus
-from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario
+from app.v2.banking_fixtures import (
+    MAIN_ACCOUNT, PRIMARY_CUSTOMER, SALARY_ACCOUNT, SECOND_ACCOUNT, SECOND_CUSTOMER, Scenario, TimeoutPhase,
+)
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.contracts import AgentRequest, RequestContext
 from app.v2.intelligence import LLMResponse, LLMToolCall, ModelCapabilities
@@ -47,8 +49,8 @@ def scope(number, *, session="session-1", customer=PRIMARY_CUSTOMER, reply=None,
                           reply_to_message_id=reply, reply_to_confirmation_id=confirmation)
 
 
-def setup(*, scenario=Scenario.NORMAL, approve=False, stores=None):
-    bank = BankingSimulator.from_scenario(scenario)
+def setup(*, scenario=Scenario.NORMAL, approve=False, stores=None, timeout_phase=TimeoutPhase.AFTER_COMMIT):
+    bank = BankingSimulator.from_scenario(scenario, timeout_phase=timeout_phase)
     provider = Script()
     approved = set()
 
@@ -67,8 +69,8 @@ def send(runtime, provider, context, *calls, answer=None, text="پیام آزم�
     return runtime.process(AgentRequest(context=context, message=text), context)
 
 
-def prepare(runtime, provider):
-    response = send(runtime, provider, scope(1), call("money_transfer", TRANSFER))
+def prepare(runtime, provider, arguments=TRANSFER):
+    response = send(runtime, provider, scope(1), call("money_transfer", arguments))
     reference, = response.confirmations
     return reference, response.assistant_message_id
 
@@ -241,8 +243,163 @@ def test_bank_success_survives_state_publication_failure():
     assert reply.error.code == "BANK_SUCCEEDED_STATE_UNCOMMITTED"
     assert runtime.stores.load(context).tasks[0].status == TaskStatus.EXECUTING
     assert runtime.stores.trace(context).stages["financial_outcome"]["status"] == "SUCCEEDED"
+    assert runtime.stores.trace(context).stages["final_agent_state_publication"] == "rejected"
     assert runtime.reconcile(scope(3), ref.task_id).status == ExecutionStatus.SUCCEEDED
+    audit = runtime.stores.trace(scope(3)).stages["reconciliation"]
+    assert audit["confirmation_request_id"] == context.request_id
+    assert audit["banking_outcome_status"] == "SUCCEEDED" and audit["state_publication"] == "published"
     assert len(provider.requests) == 2
+
+
+def test_reconciliation_recovers_verified_failure_without_postings():
+    runtime, provider, bank, approved = setup(
+        approve=True, stores=RejectFinalPublication(),
+        scenario=Scenario.TRANSACTION_TIMEOUT, timeout_phase=TimeoutPhase.BEFORE_COMMIT,
+    )
+    ref, message = prepare(runtime, provider)
+    context = scope(2, reply=message, confirmation=ref.confirmation_id)
+    approved.add((context.request_id, ref.confirmation_id))
+    before = bank._store.snapshot()
+    send(runtime, provider, context, call("confirm_task", {"task_id": ref.task_id}))
+    assert runtime.reconcile(scope(3), ref.task_id).status == ExecutionStatus.FAILED
+    assert runtime.stores.trace(scope(3)).stages["reconciliation"]["banking_outcome_status"] == "FAILED"
+    assert runtime.stores.load(context).tasks[0].status == TaskStatus.FAILED
+    after = bank._store.snapshot()
+    assert after.accounts == before.accounts and after.transactions == before.transactions
+    assert len(provider.requests) == 2
+
+
+@pytest.mark.parametrize(("scenario", "phase", "observed", "posted"), [
+    (Scenario.NORMAL, TimeoutPhase.AFTER_COMMIT, "SUCCEEDED", True),
+    (Scenario.TRANSACTION_TIMEOUT, TimeoutPhase.BEFORE_COMMIT, "FAILED", False),
+    (Scenario.TRANSACTION_TIMEOUT, TimeoutPhase.AFTER_COMMIT, "UNKNOWN", True),
+])
+def test_fee_bearing_paya_diagnostics(scenario, phase, observed, posted):
+    runtime, provider, bank, approved = setup(approve=True, scenario=scenario, timeout_phase=phase)
+    ref, message = prepare(runtime, provider, {
+        "amount": "۵۰۰ هزار تومان", "recipient": "علی", "source": "کارت حقوق", "transfer_method": "PAYA",
+    })
+    context = scope(2, reply=message, confirmation=ref.confirmation_id)
+    approved.add((context.request_id, ref.confirmation_id))
+    before = bank._store.snapshot()
+    result = send(runtime, provider, context, call("confirm_task", {"task_id": ref.task_id}))
+    after = bank._store.snapshot()
+    trace = runtime.stores.trace(context)
+    assert trace.stages["confirmation_diagnostics"]["call-1"] == {
+        "last_completed_stage": "agent_state_transition_validation", "banking_outcome_status": observed,
+        "task_id": ref.task_id,
+    }
+    assert trace.stages["final_agent_state_publication"] == "published"
+    if posted:
+        receipt, = (receipt for key, receipt in after.transactions.items() if key not in before.transactions)
+        assert [(item.kind, item.reference, item.delta_rial) for item in receipt.postings] == [
+            ("ACCOUNT", SALARY_ACCOUNT, -5_020_000), ("ACCOUNT", SECOND_ACCOUNT, 5_000_000),
+            ("FEE_CLEARING", "SYN-FEE-CLEARING", 20_000),
+        ]
+        assert after.accounts[SALARY_ACCOUNT].balance_rial == before.accounts[SALARY_ACCOUNT].balance_rial - 5_020_000
+        assert after.accounts[SECOND_ACCOUNT].balance_rial == before.accounts[SECOND_ACCOUNT].balance_rial + 5_000_000
+    else:
+        assert after.transactions == before.transactions and after.accounts == before.accounts
+    if observed == "UNKNOWN":
+        assert runtime.reconcile(scope(3), ref.task_id).status == ExecutionStatus.SUCCEEDED
+        assert runtime.stores.trace(context) == trace
+    assert runtime.process(AgentRequest(context=context, message="بازپخش"), context) == result
+    assert bank._store.snapshot() == after and len(provider.requests) == 2
+
+
+@pytest.mark.parametrize(("failure", "stage"), [
+    ("invoke", "banking_service_invocation"),
+    ("outcome", "financial_outcome_validation"),
+    ("transition", "agent_state_transition_validation"),
+])
+def test_confirmation_exception_stage(monkeypatch, failure, stage):
+    runtime, provider, bank, approved = setup(approve=True)
+    ref, message = prepare(runtime, provider)
+    context = scope(2, reply=message, confirmation=ref.confirmation_id)
+    approved.add((context.request_id, ref.confirmation_id))
+    execute = bank.execute_transfer
+    invocations = []
+
+    def injected(*args):
+        invocations.append(1)
+        if failure == "invoke":
+            raise RuntimeError("private exception")
+        outcome = execute(*args)
+        return {"status": "invalid"} if failure == "outcome" else outcome
+
+    monkeypatch.setattr(bank, "execute_transfer", injected)
+    if failure == "transition":
+        def reject_transition(*args, **kwargs):
+            raise RuntimeError("private exception")
+        monkeypatch.setattr("app.v2.runtime.apply_transition", reject_transition)
+    before = bank._store.snapshot()
+    reply = send(runtime, provider, context, call("confirm_task", {"task_id": ref.task_id}))
+    original = runtime.stores.trace(context)
+    audit = original.stages["confirmation_diagnostics"]["call-1"]
+    assert audit["failure"] == {"stage": stage, "category": "exception"}
+    assert audit["last_completed_stage"] != stage
+    assert "private exception" not in original.model_dump_json()
+    assert reply.error.code == "RECONCILIATION_REQUIRED"
+    assert runtime.stores.load(context).tasks[0].status == TaskStatus.RECONCILIATION_REQUIRED
+    assert len(bank._store.snapshot().transactions) - len(before.transactions) == (0 if failure == "invoke" else 1)
+    assert len(invocations) == 1 and len(provider.requests) == 2
+
+
+@pytest.mark.parametrize(("case", "stage", "category"), [
+    ("missing", "reconciliation_lookup", "operation_unavailable"),
+    ("invalid", "reconciliation_result_validation", "invalid_result"),
+    ("mismatched", "reconciliation_result_validation", "correlation_mismatch"),
+    ("publication", "reconciliation_state_publication", "publication_rejected"),
+])
+def test_reconciliation_failure_stages(monkeypatch, case, stage, category):
+    runtime, provider, bank, approved = setup(approve=True, scenario=Scenario.TRANSACTION_TIMEOUT)
+    ref, message = prepare(runtime, provider)
+    context = scope(2, reply=message, confirmation=ref.confirmation_id)
+    approved.add((context.request_id, ref.confirmation_id))
+    send(runtime, provider, context, call("confirm_task", {"task_id": ref.task_id}))
+    original = runtime.stores.trace(context)
+    after = bank._store.snapshot()
+    lookup = bank.get_transaction_status
+
+    def observed_lookup(owner, **reference):
+        if case == "missing":
+            return lookup(owner, idempotency_key="missing-test-operation")
+        outcome = lookup(owner, **reference)
+        if case == "invalid":
+            return outcome.model_copy(update={"transaction_id": None})
+        if case == "mismatched":
+            return outcome.model_copy(update={"operation_id": "different-operation"})
+        return outcome
+
+    monkeypatch.setattr(bank, "get_transaction_status", observed_lookup)
+    if case == "publication":
+        monkeypatch.setattr(runtime.stores, "publish", lambda *args, **kwargs: False)
+    assert runtime.reconcile(scope(3), ref.task_id) is None
+    trace = runtime.stores.trace(scope(3))
+    audit = trace.stages["reconciliation"]
+    assert audit["failure"] == {"stage": stage, "category": category}
+    assert audit["confirmation_request_id"] == context.request_id
+    assert trace.committed_state is None and trace.intelligence_output is None
+    assert runtime.stores.trace(context) == original
+    assert bank._store.snapshot() == after and len(provider.requests) == 2
+
+
+def test_reconciliation_preserves_matching_unresolved_outcome(monkeypatch):
+    runtime, provider, bank, approved = setup(approve=True, scenario=Scenario.TRANSACTION_TIMEOUT)
+    ref, message = prepare(runtime, provider)
+    context = scope(2, reply=message, confirmation=ref.confirmation_id)
+    approved.add((context.request_id, ref.confirmation_id))
+    send(runtime, provider, context, call("confirm_task", {"task_id": ref.task_id}))
+    state = runtime.stores.load(context)
+    unresolved = state.tasks[0].execution
+    after = bank._store.snapshot()
+    monkeypatch.setattr(bank, "get_transaction_status", lambda *args, **kwargs: unresolved)
+    assert runtime.reconcile(scope(3), ref.task_id) == unresolved
+    assert runtime.stores.load(context) == state
+    stages = runtime.stores.trace(scope(3)).stages
+    assert stages["reconciliation"]["banking_outcome_status"] == "UNKNOWN"
+    assert stages["reconciliation"]["state_publication"] == "unchanged"
+    assert bank._store.snapshot() == after and len(provider.requests) == 2
 
 
 def test_stale_version_rejected_and_sessions_coordinate_independently():

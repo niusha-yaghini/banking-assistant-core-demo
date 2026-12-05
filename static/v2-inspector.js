@@ -55,6 +55,7 @@ const studioViews = (() => {
 
   function overview(trace) {
     if (!trace) return empty("No inference recorded for this attempt.");
+    if (trace.stages.reconciliation) return empty("Read-only reconciliation · no LLM inference.");
     const meta = trace.intelligence_output?.metadata;
     const records = trace.tool_records ?? [];
     const calls = trace.intelligence_output?.tool_calls;

@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from ipaddress import ip_address
+from re import compile as compile_pattern, escape
 from secrets import token_urlsafe
 from threading import Lock
 from uuid import UUID, uuid4
@@ -30,6 +31,8 @@ from .system_prompt import PROMPT_VERSION
 _COOKIE = "niusha_v2"
 _IN_FLIGHT = {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
 _PRIVATE_FIELDS = {"idempotency_key", "approval_reference", "reconciliation_id"}
+_TRACE_PRIVATE_FIELDS = _PRIVATE_FIELDS | {"confirmation_id", "reply_to_confirmation_id"}
+_CONFIRMATION_CODE = compile_pattern(escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
 
 
 class MessageSubmission(Contract):
@@ -58,11 +61,14 @@ class _BrowserSession:
         )
 
 
-def _public(value):
+def _public(value, *, trace=False):
     if isinstance(value, dict):
-        return {key: _public(item) for key, item in value.items() if key not in _PRIVATE_FIELDS}
+        private_fields = _TRACE_PRIVATE_FIELDS if trace else _PRIVATE_FIELDS
+        return {key: _public(item, trace=trace) for key, item in value.items() if key not in private_fields}
     if isinstance(value, list):
-        return [_public(item) for item in value]
+        return [_public(item, trace=trace) for item in value]
+    if trace and isinstance(value, str):
+        return _CONFIRMATION_CODE.sub(CONFIRMATION_PHRASE_PREFIX + "[redacted]", value)
     return value
 
 
@@ -343,7 +349,8 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                     raise HTTPException(404, detail="TRACE_UNAVAILABLE")
                 return {"trace": None}
             stored_history = [item.model_dump(mode="json") for item in active.runtime.stores.tool_history.list(scope)]
-            trace_data = _public(record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}))
+            trace_data = _public(record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}),
+                                 trace=True)
             bodies = {}
             for direction in ("request", "response"):
                 raw = getattr(record, f"raw_{direction}_body")
@@ -353,8 +360,11 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                         status = ("nonlocal_response" if record.error and record.error.code == "OLLAMA_REMOTE_MODEL"
                                   else "oversized")
                     if status is None:
-                        status = ("disabled" if not active.provider.config.capture_synthetic_transport
-                                  else "provider_body_unavailable")
+                        if "reconciliation" in record.stages:
+                            status = "no_inference"
+                        else:
+                            status = ("disabled" if not active.provider.config.capture_synthetic_transport
+                                      else "provider_body_unavailable")
                     bodies[direction] = {"status": status, "text": None,
                                          "error": record.error.code if record.error else None}
                     continue
@@ -362,7 +372,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                     bodies[direction] = {"status": "exact", "text": raw.decode("utf-8")}
                 except UnicodeDecodeError:
                     bodies[direction] = {"status": "non_utf8", "text": None}
-            return {"trace": trace_data, "transport": bodies, "stored_tools_history": _public(stored_history)}
+            return {"trace": trace_data, "transport": bodies, "stored_tools_history": _public(stored_history, trace=True)}
 
     @router.get("/api/v2/configuration")
     def configuration(request: Request):

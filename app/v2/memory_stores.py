@@ -141,6 +141,17 @@ class MemoryStores:
             trace = self._owned(context).traces.get(context.request_id)
             return trace.model_copy(deep=True) if trace is not None else None
 
+    def confirmation_request_id(self, context: RequestContext, operation_id: str, execution_key: str) -> str | None:
+        """Find the original checkpoint in this session without exporting its private correlation."""
+        with self._lock:
+            for trace in reversed(self._owned(context).traces.values()):
+                attempt = trace.stages.get("financial_attempt")
+                if isinstance(attempt, dict) and (attempt.get("operation_id"), attempt.get("idempotency_key")) == (
+                    operation_id, execution_key,
+                ):
+                    return trace.request_id
+        return None
+
     def record(self, context: RequestContext, trace: TraceRecord) -> None:
         if (trace.session_id, trace.request_id) != (context.session_id, context.request_id):
             raise ValueError("Invalid trace scope.")

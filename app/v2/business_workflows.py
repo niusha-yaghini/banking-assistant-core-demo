@@ -7,6 +7,7 @@ from .banking import (
 )
 from .banking_models import Account, Card, Installment, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
+from .financial_diagnostics import active_confirmation
 from .reference_resolution import NeedInput, Reference, require_reference
 from .state import BalanceTaskData, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData
 from .tools import (
@@ -225,6 +226,7 @@ class _FinancialWorkflow(_BankingWorkflow):
         self, context: WorkflowContext, task: TaskState,
         approval: VerifiedApproval | None, authorization: AuthorizedExecution | None = None,
     ) -> WorkflowResult:
+        diagnostic = active_confirmation.get()
         try:
             self._check_task(context, task)
             binding = task.confirmation
@@ -244,12 +246,24 @@ class _FinancialWorkflow(_BankingWorkflow):
                 raise _error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
                              "A matching backend-verified approval and execution grant are required.")
             # The service looks up a replay before atomically revalidating new debits.
+            if diagnostic is not None:
+                diagnostic.begin("banking_service_invocation")
             if self.tool == "money_transfer":
                 outcome = self._bank.execute_transfer(context.request, authorization)
-                data = TransferResultData(execution=outcome)
+                data_type = TransferResultData
             else:
                 outcome = self._bank.pay_installment(context.request, authorization)
-                data = InstallmentResultData(execution=outcome)
+                data_type = InstallmentResultData
+            if diagnostic is not None:
+                diagnostic.complete()
+                diagnostic.begin("banking_service_response_received")
+                diagnostic.complete()
+                diagnostic.begin("financial_outcome_validation")
+            data = data_type(execution=outcome)
+            if diagnostic is not None:
+                diagnostic.complete()
+                diagnostic.data["banking_outcome_status"] = str(outcome.status)
+                diagnostic.begin("workflow_result_construction")
             statuses = {
                 ExecutionStatus.SUCCEEDED: (TaskStatus.COMPLETED, ToolResultStatus.COMPLETED),
                 ExecutionStatus.FAILED: (TaskStatus.FAILED, ToolResultStatus.FAILED),
@@ -263,6 +277,8 @@ class _FinancialWorkflow(_BankingWorkflow):
             })
             return _result(context, self.tool, result_status, task=next_task, original=task, data=data, error=outcome.error)
         except BankingError as error:
+            if diagnostic is not None:
+                diagnostic.fail("bank_rejected")
             return rejected(context, self.tool, error.error)
 
 

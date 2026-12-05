@@ -1,0 +1,143 @@
+"""Bounded Persian comparison over detached text, with original span offsets."""
+
+import re
+from dataclasses import dataclass
+from itertools import islice
+from threading import Lock
+from unicodedata import normalize
+
+
+_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_LETTERS = str.maketrans("يك", "یک")
+_REFERENCE = _DIGITS | _LETTERS | {ord("\u200c"): " "}
+_TYPE_LABELS = {"account": "حساب", "card": "کارت"}
+_MAX_MESSAGE = 4000
+_MAX_REFERENCE = 80
+_MAX_WORDS = 8
+_MAX_TOKEN = 32
+_MAX_WINDOWS = 8
+_MAX_CANDIDATES = 8
+_NORMALIZER_OPTIONS = dict(
+    correct_spacing=False, remove_diacritics=False, remove_specials_chars=False,
+    decrease_repeated_chars=False, persian_style=False, persian_numbers=False,
+    unicodes_replacement=False, seperate_mi=False,
+)
+
+
+def fold_digits(text: str) -> str:
+    return text.translate(_DIGITS)
+
+
+def literal_key(text: str) -> str:
+    return " ".join(fold_digits(text).split())
+
+
+def reference_key(text: str) -> str:
+    return " ".join(normalize("NFKC", text).translate(_REFERENCE).casefold().split())
+
+
+def persian_words(value: str) -> bool:
+    return bool(value) and all(
+        character == " " or (character.isalpha() and "آ" <= character <= "ی") for character in value
+    )
+
+
+def possessive_forms(label: str) -> set[str]:
+    if " " not in label or not persian_words(label):
+        return set()
+    forms = {label + " من", label + "م", label + " م"}
+    if label[-1] in "ایوه":
+        forms.update({label + "ام", label + " ام"})
+    return forms
+
+
+@dataclass(frozen=True)
+class EvidenceSpan:
+    start: int
+    end: int
+    original: str
+    category: str
+
+
+def conflicting_source_type(message: str, start: int, value: str, source_type: str | None) -> bool:
+    prefix = reference_key(message[:start]).split()
+    opposite = _TYPE_LABELS.get("card" if source_type == "account" else "account") if source_type else None
+    return bool(opposite and prefix and prefix[-1] == opposite
+                and reference_key(value).partition(" ")[0] not in _TYPE_LABELS.values())
+
+
+class PersianTextUnavailable(RuntimeError):
+    """The required V2 linguistic dependency or its packaged resources failed to initialize."""
+
+
+class PersianText:
+    def __init__(self):
+        try:
+            from hazm import InformalNormalizer, Normalizer, WordTokenizer
+
+            self._normalizer = Normalizer(**_NORMALIZER_OPTIONS)
+            self._tokenizer = WordTokenizer(join_verb_parts=False)
+            self._informal = InformalNormalizer(seperation_flag=False, **_NORMALIZER_OPTIONS)
+        except Exception as error:
+            raise PersianTextUnavailable("Hazm 0.12.1 and its packaged linguistic resources are required for V2.") from error
+        self._lock = Lock()
+
+    def supports_informal_suffix(self, token: str, base: str, suffix: str) -> bool:
+        if (suffix not in {"مه", "مو"} or len(token) > _MAX_TOKEN
+                or not persian_words(token.replace("\u200c", ""))):
+            return False
+        expansion = "است" if suffix == "مه" else "را"
+        allowed = {f"{base}م {expansion}", f"{base} م {expansion}"}
+        with self._lock:
+            word = self._normalizer.normalize(token)
+            if self._tokenizer.tokenize(word) != [word]:
+                return False
+            candidates = tuple(islice(self._informal.normalized_word(word), _MAX_CANDIDATES + 1))
+        return len(candidates) <= _MAX_CANDIDATES and any(
+            len(candidate) <= _MAX_REFERENCE and reference_key(candidate) in allowed for candidate in candidates
+        )
+
+    def find_reference_span(self, message: str, value: str, source_type: str) -> tuple[EvidenceSpan | None, str]:
+        """Search only windows anchored to an already-authorized comparison base."""
+        if len(message) > _MAX_MESSAGE or len(value) > _MAX_REFERENCE:
+            return None, "comparison_limit"
+        key = reference_key(value)
+        words = key.split()
+        if not persian_words(key) or len(words) > _MAX_WORDS or len(words[-1]) > _MAX_TOKEN:
+            return None, "protected_or_unsupported_reference"
+        base = r"[\s\u200c]+".join(map(re.escape, words))
+        pattern = rf"(?<![\w\u200c]){base}(?P<suffix>\u200c?(?:مه|مو|ام|م))?(?![\w\u200c])"
+        windows = tuple(islice(re.finditer(pattern, message.translate(_LETTERS)), _MAX_WINDOWS + 1))
+        if len(windows) > _MAX_WINDOWS:
+            return None, "comparison_limit"
+        if len(windows) > 1:
+            return None, "ambiguous_evidence_span"
+        if not windows:
+            return None, "no_supported_span"
+        match = windows[0]
+        if conflicting_source_type(message, match.start(), value, source_type):
+            return None, "incompatible_source_qualifier"
+        suffix = (match["suffix"] or "").lstrip("\u200c")
+        category = "character_or_spacing"
+        if suffix in {"م", "ام"}:
+            if suffix == "ام" and words[-1][-1] not in "ایوه":
+                return None, "unsupported_possessive"
+            category = "possessive"
+        elif suffix:
+            token = words[-1] + match["suffix"]
+            if not self.supports_informal_suffix(token, words[-1], suffix):
+                return None, "unsupported_informal_suffix"
+            category = "informal_possessive"
+        return EvidenceSpan(match.start(), match.end(), message[match.start():match.end()], category), "matched"
+
+
+_initialization_lock = Lock()
+_processor: PersianText | None = None
+
+
+def load_persian_text() -> PersianText:
+    global _processor
+    with _initialization_lock:
+        if _processor is None:
+            _processor = PersianText()
+        return _processor

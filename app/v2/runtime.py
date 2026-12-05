@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
+from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response
@@ -167,12 +168,28 @@ class AgentRuntime:
         for index in order:
             call, args, task, issue = batch[index]
             result = None
-            if issue is None and call.name == "confirm_task":
-                if blocked:
+            if call.name == "confirm_task":
+                diagnostic = FinancialDiagnostics()
+                trace.stages.setdefault("confirmation_diagnostics", {})[call.call_id] = diagnostic.data
+                if task is not None:
+                    diagnostic.data["task_id"] = task.task_id
+                diagnostic.begin("confirmation_proposal_validation")
+                if issue is not None:
+                    diagnostic.fail("rejected")
+                elif blocked:
+                    diagnostic.complete()
+                    diagnostic.begin("confirmation_batch_gate")
+                    diagnostic.fail("batch_blocked")
                     issue = error(ErrorCategory.STATE_CONFLICT, "BATCH_WRITE_BLOCKED", "ابتدا درخواست‌های ناسازگار را برطرف کنید.")
                 elif presentation is not None and task is not None and task.task_id == presentation.task_id:
-                    result, base, state, issue = self._confirm(request, call, args, task, base, presentation, trace)
+                    diagnostic.complete()
+                    result, base, state, issue = self._confirm(
+                        request, call, args, task, base, presentation, trace, diagnostic,
+                    )
                 else:
+                    diagnostic.complete()
+                    diagnostic.begin("independent_approval_validation")
+                    diagnostic.fail("presentation_unbound")
                     trace.stages["approval"] = "presentation_unbound"
                     issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
                                   "برای تأیید از گزینه یا عبارت دقیق کنار همین خلاصه استفاده کنید.")
@@ -242,11 +259,15 @@ class AgentRuntime:
                        role="assistant", origin="runtime", content=rendered.message),
         )
         next_state = state.model_copy(update={"version": base.version + 1})
+        publication = "rejected"
         try:
             committed = self.stores.publish(context, base.version, next_state, chat=messages,
                                             tools=trace.tool_records, response=rendered)
         except Exception:
             committed = False
+            publication = "exception"
+        if "confirmation_diagnostics" in trace.stages:
+            trace.stages["final_agent_state_publication"] = "published" if committed else publication
         if not committed:
             if "financial_attempt" in trace.stages:
                 actual = trace.stages.get("financial_outcome", {})
@@ -304,38 +325,53 @@ class AgentRuntime:
         trace.response = self.respond(context.request_id, None, [], [trace.error])
         return trace.response
 
-    def _confirm(self, request, call, args, task, state, presentation, trace):
+    def _confirm(self, request, call, args, task, state, presentation, trace, diagnostic):
         context = request.context
         now = self.clock()
         issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
                       "تأیید معتبر برای همین خلاصه لازم است.")
+        diagnostic.begin("independent_approval_validation")
         if (presentation is None or task is None or task.confirmation != presentation
                 or task.prepared_operation != presentation.prepared_operation
                 or presentation.consumed_at is not None or not presentation.presented_at <= now < presentation.expires_at
                 or self.verify_approval is None or self.validate_semantics is None):
+            diagnostic.fail("binding_rejected")
             return None, state, state, issue
+        approval_failure = "approval_rejected"
         try:
             approved = self.verify_approval(request, presentation) is True
         except Exception:
             approved = False
+            approval_failure = "exception"
         if not approved:
+            diagnostic.fail(approval_failure)
             trace.stages["approval"] = "not_verified"
             return None, state, state, issue
         trace.stages["approval"] = "verified"
+        diagnostic.complete()
         operation = presentation.prepared_operation
+        diagnostic.begin("prepared_operation_revalidation")
         try:
             quote = (self.bank.validate_transfer(context, operation.arguments)
                      if operation.arguments.tool == "money_transfer"
                      else self.bank.validate_installment_payment(context, operation.arguments))
         except BankingError as failure:
+            diagnostic.fail("bank_rejected")
             if failure.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}:
                 return self._invalidate_terms(task, state)
             return None, state, state, error(failure.error.category, failure.error.code,
                                              "شرایط بانکی این عملیات برقرار نیست.")
+        except Exception:
+            diagnostic.fail("exception")
+            raise
         if (quote.amount_rial, quote.fee_rial) != (operation.arguments.amount_rial, operation.fee_rial):
+            diagnostic.fail("terms_changed")
             return self._invalidate_terms(task, state)
+        diagnostic.complete()
         now = self.clock()
         if not presentation.presented_at <= now < presentation.expires_at:
+            diagnostic.begin("approval_expiry_recheck")
+            diagnostic.fail("expired")
             return None, state, state, issue
         key = presentation.confirmation_id
         pending = ExecutionOutcome(operation_id=operation.operation_id, status=ExecutionStatus.PENDING,
@@ -346,12 +382,17 @@ class AgentRuntime:
                               confirmation=consumed, pending_inputs=[])
         focus = state.focus if state.focus and state.focus.task_id != task.task_id else None
         checkpoint = replace_task(state, executing, focus).model_copy(update={"version": state.version + 1})
+        diagnostic.begin("execution_checkpoint_publication")
+        checkpoint_failure = "publication_rejected"
         try:
             reserved = self.stores.publish(context, state.version, checkpoint)
         except Exception:
             reserved = False
+            checkpoint_failure = "exception"
         if not reserved:
+            diagnostic.fail(checkpoint_failure)
             return None, state, state, error(ErrorCategory.STATE_CONFLICT, "STALE_STATE", "وضعیت تغییر کرده است.")
+        diagnostic.complete()
         trace.committed_state = checkpoint
         trace.stages["financial_attempt"] = pending.model_dump(mode="json")
         approval = VerifiedApproval(binding=presentation, approval_request_id=context.request_id, approved_at=now)
@@ -359,24 +400,37 @@ class AgentRuntime:
                                     approval_reference=key, idempotency_key=key, operation=operation)
         # V2.3 validates against the approved pre-checkpoint snapshot. The committed
         # checkpoint has already consumed the confirmation under the session lock.
+        diagnostic.begin("confirmation_workflow_invocation")
         try:
-            result = self.registry.get(call.name).invoke(
-                args, context, call_id=call.call_id, task=task, approval=approval, authorization=grant,
-            )
+            marker = active_confirmation.set(diagnostic)
+            try:
+                result = self.registry.get(call.name).invoke(
+                    args, context, call_id=call.call_id, task=task, approval=approval, authorization=grant,
+                )
+            finally:
+                active_confirmation.reset(marker)
+            if diagnostic.current is not None:
+                diagnostic.complete()
+            diagnostic.begin("workflow_result_validation")
             self._check_result(call, result)
             proposed = result.proposed_task
             if proposed is None or proposed.execution is None:
                 raise ValueError("Execution outcome unavailable.")
             trace.stages["financial_outcome"] = proposed.execution.model_dump(mode="json")
+            diagnostic.complete()
+            diagnostic.begin("agent_state_transition_validation")
             if result.expected_task_revision != task.revision or proposed.revision != task.revision:
                 raise ValueError("Invalid execution proposal revision.")
             result = result.model_copy(update={"expected_task_revision": revision,
                                                "proposed_task": with_task(proposed, revision=revision)})
             updated = apply_transition(checkpoint, executing, result, context, presentation.assistant_message_id, now)
+            diagnostic.complete()
             if (proposed.execution.status == ExecutionStatus.FAILED and proposed.execution.error
                     and proposed.execution.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
                 return self._invalidate_terms(executing, checkpoint, result=result)
         except Exception:
+            if diagnostic.current is not None:
+                diagnostic.fail("exception")
             unknown = pending.model_copy(update={"status": ExecutionStatus.UNKNOWN})
             updated = replace_task(checkpoint, with_task(executing, revision=revision + 1,
                                    status=Status.RECONCILIATION_REQUIRED, execution=unknown,
@@ -399,34 +453,79 @@ class AgentRuntime:
             return None
         with self.stores.coordinate(context):
             state = self.stores.load(context)
-            task = next((item for item in state.tasks if item.task_id == task_id), None)
-            if task is None or task.status not in {Status.EXECUTING, Status.RECONCILIATION_REQUIRED}:
-                return None
-            pending = task.execution
-            if pending is None:
-                return None
+            trace = TraceRecord(session_id=context.session_id, request_id=context.request_id, state_before=state)
+            diagnostic = FinancialDiagnostics()
+            trace.stages["reconciliation"] = diagnostic.data
             try:
-                raw = self.bank.get_transaction_status(context, idempotency_key=pending.idempotency_key)
-                outcome = ExecutionOutcome.model_validate(raw.model_dump())
-            except (BankingError, ValidationError):
-                return None
-            if ((outcome.operation_id, outcome.idempotency_key) != (pending.operation_id, pending.idempotency_key)
-                    or (pending.transaction_id is not None and pending.transaction_id != outcome.transaction_id)):
-                return None
-            status = {ExecutionStatus.SUCCEEDED: Status.COMPLETED, ExecutionStatus.FAILED: Status.FAILED}.get(
-                outcome.status, Status.RECONCILIATION_REQUIRED,
-            )
-            if task.status != status or pending != outcome:
+                return self._reconcile(context, task_id, state, trace, diagnostic)
+            finally:
+                if self.stores.trace(context) is None:
+                    self.stores.record(context, trace)
+
+    def _reconcile(self, context, task_id, state, trace, diagnostic):
+        diagnostic.begin("reconciliation_task_validation")
+        task = next((item for item in state.tasks if item.task_id == task_id), None)
+        if task is None or task.status not in {Status.EXECUTING, Status.RECONCILIATION_REQUIRED} or task.execution is None:
+            diagnostic.fail("task_unavailable")
+            return None
+        pending = task.execution
+        diagnostic.complete()
+        diagnostic.data["task_id"] = task.task_id
+        origin = self.stores.confirmation_request_id(context, pending.operation_id, pending.idempotency_key)
+        if origin is not None:
+            diagnostic.data["confirmation_request_id"] = origin
+        diagnostic.begin("reconciliation_lookup")
+        try:
+            raw = self.bank.get_transaction_status(context, idempotency_key=pending.idempotency_key)
+        except BankingError as failure:
+            diagnostic.fail("operation_unavailable" if failure.error.code == "RESOURCE_UNAVAILABLE" else "lookup_rejected")
+            return None
+        except ValidationError:
+            diagnostic.fail("invalid_result")
+            return None
+        except Exception:
+            diagnostic.fail("exception")
+            raise
+        diagnostic.complete()
+        diagnostic.begin("reconciliation_result_validation")
+        try:
+            outcome = ExecutionOutcome.model_validate(raw.model_dump())
+        except (ValidationError, BankingError):
+            diagnostic.fail("invalid_result")
+            return None
+        except Exception:
+            diagnostic.fail("exception")
+            raise
+        if ((outcome.operation_id, outcome.idempotency_key) != (pending.operation_id, pending.idempotency_key)
+                or (pending.transaction_id is not None and pending.transaction_id != outcome.transaction_id)):
+            diagnostic.fail("correlation_mismatch")
+            return None
+        diagnostic.complete()
+        diagnostic.data["banking_outcome_status"] = outcome.status.value
+        status = {ExecutionStatus.SUCCEEDED: Status.COMPLETED, ExecutionStatus.FAILED: Status.FAILED}.get(
+            outcome.status, Status.RECONCILIATION_REQUIRED,
+        )
+        if task.status != status or pending != outcome:
+            diagnostic.begin("reconciliation_state_transition")
+            try:
                 updated = with_task(task, revision=task.revision + 1, status=status, execution=outcome, confirmation=None)
                 next_state = replace_task(state, updated, state.focus).model_copy(update={"version": state.version + 1})
-                if not self.stores.publish(context, state.version, next_state):
-                    return None
-                if self.stores.trace(context) is None:
-                    self.stores.record(context, TraceRecord(
-                        session_id=context.session_id, request_id=context.request_id, state_before=state,
-                        committed_state=next_state, stages={"reconciliation": outcome.model_dump(mode="json")},
-                    ))
-            return outcome
+                diagnostic.complete()
+                diagnostic.begin("reconciliation_state_publication")
+                published = self.stores.publish(context, state.version, next_state)
+            except Exception:
+                diagnostic.fail("exception")
+                raise
+            if not published:
+                diagnostic.data["state_publication"] = "rejected"
+                diagnostic.fail("publication_rejected")
+                return None
+            diagnostic.complete()
+            trace.committed_state = next_state
+            diagnostic.data["state_publication"] = "published"
+        else:
+            diagnostic.data["state_publication"] = "unchanged"
+        return outcome
 
 
 def build_runtime(provider: LLMProvider, bank: BankingService, *, model: str, registry=None, stores=None, **options):
