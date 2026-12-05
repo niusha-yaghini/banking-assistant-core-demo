@@ -423,7 +423,7 @@ def test_new_transfer_grounds_explicit_rail_and_collects_amount(monkeypatch):
         turn = send(client, script, "کارت به کارت کن", [native("money_transfer", transfer_method="CARD_TO_CARD")])
         task = turn["state"]["tasks"][0]
         assert task["data"]["transfer_method"] == "CARD_TO_CARD"
-        assert task["evidence"]["transfer_method"]["original"] == "کارت به کارت کن"
+        assert task["evidence"]["transfer_method"]["original"] == "کارت به کارت"
         assert task["pending_inputs"][0]["field"] == "amount"
         assert task["confirmation"] is None and balance(client) == before
         assert_model_projection(client, script.chats()[-1])
@@ -650,8 +650,8 @@ def test_typed_rail_continuation_and_preparation_gate(monkeypatch):
 
     original = playground.record_playground_evidence
 
-    def omit_recipient_evidence(request, args, old, proposed):
-        evidence = original(request, args, old, proposed)
+    def omit_recipient_evidence(request, args, old, proposed, **kwargs):
+        evidence = original(request, args, old, proposed, **kwargs)
         if proposed.prepared_operation is not None:
             evidence.pop("recipient", None)
         return evidence
@@ -697,6 +697,9 @@ def test_selected_method_keeps_continuation_and_correction_distinct(monkeypatch)
             native("money_transfer", task_id=task_id, transfer_method="INTERNAL_TRANSFER"),
         ], choice["action"])
         assert continued["state"]["tasks"][0]["data"]["transfer_method"] == "INTERNAL_TRANSFER"
+        field = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["field_evidence"]
+        assert field["transfer_method"]["match_category"] == "bound_choice"
+        assert field["transfer_method"]["source"] == "choice"
         assert continued["response"]["confirmations"]
         assert balance(client) == before
         assert len(script.chats()) == 3
@@ -704,6 +707,186 @@ def test_selected_method_keeps_continuation_and_correction_distinct(monkeypatch)
             "task_id": task_id, "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
             "tool": "money_transfer", "pending_reason": "MISSING_METHOD",
         })
+
+
+@pytest.mark.parametrize(("message", "method", "span"), [
+    ("میخوام كارت‌به‌كارت کنم", "CARD_TO_CARD", "كارت‌به‌كارت"),
+    ("کارت‌به‌کارت انجام بده", "CARD_TO_CARD", "کارت‌به‌کارت"),
+    ("با پایا پول بفرست", "PAYA", "پایا"),
+    ("۵۰۰ هزار تومان با پايا بزن به حساب علی", "PAYA", "پايا"),
+    ("از طریق پایا انتقال بده", "PAYA", "پایا"),
+    ("انتقال بده با روش پایا", "PAYA", "پایا"),
+    ("با ساتنا انتقال بده", "SATNA", "ساتنا"),
+    ("مبلغ رو از طریق ساتنا بفرست", "SATNA", "ساتنا"),
+    ("از طریق انتقال داخلی بفرست", "INTERNAL_TRANSFER", "انتقال داخلی"),
+    ("انتقال\tداخلی انجام بده", "INTERNAL_TRANSFER", "انتقال\tداخلی"),
+])
+def test_explicit_transfer_method_span_in_ordinary_requests(monkeypatch, message, method, span):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, message, [native("money_transfer", transfer_method=method)])
+        task, = turn["state"]["tasks"]
+        assert task["data"]["transfer_method"] == method and task["prepared_operation"] is None
+        trace = client.get("/api/v2/trace").json()["trace"]
+        preflight, = trace["stages"]["preflight"]
+        evidence = preflight["field_evidence"]["transfer_method"]
+        assert message[evidence["start"]:evidence["end"]] == evidence["original"] == span
+        assert evidence["match_category"] == "explicit_method" and evidence["source"] == "span"
+        assert preflight["effective_arguments"]["transfer_method"] == method
+        assert trace["tool_records"][0]["proposed_call"]["arguments"]["transfer_method"] == method
+        assert balance(client) == before and len(script.chats()) == 1
+
+
+@pytest.mark.parametrize(("message", "method", "reason"), [
+    ("پایا یا ساتنا", "PAYA", "conflicting_method_evidence"),
+    ("پایا بهتره یا ساتنا؟", "PAYA", "conflicting_method_evidence"),
+    ("پایا نه، ساتنا", "SATNA", "conflicting_method_evidence"),
+    ("نمیخوام پایا باشه", "PAYA", "unsafe_method_context"),
+    ("اگر بخوام با ساتنا بفرستم", "SATNA", "unsafe_method_context"),
+    ("در صورت نیاز با پایا پول بفرست", "PAYA", "unsafe_method_context"),
+    ("«با پایا پول بفرست»", "PAYA", "unsafe_method_context"),
+    ("با پایا چطور پول بفرستم؟", "PAYA", "unsafe_method_context"),
+    ("با پایا عکس بفرست", "PAYA", "method_not_explicit"),
+    ("با ناپایا پول بفرست", "PAYA", "no_method_mention"),
+    ("با پایا. پول بفرست", "PAYA", "method_not_explicit"),
+    ("با پایا\nپول بفرست", "PAYA", "method_not_explicit"),
+    ("۵۰۰ هزار تومان بزن به کارت علی", "CARD_TO_CARD", "no_method_mention"),
+    ("۵۰۰ هزار تومان بزن به حساب علی", "PAYA", "no_method_mention"),
+    ("۵۰۰ هزار تومان بزن به حساب علی", "SATNA", "no_method_mention"),
+    ("از کارت حقوقم بفرست", "CARD_TO_CARD", "no_method_mention"),
+    ("از حساب اصلی انتقال بده", "INTERNAL_TRANSFER", "no_method_mention"),
+    ("با پایا پول بفرست", "SATNA", "conflicting_method_evidence"),
+])
+def test_uncertain_transfer_method_is_omitted_with_reason(monkeypatch, message, method, reason):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, message, [native("money_transfer", transfer_method=method)])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        preflight, = trace["stages"]["preflight"]
+        assert preflight["field_evidence"]["transfer_method"] == {"reason": reason}
+        assert "transfer_method" not in preflight["effective_arguments"]
+        assert trace["tool_records"][0]["validated_arguments"]["transfer_method"] == method
+        assert turn["state"]["tasks"][0]["data"]["transfer_method"] is None
+        assert not turn["response"]["confirmations"]
+        assert len(script.chats()) == 1 and balance(client) == before
+
+
+@pytest.mark.parametrize(("answer", "method"), [
+    ("پایا", "PAYA"), ("با پایا", "PAYA"), ("از طریق پایا", "PAYA"),
+    ("ساتنا", "SATNA"), ("کارت به کارت", "CARD_TO_CARD"),
+])
+def test_method_only_answer_requires_explicit_pending_task(monkeypatch, answer, method):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "۵۰۰ هزار تومان به علی انتقال بده", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient="علی"),
+        ])
+        task, = first["state"]["tasks"]
+        assert task["pending_inputs"][0]["field"] == "transfer_method"
+        rejected = send(client, script, answer, [native("money_transfer", transfer_method=method)])
+        assert rejected["response"]["error"]["code"] == "TASK_REFERENCE_REQUIRED"
+        continued = send(client, script, answer, [
+            native("money_transfer", task_id=task["task_id"], transfer_method=method),
+        ])
+        assert continued["state"]["tasks"][0]["data"]["transfer_method"] == method
+        trace = client.get("/api/v2/trace").json()["trace"]
+        evidence = trace["stages"]["preflight"][0]["field_evidence"]["transfer_method"]
+        assert evidence["match_category"] == "pending_method_answer"
+        assert len(script.chats()) == 3
+
+
+def test_omitted_and_invalid_method_do_not_infer_and_preserve_other_fields(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        text = "۵۰۰ هزار تومان به حساب علی از حساب اصلی با پایا بفرست"
+        arguments = {"amount": "۵۰۰ هزار تومان", "recipient": "حساب علی", "source": "حساب اصلی"}
+        invalid = send(client, script, text, [native("money_transfer", **arguments, transfer_method="OTHER")])
+        assert invalid["response"]["error"]["code"] == "INVALID_ARGUMENTS"
+        assert invalid["state"]["tasks"] == []
+        omitted = send(client, script, text, [native("money_transfer", **arguments)])
+        task, = omitted["state"]["tasks"]
+        assert all(task["data"][name] == value for name, value in arguments.items())
+        assert task["data"]["transfer_method"] is None
+        assert task["pending_inputs"][0]["field"] == "transfer_method"
+        assert len(script.chats()) == 2
+
+
+def test_ordinary_ungrounded_method_keeps_valid_amount_recipient_and_source(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        arguments = {"amount": "۵۰۰ هزار تومان", "recipient": "حساب علی", "source": "حساب اصلی"}
+        turn = send(client, script, "۵۰۰ هزار تومان به حساب علی از حساب اصلی بفرست", [
+            native("money_transfer", **arguments, transfer_method="PAYA"),
+        ])
+        task, = turn["state"]["tasks"]
+        assert all(task["data"][key] == value for key, value in arguments.items())
+        assert task["data"]["transfer_method"] is None
+        assert task["pending_inputs"][0]["field"] == "transfer_method"
+        assert not turn["response"]["confirmations"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["effective_arguments"] == arguments
+        assert len(script.chats()) == 1
+
+
+def test_conflicting_method_does_not_clear_established_method_or_drop_new_fields(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        started = send(client, script, "با پایا پول بفرست", [native("money_transfer", transfer_method="PAYA")])
+        old, = started["state"]["tasks"]
+        proposed = {"task_id": old["task_id"], "amount": "۵۰۰ هزار تومان", "recipient": "علی", "source": "حساب اصلی",
+                    "transfer_method": "SATNA"}
+        turn = send(client, script, "۵۰۰ هزار تومان به علی از حساب اصلی بفرست", [native("money_transfer", **proposed)])
+        task, = turn["state"]["tasks"]
+        assert task["data"]["transfer_method"] == "PAYA"
+        assert task["evidence"]["transfer_method"] == old["evidence"]["transfer_method"]
+        assert all(task["data"][key] == proposed[key] for key in ("amount", "recipient", "source"))
+        assert task["pending_inputs"][0]["reason"] == "METHOD_REAFFIRMATION_REQUIRED"
+        assert task["prepared_operation"] is None and turn["response"]["confirmations"] == []
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["preparation_error"] == "METHOD_REAFFIRMATION_REQUIRED"
+        assert "transfer_method" not in trace["stages"]["preflight"][0]["effective_arguments"]
+        omitted = send(client, script, "ادامه بده", [native("money_transfer", task_id=old["task_id"])])
+        assert omitted["state"]["tasks"][0]["pending_inputs"][0]["reason"] == "METHOD_REAFFIRMATION_REQUIRED"
+        assert omitted["response"]["confirmations"] == []
+        affirmed = send(client, script, "از طریق پایا", [
+            native("money_transfer", task_id=old["task_id"], transfer_method="PAYA"),
+        ])
+        assert affirmed["response"]["confirmations"] and balance(client) == before
+        assert len(script.chats()) == 4
+
+
+def test_explicit_method_amendment_retires_old_confirmation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        _, _, prepared = prepare(client, script)
+        old = by_field(prepared, "confirm")
+        proposal = [native("update_task", task_id=old["task_id"],
+                           changes={"tool": "money_transfer", "transfer_method": "PAYA"})]
+        denied = send(client, script, "انتقال داخلی نه، پایا", proposal)
+        assert denied["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert denied["state"]["tasks"] == prepared["state"]["tasks"]
+        changed = send(client, script, "روش انتقال رو به پایا تغییر بده", proposal)
+        task, = changed["state"]["tasks"]
+        assert task["data"]["transfer_method"] == "PAYA"
+        assert task["prepared_operation"]["fee_rial"] == 20_000
+        assert by_field(changed, "confirm")["action"] != old["action"]
+        trace = client.get("/api/v2/trace").json()["trace"]
+        method = trace["stages"]["preflight"][0]["field_evidence"]["transfer_method"]
+        assert method["original"] == "پایا" and method["match_category"] == "explicit_method_amendment"
+        assert client.post("/api/v2/messages", json={"request_id": str(uuid4()),
+                           "message": old["text"], "action": old["action"]}).status_code == 409
+        assert len(script.chats()) == 4 and balance(client) == before
 
 
 def test_completed_balance_history_cannot_supply_transfer_task_id(monkeypatch):

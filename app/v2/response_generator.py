@@ -6,6 +6,7 @@ from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type
 from .state import BalanceTaskData
 from .tools import BalanceResultData, ToolResultStatus
+from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 
 
 QUESTIONS = {
@@ -13,10 +14,6 @@ QUESTIONS = {
     "transfer_method": "با چه روشی؟", "source": "از کدام حساب یا کارت؟",
     "source_reference": "از کدام حساب یا کارت؟", "loan_reference": "کدام وام؟",
     "installment_reference": "کدام قسط؟",
-}
-METHOD_LABELS = {
-    "CARD_TO_CARD": "کارت‌به‌کارت", "PAYA": "پایا", "SATNA": "ساتنا",
-    "INTERNAL_TRANSFER": "انتقال داخلی",
 }
 
 
@@ -55,7 +52,8 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
         if summary is not None:
             args = summary.operation.arguments
             fee = summary.operation.fee_rial
-            method = METHOD_LABELS.get(getattr(args, "method", None), "پرداخت قسط")
+            rail = getattr(args, "method", None)
+            method = "کارت‌به‌کارت" if rail == "CARD_TO_CARD" else METHOD_LABELS.get(rail, "پرداخت قسط")
             lines.append(f"{prefix}از {summary.source_label} به {summary.destination_label}، مبلغ "
                          f"{args.amount_rial:,} ریال، روش {method}، کارمزد {fee:,} ریال، "
                          f"برداشت کل {args.amount_rial + fee:,} ریال. تأیید می‌کنید؟")
@@ -64,6 +62,8 @@ def render_response(request_id, message_id, outcomes, errors, answer=None):
                 task = workflow.proposed_task
                 if pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
                     question = _balance_source_prompt(task, pending)
+                elif pending.reason == METHOD_REAFFIRMATION_REQUIRED:
+                    question = "روش ثبت‌شدهٔ انتقال را دوباره مشخص کنید، یا صریح بگویید به چه روشی تغییر کند."
                 else:
                     question = QUESTIONS.get(pending.field, "اطلاعات این کار را مشخص کنید.")
                 lines.append(prefix + question)

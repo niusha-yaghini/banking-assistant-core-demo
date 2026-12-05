@@ -12,11 +12,12 @@ from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
 from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key
-from .reference_resolution import matching_references, normalized_reference, source_candidates
+from .reference_resolution import matching_references, source_candidates
 from .runtime import StagedArguments
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .tools import BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TransferChanges, UpdateTaskInput
+from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
 
 
 @dataclass(frozen=True)
@@ -39,8 +40,6 @@ class BoundInteraction:
 
 
 current_interaction: ContextVar[BoundInteraction | None] = ContextVar("v2_interaction", default=None)
-METHOD_LABELS = {"CARD_TO_CARD": "کارت به کارت", "PAYA": "پایا",
-                 "SATNA": "ساتنا", "INTERNAL_TRANSFER": "انتقال داخلی"}
 TRANSFER_FIELDS = ("amount", "recipient", "transfer_method", "source")
 INSTALLMENT_FIELDS = ("loan_reference", "installment_reference", "source_reference")
 
@@ -126,26 +125,18 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
     if value is None:
         return None, None, "missing"
     chosen = bound(request)
-    if chosen and chosen.field == field and task and chosen.task_id == task.task_id and chosen.value == value:
+    if (chosen and chosen.field == field and task and chosen.task_id == task.task_id
+            and chosen.revision == task.revision and chosen.value == value):
         return (FieldEvidence(value=value, original=request.message, request_id=request.context.request_id, source="choice"),
                 EvidenceSpan(0, len(request.message), request.message, "bound_choice"), "matched")
     if field == "transfer_method":
-        label = METHOD_LABELS.get(value)
-        if label is None:
-            return None, None, "unsupported_method"
-        message = normalized_reference(request.message).rstrip("!.").rstrip()
-        if isinstance(args, TransferChanges):
-            accepted = {f"روش انتقال را به {label} تغییر بده"}
-        else:
-            # Match only explicit positive method clauses for the proposed enum.
-            accepted = {f"با روش {label} انتقال بده", f"انتقال بده با روش {label}"}
-            if value == "CARD_TO_CARD":
-                accepted.update({f"{label} کن", f"{label} کنید", f"{label} بکن"})
-            if task is not None and any(p.field == field for p in task.pending_inputs):
-                accepted.add(label)
-        if message not in accepted:
-            return None, None, "method_not_explicit"
-        span = EvidenceSpan(0, len(request.message), request.message, "explicit_method")
+        span, reason = transfer_method_span(
+            request.message, value, amendment=isinstance(args, TransferChanges),
+            awaiting=bool(task and task.tool == "money_transfer"
+                          and any(p.field == field for p in task.pending_inputs)),
+        )
+        if span is None:
+            return None, None, reason
     else:
         span = _source_span(request.message, value, reference=field != "amount",
                             possessive=field in {"source", "source_reference"})
@@ -194,9 +185,31 @@ def validate_playground_preparation(task):
     return None
 
 
+def _observation(evidence, span, reason):
+    if evidence is None:
+        return {"reason": reason}
+    return {"original": span.original, "start": span.start, "end": span.end,
+            "match_category": span.category, "source": evidence.source}
+
+
 def stage_playground_arguments(request, arguments, task, *, source_span=None):
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
-    if bound(request) or not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
+    chosen = bound(request)
+    if chosen or isinstance(arguments, UpdateTaskInput):
+        args = arguments.changes if isinstance(arguments, UpdateTaskInput) else arguments
+        value = getattr(args, "transfer_method", None)
+        if value is None:
+            return None
+        if chosen and (
+            not task or (chosen.task_id, chosen.revision, chosen.field, chosen.value)
+            != (task.task_id, task.revision, "transfer_method", value)
+            or not isinstance(arguments, MoneyTransferInput)
+        ):
+            observation = {"reason": "interaction_mismatch"}
+        else:
+            observation = _observation(*_argument_evidence(request, args, task, "transfer_method"))
+        return StagedArguments(arguments, (), (), (), {"transfer_method": observation})
+    if not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
         return None
     grounded, missing, unresolved = [], [], []
     observations = {}
@@ -205,20 +218,29 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None):
             continue
         value = getattr(arguments, field)
         old = task.evidence.get(field) if task else None
+        reaffirm_method = field == "transfer_method" and task and any(
+            item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
+        )
         if value is None:
-            if task is None or getattr(task.data, field) is None:
+            if reaffirm_method:
+                unresolved.append(field)
+                observations[field] = {"reason": "method_reaffirmation_missing"}
+            elif task is None or getattr(task.data, field) is None:
                 missing.append(field)
-        elif old and old.value == value:
+        elif old and old.value == value and field != "transfer_method":
             grounded.append(field)
         else:
             evidence, span, reason = _argument_evidence(request, arguments, task, field, source_span=source_span)
+            if (field == "transfer_method" and old and old.value == value and evidence is None and not reaffirm_method
+                    and reason == "no_method_mention"):
+                grounded.append(field)
+                observations[field] = {"source": "established_task", "match_category": "reused_method"}
+                continue
+            observations[field] = _observation(evidence, span, reason)
             if evidence is None:
                 unresolved.append(field)
-                observations[field] = {"reason": reason}
             else:
                 grounded.append(field)
-                observations[field] = {"original": span.original, "start": span.start, "end": span.end,
-                                       "match_category": span.category}
     effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
     return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations)
 

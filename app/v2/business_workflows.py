@@ -14,6 +14,7 @@ from .tools import (
     BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
 )
+from .transfer_method_evidence import METHOD_LABELS
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
 
 
@@ -313,10 +314,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         if not recipient.active:
             raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
         if data.transfer_method is None:
-            options = [ResponseOption(label=label, value=method) for label, method in (
-                ("کارت به کارت", "CARD_TO_CARD"), ("پایا", "PAYA"),
-                ("ساتنا", "SATNA"), ("انتقال داخلی", "INTERNAL_TRANSFER"),
-            )]
+            options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()]
             raise NeedInput(PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options),
                             ToolResultStatus.NEEDS_INPUT)
         source = self._source(context, "source", data.source)

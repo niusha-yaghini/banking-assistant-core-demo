@@ -16,11 +16,13 @@ from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response
-from .state import ConfirmationState, TaskState, TaskStatus as Status
+from .state import ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
+from .tools import ToolResultStatus
+from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
 from .workflows import VerifiedApproval
 
 
@@ -218,12 +220,26 @@ class AgentRuntime:
                         diagnostic["preparation_eligible"] = False
                         if result.prepared_summary is not None:
                             stage = staged_by_index.get(index)
-                            if stage is not None and stage.unresolved:
+                            if (stage is not None and stage.unresolved == ("transfer_method",)
+                                    and task is not None and task.tool == "money_transfer"):
+                                # Discard the read-only quote, retaining the collected fields and established method.
+                                pending = [PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED)]
+                                result = result.model_copy(update={
+                                    "proposed_task": with_task(result.proposed_task, status=Status.COLLECTING_INFORMATION,
+                                                               prepared_operation=None, pending_inputs=pending),
+                                    "prepared_summary": None,
+                                    "result": result.result.model_copy(update={
+                                        "status": ToolResultStatus.NEEDS_CLARIFICATION, "required_inputs": pending,
+                                        "confirmation": None,
+                                    }),
+                                })
+                                diagnostic["preparation_error"] = METHOD_REAFFIRMATION_REQUIRED
+                            elif stage is not None and stage.unresolved:
                                 issue = error(ErrorCategory.CONFIRMATION_FAILURE, "PREPARATION_EVIDENCE_REQUIRED",
                                               "پیش از تأیید، اطلاعات نامشخص عملیات را روشن کنید.")
                             elif self.validate_preparation is not None:
                                 issue = self.validate_preparation(result.proposed_task)
-                            diagnostic["preparation_eligible"] = issue is None
+                            diagnostic["preparation_eligible"] = issue is None and result.prepared_summary is not None
                             if issue is not None:
                                 diagnostic["preparation_error"] = issue.code
                                 result = None
