@@ -84,8 +84,10 @@ for (const button of document.querySelectorAll("[data-panel]")) {
 
 const messages = {
   disabled: "V2 disabled. Set NIUSHA_V2_ENABLED=true and restart to enable it.",
-  invalid_model: "NIUSHA_V2_MODEL must be an explicit local Ollama model tag.",
-  V2_INVALID_MODEL: "NIUSHA_V2_MODEL must be an explicit local Ollama model tag.",
+  invalid_model: "NIUSHA_V2_MODEL must be an explicit installed Ollama model tag.",
+  V2_INVALID_MODEL: "NIUSHA_V2_MODEL must be an explicit installed Ollama model tag.",
+  invalid_base_url: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
+  V2_INVALID_BASE_URL: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
   configured: "V2 configured. Check advertised readiness before sending messages.",
   advertised_ready: "Native tools advertised. Local behavior is unverified.",
   provider_unavailable: "Ollama is unavailable.",
@@ -121,7 +123,7 @@ const captureStatus = {
   expired: "The exact body expired from the retention window.",
   provider_body_unavailable: "No body was available for this attempt.",
   non_utf8: "The exact body is unavailable as UTF-8 text.",
-  nonlocal_response: "The body was withheld because a nonlocal provider was reported.",
+  nonlocal_response: "The body was withheld because Ollama reported a cloud-delegated model.",
 };
 
 function raw(key, capture) {
@@ -382,7 +384,7 @@ perform(async () => {
   try {
     state = await api("readiness");
     renderReadiness(state);
-    if (state.status === "disabled" || state.status === "invalid_model") {
+    if (["disabled", "invalid_model", "invalid_base_url"].includes(state.status)) {
       bankStatus.textContent = messages[state.status];
       return messages[state.status];
     }

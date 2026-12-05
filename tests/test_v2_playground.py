@@ -53,11 +53,14 @@ class Script:
         return [item for item in self.requests if item.url.path == "/api/chat"]
 
 
-def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None):
+def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None, base_url=None):
     settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower(),
                 "LLM_PROVIDER": "ollama", "LLM_MODEL": "qwen3:1.7b"}
     if model is not None:
         settings["NIUSHA_V2_MODEL"] = model
+    if base_url is not None:
+        settings["NIUSHA_V2_BASE_URL"] = base_url
+        settings["LLM_BASE_URL"] = "http://127.0.0.1:11435"
     monkeypatch.setattr(main, "read_environment", lambda: settings)
     monkeypatch.setattr(ollama, "read_environment", lambda _path=None: settings)
     monkeypatch.setattr(main, "V2Playground", lambda provider: Playground(provider, scenario=scenario))
@@ -111,6 +114,31 @@ def test_invalid_v2_model_leaves_v1_available(monkeypatch):
         assert client.post("/api/sessions").status_code == 201
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_model"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MODEL"
+        assert not script.requests
+
+
+def test_remote_v2_origin_is_independent_of_v1_and_inbound_access(monkeypatch):
+    script = Script()
+    origin = "http://192.168.250.223:11434"
+    with client_for(monkeypatch, script, model="qwen3.8:27b", base_url=origin) as client:
+        assert main.load_config().base_url == "http://127.0.0.1:11435"
+        boot(client)
+        config = client.get("/api/v2/configuration").json()
+        assert config["connection_mode"] == "trusted_remote"
+        assert config["settings"]["base_url"] == origin
+        assert config["settings"]["model"] == "qwen3.8:27b"
+        assert not {"num_thread", "num_gpu"} & config["settings"].keys()
+        assert config["settings"]["think"] is None
+        assert client.get("/api/v2/configuration", headers={"X-Forwarded-For": "192.168.250.223"}).status_code == 404
+        assert client.get("/api/v2/configuration", headers={"Origin": origin}).status_code == 404
+        assert [str(request.url) for request in script.requests] == [origin + "/api/show"]
+
+
+def test_unapproved_v2_origin_fails_closed(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, base_url="http://192.168.250.224:11434") as client:
+        assert client.get("/api/v2/readiness").json() == {"status": "invalid_base_url"}
+        assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_BASE_URL"
         assert not script.requests
 
 

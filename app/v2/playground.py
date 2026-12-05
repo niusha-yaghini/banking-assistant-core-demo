@@ -258,7 +258,7 @@ def _allow_local(request):
             and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}"))
 
 
-def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_invalid=False):
+def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_error=None):
     def no_store(response: Response):
         response.headers["Cache-Control"] = "no-store"
 
@@ -272,7 +272,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         local(request)
         active = get_playground()
         if active is None:
-            raise HTTPException(503, detail="V2_INVALID_MODEL" if configuration_invalid else "V2_DISABLED")
+            raise HTTPException(503, detail=f"V2_{(configuration_error or 'disabled').upper()}")
         return active
 
     def session_for(active, request):
@@ -295,7 +295,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         local(request)
         active = get_playground()
         return active.readiness_status() if active else {
-            "status": "invalid_model" if configuration_invalid else "disabled",
+            "status": configuration_error or "disabled",
         }
 
     @router.post("/api/v2/readiness")
@@ -370,8 +370,11 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         session = session_for(active, request)
         with session.lock:
             check_session(session)
+            config = active.provider.config
             return {"architecture": "V2", "provider": "ollama", "prompt_version": PROMPT_VERSION,
-                    "settings": active.provider.config.model_dump(mode="json"), "readiness": active.readiness_status(),
+                    "settings": config.model_dump(mode="json", exclude={"num_thread", "num_gpu"} if config.is_trusted_remote else None),
+                    "connection_mode": "trusted_remote" if config.is_trusted_remote else "local",
+                    "readiness": active.readiness_status(),
                     "locally_verified": False,
                     "tools": [item.model_dump(mode="json") for item in active.runtime.registry.definitions()]}
 

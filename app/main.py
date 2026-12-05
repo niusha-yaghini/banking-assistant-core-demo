@@ -24,6 +24,7 @@ from .task_policy import TaskProposalError, selectable_reply
 from .tools_catalog import catalog_for_profile
 from .v2.ollama_provider import OllamaConfig as V2OllamaConfig, OllamaProvider as V2OllamaProvider
 from .v2.ollama_provider import DEFAULT_MODEL as V2_DEFAULT_MODEL
+from .v2.ollama_provider import DEFAULT_BASE_URL as V2_DEFAULT_BASE_URL
 from .v2.playground import Playground as V2Playground, install_routes as install_v2_routes
 
 
@@ -74,12 +75,15 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
     v2_enabled = (environment.get("NIUSHA_V2_ENABLED") or "").lower() == "true"
     v2_capture = (environment.get("NIUSHA_V2_CAPTURE") or "").lower() == "true"
     v2_config = None
+    v2_configuration_error = None
     if v2_enabled:
         try:
             v2_config = V2OllamaConfig(model=(environment.get("NIUSHA_V2_MODEL", V2_DEFAULT_MODEL) or "").strip(),
+                                       base_url=environment.get("NIUSHA_V2_BASE_URL", V2_DEFAULT_BASE_URL),
                                        capture_synthetic_transport=v2_capture)
-        except ValidationError:
-            pass
+        except ValidationError as error:
+            v2_configuration_error = ("invalid_base_url" if any(item["loc"] == ("base_url",) for item in error.errors())
+                                      else "invalid_model")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -104,7 +108,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
 
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
     install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text,
-                      configuration_invalid=v2_enabled and v2_config is None)
+                      configuration_error=v2_configuration_error)
 
     def allows_local_io(request: Request) -> bool:
         server = request.scope.get("server")

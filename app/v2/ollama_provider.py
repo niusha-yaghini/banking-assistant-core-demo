@@ -1,4 +1,4 @@
-﻿"""Loopback-only Ollama native chat transport for V2."""
+"""Native Ollama chat transport for approved V2 development origins."""
 
 import json
 import re
@@ -7,7 +7,7 @@ from threading import Lock
 from time import perf_counter
 
 import httpx
-from pydantic import ConfigDict, Field, ValidationError, model_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .contracts import Contract, ErrorCategory, Identifier, StructuredError
 from .intelligence import (
@@ -19,13 +19,15 @@ _CAPTURE_LIMIT = 128 * 1024
 _RESPONSE_LIMIT = 2 * 1024 * 1024
 _GENERATED_PREFIX = "ollama-generated:"
 DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+TRUSTED_REMOTE_ORIGIN = "http://192.168.250.223:11434"
 
 
 class OllamaConfig(Contract):
     model_config = ConfigDict(frozen=True)
 
     model: Identifier = DEFAULT_MODEL
-    base_url: str = "http://127.0.0.1:11434"
+    base_url: str = DEFAULT_BASE_URL
     timeout_seconds: float = Field(default=180, gt=0, allow_inf_nan=False)
     temperature: float = Field(default=0.7, ge=0, le=2, allow_inf_nan=False)
     top_p: float = Field(default=0.8, ge=0, le=1)
@@ -40,14 +42,25 @@ class OllamaConfig(Contract):
     think: bool | Identifier | None = None
     capture_synthetic_transport: bool = False
 
-    @model_validator(mode="after")
-    def check_local_route(self):
-        origin = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?", self.base_url)
+    @field_validator("base_url")
+    @classmethod
+    def check_origin(cls, value: str) -> str:
+        if value == TRUSTED_REMOTE_ORIGIN:
+            return value
+        origin = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?", value)
         if origin is None or (origin[1] is not None and not 1 <= int(origin[1]) <= 65535):
-            raise ValueError("Ollama requires a literal loopback HTTP origin.")
+            raise ValueError("Ollama requires a literal loopback or approved internal HTTP origin.")
+        return value
+
+    @property
+    def is_trusted_remote(self) -> bool:
+        return self.base_url == TRUSTED_REMOTE_ORIGIN
+
+    @model_validator(mode="after")
+    def check_model_tag(self):
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]*", self.model)
                 or re.search(r"(?i)(?:^|[.:-])cloud(?:$|[.:-])", self.model)):
-            raise ValueError("Ollama requires an explicit local model tag.")
+            raise ValueError("Ollama requires an explicit installed model tag.")
         return self
 
 
@@ -105,7 +118,7 @@ class OllamaProvider:
             self._advertisement = None
             payload, _ = self._post("/api/show", {"model": self.config.model})
             if payload.get("remote_host") or payload.get("remote_model"):
-                raise _failure("OLLAMA_REMOTE_MODEL", "تنها مدل نصب‌شده محلی مجاز است.")
+                raise _failure("OLLAMA_REMOTE_MODEL", "مدل واگذارشده به سرویس ابری مجاز نیست.")
             capabilities = payload.get("capabilities")
             thinking = payload.get("thinking")
             values = thinking.get("values", []) if isinstance(thinking, dict) else []
@@ -142,9 +155,9 @@ class OllamaProvider:
         if request.model != self.config.model:
             raise _failure("OLLAMA_CONFIGURATION_MISMATCH", "مدل درخواست با تنظیمات ارائه‌دهنده یکسان نیست.")
         if advertised is None or (request.tools and advertised.native_tools is None):
-            raise _failure("OLLAMA_CAPABILITY_UNKNOWN", "قابلیت ابزار مدل محلی هنوز مشخص نشده است.")
+            raise _failure("OLLAMA_CAPABILITY_UNKNOWN", "قابلیت ابزار مدل Ollama هنوز مشخص نشده است.")
         if request.tools and advertised.native_tools is False:
-            raise _failure("OLLAMA_NATIVE_TOOLS_UNSUPPORTED", "مدل محلی از ابزارهای بومی پشتیبانی نمی‌کند.")
+            raise _failure("OLLAMA_NATIVE_TOOLS_UNSUPPORTED", "مدل Ollama از ابزارهای بومی پشتیبانی نمی‌کند.")
         if self.config.think is not None and (advertised.thinking is not True or
                                              self.config.think not in advertised.thinking_values):
             raise _failure("OLLAMA_THINKING_UNSUPPORTED", "تنظیم تفکر برای این مدل تأیید نشده است.")
@@ -159,7 +172,7 @@ class OllamaProvider:
         seed = config.seed if generation.seed is None else generation.seed
         budget = config.max_output_tokens if generation.max_output_tokens is None else generation.max_output_tokens
         if not (0 <= temperature <= 2 and 0 <= seed <= 2**31 - 1 and 0 < budget <= 2**31 - 1):
-            raise _failure("INVALID_OLLAMA_GENERATION_CONFIG", "تنظیمات تولید مدل محلی معتبر نیست.")
+            raise _failure("INVALID_OLLAMA_GENERATION_CONFIG", "تنظیمات تولید مدل Ollama معتبر نیست.")
         if any(message.role == "tool" or message.tool_calls for message in request.messages):
             raise _failure("OLLAMA_HISTORY_ASSOCIATION_UNSUPPORTED", "تاریخچه بومی ابزار برای این مسیر تعریف نشده است.")
         body = {
@@ -169,10 +182,11 @@ class OllamaProvider:
                       for definition in request.tools],
             "stream": False,
             "options": {"temperature": temperature, "top_p": config.top_p, "top_k": config.top_k,
-                        "min_p": config.min_p, "seed": seed, "num_predict": budget, "num_thread": config.num_thread,
-                        "num_gpu": config.num_gpu, "num_ctx": config.num_ctx},
+                        "min_p": config.min_p, "seed": seed, "num_predict": budget, "num_ctx": config.num_ctx},
             "keep_alive": config.keep_alive,
         }
+        if not config.is_trusted_remote:
+            body["options"].update(num_thread=config.num_thread, num_gpu=config.num_gpu)
         if config.think is not None:
             body["think"] = config.think
         return body
@@ -193,13 +207,13 @@ class OllamaProvider:
                     if len(content) + len(chunk) > _RESPONSE_LIMIT:
                         if capture is not None:
                             capture("response", None)
-                        raise _failure("OLLAMA_RESPONSE_TOO_LARGE", "پاسخ مدل محلی بیش از حد بزرگ است.")
+                        raise _failure("OLLAMA_RESPONSE_TOO_LARGE", "پاسخ مدل Ollama بیش از حد بزرگ است.")
                     content.extend(chunk)
                 raw = bytes(content)
                 if capture is not None:
                     capture("response", raw if len(raw) <= _CAPTURE_LIMIT else None)
                 if response.status_code == 404:
-                    raise _failure("OLLAMA_MODEL_UNAVAILABLE", "مدل یا مسیر محلی Ollama در دسترس نیست.")
+                    raise _failure("OLLAMA_MODEL_UNAVAILABLE", "مدل یا مسیر Ollama در دسترس نیست.")
                 if not response.is_success:
                     raise _failure("OLLAMA_HTTP_ERROR", "درخواست Ollama با خطای HTTP روبه‌رو شد.")
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -219,7 +233,7 @@ class OllamaProvider:
         if path == "/api/chat" and (result.get("remote_host") or result.get("remote_model")):
             if capture is not None:
                 capture("response", None)
-            raise _failure("OLLAMA_REMOTE_MODEL", "پاسخ از مسیر مدل محلی دریافت نشد.")
+            raise _failure("OLLAMA_REMOTE_MODEL", "پاسخ از مسیر مدل واگذارشده به سرویس ابری دریافت شد.")
         return result, (perf_counter() - started) * 1000
 
     @staticmethod

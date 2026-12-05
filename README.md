@@ -367,7 +367,7 @@ The V2.7.1 default is `qwen3:4b-instruct-2507-q4_K_M` on `http://127.0.0.1:11434
 
 Answer-only, tool-only, and mixed responses adapt to the same neutral contract. The adapter preserves native call order and generates request-scoped IDs when Ollama omits them. A failed connection, timeout, unavailable model, unsupported capability, invalid response, malformed call, or incomplete generation ends the attempt without dispatching a partial batch. Generation durations are converted from nanoseconds to milliseconds. V2.4's conservative user-facing answer and mixed-output policies still apply.
 
-For explicitly synthetic local development, set `OllamaConfig(capture_synthetic_transport=True)`. This records exact HTTP body bytes separately from logical context and adapted output. It stores neither headers nor credentials and does not expose captures in ordinary responses. Each body has a 128 KiB retention limit, with oversized bodies withheld in full and raw bodies retained for the most recent 12 captured attempts per session. The adapter accepts literal loopback origins, disables redirects and environment proxies, and rejects advertised remote models. Captures are privileged memory data and may include any content the local daemon emitted. Only enable capture against a trusted local daemon and synthetic inputs.
+For explicitly synthetic development, set `OllamaConfig(capture_synthetic_transport=True)`. This records exact HTTP body bytes separately from logical context and adapted output. It stores neither headers nor credentials and does not expose captures in ordinary responses. Each body has a 128 KiB retention limit, with oversized bodies withheld in full and raw bodies retained for the most recent 12 captured attempts per session. Captures are privileged memory data and may include reasoning emitted by the approved Ollama server. Use synthetic inputs only.
 
 `semantic_validation.py` provides a standalone current-turn raw-evidence guard. V2.6 wires a separate local Playground policy with task-bound evidence and explicit approvals.
 
@@ -380,6 +380,19 @@ V2.7.3.4 clarifies the native tool descriptions after the model sent `update_tas
 Method evidence accepts a narrow set of explicit affirmative clauses for the proposed rail, including `کارت به کارت کن`, plus exact pending method replies and bound choices. Destination-card wording alone supplies no rail. Multiword Persian source references can retain a trailing possessive `م` in the original evidence. The savings alias `پس انداز` is declared on the scoped fixture account and resolved by the existing exact-match policy. Prepared terms require matching grounded data before a confirmation is published. This does not provide general Persian interpretation of methods, possessives, or argument roles.
 
 ### V2.6 Playground setup
+
+For V2.7.4 with the approved internal Ollama server, set:
+
+```ini
+NIUSHA_V2_ENABLED=true
+NIUSHA_V2_MODEL=qwen3.8:27b
+NIUSHA_V2_BASE_URL=http://192.168.250.223:11434
+NIUSHA_V2_CAPTURE=true
+```
+
+`NIUSHA_V2_CAPTURE` is optional. `NIUSHA_V2_BASE_URL` defaults to `http://127.0.0.1:11434` when absent and is independent of V1's `LLM_BASE_URL`. V2 accepts literal HTTP loopback origins and the exact internal origin above. Proxies, redirects, and Ollama cloud delegation are disabled. The Playground itself remains loopback-only. The internal connection uses plain HTTP without transport encryption or server authentication and is for synthetic development data only.
+
+Loopback requests keep eight CPU threads and zero GPU layers. The approved internal request omits both hardware options so the server manages them. Thinking is omitted and uses the server default. Adapted replies exclude Ollama's separate thinking field.
 
 V1 remains at `/` with its own configuration and sessions. Enable V2 by adding `NIUSHA_V2_ENABLED=true` to the local `.env` manually. Add `NIUSHA_V2_CAPTURE=true` only for exact raw capture with synthetic inputs. Both flags default to `false`.
 
@@ -398,6 +411,8 @@ Run from the repository root with the existing environment and local Ollama inst
 ```
 
 Open `http://127.0.0.1:8000/v2` or follow **V2 Playground** from V1. Select **Check advertised readiness** to run a metadata-only check before sending messages. Configured, unavailable, unknown, unsupported, and advertised-ready states are distinct. Advertised readiness is separate from locally verified behavior, which remains pending.
+
+For the internal endpoint, check **Effective Configuration** for the model, base URL, trusted internal mode, server-managed hardware, and omitted thinking. Submit a synthetic balance request such as `موجودی حساب اصلی چقدره؟`. With capture enabled, confirm that **LLM Input** omits `num_thread`, `num_gpu`, and `think`, and compare **LLM Output** with **Selected Tool Calls**. Expect one inference invocation. A capability advertisement alone does not validate the model's output.
 
 The application lifespan owns one V2 provider and one simulator/runtime when enabled. The local-only routes reject forwarded and cross-origin requests. The server provisions a fixed synthetic customer and scopes each browser session through a separate opaque, HttpOnly, SameSite V2 cookie. The simulator is shared across that customer's sessions. Conversation state, histories, actions, and traces are session-scoped.
 

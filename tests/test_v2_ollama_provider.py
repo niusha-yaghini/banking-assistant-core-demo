@@ -11,7 +11,7 @@ from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.contracts import AgentRequest, RequestContext
 from app.v2.intelligence import LLMMessage, LLMRequest, ProviderError
-from app.v2.ollama_provider import DEFAULT_MODEL, OllamaConfig, OllamaProvider
+from app.v2.ollama_provider import DEFAULT_MODEL, TRUSTED_REMOTE_ORIGIN, OllamaConfig, OllamaProvider
 from app.v2.runtime import build_runtime
 from app.v2.semantic_validation import validate_current_turn_evidence
 from app.v2.system_prompt import SYSTEM_PROMPT
@@ -143,10 +143,72 @@ def test_capability_rejection_precedes_inference(advertisement, code):
     assert failure.value.error.code == code and len(requests) == 1
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:11434", "http://127.0.0.1:11434/api", "http://192.0.2.1"])
-def test_provider_accepts_only_literal_loopback_origins(origin):
+@pytest.mark.parametrize("origin", [
+    "http://localhost:11434", "http://127.0.0.1:11434/api", "http://192.0.2.1",
+    "http://192.168.250.224:11434", "http://192.168.250.223:11435", "https://192.168.250.223:11434",
+    "http://user:pw@192.168.250.223:11434", TRUSTED_REMOTE_ORIGIN + "/",
+    TRUSTED_REMOTE_ORIGIN + "?model=test", TRUSTED_REMOTE_ORIGIN + "#test",
+    "http://8.8.8.8:11434",
+])
+def test_provider_rejects_origins_outside_the_allowlist(origin):
     with pytest.raises(ValidationError):
         OllamaConfig(base_url=origin)
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:11434", "http://[::1]:11434"])
+def test_provider_still_accepts_literal_loopback(origin):
+    assert OllamaConfig(base_url=origin).is_trusted_remote is False
+
+
+def test_trusted_remote_uses_server_hardware_and_preserves_exact_capture():
+    response = wire(native("balance", {"source_reference": "حساب اصلی"}))
+    response["model"] = "qwen3.8:27b"
+    response["message"]["thinking"] = "untrusted reasoning"
+    raw = json.dumps(response, ensure_ascii=False).encode("utf-8")
+    provider, requests = mock_provider(raw, base_url=TRUSTED_REMOTE_ORIGIN, model="qwen3.8:27b",
+                                      capture_synthetic_transport=True)
+    captured = {}
+    with provider:
+        provider.discover_capabilities()
+        result = provider.generate_with_capture(inference().model_copy(update={"model": "qwen3.8:27b"}), captured.__setitem__)
+    assert [str(request.url) for request in requests] == [
+        TRUSTED_REMOTE_ORIGIN + "/api/show", TRUSTED_REMOTE_ORIGIN + "/api/chat",
+    ]
+    assert json.loads(requests[0].content) == {"model": "qwen3.8:27b"}
+    body = json.loads(requests[1].content)
+    assert "think" not in body
+    assert body["options"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0,
+                               "seed": 42, "num_predict": 256, "num_ctx": 4096}
+    assert captured == {"request": requests[1].content, "response": raw}
+    assert result.answer is None and result.tool_calls[0].arguments == {"source_reference": "حساب اصلی"}
+    assert "untrusted reasoning" not in result.model_dump_json()
+
+
+def test_trusted_endpoint_does_not_authorize_cloud_delegation():
+    provider, requests = mock_provider(wire(native(), remote_model="delegated"), base_url=TRUSTED_REMOTE_ORIGIN,
+                                      capture_synthetic_transport=True)
+    captured = {}
+    with provider:
+        provider.discover_capabilities()
+        with pytest.raises(ProviderError) as failure:
+            provider.generate_with_capture(inference(), captured.__setitem__)
+    assert failure.value.error.code == "OLLAMA_REMOTE_MODEL"
+    assert len(requests) == 2 and captured["response"] is None
+
+
+def test_trusted_endpoint_redirect_is_not_followed():
+    requests = []
+
+    def redirect(request):
+        requests.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "http://192.168.250.224:11434/api/show"})
+
+    with OllamaProvider(OllamaConfig(base_url=TRUSTED_REMOTE_ORIGIN),
+                        transport=httpx.MockTransport(redirect)) as provider:
+        with pytest.raises(ProviderError) as failure:
+            provider.discover_capabilities()
+    assert failure.value.error.code == "OLLAMA_HTTP_ERROR"
+    assert requests == [TRUSTED_REMOTE_ORIGIN + "/api/show"]
 
 
 def test_explicit_think_requires_advertised_value():
