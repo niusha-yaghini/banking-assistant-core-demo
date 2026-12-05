@@ -20,6 +20,7 @@ from .ollama_provider import OllamaConfig, OllamaProvider
 from .playground_evidence import (
     BoundInteraction, Interaction, current_interaction, fingerprint, projected_interaction,
     record_playground_evidence, validate_playground_evidence, verifies_approval,
+    stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
 from .state import TaskStatus
@@ -73,6 +74,7 @@ class Playground:
             provider, self.bank, model=provider.config.model, verify_approval=verifies_approval,
             validate_semantics=validate_playground_evidence, record_evidence=record_playground_evidence,
             interaction_context=projected_interaction,
+            stage_arguments=stage_playground_arguments, validate_preparation=validate_playground_preparation,
         )
         self.lock = Lock()
         self.readiness_lock = Lock()

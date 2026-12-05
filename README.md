@@ -373,6 +373,10 @@ For explicitly synthetic local development, set `OllamaConfig(capture_synthetic_
 
 V2.7.3.1 revises the native-tool system prompt to direct supported banking requests to registered tools even with missing arguments, preserve explicit user-provided values, and omit accompanying model text on tool turns. The runtime and workflows still own clarification and banking responses. The Inspector shows the prompt and version recorded for each attempt. Effects on native-call selection, extraction accuracy, and output tokens remain unverified.
 
+V2.7.3.3 separates collection from preparation in the V2 Playground. The audit found that transfer-method grounding required an existing task, and that a strict word boundary rejected `پس انداز` in `پس اندازم`. Ordinary bank tool calls can now collect missing information with unresolved proposals omitted from the effective arguments. The trace retains the original proposal and shows field-level evidence and effective workflow arguments. Bound choices, amendments, and confirmations still use strict validation.
+
+Method evidence accepts a narrow set of explicit affirmative clauses for the proposed rail, including `کارت به کارت کن`, plus exact pending method replies and bound choices. Destination-card wording alone supplies no rail. Multiword Persian source references can retain a trailing possessive `م` in the original evidence. The savings alias `پس انداز` is declared on the scoped fixture account and resolved by the existing exact-match policy. Prepared terms require matching grounded data before a confirmation is published. This does not provide general Persian interpretation of methods, possessives, or argument roles.
+
 ### V2.6 Playground setup
 
 V1 remains at `/` with its own configuration and sessions. Enable V2 by adding `NIUSHA_V2_ENABLED=true` to the local `.env` manually. Add `NIUSHA_V2_CAPTURE=true` only for exact raw capture with synthetic inputs. Both flags default to `false`.

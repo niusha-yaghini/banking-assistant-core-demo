@@ -174,7 +174,8 @@ class _BankingWorkflow:
     ) -> Account | Card:
         candidates: list[Reference[Account | Card]] = []
         if source_type in (None, "account"):
-            candidates.extend(Reference(item.account_id, item.alias, item, selectable=item.status == "ACTIVE")
+            candidates.extend(Reference(item.account_id, item.alias, item, item.reference_aliases,
+                                        selectable=item.status == "ACTIVE")
                               for item in self._bank.get_customer_accounts(context.request))
         if source_type in (None, "card"):
             candidates.extend(Reference(item.card_id, item.alias, item, (item.masked_reference,), item.status == "ACTIVE")

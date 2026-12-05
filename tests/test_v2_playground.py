@@ -302,3 +302,129 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch):
         reconciled = client.post("/api/v2/reconcile", json={"task_id": action["task_id"]}).json()
         assert reconciled["outcome"]["status"] == "SUCCEEDED"
         assert len(script.chats()) == 3 and balance(client) == before - 200_000
+
+
+def test_new_transfer_grounds_explicit_rail_and_collects_amount(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, "کارت به کارت کن", [native("money_transfer", transfer_method="CARD_TO_CARD")])
+        task = turn["state"]["tasks"][0]
+        assert task["data"]["transfer_method"] == "CARD_TO_CARD"
+        assert task["evidence"]["transfer_method"]["original"] == "کارت به کارت کن"
+        assert task["pending_inputs"][0]["field"] == "amount"
+        assert task["confirmation"] is None and balance(client) == before
+        assert_model_projection(client, script.chats()[-1])
+
+
+@pytest.mark.parametrize("message", [
+    "به کارت علی انتقال بده",
+    "کارت به کارت نکن",
+    "اگر کارت به کارت کنم چه می‌شود",
+    "«کارت به کارت کن»",
+    "کارت به کارت یا پایا",
+    "کارت به کارت کن یا با روش پایا انتقال بده",
+])
+def test_unsupported_rail_candidate_is_only_inspectable_in_proposal(monkeypatch, message):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, message, [native("money_transfer", transfer_method="CARD_TO_CARD")])
+        task = turn["state"]["tasks"][0]
+        assert task["data"]["transfer_method"] is None
+        assert "transfer_method" not in task["evidence"]
+        assert task["confirmation"] is None
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["tool_records"][0]["proposed_call"]["arguments"]["transfer_method"] == "CARD_TO_CARD"
+        preflight = trace["stages"]["preflight"][0]
+        assert preflight["evidence"]["unresolved"] == ["transfer_method"]
+        assert preflight["effective_arguments"] == {}
+        assert preflight["preparation_eligible"] is False
+        assert len(script.chats()) == 1
+
+
+def test_savings_possessive_span_resolves_scoped_alias(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "چقد پول توی حساب پس اندازم دارم؟", [
+            native("balance", source_type="account", source_reference="پس انداز"),
+        ])
+        task = turn["state"]["tasks"][0]
+        assert task["evidence"]["source_reference"]["original"] == "پس اندازم"
+        assert task["data"]["resolved_account_id"] == "SYN-ACCOUNT-SAVINGS"
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["tool_records"][0]["result"]["data"]["balance_rial"] == 800_000_000
+
+
+@pytest.mark.parametrize("message,reference,reason", [
+    ("موجودی حساب اصلیم", "حساب", "NO_MATCH"),
+    ("موجودی پس اندازمند", "پس انداز", "MISSING_REFERENCE"),
+    ("موجودی 123-456", "123", "MISSING_REFERENCE"),
+    ("موجودی را بگو", MAIN_ACCOUNT, "MISSING_REFERENCE"),
+    (f"موجودی {MAIN_ACCOUNT}", MAIN_ACCOUNT, None),
+    ("موجودی حساب نمونه دوم", "حساب نمونه دوم", "NO_MATCH"),
+])
+def test_balance_clarifies_invented_partial_and_foreign_references(monkeypatch, message, reference, reason):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, message, [native("balance", source_type="account", source_reference=reference)])
+        task = turn["state"]["tasks"][0]
+        if reason:
+            assert task["pending_inputs"][0]["reason"] == reason
+            assert task["data"]["resolved_account_id"] is None
+        else:
+            assert task["data"]["resolved_account_id"] == MAIN_ACCOUNT
+
+
+def test_unresolved_values_do_not_prepare_and_ungrounded_amendment_stays_rejected(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        result = send(client, script, "کارت به کارت کن", [
+            native("money_transfer", transfer_method="CARD_TO_CARD", amount="۲۰ هزار تومان",
+                   recipient="علی", source="حساب اصلی"),
+        ])
+        task = result["state"]["tasks"][0]
+        assert all(task["data"][key] is None for key in ("amount", "recipient", "source"))
+        amended = send(client, script, "مبلغ را عوض کن", [native("update_task", task_id=task["task_id"],
+            changes={"tool": "money_transfer", "amount": "۳۰ هزار تومان"})])
+        assert amended["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert amended["state"]["tasks"][0] == task
+        assert result["response"]["confirmations"] == [] and balance(client) == before
+
+
+def test_typed_rail_continuation_and_preparation_gate(monkeypatch):
+    from app.v2 import playground
+
+    original = playground.record_playground_evidence
+
+    def omit_recipient_evidence(request, args, old, proposed):
+        evidence = original(request, args, old, proposed)
+        if proposed.prepared_operation is not None:
+            evidence.pop("recipient", None)
+        return evidence
+
+    monkeypatch.setattr(playground, "record_playground_evidence", omit_recipient_evidence)
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        started = send(client, script, "۲۰ هزار تومان به علی از حساب اصلی انتقال بده", [
+            native("money_transfer", amount="۲۰ هزار تومان", recipient="علی", source="حساب اصلی"),
+        ])
+        task = started["state"]["tasks"][0]
+        assert task["pending_inputs"][0]["field"] == "transfer_method"
+        turn = send(client, script, "انتقال داخلی", [
+            native("money_transfer", task_id=task["task_id"], transfer_method="INTERNAL_TRANSFER"),
+        ])
+        trace = client.get("/api/v2/trace").json()["trace"]
+        check = trace["stages"]["preflight"][0]
+        assert check["evidence"]["grounded"] == ["transfer_method"]
+        assert check["effective_arguments"]["transfer_method"] == "INTERNAL_TRANSFER"
+        assert check["preparation_error"] == "PREPARATION_EVIDENCE_REQUIRED"
+        assert turn["state"]["tasks"][0] == task and turn["response"]["confirmations"] == []
+        assert balance(client) == before and len(script.chats()) == 2

@@ -6,17 +6,18 @@ from app.v2.amount_normalization import normalize_amount
 from app.v2.banking import AuthorizedExecution, ExecutionStatus
 from app.v2.banking_fixtures import (
     ALI, HOUSING_LOAN, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN, PAID_INSTALLMENT,
-    PRIMARY_CUSTOMER, SECOND_CUSTOMER, Scenario, make_bank_seed,
+    PRIMARY_CUSTOMER, SAVINGS_ACCOUNT, SECOND_CUSTOMER, Scenario, make_bank_seed,
 )
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.banking_store import BankingDataStore
-from app.v2.contracts import RequestContext
+from app.v2.contracts import AgentRequest, RequestContext
+from app.v2.playground_evidence import validate_playground_evidence
 from app.v2.state import ConfirmationState, TaskState, TaskStatus
 from app.v2.tool_composition import (
     BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, MoneyTransferTool, UpdateTaskTool,
     build_tool_registry,
 )
-from app.v2.tools import ToolResultStatus, initial_registry
+from app.v2.tools import TaskReferenceInput, ToolResultStatus, initial_registry
 from app.v2.workflows import VerifiedApproval
 
 
@@ -40,6 +41,20 @@ def prepare_transfer(registry, **changes):
     fields = {"amount": "۲۰ هزار تومان", "recipient": "علی", "source": "حساب اصلی",
               "transfer_method": "INTERNAL_TRANSFER"}
     return invoke(registry, "money_transfer", fields | changes, new_task_id="SYN-TASK-1")
+
+
+def test_declared_account_alias_ambiguity_clarifies_without_reading_balance():
+    seed = make_bank_seed()
+    seed.accounts[MAIN_ACCOUNT] = seed.accounts[MAIN_ACCOUNT].model_copy(
+        update={"reference_aliases": ("پس انداز",)},
+    )
+    bank = BankingSimulator(BankingDataStore(seed))
+    result = invoke(build_tool_registry(bank), "balance", {"source_reference": "پس انداز"},
+                    new_task_id="SYN-AMBIGUOUS-ACCOUNT")
+    question = result.result.required_inputs[0]
+    assert question.reason == "AMBIGUOUS_REFERENCE"
+    assert {option.value for option in question.options} == {MAIN_ACCOUNT, SAVINGS_ACCOUNT}
+    assert result.result.data is None
 
 
 def issue_test_approval(prepared, *, number=2):
@@ -215,3 +230,12 @@ def test_unknown_execution_and_foreign_task_are_not_changed_or_cancelled():
     refused = invoke(registry, "cancel_task", {"task_id": task.task_id}, number=3, task=unknown.proposed_task)
     assert refused.result.error.code == "INVALID_TASK_STATUS"
     assert store.snapshot() == before
+
+
+def test_prepared_operation_still_requires_field_evidence_at_confirmation():
+    _, _, registry = bank_and_tools()
+    task, scope, _, _ = issue_test_approval(prepare_transfer(registry))
+    reply = AgentRequest(context=scope, message="تأیید")
+    args = TaskReferenceInput(task_id=task.task_id)
+    issue = validate_playground_evidence(reply, "confirm_task", args, task)
+    assert issue.code == "UNRESOLVED_SEMANTIC_EVIDENCE"

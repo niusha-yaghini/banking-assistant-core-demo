@@ -11,9 +11,10 @@ from .banking import InstallmentExecutionArguments, TransferExecutionArguments
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
 from .reference_resolution import normalized_reference
+from .runtime import StagedArguments
 from .semantic_validation import _equivalent, _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
-from .tools import TransferChanges, UpdateTaskInput
+from .tools import BalanceInput, InstallmentPaymentInput, MoneyTransferInput, TransferChanges, UpdateTaskInput
 
 
 @dataclass(frozen=True)
@@ -73,15 +74,25 @@ def projected_interaction() -> SelectedInteraction | None:
                                selected_value=selection.value if selection.field != "confirm" else None)
 
 
-def _source_span(message, value):
+def _source_span(message, value, *, reference=False, possessive=False):
     # Character offsets are from the original text. Normalize only digits and runs of whitespace.
     words = _equivalent(value).split()
     if not words:
         return None
-    pattern = r"(?<![\w\u200c])" + r"\s+".join(re.escape(word) for word in words) + r"(?![\w\u200c])"
+    suffix = r"(?:\u200c?م)?" if possessive and len(words) > 1 and all(
+        character.isalpha() and "آ" <= character <= "ی" for word in words for character in word
+    ) else ""
+    pattern = r"(?<![\w\u200c])" + r"\s+".join(re.escape(word) for word in words) + suffix + r"(?![\w\u200c])"
     canonical = message.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
-    match = re.search(pattern, canonical)
-    return message[match.start():match.end()] if match else None
+    for match in re.finditer(pattern, canonical):
+        span = match.group()
+        if reference and (
+            (span[0].isdigit() and re.search(r"\d[\s./،٬-]+$", canonical[:match.start()]))
+            or (span[-1].isdigit() and re.match(r"[\s./،٬-]+\d", canonical[match.end():]))
+        ):
+            continue
+        return message[match.start():match.end()]
+    return None
 
 
 def _argument_evidence(request, args, task, field):
@@ -93,24 +104,31 @@ def _argument_evidence(request, args, task, field):
         return FieldEvidence(value=value, original=request.message, request_id=request.context.request_id, source="choice")
     if field == "transfer_method":
         label = METHOD_LABELS.get(value)
-        if label is None or task is None:
+        if label is None:
             return None
+        message = normalized_reference(request.message).rstrip("!.").rstrip()
         if isinstance(args, TransferChanges):
-            label = f"روش انتقال را به {label} تغییر بده"
-        elif not any(p.field == field for p in task.pending_inputs):
-            return None
-        if normalized_reference(request.message) != normalized_reference(label):
+            accepted = {f"روش انتقال را به {label} تغییر بده"}
+        else:
+            # Match only explicit positive method clauses for the proposed enum.
+            accepted = {f"با روش {label} انتقال بده", f"انتقال بده با روش {label}"}
+            if value == "CARD_TO_CARD":
+                accepted.update({f"{label} کن", f"{label} کنید", f"{label} بکن"})
+            if task is not None and any(p.field == field for p in task.pending_inputs):
+                accepted.add(label)
+        if message not in accepted:
             return None
         span = request.message
     else:
-        span = _source_span(request.message, value)
+        span = _source_span(request.message, value, reference=field != "amount",
+                            possessive=field in {"source", "source_reference"})
     if span is None:
         return None
     return FieldEvidence(value=value, original=span, request_id=request.context.request_id, source="span")
 
 
-def _prepared_is_grounded(task):
-    if task is None or task.confirmation is None or task.prepared_operation is None:
+def _prepared_is_grounded(task, *, require_confirmation=True):
+    if task is None or task.prepared_operation is None or (require_confirmation and task.confirmation is None):
         return False
     data = task.data
     args = task.prepared_operation.arguments
@@ -123,6 +141,34 @@ def _prepared_is_grounded(task):
                 and args.source_account_id == data.resolved_source_account_id and args.method == data.transfer_method)
     return (isinstance(args, InstallmentExecutionArguments) and args.loan_id == data.resolved_loan_id
             and args.installment_id == data.resolved_installment_id and args.source_account_id == data.resolved_source_account_id)
+
+
+def validate_playground_preparation(task):
+    if not _prepared_is_grounded(task, require_confirmation=False):
+        return StructuredError(category=ErrorCategory.CONFIRMATION_FAILURE, code="PREPARATION_EVIDENCE_REQUIRED",
+                               message="پیش از تأیید، شواهد جزئیات عملیات باید کامل باشد.")
+    return None
+
+
+def stage_playground_arguments(request, arguments, task):
+    """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
+    if bound(request) or not isinstance(arguments, (BalanceInput, InstallmentPaymentInput, MoneyTransferInput)):
+        return None
+    grounded, missing, unresolved = [], [], []
+    for field in (*_RAW_FIELDS, "transfer_method"):
+        if field not in type(arguments).model_fields:
+            continue
+        value = getattr(arguments, field)
+        old = task.evidence.get(field) if task else None
+        if value is None:
+            if task is None or getattr(task.data, field) is None:
+                missing.append(field)
+        elif (old and old.value == value) or _argument_evidence(request, arguments, task, field):
+            grounded.append(field)
+        else:
+            unresolved.append(field)
+    effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
+    return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved))
 
 
 def validate_playground_evidence(request, tool, arguments, task):

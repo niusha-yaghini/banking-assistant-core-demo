@@ -141,6 +141,22 @@ const studioViews = (() => {
         card.append(node("p", "Not executed", "error-text"));
       }
       if (issue) card.append(node("p", issue.code + " · " + issue.message, "error-text"));
+      if (preflight?.evidence || preflight?.effective_arguments || preflight?.preparation_error) {
+        const evidence = preflight.evidence;
+        const rows = evidence ? [
+          ["Grounded", evidence.grounded.join(", ") || "None"],
+          ["Missing", evidence.missing.join(", ") || "None"],
+          ["Unresolved · omitted", evidence.unresolved.join(", ") || "None"],
+        ] : [];
+        if (preflight.preparation_eligible !== undefined) {
+          rows.push(["Preparation eligible", preflight.preparation_eligible ? "Yes" : "No"]);
+        }
+        if (preflight.preparation_error) rows.push(["Preparation error", preflight.preparation_error]);
+        const body = node("div");
+        if (rows.length) body.append(table(null, rows));
+        if (preflight.effective_arguments) body.append(original("Effective workflow arguments", preflight.effective_arguments));
+        card.append(detail("Argument grounding", body));
+      }
       if (result) {
         card.append(node("span", result.status, "badge"));
         const balance = result.data?.balance ?? (result.data?.kind === "balance" ? result.data : null);

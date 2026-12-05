@@ -1,9 +1,10 @@
 ﻿"""Provider-independent single-inference session orchestration."""
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import perf_counter
-from typing import Protocol
+from typing import Callable, Protocol
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -35,12 +36,22 @@ class SemanticValidator(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class StagedArguments:
+    arguments: Contract
+    grounded: tuple[str, ...]
+    missing: tuple[str, ...]
+    unresolved: tuple[str, ...]
+
+
 class AgentRuntime:
     def __init__(self, provider: LLMProvider, bank: BankingService, registry, stores: MemoryStores, *,
                  model: str, generation: GenerationConfig | None = None,
                  verify_approval: ApprovalVerifier | None = None, validate_semantics: SemanticValidator | None = None,
                  respond=render_response, clock=lambda: datetime.now(UTC), record_evidence=None,
-                 interaction_context=None):
+                 interaction_context=None,
+                 stage_arguments: Callable[[AgentRequest, Contract, TaskState | None], StagedArguments | None] | None = None,
+                 validate_preparation: Callable[[TaskState | None], StructuredError | None] | None = None):
         self.provider = provider
         self.bank = bank
         self.registry = registry
@@ -53,6 +64,8 @@ class AgentRuntime:
         self.clock = clock
         self.record_evidence = record_evidence
         self.interaction_context = interaction_context
+        self.stage_arguments = stage_arguments
+        self.validate_preparation = validate_preparation
 
     def process(self, request: AgentRequest, trusted_request_context: RequestContext):
         context = trusted_request_context
@@ -115,15 +128,30 @@ class AgentRuntime:
                                          "INVALID_INTELLIGENCE_OUTPUT", "پاسخ مدل قابل استفاده نیست.")
         trace.intelligence_output = response
         structural = list(preflight(state, response.tool_calls, self.registry))
-        batch = structural
-        if self.validate_semantics is not None:
-            batch = [(call, args, task, issue or self._semantic_error(request, call, args, task))
-                     for call, args, task, issue in batch]
-        blocked = any(issue for _, _, _, issue in batch)
+        batch = []
+        staged_by_index = {}
+        for index, (call, args, task, issue) in enumerate(structural):
+            if issue is None:
+                try:
+                    staged = self.stage_arguments(request, args, task) if self.stage_arguments else None
+                    if staged is not None:
+                        staged_by_index[index] = staged
+                        args = staged.arguments
+                    if self.validate_semantics is not None:
+                        issue = self._semantic_error(request, call, args, task)
+                except Exception:
+                    issue = error(ErrorCategory.INVALID_ARGUMENTS, "SEMANTIC_EVIDENCE_UNAVAILABLE",
+                                  "شواهد لازم برای بررسی درخواست در دسترس نیست.")
+            batch.append((call, args, task, issue))
+        blocked = any(issue for _, _, _, issue in batch) or any(stage.unresolved for stage in staged_by_index.values())
         trace.stages["preflight"] = [
             {"call_id": call.call_id, "task_id": task.task_id if task else None,
              "structural_or_binding_error": structural[index][3].code if structural[index][3] else None,
-             "semantic_error": issue.code if issue and not structural[index][3] else None}
+             "semantic_error": issue.code if issue and not structural[index][3] else None,
+             **({"evidence": {"grounded": list(staged_by_index[index].grounded),
+                               "missing": list(staged_by_index[index].missing),
+                               "unresolved": list(staged_by_index[index].unresolved)}}
+                if index in staged_by_index else {})}
             for index, (call, _, task, issue) in enumerate(batch)
         ]
         message_id = uuid4().hex
@@ -147,6 +175,8 @@ class AgentRuntime:
             elif issue is None:
                 new_id = uuid4().hex if task is None else None
                 try:
+                    diagnostic = trace.stages["preflight"][index]
+                    diagnostic["effective_arguments"] = args.model_dump(mode="json", exclude_none=True)
                     result = self.registry.get(call.name).invoke(
                         args, context, call_id=call.call_id, task=task, new_task_id=new_id,
                     )
@@ -157,7 +187,21 @@ class AgentRuntime:
                         result = result.model_copy(update={
                             "proposed_task": with_task(proposed, evidence=evidence),
                         })
-                    state = apply_transition(state, task, result, context, message_id, self.clock(), new_task_id=new_id)
+                    if result.proposed_task is not None and result.proposed_task.tool != "balance":
+                        diagnostic["preparation_eligible"] = False
+                        if result.prepared_summary is not None:
+                            stage = staged_by_index.get(index)
+                            if stage is not None and stage.unresolved:
+                                issue = error(ErrorCategory.CONFIRMATION_FAILURE, "PREPARATION_EVIDENCE_REQUIRED",
+                                              "پیش از تأیید، اطلاعات نامشخص عملیات را روشن کنید.")
+                            elif self.validate_preparation is not None:
+                                issue = self.validate_preparation(result.proposed_task)
+                            diagnostic["preparation_eligible"] = issue is None
+                            if issue is not None:
+                                diagnostic["preparation_error"] = issue.code
+                                result = None
+                    if result is not None:
+                        state = apply_transition(state, task, result, context, message_id, self.clock(), new_task_id=new_id)
                 except Exception:
                     result = None
                     issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش این ابزار انجام نشد.")
@@ -169,7 +213,8 @@ class AgentRuntime:
             record = ToolHistoryRecord(
                 session_id=context.session_id, request_id=context.request_id, call_id=call.call_id,
                 task_id=result.result.task_id if result else (task.task_id if task else None),
-                proposed_call=call, validated_arguments=args.model_dump(mode="json") if args else None,
+                proposed_call=call, validated_arguments=structural[index][1].model_dump(mode="json")
+                if structural[index][1] is not None else None,
                 call_status=ToolCallStatus.PROCESSED if result else ToolCallStatus.REJECTED,
                 result=result.result if result else None, error=issue or (result.result.error if result else None),
                 recorded_at=self.clock(),

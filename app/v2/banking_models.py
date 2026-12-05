@@ -23,6 +23,7 @@ class Account(BankingRecord):
     account_id: Identifier
     customer_id: Identifier
     alias: Text
+    reference_aliases: tuple[Text, ...] = ()
     balance_rial: int = Field(ge=0)
     status: Literal["ACTIVE", "RESTRICTED"] = "ACTIVE"
 
