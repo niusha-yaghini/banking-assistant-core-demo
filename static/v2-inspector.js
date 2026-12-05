@@ -215,15 +215,28 @@ const studioViews = (() => {
     const state = context.state;
     const stateBody = node("div");
     if (state) {
-      if (state.tasks?.length) stateBody.append(table(["Task", "Tool", "Status", "Revision", "Awaiting"], state.tasks.map((task) =>
-        [task.task_id, task.tool, task.status, task.revision, task.awaiting_fields.join(", ") || "None"])));
+      if (state.tasks?.length) {
+        for (const task of state.tasks) {
+          stateBody.append(detail(task.tool + " · " + task.status, table(null, [
+            ["Task", task.task_id], ["Revision", task.revision],
+            ["Eligible tools", task.eligible_tools?.join(", ") || unavailable],
+            ["Collected values", task.collected_fields ?? {}], ["Missing", task.missing_fields?.join(", ") || "None"],
+            ["Unresolved", task.unresolved_fields?.join(", ") || "None"],
+            ["Awaiting", task.pending_inputs?.map((item) => item.field + " · " + item.reason).join(", ")
+              || task.awaiting_fields?.join(", ") || "None"],
+          ])));
+        }
+      }
       else stateBody.append(empty("No projected tasks."));
       if (state.focus) stateBody.append(table(null, Object.entries(state.focus)));
       if (state.selected_interaction) {
         stateBody.append(node("h4", "Selected interaction"), table(null, Object.entries(state.selected_interaction)));
       }
+      if (state.unresolved_operations?.length) stateBody.append(node("h4", "Unresolved operations"),
+        table(["Tool", "Task status", "Execution status"], state.unresolved_operations.map((item) =>
+          [item.tool, item.status, item.execution_status ?? unavailable])));
     }
-    result.append(detail("State — Projected", state ? stateBody : empty(unavailable)));
+    result.append(detail("State — Actionable projection", state ? stateBody : empty(unavailable)));
     const catalog = node("div");
     for (const tool of context.tools_catalog ?? []) {
       const parameters = tool.parameters ?? {};
@@ -236,8 +249,8 @@ const studioViews = (() => {
     }
     result.append(detail("Tools Catalog", catalog.childNodes.length ? catalog : empty("No tools supplied.")));
     const tools = context.tools_history ?? [];
-    result.append(detail("Tools History", tools.length ? table(["Tool", "Task", "Status", "Awaiting"],
-      tools.map((item) => [item.tool, item.task_id ?? unavailable, item.status, item.awaiting_fields.join(", ") || "None"]))
+    result.append(detail("Tools History — Projected historical outcomes", tools.length ? table(["Tool", "Status", "Historical result", "Error"],
+      tools.map((item) => [item.tool, item.status, item.result ?? unavailable, item.error_code ?? "—"]))
       : empty("No projected tool history.")));
     return result;
   }

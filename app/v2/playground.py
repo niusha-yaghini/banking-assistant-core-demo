@@ -14,6 +14,7 @@ from pydantic import Field
 from .banking_fixtures import PRIMARY_CUSTOMER, Scenario, make_bank_seed
 from .banking_simulator import BankingSimulator
 from .banking_store import BankingDataStore
+from .context import CONFIRMATION_PHRASE_PREFIX
 from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
 from .intelligence import ProviderError
 from .ollama_provider import OllamaConfig, OllamaProvider
@@ -192,7 +193,7 @@ class Playground:
             if binding and binding.assistant_message_id == answer.assistant_message_id:
                 token = token_urlsafe(24)
                 public_code = binding.confirmation_id.translate(str.maketrans("0123456789", "ghijklmnop"))
-                phrase = f"تأیید عملیات {public_code}"
+                phrase = CONFIRMATION_PHRASE_PREFIX + public_code
                 session.presentations[token] = Interaction(token, task.task_id, task.revision,
                                                            binding.assistant_message_id, "confirm", phrase,
                                                            binding.confirmation_id, fingerprint(binding.prepared_operation))
@@ -224,7 +225,9 @@ class Playground:
         else:
             item = next((value for value in session.presentations.values()
                          if value.field == "confirm" and value.label == payload.message), None)
-            if (item is not None and not self.is_current(item, state)) or (item is None and payload.message.startswith("تأیید عملیات ")):
+            if (item is not None and not self.is_current(item, state)) or (
+                item is None and payload.message.startswith(CONFIRMATION_PHRASE_PREFIX)
+            ):
                 raise HTTPException(409, detail="STALE_INTERACTION")
         context = session.scope(request_id, item)
         marker = current_interaction.set(BoundInteraction(session.session_id, request_id, item) if item else None)
@@ -339,6 +342,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                 if request_id:
                     raise HTTPException(404, detail="TRACE_UNAVAILABLE")
                 return {"trace": None}
+            stored_history = [item.model_dump(mode="json") for item in active.runtime.stores.tool_history.list(scope)]
             trace_data = _public(record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}))
             bodies = {}
             for direction in ("request", "response"):
@@ -358,7 +362,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                     bodies[direction] = {"status": "exact", "text": raw.decode("utf-8")}
                 except UnicodeDecodeError:
                     bodies[direction] = {"status": "non_utf8", "text": None}
-            return {"trace": trace_data, "transport": bodies}
+            return {"trace": trace_data, "transport": bodies, "stored_tools_history": _public(stored_history)}
 
     @router.get("/api/v2/configuration")
     def configuration(request: Request):

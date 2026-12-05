@@ -37,7 +37,7 @@ const definitions = [
   ["config", "Configuration"], ["context", "Logical Context — Model-facing"],
   ["request", "LLM Input — Before Inference"], ["response", "LLM Output — After Inference"],
   ["intelligence", "Adapted Intelligence Output"], ["validation", "Validation and Dispatch"],
-  ["tools", "Tool Results"], ["before", "Agent State — Before"],
+  ["tools", "Tool Results"], ["stored_tools", "Complete stored Tools History — Current Session"], ["before", "Agent State — Before"],
   ["after", "Agent State — Committed by Attempt"], ["current", "Agent State — Current"],
   ["confirmation", "Confirmation"], ["bank", "Banking State"],
   ["final", "Final Response"], ["metadata", "Metadata"],
@@ -294,6 +294,7 @@ async function renderInspection(requestId = null) {
     workflows: Object.fromEntries(Object.entries(trace.stages).filter(([key]) => key.startsWith("workflow_"))),
   } : null);
   data("tools", trace?.tool_records);
+  data("stored_tools", inspection.stored_tools_history);
   data("before", trace?.state_before);
   data("after", trace?.committed_state);
   data("confirmation", trace ? {
@@ -334,7 +335,7 @@ async function submit(message, action) {
   return perform(async () => {
     const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
     for (const key of ["request", "response"]) raw(key);
-    for (const key of ["context", "intelligence", "validation", "tools", "before", "after", "confirmation", "final", "metadata"]) data(key, null);
+    for (const key of ["context", "intelligence", "validation", "tools", "stored_tools", "before", "after", "confirmation", "final", "metadata"]) data(key, null);
     renderPrimary(null);
     byId("v2-correlation").textContent = "Attempt " + request.request_id;
     try {

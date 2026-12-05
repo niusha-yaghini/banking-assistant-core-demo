@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
-from .context import AgentContext, ContextState, ContextTask, ContextToolOutcome
+from .context import AgentContext, project_chat, project_history, project_state
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
@@ -18,7 +18,7 @@ from .response_generator import render_response
 from .state import ConfirmationState, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
-from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
+from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
 from .workflows import VerifiedApproval
 
@@ -258,22 +258,11 @@ class AgentRuntime:
     def _context(self, request, state, chat, history):
         logical = AgentContext(
             user_request=request.message,
-            chat_history=[LLMMessage(role=item.role, content=item.content) for item in chat[-6:]],
-            state=ContextState(
-                tasks=[ContextTask(task_id=task.task_id, tool=task.tool, status=task.status, revision=task.revision,
-                                   awaiting_fields=[item.field for item in task.pending_inputs])
-                       for task in state.tasks if task.status in EDITABLE or task.status == Status.RECONCILIATION_REQUIRED],
-                focus=state.focus,
-                selected_interaction=self.interaction_context() if self.interaction_context is not None else None,
-            ),
+            chat_history=project_chat(chat),
+            state=project_state(state, self.interaction_context() if self.interaction_context is not None else None,
+                                self.clock()),
             tools_catalog=list(self.registry.definitions()),
-            # Exclude arguments, receipts, balances and execution grants from projected results.
-            tools_history=[
-                ContextToolOutcome(call_id=item.call_id, tool=item.result.tool, task_id=item.task_id,
-                                   status=item.result.status,
-                                   awaiting_fields=[pending.field for pending in item.result.required_inputs])
-                for item in history[-6:] if item.result is not None
-            ],
+            tools_history=project_history(history, state),
         )
         model_context = logical.model_facing()
         projection = {key: model_context[key] for key in ("state", "tools_history")}

@@ -198,6 +198,7 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
         assert pending["evidence"]["transfer_method"]["source"] == "choice"
         assert_model_projection(client, script.chats()[-1], {
             "task_id": method["task_id"], "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
+            "tool": "money_transfer", "pending_reason": "MISSING_METHOD",
         })
         assert "selected_interaction" not in prepared["state"]
         stale = client.post("/api/v2/messages", json={"request_id": str(uuid4()), "message": method["text"],
@@ -208,12 +209,19 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
         denied = send(client, script, "بله", proposal)
         assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
         assert_model_projection(client, script.chats()[-1])
+        state = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]["state"]
+        projected, = state["tasks"]
+        assert projected["eligible_tools"] == ["update_task", "cancel_task", "confirm_task"]
+        assert projected["status"] == "AWAITING_CONFIRMATION"
+        assert action["action"] not in script.chats()[-1].content.decode()
         assert balance(client) == before
         request_id = str(uuid4())
         success = send(client, script, action["text"], proposal, action["action"] if clicked else None,
                        request_id=request_id)
         assert success["state"]["tasks"][0]["status"] == "COMPLETED"
-        assert_model_projection(client, script.chats()[-1], {"task_id": action["task_id"], "field": "confirm"})
+        assert_model_projection(client, script.chats()[-1], {
+            "task_id": action["task_id"], "field": "confirm", "tool": "money_transfer",
+        })
         assert balance(client) == before - 200_000 and len(script.chats()) == 4
         replay = client.post("/api/v2/messages", json={"request_id": request_id, "message": action["text"],
                              **({"action": action["action"]} if clicked else {})})
@@ -299,9 +307,22 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch):
         assert unresolved["state"]["tasks"][0]["status"] == "RECONCILIATION_REQUIRED"
         assert "نامشخص" in unresolved["response"]["message"] or "مشخص نیست" in unresolved["response"]["message"]
         assert client.post("/api/v2/reset").status_code == 409
+        send(client, script, "سلام", "سلام")
+        logical = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]
+        assert logical["state"]["tasks"] == []
+        assert logical["state"]["unresolved_operations"] == [{
+            "tool": "money_transfer", "status": "RECONCILIATION_REQUIRED", "execution_status": "UNKNOWN",
+        }]
+        assert logical["tools_history"][0]["result"] == {"execution_status": "UNKNOWN"}
+        assert action["text"] not in script.chats()[-1].content.decode()
         reconciled = client.post("/api/v2/reconcile", json={"task_id": action["task_id"]}).json()
         assert reconciled["outcome"]["status"] == "SUCCEEDED"
-        assert len(script.chats()) == 3 and balance(client) == before - 200_000
+        assert len(script.chats()) == 4
+        send(client, script, "سلام", "سلام")
+        logical = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]
+        assert logical["state"]["unresolved_operations"] == []
+        assert logical["tools_history"][0]["result"] == {"execution_status": "SUCCEEDED"}
+        assert len(script.chats()) == 5 and balance(client) == before - 200_000
 
 
 def test_new_transfer_grounds_explicit_rail_and_collects_amount(monkeypatch):
@@ -454,4 +475,74 @@ def test_selected_method_keeps_continuation_and_correction_distinct(monkeypatch)
         assert len(script.chats()) == 3
         assert_model_projection(client, script.chats()[-1], {
             "task_id": task_id, "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
+            "tool": "money_transfer", "pending_reason": "MISSING_METHOD",
         })
+
+
+def test_completed_balance_history_cannot_supply_transfer_task_id(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "چقد پول تو کارتمه", [native("balance", source_type="card")])
+        choice = next(item for item in first["actions"] if item["text"] == "کارت حقوق")
+        old_id = choice["task_id"]
+        finished = send(client, script, choice["text"], [
+            native("balance", task_id=old_id, source_reference="SYN-CARD-SALARY"),
+        ], choice["action"])
+        assert finished["state"]["tasks"][0]["status"] == "COMPLETED"
+        stored = client.get("/api/v2/trace").json()["stored_tools_history"]
+        assert [item["result"]["status"] for item in stored] == ["NEEDS_INPUT", "COMPLETED"]
+        assert all(item["task_id"] == old_id for item in stored)
+
+        message = "حالا 50 تومن بزن به کارت علی"
+        rejected = send(client, script, message, [
+            native("money_transfer", task_id=old_id, amount="50 تومن", recipient="علی"),
+        ])
+        assert rejected["response"]["error"]["code"] == "TASK_UNAVAILABLE"
+        inspection = client.get("/api/v2/trace").json()
+        logical = inspection["trace"]["stages"]["logical_context"]
+        assert logical["state"]["tasks"] == [] and logical["state"]["focus"] is None
+        assert logical["tools_history"] == [{
+            "tool": "balance", "status": "COMPLETED", "scope": "historical",
+            "result": {"source": "کارت حقوق", "balance_rial": 120_000_000},
+        }]
+        assert inspection["stored_tools_history"][:2] == stored
+        assert inspection["trace"]["tool_records"][0]["proposed_call"]["arguments"]["task_id"] == old_id
+        assert old_id not in script.chats()[-1].content.decode()
+        assert_model_projection(client, script.chats()[-1])
+
+        started = send(client, script, message, [native("money_transfer", amount="50 تومن", recipient="علی")])
+        transfer = next(task for task in started["state"]["tasks"] if task["tool"] == "money_transfer")
+        assert transfer["task_id"] != old_id and transfer["status"] == "COLLECTING_INFORMATION"
+        send(client, script, "سلام", "سلام")
+        projected = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]["state"]
+        task, = projected["tasks"]
+        assert task["task_id"] == transfer["task_id"]
+        assert task["collected_fields"] == {"recipient": "علی"}
+        assert "amount" in task["unresolved_fields"] and "amount" not in task["collected_fields"]
+        assert task["pending_inputs"] == [{"field": "amount", "reason": "AMBIGUOUS_SCALE"}]
+        assert {"source", "transfer_method"} <= set(task["missing_fields"])
+        assert len(script.chats()) == 5
+
+
+def test_same_tool_tasks_and_independent_historical_balances_are_kept_separate(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        started = send(client, script, "موجودی دو حساب را بگو", [
+            native("balance", source_type="account"), native("balance", source_type="account"),
+        ])
+        first, second = [task["task_id"] for task in started["state"]["tasks"]]
+        assert first != second
+        send(client, script, "حساب اصلی و حساب حقوق", [
+            native("balance", task_id=first, source_reference="حساب اصلی"),
+            native("balance", task_id=second, source_reference="حساب حقوق"),
+        ])
+        projected = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]
+        assert [task["task_id"] for task in projected["state"]["tasks"]] == [first, second]
+        send(client, script, "سلام", "سلام")
+        inspection = client.get("/api/v2/trace").json()
+        logical = inspection["trace"]["stages"]["logical_context"]
+        assert not logical["state"]["tasks"]
+        assert [item["result"]["balance_rial"] for item in logical["tools_history"]] == [250_000_000, 120_000_000]
+        assert len(inspection["stored_tools_history"]) == 4
