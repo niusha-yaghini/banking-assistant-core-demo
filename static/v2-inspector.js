@@ -165,11 +165,11 @@ const studioViews = (() => {
         )));
       }
       if (preflight?.evidence || preflight?.effective_arguments || preflight?.preparation_error) {
-        const evidence = preflight.evidence;
-        const rows = evidence ? [
-          ["Grounded", evidence.grounded.join(", ") || "None"],
-          ["Missing", evidence.missing.join(", ") || "None"],
-          ["Unresolved · omitted", evidence.unresolved.join(", ") || "None"],
+        const evidenceSummary = preflight.evidence;
+        const rows = evidenceSummary ? [
+          ["Grounded", evidenceSummary.grounded.join(", ") || "None"],
+          ["Missing", evidenceSummary.missing.join(", ") || "None"],
+          ["Unresolved · omitted", evidenceSummary.unresolved.join(", ") || "None"],
         ] : [];
         if (preflight.preparation_eligible !== undefined) {
           rows.push(["Preparation eligible", preflight.preparation_eligible ? "Yes" : "No"]);
@@ -186,10 +186,10 @@ const studioViews = (() => {
         }
         const body = node("div");
         if (rows.length) body.append(table(null, rows));
-        const evidence = Object.entries(preflight.field_evidence ?? {}).filter(([, match]) => !match.selection_outcome);
-        if (evidence.length) body.append(detail("Evidence spans", table(
+        const evidenceSpans = Object.entries(preflight.field_evidence ?? {}).filter(([, match]) => !match.selection_outcome);
+        if (evidenceSpans.length) body.append(detail("Evidence spans", table(
           ["Field", "Original span", "Offsets", "Comparison", "Operations or rejection"],
-          evidence.map(([field, match]) => [
+          evidenceSpans.map(([field, match]) => [
             field, match.original ?? "—", match.start == null ? "—" : `${match.start}–${match.end}`,
             match.match_category ?? "—", match.comparison_operations?.join(", ") || match.reason || "—",
           ]),
