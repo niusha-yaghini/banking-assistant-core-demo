@@ -53,7 +53,7 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
         Account(account_id=MAIN_ACCOUNT, customer_id=PRIMARY_CUSTOMER, alias="حساب اصلی",
                 balance_rial=1_000_000 if scenario == Scenario.LOW_BALANCE else 250_000_000),
         Account(account_id=SALARY_ACCOUNT, customer_id=PRIMARY_CUSTOMER, alias="حساب حقوق",
-                balance_rial=120_000_000),
+                balance_reference_aliases=("حساب حقوقی",), balance_rial=120_000_000),
         Account(account_id=SAVINGS_ACCOUNT, customer_id=PRIMARY_CUSTOMER, alias="حساب پس انداز",
                 reference_aliases=("پس انداز",),
                 balance_rial=800_000_000, status="RESTRICTED" if restricted else "ACTIVE"),

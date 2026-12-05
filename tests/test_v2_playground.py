@@ -580,6 +580,7 @@ def test_savings_possessive_span_resolves_scoped_alias(monkeypatch):
 
 
 @pytest.mark.parametrize(("message", "source_type", "reference", "observed", "entity", "category"), [
+    ("موجودی حساب حقوقیمو بگو", "account", "حقوقی", "حقوقیمو", "SYN-ACCOUNT-SALARY", "informal_possessive"),
     ("توی کارت حقوقم چقد پول هست", "card", "حقوق", "حقوقم", "SYN-CARD-SALARY", "possessive"),
     ("چقد پول تو کارت حقوقمه", "card", "حقوق", "حقوقمه", "SYN-CARD-SALARY", "informal_possessive"),
     ("موجودی کارت حقوقیمو بگو", "card", "کارت حقوقی", "کارت حقوقیمو", "SYN-CARD-SALARY", "informal_possessive"),
@@ -613,6 +614,8 @@ def test_scoped_persian_spans_use_real_hazm_through_playground(
         assert lookup["reference_resolutions"][0]["entity_id"] == entity
         if entity == MAIN_ACCOUNT:
             assert turn["response"]["message"] == "موجودی حساب اصلی: 250,000,000 ریال."
+        elif entity == "SYN-ACCOUNT-SALARY":
+            assert turn["response"]["message"] == "موجودی حساب حقوق: 120,000,000 ریال."
         elif entity == SAVINGS_CARD:
             assert turn["response"]["message"] == "موجودی کارت پس انداز: 800,000,000 ریال."
         assert len(script.chats()) == 1
@@ -638,6 +641,8 @@ def test_colloquial_alias_continues_existing_task(monkeypatch):
 
 @pytest.mark.parametrize(("message", "kind", "proposal", "reason", "entity", "amount"), [
     ("تو حساب حقوقیم چقد پول هست", "account", "حساب حقوق", "no_supported_span",
+     "SYN-ACCOUNT-SALARY", 120_000_000),
+    ("موجودی حسابی که حقوقم بهش واریز میشه", "account", "حقوقی", "no_supported_span",
      "SYN-ACCOUNT-SALARY", 120_000_000),
     ("موجودی کارت حقوقیمو بگو", "card", "حقوق", "no_supported_span", SALARY_CARD, 120_000_000),
     ("کارت حقوقم یا حقوقمه", "card", "حقوق", "ambiguous_evidence_span", SALARY_CARD, 120_000_000),
@@ -727,6 +732,8 @@ def test_balance_response_distinguishes_reference_outcomes(monkeypatch, message,
     with client_for(monkeypatch, script) as client:
         boot(client)
         turn = send(client, script, message, [native("balance", source_type=source_type, source_reference=reference)])
+        if status == "NO_MATCH":
+            answer += " در صورت تمایل، یکی از کارت‌های زیر را انتخاب کنید تا موجودی آن را اعلام کنم."
         assert turn["response"]["message"] == answer
         assert {option["value"] for option in turn["response"]["options"]} == {MAIN_CARD, SALARY_CARD, SAVINGS_CARD}
         task, = turn["state"]["tasks"]
@@ -736,6 +743,22 @@ def test_balance_response_distinguishes_reference_outcomes(monkeypatch, message,
         assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
         assert trace["stages"]["response_policy"]["rendered_outcomes"] == [status]
         assert trace["tool_records"][0]["proposed_call"]["arguments"]["source_reference"] == reference
+        assert len(script.chats()) == 1
+
+
+def test_unknown_balance_source_without_eligible_choices_does_not_suggest_options(monkeypatch):
+    seed = make_bank_seed()
+    for card_id, card in seed.cards.items():
+        seed.cards[card_id] = card.model_copy(update={"status": "BLOCKED"})
+    monkeypatch.setattr("app.v2.playground.make_bank_seed", lambda _: seed)
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "موجودی کارت تجاری", [
+            native("balance", source_type="card", source_reference="کارت تجاری"),
+        ])
+        assert turn["response"]["message"] == "کارت تجاری در کارت‌های ثبت‌شده شما پیدا نشد."
+        assert not turn["response"]["options"]
         assert len(script.chats()) == 1
 
 

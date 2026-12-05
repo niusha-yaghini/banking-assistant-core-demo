@@ -51,13 +51,27 @@ def eligible_reference_text(value: str) -> bool:
     return persian_words(key) and len(key.split()) <= _MAX_WORDS and len(key.split()[-1]) <= _MAX_TOKEN
 
 
-def possessive_forms(label: str) -> set[str]:
-    if " " not in label or not persian_words(label):
+def possessive_forms(label: str, *, allow_short: bool = False) -> set[str]:
+    if (not allow_short and " " not in label) or not persian_words(label):
         return set()
     forms = {label + " من", label + "م", label + " م"}
     if label[-1] in _PLAIN_POSSESSIVE_ENDINGS:
         forms.update({label + "ام", label + " ام"})
     return forms
+
+
+def compound_possessive_suffix(key: str, label: str) -> str | None:
+    """Compare detached text with bounded compound forms of an authoritative base."""
+    if not eligible_reference_text(label) or len(key) > _MAX_REFERENCE:
+        return None
+    possessives = ("م", "ام") if label[-1] in _PLAIN_POSSESSIVE_ENDINGS else ("م",)
+    terminal = label.rsplit(" ", 1)[-1]
+    for possessive in possessives:
+        for marker in _INFORMAL_MARKERS:
+            suffix = possessive + marker
+            if key in {label + suffix, label + " " + suffix} and len(terminal + suffix) <= _MAX_TOKEN:
+                return suffix
+    return None
 
 
 @dataclass(frozen=True)

@@ -29,18 +29,22 @@ def _balance_source_prompt(task, pending):
             return "کدام‌یک از گزینه‌های مطابق را در نظر دارید؟"
         return "چند مرجع مطابق پیدا شد. مرجع موردنظر را دقیق‌تر مشخص کنید."
     if pending.reason == "NO_MATCH":
+        choices_noun = f"{noun}‌های" if noun else "حساب‌ها یا کارت‌های"
         evidence = task.evidence.get("source_reference")
+        reference = "مرجع پیشنهادی"
         if evidence is not None and evidence.value == data.source_reference:
             qualifier = reference_key(evidence.value).partition(" ")[0]
             if noun is None and qualifier in {"حساب", "کارت"}:
                 noun = qualifier
-            if noun:
-                reference = evidence.value if eligible_reference_text(evidence.value) else f"{noun} واردشده"
-                return f"{reference} در {noun}‌های ثبت‌شده شما پیدا نشد."
-            return "مرجع واردشده در حساب‌ها یا کارت‌های ثبت‌شده شما پیدا نشد."
-        if noun:
-            return f"مرجع پیشنهادی در {noun}‌های ثبت‌شده شما پیدا نشد."
-        return "مرجع پیشنهادی در حساب‌ها یا کارت‌های ثبت‌شده شما پیدا نشد."
+            reference = (
+                evidence.value if noun and eligible_reference_text(evidence.value)
+                else f"{noun or 'مرجع'} واردشده"
+            )
+        registered = f"{noun}‌های" if noun else "حساب‌ها یا کارت‌های"
+        message = f"{reference} در {registered} ثبت‌شده شما پیدا نشد."
+        if pending.options:
+            message += f" در صورت تمایل، یکی از {choices_noun} زیر را انتخاب کنید تا موجودی آن را اعلام کنم."
+        return message
     return f"موجودی کدام {noun} را می‌خواهید؟" if noun else QUESTIONS["source_reference"]
 
 

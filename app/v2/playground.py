@@ -161,7 +161,7 @@ class Playground:
             transactions.append(record)
         return _public({
             "customer": state.customers[owner].model_dump(mode="json"),
-            "accounts": [item.model_dump(mode="json") for item in accounts],
+            "accounts": [item.model_dump(mode="json", exclude={"balance_reference_aliases"}) for item in accounts],
             "cards": [item.model_dump(mode="json") for item in state.cards.values() if item.account_id in account_ids],
             "recipients": recipients,
             "loans": [item.model_dump(mode="json") for item in loans],

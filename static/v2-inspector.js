@@ -155,10 +155,11 @@ const studioViews = (() => {
       if (issue) card.append(node("p", issue.code + " · " + issue.message, "error-text"));
       if (preflight?.reference_resolutions?.length) {
         card.append(detail("Reference resolution", table(
-          ["Field", "Effective reference", "Normalized reference", "Status", "Match", "Resolved entity"],
+          ["Field", "Effective reference", "Normalized reference", "Status", "Match", "Comparison steps", "Resolved entity"],
           preflight.reference_resolutions.map((item) => [
             item.field, item.effective_reference ?? "—", item.normalized_reference ?? "—", item.status,
-            item.match_method ?? "—", item.entity_id ? item.entity_label + "\n" + item.entity_id : "—",
+            item.match_method ?? "—", item.comparison_operations?.join(" → ") || "—",
+            item.entity_id ? item.entity_label + "\n" + item.entity_id : "—",
           ]),
         )));
       }

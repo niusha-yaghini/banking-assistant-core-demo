@@ -103,7 +103,7 @@ def _source_span(message, value, *, reference=False, possessive=False):
 def scoped_source_span(request, value, source_type, *, bank, persian, balance_lookup=False):
     if not eligible_reference_text(value):
         return None, "protected_or_unsupported_reference"
-    candidates = source_candidates(bank, request.context, source_type, check_linked_accounts=balance_lookup)
+    candidates = source_candidates(bank, request.context, source_type, balance_lookup=balance_lookup)
     matches = matching_references(value, candidates, source_type=source_type)
     if len(matches) != 1:
         return None, "ambiguous_scoped_reference" if matches else "unknown_scoped_reference"

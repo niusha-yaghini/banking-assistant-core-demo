@@ -178,9 +178,10 @@ class _BankingWorkflow:
         for_balance = self.tool == "balance"
         generic_type = generic_source_type(reference) if for_balance else None
         source_type = source_type or generic_type
-        candidates = source_candidates(self._bank, context.request, source_type, check_linked_accounts=for_balance)
+        candidates = source_candidates(self._bank, context.request, source_type, balance_lookup=for_balance)
         return require_reference(field, reference, candidates, source_type=source_type,
                                  generic_source=generic_type is not None,
+                                 compose_balance=for_balance,
                                  diagnostics=context.reference_resolutions)
 
 

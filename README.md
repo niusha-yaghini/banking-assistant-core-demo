@@ -568,6 +568,16 @@ Hazm remains available for lexical comparison. The exception applies only to ord
 
 For manual verification, start the configured V2 Playground and submit `تو حساب حقوقیم چقد پول هست` in a fresh synthetic session. If Intelligence proposes `balance(source_type="account", source_reference="حساب حقوق")`, inspect whether the reference remains in effective arguments after a lexical miss. The scoped resolver should return the salary account and the response should show **120,000,000 rial**. Compare a literal salary-account inquiry, an unspecified source, and `موجودی کارت تجاری` in separate sessions. Inspect the lexical policy, resolver status, and banking outcome independently. Do not use real customer data for this check.
 
+### V2.7.6.0.2 composed balance references
+
+The resolver uses the proposed reference and customer-scoped candidate metadata. An exact authoritative ID takes precedence. Textual comparisons collect distinct matching identities across labels, aliases, scoped short forms, and supported possessive and compound forms. A short base comes from removing a matching account or card prefix from an authoritative label within the given source type. The resolver also tests grammatical variants of that short base. An incompatible explicit qualifier is rejected within a typed scope. Textual collisions require clarification even when one matching entity is restricted. Only selectable matches become choices.
+
+The synthetic salary account registers `حساب حقوقی` as a **balance-only alias**. The salary card retains its existing `کارت حقوقی` alias. This supports `حقوقی`, `حقوقیم`, and `حقوقیمو` in the applicable scope. There is no general rule making `حقوقی` equivalent to `حقوق`. The process-scoped Hazm component runs only when a proposed compound exactly fits a bounded candidate form, and checks the detached terminal token. Exact identifiers, labels, and aliases need no Hazm check of their own. Masked references, recipients, destination qualifiers, loan and installment identifiers, dates, money, task IDs, selected values, and approval use their existing policies. Financial funding lookup does not use the balance-only alias or composed forms.
+
+The Inspector displays the effective and normalized reference, matching method, applicable composed operations, resolution status, and resolved entity separately from the raw model proposal and any observed span. An authoritative match still cannot verify the model's understanding of user intent. An unknown reference offers scoped alternatives only when eligible options exist. An ungrounded semantic proposal retains neutral not-found wording.
+
+For manual acceptance, submit `موجودی حساب حقوقیمو بگو` in a fresh synthetic V2 session. Given `balance(source_type="account", source_reference="حقوقی")`, expect `scoped_short`, entity `SYN-ACCOUNT-SALARY`, and **120,000,000 rial**. In separate sessions, compare a proposal of `حقوقیمو` in account scope with `کارت حقوقیمو` in card scope and inspect the composed method and returned entity. Submit `موجودی کارت تجاری` to verify the not-found explanation and card choices. Compare `موجودی کارتم` for ordinary clarification. Keep the model output, lexical evidence, and authoritative resolution separate when recording results.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |

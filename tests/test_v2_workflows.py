@@ -6,7 +6,7 @@ from app.v2.amount_normalization import normalize_amount
 from app.v2.banking import AuthorizedExecution, ExecutionStatus
 from app.v2.banking_fixtures import (
     ALI, HOUSING_LOAN, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN, PAID_INSTALLMENT,
-    PRIMARY_CUSTOMER, SAVINGS_ACCOUNT, SECOND_CUSTOMER, Scenario, make_bank_seed,
+    PRIMARY_CUSTOMER, SALARY_ACCOUNT, SALARY_CARD, SAVINGS_ACCOUNT, SECOND_CUSTOMER, Scenario, make_bank_seed,
 )
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.banking_store import BankingDataStore
@@ -264,8 +264,85 @@ def test_controlled_source_reference_variants(reference, source_type, entity, me
     assert store.snapshot() == before
 
 
+@pytest.mark.parametrize(("reference", "scope", "entity", "method", "steps"), [
+    ("حساب حقوقی", "account", SALARY_ACCOUNT, "label_or_alias", []),
+    ("حقوقی", "account", SALARY_ACCOUNT, "scoped_short", []),
+    ("حقوقم", "account", SALARY_ACCOUNT, "scoped_possessive", ["scoped_short", "possessive"]),
+    ("حقوقیم", "account", SALARY_ACCOUNT, "scoped_possessive", ["scoped_short", "possessive"]),
+    ("حقوقیمو", "account", SALARY_ACCOUNT, "scoped_informal_possessive", ["scoped_short", "informal_possessive"]),
+    ("حساب حقوقیمو", "account", SALARY_ACCOUNT, "informal_possessive", []),
+    ("کارت حقوقیمو", "card", SALARY_CARD, "informal_possessive", []),
+    ("اصلی", "account", MAIN_ACCOUNT, "scoped_short", []),
+    ("اصلیم", "account", MAIN_ACCOUNT, "scoped_possessive", ["scoped_short", "possessive"]),
+    ("اصلیمو", "account", MAIN_ACCOUNT, "scoped_informal_possessive", ["scoped_short", "informal_possessive"]),
+    ("حساب اصلیامو", "account", MAIN_ACCOUNT, "informal_possessive", []),
+    ("پس انداز", "account", SAVINGS_ACCOUNT, "label_or_alias", []),
+    ("پس‌اندازم", "account", SAVINGS_ACCOUNT, "possessive", []),
+    ("پس‌اندازمو", "account", SAVINGS_ACCOUNT, "informal_possessive", []),
+    ("حساب\tحقوقی‌مو", "account", SALARY_ACCOUNT, "informal_possessive", []),
+    ("حقوقي‌مو", "card", SALARY_CARD, "scoped_informal_possessive", ["scoped_short", "informal_possessive"]),
+])
+def test_balance_composes_authoritative_reference_forms(reference, scope, entity, method, steps):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    result = invoke(registry, "balance", {"source_type": scope, "source_reference": reference}, new_task_id="SYN-COMPOSED")
+    resolved, = result.reference_resolutions
+    assert result.result.status == ToolResultStatus.COMPLETED
+    assert (resolved.effective_reference, resolved.entity_id, resolved.match_method) == (reference, entity, method)
+    assert resolved.comparison_operations == steps
+    assert store.snapshot() == before
+
+
+def test_exact_id_label_and_alias_do_not_initialize_hazm_in_resolver(monkeypatch):
+    def unexpected():
+        pytest.fail("Exact comparisons should not request Hazm")
+
+    monkeypatch.setattr("app.v2.reference_resolution.load_persian_text", unexpected)
+    _, _, registry = bank_and_tools()
+    for reference in (SALARY_ACCOUNT, "حساب حقوق", "حساب حقوقی"):
+        result = invoke(registry, "balance", {"source_type": "account", "source_reference": reference},
+                        new_task_id="SYN-EXACT")
+        assert result.reference_resolutions[0].entity_id == SALARY_ACCOUNT
+    masked = invoke(registry, "balance", {"source_type": "card", "source_reference": "SYN-****-۰۲"},
+                    new_task_id="SYN-MASK")
+    assert masked.reference_resolutions[0].entity_id == SALARY_CARD
+
+
+def test_composed_match_does_not_override_restricted_alias_or_exact_id():
+    seed = make_bank_seed(Scenario.RESTRICTED_ACCESS)
+    seed.accounts[SAVINGS_ACCOUNT] = seed.accounts[SAVINGS_ACCOUNT].model_copy(
+        update={"reference_aliases": ("حقوقیم", SALARY_ACCOUNT)},
+    )
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed), scenario=Scenario.RESTRICTED_ACCESS))
+    ambiguous = invoke(registry, "balance", {"source_type": "account", "source_reference": "حقوقیم"},
+                       new_task_id="SYN-COMPOSED-COLLISION")
+    assert ambiguous.reference_resolutions[0].status == "AMBIGUOUS_REFERENCE"
+    assert [option.value for option in ambiguous.result.required_inputs[0].options] == [SALARY_ACCOUNT]
+    exact = invoke(registry, "balance", {"source_type": "account", "source_reference": SALARY_ACCOUNT},
+                   new_task_id="SYN-EXACT-WINS")
+    assert exact.reference_resolutions[0].match_method == "identifier"
+    assert exact.reference_resolutions[0].entity_id == SALARY_ACCOUNT
+
+
+@pytest.mark.parametrize("source", ["حساب حقوقی", "حساب حقوقیمو", "حقوقیم"])
+def test_balance_alias_and_composition_do_not_expand_financial_funding(source):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    transfer = prepare_transfer(registry, source=source)
+    installment = invoke(registry, "installment_payment", {
+        "loan_reference": "وام ازدواج",
+        "installment_reference": before.installments[MARRIAGE_INSTALLMENT].due_date.isoformat(),
+        "source_reference": source,
+    }, new_task_id="SYN-NO-FINANCIAL-EXPANSION")
+    for result in (transfer, installment):
+        assert result.result.required_inputs[0].reason == "NO_MATCH"
+        assert result.prepared_summary is None
+    assert store.snapshot() == before
+
+
 @pytest.mark.parametrize("reference, source_type", [
     ("کارت حقو", "card"),
+    ("تجاری", "card"), ("حقوقمند", "account"), ("ناحقوقیمو", "account"),
     ("کارت حقوقم", "account"), ("حساب اصلی‌ام", "card"),
     ("SYN-****-02 من", "card"), ("SYN-CARD-OTHER", "card"),
 ])

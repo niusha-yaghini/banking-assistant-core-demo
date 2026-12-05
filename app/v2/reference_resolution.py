@@ -2,9 +2,15 @@
 
 from dataclasses import dataclass
 from typing import Generic, Literal, TypeVar
+
+from pydantic import Field
+
 from .banking_models import Account, Card
 from .contracts import Contract, Identifier, ResponseOption, SourceType, Text
-from .persian_text import persian_words, possessive_forms, reference_key
+from .persian_text import (
+    compound_possessive_suffix, eligible_reference_text, load_persian_text, persian_words, possessive_forms,
+    reference_key,
+)
 from .state import PendingInput
 from .tools import ToolResultStatus
 
@@ -12,6 +18,10 @@ from .tools import ToolResultStatus
 RecordT = TypeVar("RecordT")
 _TYPE_LABELS = {"account": "حساب", "card": "کارت"}
 _GENERIC_SOURCES = {"حساب", "کارتم", "حسابم", "کارت", "حساب من", "کارت من", "حساب م", "کارت م"}
+_COMPARISON_OPERATIONS = {
+    "scoped_possessive": ["scoped_short", "possessive"],
+    "scoped_informal_possessive": ["scoped_short", "informal_possessive"],
+}
 
 
 def generic_source_type(raw: str | None) -> SourceType | None:
@@ -47,7 +57,11 @@ class ReferenceResolution(Contract):
     status: Literal[
         "RESOLVED", "MISSING_REFERENCE", "GENERIC_REFERENCE", "AMBIGUOUS_REFERENCE", "NO_MATCH", "INELIGIBLE_REFERENCE",
     ]
-    match_method: Literal["identifier", "label_or_alias", "possessive", "scoped_short", "destination_qualifier"] | None = None
+    match_method: Literal[
+        "identifier", "label_or_alias", "possessive", "scoped_short", "destination_qualifier",
+        "informal_possessive", "scoped_possessive", "scoped_informal_possessive",
+    ] | None = None
+    comparison_operations: list[str] = Field(default_factory=list)
     entity_id: Identifier | None = None
     entity_label: Text | None = None
 
@@ -73,33 +87,60 @@ def _match_text(item, key, source_type, qualified_recipient):
     return None
 
 
+def _composed_balance_match(item, key, source_type):
+    if not item.possessive or not eligible_reference_text(key) or generic_source_type(key):
+        return None
+    labels = tuple(dict.fromkeys(normalized_reference(label) for label in (item.label, *item.aliases)))
+    prefix = _TYPE_LABELS[source_type] + " " if source_type is not None else None
+    scoped = tuple(label[len(prefix):] for label in labels if label.startswith(prefix)) if prefix else ()
+    if any(key in possessive_forms(label, allow_short=True) for label in labels if " " not in label):
+        return "possessive"
+    if any(key in possessive_forms(label, allow_short=True) for label in scoped):
+        return "scoped_possessive"
+    for bases, method in ((labels, "informal_possessive"), (scoped, "scoped_informal_possessive")):
+        for base in bases:
+            suffix = compound_possessive_suffix(key, base)
+            if suffix:
+                terminal = base.rsplit(" ", 1)[-1]
+                if load_persian_text().supports_informal_suffix(terminal + suffix, terminal, suffix):
+                    return method
+    return None
+
+
 def source_candidates(
-    bank, request, source_type: SourceType | None, *, check_linked_accounts: bool = False,
+    bank, request, source_type: SourceType | None, *, balance_lookup: bool = False,
 ) -> list[Reference[Account | Card]]:
     candidates: list[Reference[Account | Card]] = []
-    accounts = bank.get_customer_accounts(request) if source_type != "card" or check_linked_accounts else ()
+    accounts = bank.get_customer_accounts(request) if source_type != "card" or balance_lookup else ()
     if source_type in (None, "account"):
-        candidates.extend(Reference(item.account_id, item.alias, item, item.reference_aliases,
+        candidates.extend(Reference(item.account_id, item.alias, item,
+                                    item.reference_aliases + (item.balance_reference_aliases if balance_lookup else ()),
                                     selectable=item.status == "ACTIVE", possessive=True)
                           for item in accounts)
     if source_type in (None, "card"):
         active_accounts = {item.account_id for item in accounts if item.status == "ACTIVE"}
         candidates.extend(Reference(item.card_id, item.alias, item, item.reference_aliases,
                                     selectable=item.status == "ACTIVE" and (
-                                        not check_linked_accounts or item.account_id in active_accounts
+                                        not balance_lookup or item.account_id in active_accounts
                                     ), possessive=True,
                                     literal_aliases=(item.masked_reference,))
                           for item in bank.get_customer_cards(request))
     return candidates
 
 
-def matching_references(raw, candidates, *, source_type=None, qualified_recipient=False):
+def matching_references(raw, candidates, *, source_type=None, qualified_recipient=False, compose_balance=False):
     matches = {item.identifier: (item, "identifier") for item in candidates if raw.strip() == item.identifier}
     if matches:
         return matches
     key = normalized_reference(raw)
+    if compose_balance and source_type is not None:
+        qualifier = key.partition(" ")[0]
+        if qualifier in _TYPE_LABELS.values() and qualifier != _TYPE_LABELS[source_type]:
+            return {}
     for item in candidates:
         method = _match_text(item, key, source_type, qualified_recipient)
+        if method is None and compose_balance:
+            method = _composed_balance_match(item, key, source_type)
         if method is not None:
             matches.setdefault(item.identifier, (item, method))
     return matches
@@ -116,13 +157,14 @@ def require_reference(
     field: str, raw: str | None, candidates: list[Reference[RecordT]],
     *, diagnostics: list[ReferenceResolution] | None = None,
     source_type: SourceType | None = None, qualified_recipient: bool = False,
-    generic_source: bool = False,
+    generic_source: bool = False, compose_balance: bool = False,
 ) -> RecordT:
     matches = {}
     key = None
     if raw is not None:
         key = normalized_reference(raw)
-        matches = matching_references(raw, candidates, source_type=source_type, qualified_recipient=qualified_recipient)
+        matches = matching_references(raw, candidates, source_type=source_type, qualified_recipient=qualified_recipient,
+                                      compose_balance=compose_balance)
         if generic_source:
             matches = {identifier: match for identifier, match in matches.items() if match[1] == "identifier"}
         if len(matches) == 1:
@@ -130,6 +172,7 @@ def require_reference(
             if diagnostics is not None:
                 diagnostics.append(ReferenceResolution(field=field, effective_reference=raw, normalized_reference=key,
                                                        status="RESOLVED", match_method=method,
+                                                       comparison_operations=_COMPARISON_OPERATIONS.get(method, []),
                                                        entity_id=item.identifier, entity_label=item.label))
             return item.record
     choices = [item for item, _ in matches.values()] if matches else list(
