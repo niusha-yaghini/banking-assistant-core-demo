@@ -173,6 +173,15 @@ const studioViews = (() => {
           rows.push(["Preparation eligible", preflight.preparation_eligible ? "Yes" : "No"]);
         }
         if (preflight.preparation_error) rows.push(["Preparation error", preflight.preparation_error]);
+        const source = preflight.field_evidence?.source_reference;
+        if (source?.acceptance_policy === "semantic_balance_reference") {
+          rows.push(["Balance reference policy", "Forwarded for semantic resolution · no lexical span"],
+            ["Lexical check", source.reason ?? unavailable]);
+        } else if (source?.original !== undefined) {
+          rows.push(["Observed source span", source.original],
+            ["Source span offsets", source.start + "–" + source.end],
+            ["Source span match", source.match_category ?? unavailable]);
+        }
         const body = node("div");
         if (rows.length) body.append(table(null, rows));
         if (preflight.effective_arguments) body.append(original("Effective workflow arguments", preflight.effective_arguments));

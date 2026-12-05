@@ -192,6 +192,13 @@ def _observation(evidence, span, reason):
             "match_category": span.category, "source": evidence.source}
 
 
+def _accepts_semantic_balance_reference(arguments, field, lexical_reason):
+    return (
+        isinstance(arguments, BalanceInput) and field == "source_reference"
+        and lexical_reason not in {"incompatible_source_qualifier", "conflicting_scoped_alias"}
+    )
+
+
 def stage_playground_arguments(request, arguments, task, *, source_span=None):
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
     chosen = bound(request)
@@ -238,7 +245,12 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None):
                 continue
             observations[field] = _observation(evidence, span, reason)
             if evidence is None:
-                unresolved.append(field)
+                if _accepts_semantic_balance_reference(arguments, field, reason):
+                    observations[field].update(
+                        acceptance_policy="semantic_balance_reference", lexical_evidence="unavailable",
+                    )
+                else:
+                    unresolved.append(field)
             else:
                 grounded.append(field)
     effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
@@ -270,11 +282,14 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
         if value is None or (old and old.value == value):
             continue
         evidence = None
+        reason = None
         if not chosen or chosen.field == field:
-            evidence, _, _ = _argument_evidence(request, args, task, field, source_span=(
+            evidence, _, reason = _argument_evidence(request, args, task, field, source_span=(
                 None if isinstance(arguments, UpdateTaskInput) else source_span
             ))
-        if evidence is None:
+        if evidence is None and not (
+            not chosen and tool == "balance" and _accepts_semantic_balance_reference(arguments, field, reason)
+        ):
             return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="UNRESOLVED_SEMANTIC_EVIDENCE",
                                    message="اطلاعات پیشنهادی را صریح وارد کنید یا گزینهٔ مربوط را انتخاب کنید.")
     return None

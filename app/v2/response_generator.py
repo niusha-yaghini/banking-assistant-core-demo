@@ -38,6 +38,9 @@ def _balance_source_prompt(task, pending):
                 reference = evidence.value if eligible_reference_text(evidence.value) else f"{noun} واردشده"
                 return f"{reference} در {noun}‌های ثبت‌شده شما پیدا نشد."
             return "مرجع واردشده در حساب‌ها یا کارت‌های ثبت‌شده شما پیدا نشد."
+        if noun:
+            return f"مرجع پیشنهادی در {noun}‌های ثبت‌شده شما پیدا نشد."
+        return "مرجع پیشنهادی در حساب‌ها یا کارت‌های ثبت‌شده شما پیدا نشد."
     return f"موجودی کدام {noun} را می‌خواهید؟" if noun else QUESTIONS["source_reference"]
 
 

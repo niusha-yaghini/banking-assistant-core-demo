@@ -636,34 +636,67 @@ def test_colloquial_alias_continues_existing_task(monkeypatch):
         assert len(script.chats()) == 2
 
 
-@pytest.mark.parametrize(("message", "kind", "proposal", "reason"), [
-    ("حساب حقوقم چقدره", "card", "حقوق", "incompatible_source_qualifier"),
-    ("کارت حقوقم یا حقوقمه", "card", "حقوق", "ambiguous_evidence_span"),
-    ("کارت حقوقمند چقدره", "card", "حقوق", "no_supported_span"),
-    ("حساب اصلیهو چقدره", "account", "حساب اصلی", "no_supported_span"),
-    ("موجودی حساب پس اندازامو", "account", "حساب پس انداز", "unsupported_informal_suffix"),
-    ("موجودی کارت ناشناسم", "card", "ناشناس", "unknown_scoped_reference"),
-    ("موجودی حساب نمونه دومم", "account", "حساب نمونه دوم", "unknown_scoped_reference"),
+@pytest.mark.parametrize(("message", "kind", "proposal", "reason", "entity", "amount"), [
+    ("تو حساب حقوقیم چقد پول هست", "account", "حساب حقوق", "no_supported_span",
+     "SYN-ACCOUNT-SALARY", 120_000_000),
+    ("موجودی کارت حقوقیمو بگو", "card", "حقوق", "no_supported_span", SALARY_CARD, 120_000_000),
+    ("کارت حقوقم یا حقوقمه", "card", "حقوق", "ambiguous_evidence_span", SALARY_CARD, 120_000_000),
+    ("حساب اصلیهو چقدره", "account", "حساب اصلی", "no_supported_span", MAIN_ACCOUNT, 250_000_000),
+    ("موجودی حساب پس اندازامو", "account", "حساب پس انداز", "unsupported_informal_suffix",
+     SAVINGS_ACCOUNT, 800_000_000),
 ])
-def test_scoped_persian_evidence_omits_unresolved_candidates(monkeypatch, message, kind, proposal, reason):
+def test_balance_can_resolve_semantic_reference_without_lexical_span(
+    monkeypatch, message, kind, proposal, reason, entity, amount,
+):
     script = Script()
     with client_for(monkeypatch, script) as client:
         boot(client)
+        before = client.get("/api/v2/banking").json()
         turn = send(client, script, message, [native("balance", source_type=kind, source_reference=proposal)])
         task, = turn["state"]["tasks"]
+        assert task["data"]["source_reference"] == proposal and task["status"] == "COMPLETED"
+        assert "source_reference" not in task["evidence"]
+        inspection = client.get("/api/v2/trace").json()
+        trace = inspection["trace"]
+        record, = trace["tool_records"]
+        preflight, = trace["stages"]["preflight"]
+        assert record["proposed_call"]["arguments"]["source_reference"] == proposal
+        assert record["validated_arguments"]["source_reference"] == proposal
+        assert preflight["field_evidence"]["source_reference"] == {
+            "reason": reason, "acceptance_policy": "semantic_balance_reference", "lexical_evidence": "unavailable",
+        }
+        assert preflight["evidence"] == {"grounded": [], "missing": [], "unresolved": []}
+        assert preflight["effective_arguments"] == {"source_type": kind, "source_reference": proposal}
+        resolution, = preflight["reference_resolutions"]
+        assert resolution["status"] == "RESOLVED" and resolution["entity_id"] == entity
+        assert record["result"]["data"]["balance_rial"] == amount
+        assert not turn["response"]["confirmations"] and client.get("/api/v2/banking").json() == before
+        assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
+        assert trace["stages"]["inference_invocations"] == len(script.chats()) == 1
+
+
+def test_balance_semantic_policy_preserves_explicit_source_type_conflict(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "حساب حقوقم چقدره", [
+            native("balance", source_type="card", source_reference="حقوق"),
+        ])
+        task, = turn["state"]["tasks"]
         assert task["data"]["source_reference"] is None
-        assert task["pending_inputs"][0]["reason"] == "MISSING_REFERENCE"
-        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
-        assert preflight["field_evidence"]["source_reference"] == {"reason": reason}
+        trace = client.get("/api/v2/trace").json()["trace"]
+        preflight, = trace["stages"]["preflight"]
+        assert preflight["field_evidence"]["source_reference"] == {"reason": "incompatible_source_qualifier"}
+        assert preflight["evidence"]["unresolved"] == ["source_reference"]
+        assert preflight["reference_resolutions"][0]["status"] == "MISSING_REFERENCE"
         assert len(script.chats()) == 1
 
 
 @pytest.mark.parametrize("message,reference,reason", [
     ("موجودی حساب اصلیم", "حساب", "GENERIC_REFERENCE"),
     ("موجودی حسابم", "حسابم", "GENERIC_REFERENCE"),
-    ("موجودی پس اندازمند", "پس انداز", "MISSING_REFERENCE"),
-    ("موجودی 123-456", "123", "MISSING_REFERENCE"),
-    ("موجودی را بگو", MAIN_ACCOUNT, "MISSING_REFERENCE"),
+    ("موجودی 123-456", "123", "NO_MATCH"),
+    ("موجودی را بگو", "SYN-ACCOUNT-OTHER", "NO_MATCH"),
     (f"موجودی {MAIN_ACCOUNT}", MAIN_ACCOUNT, None),
     ("موجودی حساب نمونه دوم", "حساب نمونه دوم", "NO_MATCH"),
 ])
@@ -685,7 +718,7 @@ def test_balance_clarifies_invented_partial_and_foreign_references(monkeypatch, 
     ("موجودی کارتم", None, "کارتم", "GENERIC_REFERENCE", "موجودی کدام کارت را می‌خواهید؟"),
     ("موجودی کارت تجاری", "card", "کارت تجاری", "NO_MATCH",
      "کارت تجاری در کارت‌های ثبت‌شده شما پیدا نشد."),
-    ("موجودی کارتم", "card", "کارت تجاری", "MISSING_REFERENCE", "موجودی کدام کارت را می‌خواهید؟"),
+    ("موجودی کارتم", "card", "کارت تجاری", "NO_MATCH", "مرجع پیشنهادی در کارت‌های ثبت‌شده شما پیدا نشد."),
     ("موجودی کارت نمونه دوم", "card", "کارت نمونه دوم", "NO_MATCH",
      "کارت نمونه دوم در کارت‌های ثبت‌شده شما پیدا نشد."),
 ])
@@ -706,7 +739,8 @@ def test_balance_response_distinguishes_reference_outcomes(monkeypatch, message,
         assert len(script.chats()) == 1
 
 
-def test_balance_ambiguity_lists_only_matching_cards(monkeypatch):
+@pytest.mark.parametrize("message", ["موجودی کارت مشترک", "موجودی کارت مشترکیم"])
+def test_balance_ambiguity_lists_only_matching_cards(monkeypatch, message):
     seed = make_bank_seed()
     for card_id in (MAIN_CARD, SALARY_CARD):
         seed.cards[card_id] = seed.cards[card_id].model_copy(update={"reference_aliases": ("کارت مشترک",)})
@@ -714,7 +748,7 @@ def test_balance_ambiguity_lists_only_matching_cards(monkeypatch):
     script = Script()
     with client_for(monkeypatch, script) as client:
         boot(client)
-        turn = send(client, script, "موجودی کارت مشترک", [
+        turn = send(client, script, message, [
             native("balance", source_type="card", source_reference="کارت مشترک"),
         ])
         assert turn["response"]["message"] == "کدام‌یک از گزینه‌های مطابق را در نظر دارید؟"
@@ -723,11 +757,12 @@ def test_balance_ambiguity_lists_only_matching_cards(monkeypatch):
         assert len(script.chats()) == 1
 
 
-def test_balance_restricted_linked_card_is_not_a_missing_reference(monkeypatch):
+@pytest.mark.parametrize("message", ["موجودی کارت پس‌اندازمو", "موجودی کارت پس‌اندازی‌ام"])
+def test_balance_restricted_linked_card_is_not_a_missing_reference(monkeypatch, message):
     script = Script()
     with client_for(monkeypatch, script, scenario=Scenario.RESTRICTED_ACCESS) as client:
         boot(client)
-        turn = send(client, script, "موجودی کارت پس‌اندازمو", [
+        turn = send(client, script, message, [
             native("balance", source_type="card", source_reference="کارت پس انداز"),
         ])
         assert turn["response"]["message"] == "این حساب یا کارت برای استعلام موجودی در دسترس نیست."
@@ -736,6 +771,78 @@ def test_balance_restricted_linked_card_is_not_a_missing_reference(monkeypatch):
         assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == "INELIGIBLE_REFERENCE"
         assert trace["tool_records"][0]["result"]["error"]["code"] == "ACCOUNT_RESTRICTED"
         assert len(script.chats()) == 1
+
+
+@pytest.mark.parametrize(("arguments", "code"), [
+    ({"source_type": "wallet", "source_reference": "حساب حقوق"}, "INVALID_ARGUMENTS"),
+    ({"task_id": "NONEXISTENT", "source_type": "account", "source_reference": "حساب حقوق"}, "TASK_UNAVAILABLE"),
+])
+def test_balance_semantic_policy_starts_after_structural_and_task_checks(monkeypatch, arguments, code):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        turn = send(client, script, "تو حساب حقوقیم چقد پول هست", [native("balance", **arguments)])
+        assert turn["state"]["tasks"] == [] and turn["response"]["error"]["code"] == code
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        assert preflight["structural_or_binding_error"] == code
+        assert "effective_arguments" not in preflight and "field_evidence" not in preflight
+        assert len(script.chats()) == 1
+
+
+def test_balance_selection_and_stale_task_do_not_use_semantic_policy(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "موجودی کارتم", [native("balance", source_type="card")])
+        action = next(option for option in first["actions"] if option["text"] == "کارت اصلی")
+        other = send(client, script, action["text"], [
+            native("balance", task_id=action["task_id"], source_reference=SALARY_CARD),
+        ], action["action"])
+        assert other["response"]["error"]["code"] == "INTERACTION_PROPOSAL_MISMATCH"
+        assert other["state"]["tasks"] == first["state"]["tasks"]
+        completed = send(client, script, action["text"], [
+            native("balance", task_id=action["task_id"], source_reference=MAIN_CARD),
+        ], action["action"])
+        assert completed["state"]["tasks"][0]["status"] == "COMPLETED"
+        stale = client.post("/api/v2/messages", json={
+            "request_id": str(uuid4()), "message": action["text"], "action": action["action"],
+        })
+        assert stale.status_code == 409 and stale.json()["detail"] == "STALE_INTERACTION"
+        terminal = send(client, script, "موجودی کارت حقوقیمو بگو", [
+            native("balance", task_id=action["task_id"], source_reference="حقوق"),
+        ])
+        assert terminal["response"]["error"]["code"] == "TASK_UNAVAILABLE"
+        assert terminal["state"]["tasks"] == completed["state"]["tasks"] and len(script.chats()) == 4
+
+
+def test_balance_amendment_still_requires_lexical_evidence(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        first = send(client, script, "موجودی حساب تجاری", [
+            native("balance", source_type="account", source_reference="حساب تجاری"),
+        ])
+        task, = first["state"]["tasks"]
+        turn = send(client, script, "منظورم حساب حقوقیم بود", [
+            native("update_task", task_id=task["task_id"],
+                   changes={"tool": "balance", "source_reference": "حساب حقوق"}),
+        ])
+        assert turn["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
+        assert turn["state"]["tasks"] == first["state"]["tasks"] and len(script.chats()) == 2
+
+
+@pytest.mark.parametrize(("tool", "field"), [("money_transfer", "source"), ("installment_payment", "source_reference")])
+def test_financial_funding_reference_still_requires_lexical_evidence(monkeypatch, tool, field):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = client.get("/api/v2/banking").json()
+        turn = send(client, script, "از حساب حقوقیم", [native(tool, **{field: "حساب حقوق"})])
+        task, = turn["state"]["tasks"]
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        assert task["data"][field] is None and preflight["evidence"]["unresolved"] == [field]
+        assert field not in preflight["effective_arguments"] and task["prepared_operation"] is None
+        assert client.get("/api/v2/banking").json() == before and len(script.chats()) == 1
 
 
 def test_unresolved_values_do_not_prepare_and_ungrounded_amendment_stays_rejected(monkeypatch):
@@ -1144,12 +1251,11 @@ def test_unsupported_input_profile_leaves_v1_available(monkeypatch):
         assert not script.requests
 
 
-@pytest.mark.parametrize("message, effective, status", [
-    ("موجودی کارت حقوق", "حقوق", "RESOLVED"),
-    ("چقد پول تو کارت حقوقمه", "حقوق", "RESOLVED"),
-    ("چقد پول تو کارت حقوقمند", None, "MISSING_REFERENCE"),
+@pytest.mark.parametrize("message, observed", [
+    ("موجودی کارت حقوق", "حقوق"),
+    ("چقد پول تو کارت حقوقمه", "حقوقمه"),
 ])
-def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, message, effective, status):
+def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, message, observed):
     script = Script()
     with client_for(monkeypatch, script) as client:
         boot(client)
@@ -1159,14 +1265,14 @@ def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, m
         record, = trace["tool_records"]
         assert record["proposed_call"]["arguments"]["source_reference"] == "حقوق"
         assert record["validated_arguments"]["source_reference"] == "حقوق"
-        item, = trace["stages"]["preflight"][0]["reference_resolutions"]
-        assert item.get("effective_reference") == effective and item["status"] == status
-        if effective:
-            assert item["match_method"] == "scoped_short"
-            assert record["result"]["data"]["balance_rial"] == 120_000_000
-        else:
-            assert "source_reference" in trace["stages"]["preflight"][0]["evidence"]["unresolved"]
-            assert record["result"]["required_inputs"][0]["field"] == "source_reference"
+        preflight, = trace["stages"]["preflight"]
+        item, = preflight["reference_resolutions"]
+        assert item["effective_reference"] == "حقوق" and item["status"] == "RESOLVED"
+        assert item["match_method"] == "scoped_short"
+        evidence = preflight["field_evidence"]["source_reference"]
+        assert message[evidence["start"]:evidence["end"]] == evidence["original"] == observed
+        assert preflight["evidence"]["grounded"] == ["source_reference"]
+        assert record["result"]["data"]["balance_rial"] == 120_000_000
         assert trace["stages"]["inference_invocations"] == 1
 
 
