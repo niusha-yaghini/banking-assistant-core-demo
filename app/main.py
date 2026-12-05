@@ -22,6 +22,7 @@ from .profiling import elapsed_ms, measure
 from .state import SessionConflict, SessionNotFound, SessionState, SessionStore
 from .task_policy import TaskProposalError, selectable_reply
 from .tools_catalog import catalog_for_profile
+from .v2.context import InputProfile
 from .v2.ollama_provider import OllamaConfig as V2OllamaConfig, OllamaProvider as V2OllamaProvider
 from .v2.ollama_provider import DEFAULT_MODEL as V2_DEFAULT_MODEL
 from .v2.ollama_provider import DEFAULT_BASE_URL as V2_DEFAULT_BASE_URL
@@ -76,14 +77,18 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
     v2_capture = (environment.get("NIUSHA_V2_CAPTURE") or "").lower() == "true"
     v2_config = None
     v2_configuration_error = None
+    v2_input_profile = InputProfile.COMPACT
     if v2_enabled:
         try:
+            v2_input_profile = InputProfile(environment.get("NIUSHA_V2_INPUT_PROFILE", InputProfile.COMPACT))
             v2_config = V2OllamaConfig(model=(environment.get("NIUSHA_V2_MODEL", V2_DEFAULT_MODEL) or "").strip(),
                                        base_url=environment.get("NIUSHA_V2_BASE_URL", V2_DEFAULT_BASE_URL),
                                        capture_synthetic_transport=v2_capture)
         except ValidationError as error:
             v2_configuration_error = ("invalid_base_url" if any(item["loc"] == ("base_url",) for item in error.errors())
                                       else "invalid_model")
+        except ValueError:
+            v2_configuration_error = "invalid_input_profile"
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -96,7 +101,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
         try:
             if v2_config is not None:
                 v2_provider = V2OllamaProvider(v2_config, transport=v2_transport)
-                v2 = V2Playground(v2_provider)
+                v2 = V2Playground(v2_provider, input_profile=v2_input_profile)
             yield
         finally:
             v2 = None

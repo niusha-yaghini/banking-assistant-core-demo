@@ -87,6 +87,8 @@ const messages = {
   invalid_model: "NIUSHA_V2_MODEL must be an explicit installed Ollama model tag.",
   V2_INVALID_MODEL: "NIUSHA_V2_MODEL must be an explicit installed Ollama model tag.",
   invalid_base_url: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
+  invalid_input_profile: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
+  V2_INVALID_INPUT_PROFILE: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
   V2_INVALID_BASE_URL: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
   configured: "V2 configured. Check advertised readiness before sending messages.",
   advertised_ready: "Native tools advertised. Local behavior is unverified.",
@@ -384,7 +386,7 @@ perform(async () => {
   try {
     state = await api("readiness");
     renderReadiness(state);
-    if (["disabled", "invalid_model", "invalid_base_url"].includes(state.status)) {
+    if (["disabled", "invalid_model", "invalid_base_url", "invalid_input_profile"].includes(state.status)) {
       bankStatus.textContent = messages[state.status];
       return messages[state.status];
     }

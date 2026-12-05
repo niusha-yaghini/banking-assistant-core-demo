@@ -381,6 +381,22 @@ Method evidence accepts a narrow set of explicit affirmative clauses for the pro
 
 ### V2.6 Playground setup
 
+#### V2.7.5.1.2 input profile experiment
+
+Set `NIUSHA_V2_INPUT_PROFILE` and restart. An unsupported value blocks V2 readiness. V1 configuration is independent.
+
+| Profile | Active inputs | Native tool schemas |
+| --- | --- | --- |
+| `full` | `user_request`, `chat_history`, `state`, `tools_catalog`, `tools_history` | Authoritative generated schemas |
+| `no_history` | `user_request`, `chat_history`, `state`, `tools_catalog` | Authoritative generated schemas |
+| `compact` (default) | Same four inputs as `no_history` | Generated titles and null defaults omitted from the provider projection |
+
+The four-input profiles omit `tools_history` entirely. Full stored history, execution and reconciliation records remain available under Advanced Diagnostics. The model may lose historical observations outside the existing chat window. The compact projection preserves required fields, explicit null branches, enums, descriptions, closed objects, and the tagged amendment union. Authoritative Pydantic validation is unchanged. Model and Ollama template compatibility and performance effects still require measurement.
+
+For the manual comparison, run `full`, then `no_history`, then `compact`, restarting after each profile change. Use the same configured model and backend, System Prompt, generation settings, fresh fixtures and equivalent sessions. With the same synthetic messages, complete a balance inquiry before sending a new request so the full baseline contains a historical outcome. Repeat matched multi-turn sequences with clarification, correction, and negated or informational requests. Record raw tool selection, arguments, validity, and task binding separately from Backend resolution and execution. Keep cold model-load runs separate from warm, equivalently primed runs.
+
+Use Effective Configuration to verify the profile and active fields, and compare exact captured requests when enabled. Record provider-reported prompt and generated tokens, cached tokens if the raw response supplies `prompt_eval_cached_count`, model load, prompt evaluation, generation, Ollama total duration, HTTP elapsed time, and Agent Runtime time separately. Inspect exact request bytes when available as a transport size, not a token count. Mark missing provider metrics unavailable.
+
 **V2.7.5.1 banking reference resolution.** The model supplies semantic arguments. Workflows resolve the existing grounded arguments against customer-owned, type-appropriate entities. Resolution checks the trimmed authoritative ID first, then exact normalized labels and aliases together with bounded first-person variants of eligible multiword Persian account, card, and loan labels. Supported forms are attached or separated `م`, separated `من`, and attached or separated `ام` after `ا`, `ی`, `و`, or `ه`. IDs, masked references, dates, generic references, and recipient names receive no possessive transformations. Existing Unicode and digit equivalence still applies to textual comparison. Card and loan aliases can be declared in banking data. The salary card declares `کارت حقوقی`.
 
 Distinct entity matches prompt clarification, including when a restricted entity collides with an available one. Restricted choices remain unavailable, and unmatched references stay unresolved. **Selected Tool Calls → Reference resolution** shows the effective reference, normalized reference, status, match method, and resolved entity when available. Compare it with the separate proposed and validated arguments. The lookup does not replace source evidence or authorize a write.

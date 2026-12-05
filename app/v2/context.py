@@ -1,7 +1,9 @@
 """Logical context and allowlisted projections for model-facing task data."""
 
 import re
+from copy import deepcopy
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field, JsonValue
@@ -13,6 +15,51 @@ from .state import SessionState, TaskRevision, TaskStatus
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
 from .tools import BalanceResultData, ToolResultStatus
+
+
+class InputProfile(StrEnum):
+    FULL = "full"
+    NO_HISTORY = "no_history"
+    COMPACT = "compact"
+
+    @property
+    def transmits_history(self) -> bool:
+        return self is InputProfile.FULL
+
+    @property
+    def active_inputs(self) -> list[str]:
+        inputs = ["user_request", "chat_history", "state", "tools_catalog"]
+        if self.transmits_history:
+            inputs.append("tools_history")
+        return inputs
+
+
+def _strip_schema_annotations(node):
+    if not isinstance(node, dict):
+        return
+    node.pop("title", None)
+    if node.get("default") is None:
+        node.pop("default", None)
+    for keyword in ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"):
+        for schema in node.get(keyword, {}).values():
+            _strip_schema_annotations(schema)
+    for keyword in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        for schema in node.get(keyword, ()):
+            _strip_schema_annotations(schema)
+    for keyword in ("items", "additionalProperties", "unevaluatedProperties", "unevaluatedItems", "contains",
+                    "propertyNames", "not", "if", "then", "else"):
+        _strip_schema_annotations(node.get(keyword))
+
+
+def project_tool_catalog(definitions: tuple[ToolDefinition, ...], profile: InputProfile) -> list[ToolDefinition]:
+    catalog = []
+    for definition in definitions:
+        if profile is InputProfile.COMPACT:
+            parameters = deepcopy(definition.parameters)
+            _strip_schema_annotations(parameters)
+            definition = definition.model_copy(update={"parameters": parameters})
+        catalog.append(definition)
+    return catalog
 
 
 _COLLECTION_FIELDS = {
@@ -177,9 +224,10 @@ class AgentContext(Contract):
     tools_history: list[ContextToolOutcome] = Field(default_factory=list)
     experiment: dict[str, JsonValue] | None = None
 
-    def model_facing(self):
+    def model_facing(self, profile: InputProfile = InputProfile.FULL):
         interaction = self.state.selected_interaction
-        projection = self.model_dump(mode="json", exclude={"experiment"})
+        excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
+        projection = self.model_dump(mode="json", exclude=excluded)
         if interaction is None:
             del projection["state"]["selected_interaction"]
         else:
@@ -187,7 +235,7 @@ class AgentContext(Contract):
             for field in ("selected_value", "tool", "pending_reason"):
                 if projected[field] is None:
                     del projected[field]
-        for outcome in projection["tools_history"]:
+        for outcome in projection.get("tools_history", ()):
             for field in ("result", "error_code"):
                 if outcome[field] is None:
                     del outcome[field]

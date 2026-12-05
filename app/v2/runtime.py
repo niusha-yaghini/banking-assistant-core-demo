@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
-from .context import AgentContext, project_chat, project_history, project_state
+from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
@@ -46,7 +46,7 @@ class StagedArguments:
 
 class AgentRuntime:
     def __init__(self, provider: LLMProvider, bank: BankingService, registry, stores: MemoryStores, *,
-                 model: str, generation: GenerationConfig | None = None,
+                 model: str, generation: GenerationConfig | None = None, input_profile: InputProfile = InputProfile.COMPACT,
                  verify_approval: ApprovalVerifier | None = None, validate_semantics: SemanticValidator | None = None,
                  respond=render_response, clock=lambda: datetime.now(UTC), record_evidence=None,
                  interaction_context=None,
@@ -57,6 +57,7 @@ class AgentRuntime:
         self.registry = registry
         self.stores = stores
         self.model = model
+        self.input_profile = InputProfile(input_profile)
         self.generation = generation or GenerationConfig()
         self.verify_approval = verify_approval
         self.validate_semantics = validate_semantics
@@ -98,12 +99,15 @@ class AgentRuntime:
         chat, history = self.stores.history(context)
         model_context, llm_request = self._context(request, state, chat, history)
         trace.stages["logical_context"] = model_context
+        trace.stages["input_profile"] = self.input_profile.value
         trace.stages["llm_request"] = llm_request.model_dump(mode="json")
         trace.stages["prompt_version"] = PROMPT_VERSION
 
         def capture(direction, body):
             if direction == "request":
                 trace.raw_request_body = body
+                if body is not None:
+                    trace.stages["serialized_request_bytes"] = len(body)
             else:
                 trace.raw_response_body = body
             trace.stages[f"transport_{direction}"] = "captured" if body is not None else "withheld"
@@ -265,11 +269,11 @@ class AgentRuntime:
             chat_history=project_chat(chat),
             state=project_state(state, self.interaction_context() if self.interaction_context is not None else None,
                                 self.clock()),
-            tools_catalog=list(self.registry.definitions()),
-            tools_history=project_history(history, state),
+            tools_catalog=project_tool_catalog(self.registry.definitions(), self.input_profile),
+            tools_history=project_history(history, state) if self.input_profile.transmits_history else [],
         )
-        model_context = logical.model_facing()
-        projection = {key: model_context[key] for key in ("state", "tools_history")}
+        model_context = logical.model_facing(self.input_profile)
+        projection = {key: model_context[key] for key in ("state", "tools_history") if key in model_context}
         return model_context, LLMRequest(
             request_id=request.context.request_id, model=self.model, tools=logical.tools_catalog,
             messages=[LLMMessage(role="system", content=SYSTEM_PROMPT), *logical.chat_history,

@@ -71,3 +71,58 @@ def test_task_tools_accept_only_bounded_requests_and_have_no_execution():
         context = RequestContext(request_id="REQ_1", session_id="SESSION_1", customer_id="CUSTOMER_1")
         with pytest.raises(NotImplementedError):
             tool.invoke(arguments, context, call_id="CALL_1")
+
+
+def test_compact_catalog_preserves_authoritative_schema_structure_and_validation():
+    from app.v2.context import InputProfile, project_tool_catalog
+
+    registry = initial_registry()
+    original = registry.definitions()
+    projected = project_tool_catalog(original, InputProfile.COMPACT)
+    assert projected == project_tool_catalog(original, InputProfile.COMPACT)
+    assert list(original) == project_tool_catalog(original, InputProfile.NO_HISTORY)
+    assert [tool.name for tool in projected] == [tool.name for tool in original]
+    for full, compact in zip(original, projected, strict=True):
+        assert compact.description == full.description
+        assert full.parameters == registry.get(full.name).input_model.model_json_schema()
+        assert "title" in full.parameters and "title" not in compact.parameters
+        assert full.parameters.get("required") == compact.parameters.get("required")
+        assert full.parameters["additionalProperties"] == compact.parameters["additionalProperties"] is False
+    transfer = projected[1].parameters["properties"]
+    assert transfer["transfer_method"]["anyOf"] == original[1].parameters["properties"]["transfer_method"]["anyOf"]
+    update = projected[3].parameters
+    changes = update["properties"]["changes"]
+    previous = original[3].parameters["properties"]["changes"]
+    assert changes["oneOf"] == previous["oneOf"] and changes["discriminator"] == previous["discriminator"]
+    for name, branch in update["$defs"].items():
+        assert branch["required"] == ["tool"] and branch["additionalProperties"] is False
+        assert branch["properties"]["tool"]["const"] == original[3].parameters["$defs"][name]["properties"]["tool"]["const"]
+        assert all("title" not in field and "default" not in field for field in branch["properties"].values())
+    assert registry.get("balance").validate_arguments({"source_reference": None}).source_reference is None
+    with pytest.raises(ValidationError):
+        registry.get("update_task").validate_arguments({"task_id": "TASK", "changes": {"tool": "balance"}})
+
+
+def test_schema_projection_preserves_property_names_and_non_schema_data():
+    from app.v2.context import InputProfile, project_tool_catalog
+    from app.v2.intelligence import ToolDefinition
+
+    original = ToolDefinition(name="synthetic", description="Synthetic schema fixture", parameters={
+        "title": "Outer", "properties": {
+            "title": {"title": "Field title", "default": None, "type": "string"},
+            "default": {"default": "retained", "type": "string"},
+            "nested": {"items": {"anyOf": [{"title": "String", "type": "string"}, {"type": "null"}]}},
+        },
+        "$defs": {"title": {"title": "Nested title", "description": "Retained", "type": "object"}},
+        "discriminator": {"propertyName": "title", "mapping": {"default": "#/$defs/title"}},
+        "examples": [{"title": "example data", "default": None}],
+    })
+    actual, = project_tool_catalog((original,), InputProfile.COMPACT)
+    assert set(actual.parameters["properties"]) == {"title", "default", "nested"}
+    assert actual.parameters["properties"]["title"] == {"type": "string"}
+    assert actual.parameters["properties"]["default"]["default"] == "retained"
+    assert actual.parameters["properties"]["nested"]["items"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    assert actual.parameters["$defs"]["title"] == {"description": "Retained", "type": "object"}
+    assert actual.parameters["discriminator"] == original.parameters["discriminator"]
+    assert actual.parameters["examples"] == original.parameters["examples"]
+    assert original.parameters["properties"]["title"]["title"] == "Field title"

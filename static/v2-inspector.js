@@ -257,10 +257,12 @@ const studioViews = (() => {
       catalog.append(detail(tool.name, content));
     }
     result.append(detail("Tools Catalog", catalog.childNodes.length ? catalog : empty("No tools supplied.")));
-    const tools = context.tools_history ?? [];
-    result.append(detail("Tools History — Projected historical outcomes", tools.length ? table(["Tool", "Status", "Historical result", "Error"],
-      tools.map((item) => [item.tool, item.status, item.result ?? unavailable, item.error_code ?? "—"]))
-      : empty("No projected tool history.")));
+    if (Object.hasOwn(context, "tools_history")) {
+      const tools = context.tools_history;
+      result.append(detail("Tools History — Projected historical outcomes", tools.length ? table(["Tool", "Status", "Historical result", "Error"],
+        tools.map((item) => [item.tool, item.status, item.result ?? unavailable, item.error_code ?? "—"]))
+        : empty("No projected tool history.")));
+    }
     return result;
   }
 
@@ -278,6 +280,14 @@ const studioViews = (() => {
       ["Source", sent ? "Captured request and provider configuration" : "Provider configuration and recorded overrides"],
       ["Model", sent?.model ?? trace?.stages.llm_request?.model ?? settings.model], ["Provider", config.provider],
       ["Base URL", settings.base_url], ["Connection", config.connection_mode === "trusted_remote" ? "Trusted internal" : "Local loopback"],
+      ["Input profile", trace?.stages.input_profile ?? config.input_profile ?? unavailable],
+      ["Active model inputs", (trace?.stages.logical_context ? Object.keys(trace.stages.logical_context)
+        : config.active_model_inputs)?.join(", ") ?? unavailable],
+      ["Tools History transmitted", trace?.stages.logical_context
+        ? Object.hasOwn(trace.stages.logical_context, "tools_history") : config.transmits_tools_history ?? unavailable],
+      ["Compact tool schemas", trace?.stages.input_profile
+        ? trace.stages.input_profile === "compact" : config.compact_tool_schemas ?? unavailable],
+      ["Serialized request bytes", trace?.stages.serialized_request_bytes ?? unavailable],
       ["Temperature", options.temperature], ["Top-p", options.top_p], ["Top-k", options.top_k], ["Min-p", options.min_p],
       ["Seed", options.seed], ["Output budget", options.num_predict], ["Context window", options.num_ctx],
       ["CPU threads", options.num_thread ?? "Server-managed"], ["GPU layers", options.num_gpu ?? "Server-managed"],

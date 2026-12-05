@@ -14,7 +14,7 @@ from pydantic import Field
 from .banking_fixtures import PRIMARY_CUSTOMER, Scenario, make_bank_seed
 from .banking_simulator import BankingSimulator
 from .banking_store import BankingDataStore
-from .context import CONFIRMATION_PHRASE_PREFIX
+from .context import CONFIRMATION_PHRASE_PREFIX, InputProfile, project_tool_catalog
 from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
 from .intelligence import ProviderError
 from .ollama_provider import OllamaConfig, OllamaProvider
@@ -67,12 +67,12 @@ def _public(value):
 
 
 class Playground:
-    def __init__(self, provider, *, scenario=Scenario.NORMAL):
+    def __init__(self, provider, *, scenario=Scenario.NORMAL, input_profile: InputProfile = InputProfile.COMPACT):
         self.provider = provider
         self.banking = BankingDataStore(make_bank_seed(scenario))
         self.bank = BankingSimulator(self.banking, scenario=scenario)
         self.runtime = build_runtime(
-            provider, self.bank, model=provider.config.model, verify_approval=verifies_approval,
+            provider, self.bank, model=provider.config.model, input_profile=input_profile, verify_approval=verifies_approval,
             validate_semantics=validate_playground_evidence, record_evidence=record_playground_evidence,
             interaction_context=projected_interaction,
             stage_arguments=stage_playground_arguments, validate_preparation=validate_playground_preparation,
@@ -371,12 +371,16 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         with session.lock:
             check_session(session)
             config = active.provider.config
+            profile = active.runtime.input_profile
             return {"architecture": "V2", "provider": "ollama", "prompt_version": PROMPT_VERSION,
                     "settings": config.model_dump(mode="json", exclude={"num_thread", "num_gpu"} if config.is_trusted_remote else None),
                     "connection_mode": "trusted_remote" if config.is_trusted_remote else "local",
+                    "input_profile": profile.value, "active_model_inputs": profile.active_inputs,
+                    "transmits_tools_history": profile.transmits_history, "compact_tool_schemas": profile is InputProfile.COMPACT,
                     "readiness": active.readiness_status(),
                     "locally_verified": False,
-                    "tools": [item.model_dump(mode="json") for item in active.runtime.registry.definitions()]}
+                    "tools": [item.model_dump(mode="json") for item in
+                              project_tool_catalog(active.runtime.registry.definitions(), profile)]}
 
     @router.get("/api/v2/banking")
     def banking(request: Request):

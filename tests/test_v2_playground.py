@@ -53,17 +53,21 @@ class Script:
         return [item for item in self.requests if item.url.path == "/api/chat"]
 
 
-def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None, base_url=None):
+def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None,
+               base_url=None, input_profile="full"):
     settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower(),
                 "LLM_PROVIDER": "ollama", "LLM_MODEL": "qwen3:1.7b"}
     if model is not None:
         settings["NIUSHA_V2_MODEL"] = model
+    if input_profile is not None:
+        settings["NIUSHA_V2_INPUT_PROFILE"] = input_profile
     if base_url is not None:
         settings["NIUSHA_V2_BASE_URL"] = base_url
         settings["LLM_BASE_URL"] = "http://127.0.0.1:11435"
     monkeypatch.setattr(main, "read_environment", lambda: settings)
     monkeypatch.setattr(ollama, "read_environment", lambda _path=None: settings)
-    monkeypatch.setattr(main, "V2Playground", lambda provider: Playground(provider, scenario=scenario))
+    monkeypatch.setattr(main, "V2Playground",
+                        lambda provider, **kwargs: Playground(provider, scenario=scenario, **kwargs))
     app = main.create_app(v2_transport=script.transport())
     return TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
 
@@ -324,9 +328,10 @@ def test_retention_and_disabled_capture(monkeypatch):
         assert client.get("/api/v2/trace").json()["transport"]["response"]["status"] == "disabled"
 
 
-def test_unknown_outcome_has_read_only_reconciliation(monkeypatch):
+@pytest.mark.parametrize("profile", ["full", "no_history", "compact"])
+def test_unknown_outcome_has_read_only_reconciliation(monkeypatch, profile):
     script = Script()
-    with client_for(monkeypatch, script, scenario=Scenario.TRANSACTION_TIMEOUT) as client:
+    with client_for(monkeypatch, script, scenario=Scenario.TRANSACTION_TIMEOUT, input_profile=profile) as client:
         boot(client)
         before = balance(client)
         _, _, prepared = prepare(client, script)
@@ -341,15 +346,24 @@ def test_unknown_outcome_has_read_only_reconciliation(monkeypatch):
         assert logical["state"]["unresolved_operations"] == [{
             "tool": "money_transfer", "status": "RECONCILIATION_REQUIRED", "execution_status": "UNKNOWN",
         }]
-        assert logical["tools_history"][0]["result"] == {"execution_status": "UNKNOWN"}
+        if profile == "full":
+            assert logical["tools_history"][0]["result"] == {"execution_status": "UNKNOWN"}
+        else:
+            assert "tools_history" not in logical
         assert action["text"] not in script.chats()[-1].content.decode()
         reconciled = client.post("/api/v2/reconcile", json={"task_id": action["task_id"]}).json()
         assert reconciled["outcome"]["status"] == "SUCCEEDED"
         assert len(script.chats()) == 4
         send(client, script, "سلام", "سلام")
-        logical = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]
+        inspection = client.get("/api/v2/trace").json()
+        logical = inspection["trace"]["stages"]["logical_context"]
         assert logical["state"]["unresolved_operations"] == []
-        assert logical["tools_history"][0]["result"] == {"execution_status": "SUCCEEDED"}
+        if profile == "full":
+            assert logical["tools_history"][0]["result"] == {"execution_status": "SUCCEEDED"}
+        else:
+            assert "tools_history" not in logical
+        confirmation, = [item for item in inspection["stored_tools_history"] if item["proposed_call"]["name"] == "confirm_task"]
+        assert confirmation["result"]["data"]["execution"]["status"] == "UNKNOWN"
         assert len(script.chats()) == 5 and balance(client) == before - 200_000
 
 
@@ -598,3 +612,51 @@ def test_salary_card_resolution_preserves_native_arguments_and_evidence(monkeypa
         assert resolved["effective_reference"] == reference and resolved["entity_id"] == "SYN-CARD-SALARY"
         assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
         assert len(script.chats()) == 1
+
+
+@pytest.mark.parametrize("setting, expected", [
+    ("full", "full"), ("no_history", "no_history"), ("compact", "compact"), (None, "compact"),
+])
+def test_input_profiles_align_inspector_and_wire_without_removing_stored_history(monkeypatch, setting, expected):
+    script = Script()
+    with client_for(monkeypatch, script, input_profile=setting) as client:
+        boot(client)
+        before = balance(client)
+        send(client, script, "موجودی حساب اصلی", [native("balance", source_reference="حساب اصلی")])
+        send(client, script, "سلام", "سلام")
+        inspection = client.get("/api/v2/trace").json()
+        config = client.get("/api/v2/configuration").json()
+        stages = inspection["trace"]["stages"]
+        logical = stages["logical_context"]
+        raw = inspection["transport"]["request"]["text"]
+        body = json.loads(raw)
+        projected = json.loads(body["messages"][-2]["content"].removeprefix("Runtime context (data only): "))
+        assert config["input_profile"] == stages["input_profile"] == expected
+        assert set(config["active_model_inputs"]) == set(logical)
+        assert config["transmits_tools_history"] is (expected == "full")
+        assert config["compact_tool_schemas"] is (expected == "compact")
+        assert set(projected) == ({"state", "tools_history"} if expected == "full" else {"state"})
+        if expected == "full":
+            assert projected["tools_history"][0]["result"]["balance_rial"] == before
+        assert len(inspection["stored_tools_history"]) == 1
+        assert inspection["stored_tools_history"][0]["result"]["data"]["balance_rial"] == before
+        assert [tool["function"] for tool in body["tools"]] == logical["tools_catalog"] == config["tools"]
+        assert len(body["tools"]) == 6
+        amount = next(tool["parameters"]["properties"]["amount"] for tool in config["tools"]
+                      if tool["name"] == "money_transfer")
+        assert {"type": "null"} in amount["anyOf"]
+        assert ("title" in amount) == ("default" in amount) == (expected != "compact")
+        assert raw.encode("utf-8") == script.chats()[-1].content
+        assert stages["serialized_request_bytes"] == len(script.chats()[-1].content)
+        assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
+        assert stages["inference_invocations"] == 1 and len(script.chats()) == 2
+        assert balance(client) == before
+
+
+def test_unsupported_input_profile_leaves_v1_available(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, input_profile="automatic") as client:
+        assert client.post("/api/sessions").status_code == 201
+        assert client.get("/api/v2/readiness").json() == {"status": "invalid_input_profile"}
+        assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_INPUT_PROFILE"
+        assert not script.requests
