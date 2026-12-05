@@ -5,7 +5,7 @@ from .banking import (
     AuthorizedExecution, BankingError, BankingService, ExecutionStatus, InstallmentExecutionArguments,
     PreparedOperation, TransferExecutionArguments,
 )
-from .banking_models import Account, Card, Installment
+from .banking_models import Account, Card, Installment, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .reference_resolution import NeedInput, Reference, require_reference
 from .state import BalanceTaskData, InstallmentTaskData, PendingInput, TaskState, TaskStatus, TransferTaskData
@@ -183,7 +183,8 @@ class _BankingWorkflow:
                                         selectable=item.status == "ACTIVE", possessive=True,
                                         literal_aliases=(item.masked_reference,))
                               for item in self._bank.get_customer_cards(context.request))
-        return require_reference(field, reference, candidates, diagnostics=context.reference_resolutions)
+        return require_reference(field, reference, candidates, source_type=source_type,
+                                 diagnostics=context.reference_resolutions)
 
 
 class BalanceWorkflow(_BankingWorkflow):
@@ -287,9 +288,10 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         if amount.amount_rial is None:
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
         recipient = require_reference("recipient", data.recipient, [
-            Reference(item.recipient_id, item.name, item, selectable=item.active)
+            Reference(item.recipient_id, item.name, item, selectable=item.active,
+                      destination_types=("account",) if isinstance(item.destination, InternalDestination) else ())
             for item in self._bank.get_customer_recipients(context.request)
-        ], diagnostics=context.reference_resolutions)
+        ], diagnostics=context.reference_resolutions, qualified_recipient=True)
         if not recipient.active:
             raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
         if data.transfer_method is None:

@@ -12,6 +12,7 @@ from app.v2.banking_simulator import BankingSimulator
 from app.v2.banking_store import BankingDataStore
 from app.v2.contracts import AgentRequest, RequestContext
 from app.v2.playground_evidence import validate_playground_evidence
+from app.v2.reference_resolution import NeedInput, Reference, require_reference
 from app.v2.state import ConfirmationState, TaskState, TaskStatus
 from app.v2.tool_composition import (
     BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, MoneyTransferTool, UpdateTaskTool,
@@ -327,3 +328,81 @@ def test_installment_date_accepts_digit_equivalence_and_rejects_possessive_varia
         "loan_reference": "وام ازدواج", "installment_reference": due_date + " من",
     }, new_task_id="SYN-BAD-DATE")
     assert rejected.result.required_inputs[0].reason == "NO_MATCH"
+
+
+@pytest.mark.parametrize("scope,entity", [("card", "SYN-CARD-SALARY"), ("account", "SYN-ACCOUNT-SALARY")])
+def test_short_salary_reference_requires_and_respects_scope(scope, entity):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    args = {"source_type": scope, "source_reference": "حقوق"}
+    result = invoke(registry, "balance", args, new_task_id="SYN-SHORT")
+    match, = result.reference_resolutions
+    assert (match.entity_id, match.match_method, match.effective_reference) == (entity, "scoped_short", "حقوق")
+    assert result.result.data.balance_rial == 120_000_000
+    assert result.proposed_task.data.source_reference == "حقوق"
+    unscoped = invoke(registry, "balance", {"source_reference": "حقوق"}, new_task_id="SYN-UNSCOPED")
+    assert unscoped.result.required_inputs[0].reason == "NO_MATCH"
+    assert store.snapshot() == before
+
+
+def test_scoped_alias_and_exact_text_collision_include_restricted_candidate():
+    seed = make_bank_seed(Scenario.RESTRICTED_ACCESS)
+    seed.accounts[MAIN_ACCOUNT] = seed.accounts[MAIN_ACCOUNT].model_copy(update={
+        "reference_aliases": ("حساب روزمره", "پس انداز"),
+    })
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    result = invoke(registry, "balance", {"source_type": "account", "source_reference": "روزمره"},
+                    new_task_id="SYN-ALIAS")
+    assert result.reference_resolutions[0].match_method == "scoped_short"
+    ambiguous = invoke(registry, "balance", {"source_type": "account", "source_reference": "پس انداز"},
+                       new_task_id="SYN-COLLISION")
+    pending, = ambiguous.result.required_inputs
+    assert pending.reason == "AMBIGUOUS_REFERENCE"
+    assert [option.value for option in pending.options] == [MAIN_ACCOUNT]
+    exact = invoke(registry, "balance", {"source_type": "account", "source_reference": MAIN_ACCOUNT},
+                   new_task_id="SYN-ID")
+    assert exact.reference_resolutions[0].match_method == "identifier"
+
+
+@pytest.mark.parametrize("recipient, status, method, pending", [
+    ("علی", "RESOLVED", "label_or_alias", "transfer_method"),
+    ("حساب علی", "RESOLVED", "destination_qualifier", "transfer_method"),
+    ("کارت علی", "NO_MATCH", None, "recipient"),
+    ("حساب مریم", "NO_MATCH", None, "recipient"),
+    ("حساب ناشناس", "NO_MATCH", None, "recipient"),
+    ("حساب گیرنده نمونه دوم", "NO_MATCH", None, "recipient"),
+])
+def test_qualified_recipient_requires_authoritative_destination_type(recipient, status, method, pending):
+    _, store, registry = bank_and_tools()
+    before = store.snapshot()
+    result = prepare_transfer(registry, recipient=recipient, transfer_method=None)
+    resolved, = result.reference_resolutions
+    assert (resolved.status, resolved.match_method) == (status, method)
+    assert result.result.required_inputs[0].field == pending
+    assert result.proposed_task.data.transfer_method is None
+    assert result.prepared_summary is None and store.snapshot() == before
+
+
+def test_qualified_recipients_with_same_compatible_name_stay_ambiguous():
+    seed = make_bank_seed(Scenario.AMBIGUOUS_DATA)
+    alternative = next(key for key in seed.recipients if key.endswith("ALI-ALT"))
+    seed.recipients[alternative] = seed.recipients[alternative].model_copy(
+        update={"destination": seed.recipients[ALI].destination},
+    )
+    registry = build_tool_registry(BankingSimulator(BankingDataStore(seed)))
+    result = prepare_transfer(registry, recipient="حساب علی", transfer_method=None)
+    pending, = result.result.required_inputs
+    assert pending.reason == "AMBIGUOUS_REFERENCE"
+    assert {option.value for option in pending.options} == {ALI, alternative}
+
+
+def test_card_qualifier_requires_explicit_card_compatibility():
+    candidates = [
+        Reference("card-destination", "علی", "card", destination_types=("card",)),
+        Reference("account-destination", "علی", "account", destination_types=("account",)),
+    ]
+    assert require_reference("recipient", "كارت علی", candidates, qualified_recipient=True) == "card"
+    assert require_reference("recipient", "حساب علی", candidates, qualified_recipient=True) == "account"
+    with pytest.raises(NeedInput) as failure:
+        require_reference("recipient", "علی", candidates, qualified_recipient=True)
+    assert failure.value.pending.reason == "AMBIGUOUS_REFERENCE"

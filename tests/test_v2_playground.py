@@ -660,3 +660,51 @@ def test_unsupported_input_profile_leaves_v1_available(monkeypatch):
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_input_profile"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_INPUT_PROFILE"
         assert not script.requests
+
+
+@pytest.mark.parametrize("message, effective, status", [
+    ("موجودی کارت حقوق", "حقوق", "RESOLVED"),
+    ("چقد پول تو کارت حقوقمه", None, "MISSING_REFERENCE"),
+])
+def test_reported_short_balance_references_keep_evidence_separate(monkeypatch, message, effective, status):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        send(client, script, message, [native("balance", source_type="card", source_reference="حقوق")])
+        inspection = client.get("/api/v2/trace").json()
+        trace = inspection["trace"]
+        record, = trace["tool_records"]
+        assert record["proposed_call"]["arguments"]["source_reference"] == "حقوق"
+        assert record["validated_arguments"]["source_reference"] == "حقوق"
+        item, = trace["stages"]["preflight"][0]["reference_resolutions"]
+        assert item.get("effective_reference") == effective and item["status"] == status
+        if effective:
+            assert item["match_method"] == "scoped_short"
+            assert record["result"]["data"]["balance_rial"] == 120_000_000
+        else:
+            assert "source_reference" in trace["stages"]["preflight"][0]["evidence"]["unresolved"]
+            assert record["result"]["required_inputs"][0]["field"] == "source_reference"
+        assert trace["stages"]["inference_invocations"] == 1
+
+
+@pytest.mark.parametrize("reference, status, pending", [
+    ("حساب علی", "RESOLVED", "transfer_method"),
+    ("کارت علی", "NO_MATCH", "recipient"),
+])
+def test_qualified_transfer_reference_preserves_grounding_and_does_not_infer_rail(monkeypatch, reference, status, pending):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, f"۵۰۰ هزار تومان بزن به {reference}", [
+            native("money_transfer", amount="۵۰۰ هزار تومان", recipient=reference),
+        ])
+        task, = turn["state"]["tasks"]
+        assert task["evidence"]["recipient"]["original"] == reference
+        assert task["data"]["transfer_method"] is None and task["confirmation"] is None
+        assert task["pending_inputs"][0]["field"] == pending
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["effective_arguments"]["recipient"] == reference
+        assert trace["stages"]["preflight"][0]["reference_resolutions"][0]["status"] == status
+        assert trace["stages"]["inference_invocations"] == 1
+        assert balance(client) == before
