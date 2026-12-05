@@ -186,6 +186,14 @@ const studioViews = (() => {
         }
         const body = node("div");
         if (rows.length) body.append(table(null, rows));
+        const evidence = Object.entries(preflight.field_evidence ?? {}).filter(([, match]) => !match.selection_outcome);
+        if (evidence.length) body.append(detail("Evidence spans", table(
+          ["Field", "Original span", "Offsets", "Comparison", "Operations or rejection"],
+          evidence.map(([field, match]) => [
+            field, match.original ?? "—", match.start == null ? "—" : `${match.start}–${match.end}`,
+            match.match_category ?? "—", match.comparison_operations?.join(", ") || match.reason || "—",
+          ]),
+        )));
         for (const [field, match] of Object.entries(preflight.field_evidence ?? {})) {
           if (!match.selection_outcome) continue;
           body.append(detail("Trusted selection", table(null, [

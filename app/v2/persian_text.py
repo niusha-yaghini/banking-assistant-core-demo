@@ -80,6 +80,7 @@ class EvidenceSpan:
     end: int
     original: str
     category: str
+    comparison_operations: tuple[str, ...] = ()
 
 
 def conflicting_source_type(message: str, start: int, value: str, source_type: str | None) -> bool:
@@ -160,7 +161,16 @@ class PersianText:
             if not self.supports_informal_suffix(token, words[-1], suffix):
                 return None, "unsupported_informal_suffix"
             category = "informal_possessive"
-        return EvidenceSpan(match.start(), match.end(), message[match.start():match.end()], category), "matched"
+        base_end = match.start("suffix") if suffix else match.end()
+        operations = []
+        if message[match.start():base_end] != value:
+            operations.append("character_or_spacing")
+        if suffix:
+            operations.append("possessive")
+        if category == "informal_possessive":
+            operations.append("attached_colloquial_marker")
+        return EvidenceSpan(match.start(), match.end(), message[match.start():match.end()], category,
+                            tuple(operations)), "matched"
 
 
 _initialization_lock = Lock()

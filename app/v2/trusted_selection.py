@@ -4,8 +4,8 @@ from .amount_normalization import normalize_amount
 from .banking import transfer_source_type
 from .banking_models import Card
 from .reference_resolution import (
-    explicit_source_type, inquiry_installment_references, installment_candidates, loan_candidates, loan_references,
-    matching_references, recipient_candidates, source_candidates, transfer_source_candidates,
+    explicit_source_type, loan_candidates, loan_references, matching_references, recipient_candidates,
+    scoped_installment_candidates, source_candidates, transfer_source_candidates,
 )
 from .state import TaskStatus
 
@@ -68,20 +68,12 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
     elif field == "installment_reference":
         if any(pending.field == "loan_reference" for pending in task.pending_inputs):
             return None, "loan_scope_unresolved"
-        if task.tool == "loan_inquiry":
-            loans, installments = bank.get_customer_loan_records(context)
-            if task.data.loan_reference is not None:
-                scope_matches = matching_references(task.data.loan_reference, loan_references(loans, read_only=True))
-                if len(scope_matches) != 1:
-                    return None, "loan_scope_unresolved"
-                loans = (next(iter(scope_matches.values()))[0].record,)
-            candidates = inquiry_installment_references(loans, installments)
-        else:
-            loan = task.data.resolved_loan_id or task.data.loan_reference
-            loans = matching_references(loan, loan_candidates(bank, context)) if loan else {}
-            if len(loans) != 1 or not next(iter(loans.values()))[0].selectable:
-                return None, "loan_scope_unresolved"
-            candidates = installment_candidates(bank, context, next(iter(loans)))
+        candidates = scoped_installment_candidates(
+            bank, context, getattr(task.data, "resolved_loan_id", None) or task.data.loan_reference,
+            read_only=task.tool == "loan_inquiry",
+        )
+        if candidates is None:
+            return None, "loan_scope_unresolved"
     else:
         return None, "unsupported_selection_field"
 

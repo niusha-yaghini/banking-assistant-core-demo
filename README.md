@@ -643,6 +643,12 @@ The backend reads one customer-scoped snapshot of recorded debt and installment 
 
 For manual acceptance in a fresh synthetic V2 session, ask `بگو چند تا وام پرداخت نشده دارم`, then `چقدر بدهی وام دارم؟`, `چند تا قسط پرداخت کردم؟`, and `قسط بعدی وام ازدواجم چقدره؟`. The current seed has two loans with debt totaling 5,700,000,000 rials, one paid installment, and four unpaid installments. Check one inference per message in the Inspector, and compare the loan and installment records before and after the read. To verify updated data, perform an independently authorized synthetic installment payment and repeat the inquiry.
 
+### V2.7.6.0.6-B Persian reference grounding
+
+Ordinary V2 argument staging uses the same bounded reference evidence for funding, loans, and installment aliases. The matcher checks the proposed base against customer-scoped candidates and records the original span, offsets, and comparison operations. Payment and inquiry use the scoped installment register. Ordinals such as `قسط اول` and `قسط دوم` are fixture aliases within a loan, including installments already paid. Existing dates, amounts, exact identifiers, recipient names, and trusted choice bindings retain their separate evidence rules. Balance retains its existing read-only semantic reference policy.
+
+In a fresh synthetic session, type `وام ازدواجم رو پرداخت کن`. If the model proposes `وام ازدواج`, the Inspector should show the original span `وام ازدواجم`, effective argument `وام ازدواج`, and the resolved marriage loan. The next question should ask which installment. Type `قسط دوممو از حساب اصلیم پرداخت کن` and check that any prepared summary identifies the chosen installment and still requires independent confirmation. Stop before approving. In a separate session try `چقدر از وام مسکنمو مونده؟` and inspect the comparison operations.
+
 | Path | Responsibility |
 | --- | --- |
 | `app/main.py` | FastAPI routes, response assembly, and static files |

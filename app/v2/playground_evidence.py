@@ -20,7 +20,7 @@ from .runtime import StagedArguments
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .tools import (
-    BalanceInput, InstallmentPaymentInput, LoanInquiryChanges, LoanInquiryInput, MoneyTransferInput, TransferChanges,
+    BalanceInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput, TransferChanges,
     UpdateTaskInput,
 )
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
@@ -190,7 +190,8 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
                 and field in {"loan_reference", "installment_reference"}):
             loan_reference = None
             if field == "installment_reference":
-                loan_reference = task.data.loan_reference if task else None
+                if _prior_evidence(task, "loan_reference"):
+                    loan_reference = task.data.loan_reference
                 if args.loan_reference and _argument_evidence(
                     request, args, task, "loan_reference", source_span=source_span,
                 )[0]:
@@ -222,6 +223,8 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
                 )
                 if scoped is None or span is None or (scoped.start, scoped.end) != (span.start, span.end):
                     span = scoped
+                else:
+                    span = replace(span, comparison_operations=scoped.comparison_operations)
             if (span and isinstance(args, MoneyTransferInput) and source_type is None
                     and any(conflicting_source_type(request.message, span.start, value, scope)
                             for scope in ("card", "account"))):
@@ -267,14 +270,10 @@ def validate_playground_preparation(task):
 def _observation(evidence, span, reason):
     if evidence is None:
         return {"reason": reason}
-    operations = {
-        "character_or_spacing": ["character_or_spacing"], "possessive": ["possessive"],
-        "legacy_possessive": ["possessive"], "informal_possessive": ["possessive", "attached_colloquial_marker"],
-    }.get(span.category)
     result = {"original": span.original, "start": span.start, "end": span.end,
               "match_category": span.category, "source": evidence.source}
-    if operations:
-        result["comparison_operations"] = operations
+    if span.comparison_operations:
+        result["comparison_operations"] = list(span.comparison_operations)
     return result
 
 
@@ -473,6 +472,14 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
             else:
                 grounded.append(field)
                 policy[field].update(classification="newly_grounded", effective_value=value)
+    unavailable = next((field for field in unresolved if field in {"loan_reference", "installment_reference"}
+                        and observations[field]["reason"] == "unknown_scoped_reference"), None)
+    if unavailable:
+        noun = "وام" if unavailable == "loan_reference" else "قسط"
+        issue = StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="REFERENCE_NOT_FOUND",
+                                message=f"مرجع پیشنهادی {noun} در محدودهٔ این درخواست پیدا نشد.")
+        return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
+                               error=issue, argument_policy=policy)
     if unresolved and isinstance(arguments, LoanInquiryInput):
         # A dropped scope or reference would turn a specific read into a broader one.
         return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,

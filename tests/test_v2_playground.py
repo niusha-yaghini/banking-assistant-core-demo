@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import main, ollama
 from app.v2.banking_fixtures import (
-    ALI, HOUSING_INSTALLMENT, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN,
+    ALI, HOUSING_INSTALLMENT, HOUSING_LOAN, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN,
     PRIMARY_CUSTOMER, SALARY_ACCOUNT, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_CUSTOMER,
     Scenario, make_bank_seed,
 )
@@ -378,6 +378,116 @@ def test_inquiry_grounding_does_not_drop_an_unverified_loan_filter(monkeypatch):
         ])
         assert rejected["response"]["error"]["code"] == "UNRESOLVED_SEMANTIC_EVIDENCE"
         assert rejected["state"]["tasks"] == result["state"]["tasks"] and len(script.chats()) == 2
+
+
+def test_possessive_payment_reference_continues_to_installment_and_keeps_approval_independent(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        bank = client.get("/api/v2/banking").json()
+        text = "وام ازدواجم رو پرداخت کن"
+        started = send(client, script, text, [native("installment_payment", loan_reference="وام ازدواج")])
+        task, = started["state"]["tasks"]
+        assert task["pending_inputs"][0]["field"] == "installment_reference"
+        trace = client.get("/api/v2/trace").json()["trace"]
+        check, = trace["stages"]["preflight"]
+        evidence = check["field_evidence"]["loan_reference"]
+        assert evidence["original"] == text[evidence["start"]:evidence["end"]] == "وام ازدواجم"
+        assert evidence["comparison_operations"] == ["possessive"]
+        assert "loan_reference" in check["evidence"]["grounded"]
+        assert check["effective_arguments"]["loan_reference"] == "وام ازدواج"
+        assert check["reference_resolutions"][0]["entity_id"] == MARRIAGE_LOAN
+        assert trace["tool_records"][0]["proposed_call"]["arguments"]["loan_reference"] == "وام ازدواج"
+        assert trace["stages"]["inference_invocations"] == 1
+
+        prepared = send(client, script, "قسط دوممو از حساب اصلیم پرداخت کن", [
+            native("installment_payment", task_id=task["task_id"], installment_reference="قسط دوم",
+                   source_reference="حساب اصلی"),
+        ])
+        updated, = prepared["state"]["tasks"]
+        operation = updated["prepared_operation"]["arguments"]
+        assert (operation["loan_id"], operation["installment_id"]) == (MARRIAGE_LOAN, MARRIAGE_INSTALLMENT)
+        assert updated["evidence"]["loan_reference"] == task["evidence"]["loan_reference"]
+        assert updated["evidence"]["installment_reference"]["original"] == "قسط دوممو"
+        assert updated["evidence"]["installment_reference"]["value"] == "قسط دوم"
+        assert prepared["response"]["confirmations"]
+        denied = send(client, script, "تأیید؟", [native("confirm_task", task_id=task["task_id"])])
+        assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert len(script.chats()) == 3 and client.get("/api/v2/banking").json() == bank
+
+
+@pytest.mark.parametrize(("wording", "expected"), [
+    ("وام مسکنمو", "informal_possessive"),
+    ("وام‌مسکن‌م", "possessive"),
+    ("وام مسكنم", "possessive"),
+])
+def test_inquiry_keeps_the_original_variant_and_effective_base(monkeypatch, wording, expected):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        text = f"چقدر از {wording} مونده؟"
+        result = send(client, script, text, [native("loan_inquiry", query_type="LOAN_DEBT", loan_reference="وام مسکن")])
+        assert "۴٬۵۰۰٬۰۰۰٬۰۰۰" in result["response"]["message"]
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        span = preflight["field_evidence"]["loan_reference"]
+        assert text[span["start"]:span["end"]] == wording and span["match_category"] == expected
+        assert preflight["reference_resolutions"][0]["entity_id"] == HOUSING_LOAN
+        assert len(script.chats()) == 1
+
+
+def test_ambiguous_morphological_loan_reaches_workflow_and_unknown_reference_is_not_missing(monkeypatch):
+    seed = make_bank_seed()
+    seed.loans[HOUSING_LOAN] = seed.loans[HOUSING_LOAN].model_copy(update={"reference_aliases": ("وام ازدواج",)})
+    monkeypatch.setattr("app.v2.playground.make_bank_seed", lambda _: seed)
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        pending = send(client, script, "وام ازدواجم رو پرداخت کن", [native("installment_payment", loan_reference="وام ازدواج")])
+        task, = pending["state"]["tasks"]
+        assert task["pending_inputs"][0]["reason"] == "AMBIGUOUS_REFERENCE"
+        assert {option["value"] for option in pending["response"]["options"]} == {MARRIAGE_LOAN, HOUSING_LOAN}
+        missed = send(client, script, "وام ناشناسم رو پرداخت کن", [
+            native("installment_payment", task_id=task["task_id"], loan_reference="وام ناشناس"),
+        ])
+        assert missed["response"]["error"]["code"] == "REFERENCE_NOT_FOUND"
+        assert missed["state"]["tasks"] == pending["state"]["tasks"] and len(script.chats()) == 2
+
+
+@pytest.mark.parametrize(("wording", "reference", "match"), [
+    ("قسط اولم", "قسط اول", "possessive"),
+    ("۲۰۲۶-۰۲-۰۱", "2026-02-01", "digit_or_whitespace"),
+])
+def test_installment_inquiry_uses_only_the_named_loan_and_preserves_dates(monkeypatch, wording, reference, match):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        text = f"مبلغ {wording} برای وام مسکن چقدره؟"
+        result = send(client, script, text, [native("loan_inquiry", query_type="INSTALLMENT_DETAILS",
+                                                  loan_reference="وام مسکن", installment_reference=reference)])
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        span = preflight["field_evidence"]["installment_reference"]
+        assert span["original"] == text[span["start"]:span["end"]] == wording and span["match_category"] == match
+        assert preflight["effective_arguments"]["installment_reference"] == reference
+        assert [item["entity_id"] for item in preflight["reference_resolutions"]] == [HOUSING_LOAN, HOUSING_INSTALLMENT]
+        assert "۷۰٬۰۰۰٬۰۰۰" in result["response"]["message"]
+        assert not result["response"]["confirmations"] and len(script.chats()) == 1
+
+
+@pytest.mark.parametrize(("wording", "proposal", "reason"), [
+    ("وام ازدواجموو", "وام ازدواج", "no_supported_span"),
+    ("وام نمونه دومم", "وام نمونه دوم", "unknown_scoped_reference"),
+])
+def test_unbounded_suffix_or_foreign_loan_cannot_be_grounded(monkeypatch, wording, proposal, reason):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = client.get("/api/v2/banking").json()
+        result = send(client, script, f"{wording} رو پرداخت کن", [native("installment_payment", loan_reference=proposal)])
+        preflight, = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"]
+        assert preflight["field_evidence"]["loan_reference"] == {"reason": reason}
+        assert "loan_reference" not in preflight["evidence"]["grounded"]
+        assert not result["response"]["confirmations"] and client.get("/api/v2/banking").json() == before
+        assert len(script.chats()) == 1
 
 
 def prepare(client, script):

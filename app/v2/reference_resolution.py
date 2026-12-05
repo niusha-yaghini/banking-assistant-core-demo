@@ -263,9 +263,14 @@ def require_reference(
                 reason = "INELIGIBLE_REFERENCE"
             else:
                 if diagnostics is not None:
+                    operations = _COMPARISON_OPERATIONS.get(method, [])
+                    if item.bounded_compounds and method in {"possessive", "informal_possessive"}:
+                        operations = ["possessive"]
+                        if method == "informal_possessive":
+                            operations.append("attached_colloquial_marker")
                     diagnostics.append(ReferenceResolution(field=field, effective_reference=raw, normalized_reference=key,
                                                            status="RESOLVED", match_method=method,
-                                                           comparison_operations=_COMPARISON_OPERATIONS.get(method, []),
+                                                           comparison_operations=operations,
                                                            entity_id=item.identifier, entity_label=item.label))
                 return item.record
             matches = {}

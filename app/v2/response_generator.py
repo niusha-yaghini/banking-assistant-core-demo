@@ -291,7 +291,9 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                     question = _banking_error(result.error)
                 elif pending.reason == METHOD_REAFFIRMATION_REQUIRED:
                     question = "روش ثبت‌شدهٔ انتقال را دوباره مشخص کنید، یا صریح بگویید به چه روشی تغییر کند."
-                elif task and task.tool == "loan_inquiry" and pending.reason in {"NO_MATCH", "AMBIGUOUS_REFERENCE"}:
+                elif (task and task.tool in {"loan_inquiry", "installment_payment"}
+                      and pending.field in {"loan_reference", "installment_reference"}
+                      and pending.reason in {"NO_MATCH", "AMBIGUOUS_REFERENCE"}):
                     entity = "وام" if pending.field == "loan_reference" else "قسط"
                     notice = (f"چند {entity} مطابق پیدا شد." if pending.reason == "AMBIGUOUS_REFERENCE"
                               else f"{entity} موردنظر در محدودهٔ این استعلام پیدا نشد.")
