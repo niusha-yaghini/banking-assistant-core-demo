@@ -54,8 +54,10 @@ class WorkflowResult(Contract):
     reference_resolutions: list[ReferenceResolution] = Field(default_factory=list)
 
 
-_CONVERSATION_REPLIES = {
-    ConversationType.GREETING: "سلام! ممنون، خوبم. 😊",
+CONVERSATION_OPENINGS = {
+    ConversationType.UNSUPPORTED_LANGUAGE: "سلام! لطفاً به فارسی تایپ کنید.",
+    ConversationType.GREETING: "سلام! 😊",
+    ConversationType.WELLBEING_INQUIRY: "سلام! ممنون، خوبم. 😊",
     ConversationType.FAREWELL: "خداحافظ! روز خوبی داشته باشید.",
     ConversationType.GRATITUDE: "خواهش می‌کنم!",
     ConversationType.INTRODUCTION: "من نیوشا، دستیار بانکی شما هستم.",
@@ -67,19 +69,17 @@ class ConversationWorkflow:
     registry: ToolRegistry
 
     def respond(self, arguments: ConversationInput, *, call_id: Identifier) -> WorkflowResult:
+        opening = CONVERSATION_OPENINGS.get(arguments.type, "")
         if arguments.type in {ConversationType.CAPABILITIES, ConversationType.GREETING,
-                              ConversationType.UNSUPPORTED_LANGUAGE}:
+                              ConversationType.WELLBEING_INQUIRY, ConversationType.UNSUPPORTED_LANGUAGE}:
             labels = [tool.metadata.capability_label for tool in self.registry.tools() if tool.metadata.capability_label]
             text = (
-                f"در محیط آزمایشی می‌تونم در این موارد کمک کنم: {'، '.join(labels)}."
+                f"می‌تونم در این موارد کمک کنم: {'، '.join(labels)}."
                 if labels else "در حال حاضر هیچ خدمت بانکی در دسترس نیست."
             )
-            if arguments.type != ConversationType.CAPABILITIES:
-                opening = (_CONVERSATION_REPLIES[ConversationType.GREETING] if arguments.type == ConversationType.GREETING
-                           else "لطفاً به فارسی تایپ کنید.")
-                text = f"{opening} {text} چطور می‌تونم کمکتون کنم؟"
+            text = f"{opening} {text} چطور می‌تونم کمکتون کنم؟".lstrip()
         else:
-            text = _CONVERSATION_REPLIES[arguments.type]
+            text = opening
         return WorkflowResult(result=ToolResult[ToolResultData](
             call_id=call_id, tool="conversation", status=ToolResultStatus.COMPLETED,
             data=ConversationResultData(type=arguments.type, text=text),

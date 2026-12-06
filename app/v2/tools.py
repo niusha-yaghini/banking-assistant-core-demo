@@ -157,6 +157,7 @@ class TaskReferenceInput(Contract):
 class ConversationType(StrEnum):
     UNSUPPORTED_LANGUAGE = "UNSUPPORTED_LANGUAGE"
     GREETING = "GREETING"
+    WELLBEING_INQUIRY = "WELLBEING_INQUIRY"
     FAREWELL = "FAREWELL"
     GRATITUDE = "GRATITUDE"
     INTRODUCTION = "INTRODUCTION"
@@ -165,7 +166,7 @@ class ConversationType(StrEnum):
 
 class ConversationInput(Contract):
     type: ConversationType = Field(
-        strict=False, description="Routine conversational interaction type selected from the user's intended meaning.",
+        strict=False, description="Non-Persian takes precedence. GREETING is a salutation; WELLBEING_INQUIRY asks how Niusha is.",
     )
 
 

@@ -7,8 +7,9 @@ from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type, recipient_name_and_qualifier
 from .state import BalanceTaskData, TaskStatus, TransferTaskData
-from .tools import BalanceResultData, ConversationResultData, ConversationType, LoanInquiryResultData, ToolResultStatus
+from .tools import BalanceResultData, ConversationResultData, LoanInquiryResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
+from .workflows import CONVERSATION_OPENINGS
 
 
 QUESTIONS = {
@@ -286,9 +287,9 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         prefix = f"کار {result.task_id} · " if distinguish_tasks and result.task_id else ""
         data = result.data
         if isinstance(data, ConversationResultData) and result.status == ToolResultStatus.COMPLETED:
-            conversation.append(
-                "سلام! ممنون، خوبم. 😊" if has_task_operation and data.type == ConversationType.GREETING else data.text
-            )
+            text = CONVERSATION_OPENINGS.get(data.type) if has_task_operation else data.text
+            if text:
+                conversation.append(text)
             continue
         balance = data if isinstance(data, BalanceResultData) else getattr(data, "balance", None)
         inquiry = data if isinstance(data, LoanInquiryResultData) else getattr(data, "loan_inquiry", None)
