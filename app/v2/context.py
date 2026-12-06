@@ -69,7 +69,15 @@ CONFIRMATION_PHRASE_PREFIX = "تأیید عملیات "
 _PRESENTATION_REPLY = re.compile(re.escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
 
 
+# Playground replaces raw destination entries with this canonical masked label.
+# Retain the suffix for the user-facing history, but do not expose even the
+# masked digits to Intelligence, where they can be mistaken for a recipient.
+_MASKED_DESTINATION_ENTRY = re.compile(r"شماره مقصد: (?:IR )?••••(?: [0-9]{4})?")
+
+
 def project_user_text(text: str) -> str:
+    if _MASKED_DESTINATION_ENTRY.fullmatch(text):
+        return "شماره مقصد به‌صورت محرمانه وارد شد."
     return _PRESENTATION_REPLY.sub("تأیید عملیات [کد حذف شد]", text)
 
 

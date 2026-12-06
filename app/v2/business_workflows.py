@@ -781,7 +781,15 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             if collection.status == "CONSENT" and value == DECLINE_DESTINATION:
                 collection = collection.model_copy(update={"status": "DECLINED"})
             elif collection.status == "CONSENT" and value == REGISTER_DESTINATION and types:
-                collection = collection.model_copy(update={"status": "TYPE"})
+                # The established rail determines the initial identifier prompt.
+                # PAYA/SATNA prefer IBAN; an account remains a compatible alternative.
+                preferred = types[0] if len(types) == 1 else None
+                if task.data.transfer_method in {"PAYA", "SATNA"} and "iban" in types:
+                    _, qualifier = recipient_name_and_qualifier(task.data.recipient or "")
+                    preferred = qualifier if qualifier in types else "iban"
+                collection = collection.model_copy(update={
+                    "status": "IDENTIFIER" if preferred else "TYPE", "selected_type": preferred,
+                })
             elif collection.status == "IDENTIFIER" and value == CHANGE_DESTINATION_TYPE:
                 collection = collection.model_copy(update={"status": "CHANGE_TYPE", "selected_type": None})
             elif collection.status in {"TYPE", "CHANGE_TYPE"} and value in [DESTINATION_CHOICES[kind] for kind in types]:
