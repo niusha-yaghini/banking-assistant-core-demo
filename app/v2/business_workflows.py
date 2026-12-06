@@ -78,8 +78,8 @@ class _BankingWorkflow:
         ):
             raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
 
-    def _require_editable(self, task: TaskState, *, resume: bool = False) -> None:
-        if task.status not in (_COLLECTING if resume else _EDITABLE) or task.execution is not None:
+    def _require_editable(self, task: TaskState) -> None:
+        if task.status not in _EDITABLE or task.execution is not None:
             raise _error(ErrorCategory.STATE_CONFLICT, "INVALID_TASK_STATUS", "This task cannot be changed now.")
 
     def _changes(self, arguments: BankingInput) -> dict:
@@ -105,12 +105,16 @@ class _BankingWorkflow:
     def resume(self, context: WorkflowContext, task: TaskState, arguments: BankingInput) -> WorkflowResult:
         try:
             self._check_task(context, task)
-            self._require_editable(task, resume=True)
+            self._require_editable(task)
             changes = self._changes(arguments)
             if arguments.task_id != task.task_id:
                 raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
             if arguments.clarify is not None:
                 return self._clarify_alternative(context, task, arguments.clarify)
+            if task.status == TaskStatus.AWAITING_CONFIRMATION and not any(
+                getattr(task.data, field) != value for field, value in changes.items()
+            ):
+                raise _error(ErrorCategory.INVALID_ARGUMENTS, "NO_MATERIAL_CHANGE", "Supply a changed parameter.")
             return self._advance(context, self._merge(task, changes), task)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
@@ -144,7 +148,10 @@ class _BankingWorkflow:
         reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
         pending = [PendingInput(field=field, reason=reason, options=options)]
         pending.extend(item for item in task.pending_inputs if item.field != field)
-        draft = task.model_copy(update={"pending_inputs": pending, "status": TaskStatus.COLLECTING_INFORMATION})
+        draft = task.model_copy(update={
+            "pending_inputs": pending, "status": TaskStatus.COLLECTING_INFORMATION,
+            "prepared_operation": None, "confirmation": None,
+        })
         return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=draft, original=task)
 
     def _advance(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:

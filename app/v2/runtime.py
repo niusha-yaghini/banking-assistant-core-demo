@@ -108,8 +108,7 @@ class AgentRuntime:
                 references = recent_references(state, self.bank, context) if state is not None else ()
                 alternatives = {
                     task.task_id: task_alternatives(self.bank, context, task)
-                    for task in state.tasks if task.status in EDITABLE and task.status != Status.AWAITING_CONFIRMATION
-                    and task.execution is None
+                    for task in state.tasks if task.status in EDITABLE and task.execution is None
                 } if state is not None else {}
                 token = active_references.set((context, references, self.bank))
                 choices_token = active_alternatives.set((context, alternatives, self.bank))
@@ -169,10 +168,14 @@ class AgentRuntime:
                                          "SENSITIVE_DESTINATION_OUTPUT", "برای مقصد فقط شناسهٔ آزمایشی وارد کنید.")
         trace.intelligence_output = response
         selected = model_context["state"].get("selected_interaction")
-        if selected and selected["interaction_type"] in {"confirmation", "cancellation"}:
-            expected = "confirm_task" if selected["interaction_type"] == "confirmation" else "cancel_task"
+        if selected and selected["interaction_type"] in {"confirmation", "cancellation", "edit_field"}:
+            expected = {"confirmation": "confirm_task", "cancellation": "cancel_task"}.get(
+                selected["interaction_type"], selected.get("task_tool"),
+            )
             calls = response.tool_calls
-            if len(calls) != 1 or calls[0].name != expected or calls[0].arguments.get("task_id") != selected["task_id"]:
+            if (len(calls) != 1 or calls[0].name != expected or calls[0].arguments.get("task_id") != selected["task_id"]
+                    or (selected["interaction_type"] == "edit_field"
+                        and calls[0].arguments.get("clarify") != selected["field"])):
                 return self._attempt_failure(
                     trace, context, ErrorCategory.INVALID_ARGUMENTS, "INTERACTION_PROPOSAL_MISMATCH",
                     "انتخاب شما پردازش نشد. لطفاً از گزینه‌های همین خلاصه استفاده کنید.",

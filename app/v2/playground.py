@@ -29,8 +29,9 @@ from .playground_evidence import (
     stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
+from .response_generator import QUESTIONS
 from .trusted_selection import choice_is_current
-from .state import TaskStatus, TransferTaskData
+from .state import EDITABLE_PARAMETERS, TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 
 _COOKIE = "niusha_v2"
@@ -206,12 +207,13 @@ class Playground:
         task = next((task for task in state.tasks if task.task_id == item.task_id), None)
         if task is None or task.revision != item.revision:
             return False
-        if item.field in {"confirm", "cancel"}:
+        if item.field in {"confirm", "cancel", "edit"}:
             binding = task.confirmation
             now = datetime.now(UTC)
             return bool(
                 binding and task.status == TaskStatus.AWAITING_CONFIRMATION and binding.consumed_at is None
-                and binding.presented_at <= now and (item.field == "cancel" or now < binding.expires_at)
+                and binding.presented_at <= now and (item.field != "confirm" or now < binding.expires_at)
+                and (item.field != "edit" or item.edit_field in EDITABLE_PARAMETERS[task.tool])
                 and task.prepared_operation == binding.prepared_operation
                 and (binding.session_id, binding.customer_id) == (state.session_id, state.customer_id)
                 and binding.assistant_message_id == item.message_id and binding.confirmation_id == item.value
@@ -222,6 +224,7 @@ class Playground:
     def actions(self, session, state):
         return [{"action": item.token, "task_id": item.task_id, "task_revision": item.revision,
                  "assistant_message_id": item.message_id, "field": item.field, "text": item.label,
+                 **({"edit_field": item.edit_field} if item.edit_field else {}),
                  **({"display_message_id": item.display_message_id} if item.display_message_id else {})}
                 for item in session.presentations.values() if self.is_current(item, state)]
 
@@ -236,15 +239,18 @@ class Playground:
             if binding is None or binding.confirmation_id != reference.confirmation_id:
                 continue
             if binding.assistant_message_id == answer.assistant_message_id:
-                for field, label in (("confirm", "تأیید عملیات"), ("cancel", "لغو عملیات")):
+                actions = [("confirm", "تأیید عملیات", None), ("cancel", "لغو عملیات", None)]
+                actions.extend(("edit", QUESTIONS[field], field) for field in EDITABLE_PARAMETERS[task.tool])
+                for field, label, edit_field in actions:
                     token = token_urlsafe(24)
                     session.presentations[token] = Interaction(
                         token, task.task_id, task.revision, binding.assistant_message_id, field, label,
                         binding.confirmation_id, fingerprint(binding.prepared_operation),
+                        edit_field=edit_field,
                     )
             else:
                 for token, item in session.presentations.items():
-                    if (item.field in {"confirm", "cancel"} and item.task_id == task.task_id
+                    if (item.field in {"confirm", "cancel", "edit"} and item.task_id == task.task_id
                             and item.value == binding.confirmation_id):
                         session.presentations[token] = replace(item, display_message_id=answer.assistant_message_id)
         for option in answer.options:
@@ -282,7 +288,7 @@ class Playground:
                 raise HTTPException(409, detail="STALE_INTERACTION")
         else:
             item = None
-        if (any(task.status in _IN_FLIGHT or task.status == TaskStatus.AWAITING_CONFIRMATION for task in state.tasks)
+        if (any(task.status in _IN_FLIGHT for task in state.tasks)
                 and (item is None or item.field not in {"confirm", "cancel"})):
             raise HTTPException(409, detail="FINANCIAL_CHOICE_REQUIRED")
         context = session.scope(request_id, item)

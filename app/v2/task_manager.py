@@ -47,8 +47,7 @@ def preflight(state, calls, registry):
         if counts[call.call_id] > 1 or (ref is not None and len(targets[ref]) > 1):
             issue = error(ErrorCategory.STATE_CONFLICT, "BATCH_CONFLICT", "درخواست‌های این کار با هم ناسازگارند.")
         elif ref is not None and (task is None or task.status not in EDITABLE
-                                  or (call.name not in MANAGEMENT
-                                      and (task.tool != call.name or task.status == Status.AWAITING_CONFIRMATION))
+                                  or (call.name not in MANAGEMENT and task.tool != call.name)
                                   or (call.name == "confirm_task" and task.status != Status.AWAITING_CONFIRMATION)):
             issue = error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "این کار در دسترس نیست.")
         else:

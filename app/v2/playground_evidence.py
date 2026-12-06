@@ -42,6 +42,7 @@ class Interaction:
     value: str
     fingerprint: str | None = None
     display_message_id: str | None = None
+    edit_field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,8 @@ def projected_interaction() -> SelectedInteraction | None:
         return SelectedInteraction(task_id=selection.task_id, interaction_type="confirmation")
     if selection.field == "cancel":
         return SelectedInteraction(task_id=selection.task_id, interaction_type="cancellation")
+    if selection.field == "edit":
+        return SelectedInteraction(task_id=selection.task_id, interaction_type="edit_field", field=selection.edit_field)
     return SelectedInteraction(task_id=selection.task_id, interaction_type="field_selection",
                                field=selection.field, selected_value=selection.value)
 
@@ -461,7 +464,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
     chosen = bound(request)
     if chosen:
-        if chosen.field in {"confirm", "cancel"}:
+        if chosen.field in {"confirm", "cancel", "edit"}:
             return None
         staged = _stage_choice(request, arguments, task, chosen, bank)
         if staged.error is not None:
@@ -526,10 +529,14 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
     chosen = bound(request)
     if chosen:
         eligible = task and task.task_id == chosen.task_id and task.revision == chosen.revision
-        if chosen.field in {"confirm", "cancel"}:
+        if chosen.field in {"confirm", "cancel", "edit"}:
             binding = task.confirmation if eligible else None
+            matches = (
+                isinstance(arguments, BusinessTaskInput) and tool == task.tool and arguments.clarify == chosen.edit_field
+                if chosen.field == "edit" and eligible else tool == f"{chosen.field}_task"
+            )
             eligible = (
-                binding and tool == f"{chosen.field}_task" and request.message == chosen.label
+                binding and matches and request.message == chosen.label
                 and binding.assistant_message_id == chosen.message_id and binding.confirmation_id == chosen.value
                 and chosen.fingerprint == fingerprint(binding.prepared_operation)
             )

@@ -93,7 +93,6 @@ class ContextFieldChange(Contract):
 
 class ContextStateChange(Contract):
     revision: TaskRevision
-    status: TaskStatus
     changes: dict[Identifier, ContextFieldChange]
 
 
@@ -108,15 +107,12 @@ class ContextTask(Contract):
     state_changes: list[ContextStateChange] = Field(default_factory=list)
     alternatives: dict[Identifier, TaskAlternatives] = Field(default_factory=dict)
     business_error: Identifier | None = None
-    missing_fields: list[Identifier]
-    unresolved_fields: list[Identifier]
-    awaiting_fields: list[Identifier] = Field(default_factory=list)
-    pending_inputs: list[ContextPendingInput]
+    pending_inputs: list[ContextPendingInput] = Field(default_factory=list)
 
 
 class SelectedInteraction(Contract):
     task_id: Identifier
-    interaction_type: Literal["field_selection", "confirmation", "cancellation"]
+    interaction_type: Literal["field_selection", "confirmation", "cancellation", "edit_field"]
     field: Identifier | None = None
     selected_value: Text | None = None
     task_tool: BankingTool | None = None
@@ -124,7 +120,6 @@ class SelectedInteraction(Contract):
 
 class ContextFocus(Contract):
     task_id: Identifier
-    awaiting_field: Identifier
 
 
 class ContextUnresolvedOperation(Contract):
@@ -162,15 +157,15 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         }
         candidates = {name: value for name, value in fields.items() if value is not None and name in unresolved}
         collected = {name: value for name, value in fields.items() if value is not None and name not in unresolved}
-        changes = [ContextStateChange(
-            revision=entry.revision, status=entry.status,
-            changes={name: ContextFieldChange(value=change.value, status=change.status)
-                     for name, change in entry.changes.items()},
-        ) for entry in task.model_state_changes()]
-        tools = ["cancel_task"]
-        if task.status != TaskStatus.AWAITING_CONFIRMATION:
-            tools.insert(0, task.tool)
-        elif (task.confirmation is not None and task.confirmation.consumed_at is None
+        changes = []
+        for entry in task.model_state_changes():
+            earlier = {name: ContextFieldChange(value=change.value, status=change.status)
+                       for name, change in entry.changes.items() if change.value != fields[name]}
+            if earlier:
+                changes.append(ContextStateChange(revision=entry.revision, changes=earlier))
+        tools = [task.tool, "cancel_task"]
+        if (task.status == TaskStatus.AWAITING_CONFIRMATION and task.confirmation is not None
+              and task.confirmation.consumed_at is None
               and task.confirmation.presented_at <= now < task.confirmation.expires_at):
             tools.append("confirm_task")
         tasks.append(ContextTask(
@@ -178,17 +173,11 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             collected_fields=collected,
             pending_candidates=candidates, state_changes=changes,
             alternatives=(alternatives or {}).get(task.task_id, {}), business_error=task.business_error,
-            missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"
-                            and (task.tool != "balance" or name != "query_type")
-                            and (task.tool != "loan_inquiry" or name in pending)],
-            unresolved_fields=[name for name in fields if name in candidates
-                               or (fields[name] is None and name in pending and not pending[name].startswith("MISSING"))],
-            awaiting_fields=list(pending),
             pending_inputs=[ContextPendingInput(field=name, reason=reason) for name, reason in pending.items()],
         ))
     focus = state.focus
     if focus is not None and focus.task_id in eligible:
-        focus = ContextFocus(task_id=focus.task_id, awaiting_field=focus.awaiting_field)
+        focus = ContextFocus(task_id=focus.task_id)
     else:
         focus = None
     if interaction is not None:
@@ -267,11 +256,23 @@ class AgentContext(Contract):
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
         for task in projection["state"]["tasks"]:
-            for field in ("pending_candidates", "state_changes", "alternatives", "business_error"):
+            parameters = task["collected_fields"] | task["pending_candidates"]
+            for name, alternatives in list(task["alternatives"].items()):
+                if alternatives["current"] in (None, parameters.get(name)):
+                    del alternatives["current"]
+                for option in alternatives["options"]:
+                    option.pop("task_id", None)
+                if not alternatives["options"]:
+                    del alternatives["options"]
+                if not alternatives:
+                    del task["alternatives"][name]
+            for field in ("collected_fields", "pending_candidates", "pending_inputs", "state_changes", "alternatives",
+                          "business_error"):
                 if not task[field]:
                     del task[field]
-        if not self.state.recent_references:
-            del projection["state"]["recent_references"]
+        for field in ("focus", "recent_references", "unresolved_operations"):
+            if not projection["state"][field]:
+                del projection["state"][field]
         if self.state.confirmation_target is None:
             del projection["state"]["confirmation_target"]
         if interaction is None:

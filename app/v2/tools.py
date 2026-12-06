@@ -99,9 +99,12 @@ class LoanInquiryFields(Contract):
     )
 
 
+_CLARIFY = "Field whose alternatives should be offered. Send only with task_id."
+
+
 class BusinessTaskInput(Contract):
     task_id: Identifier | None = Field(default=None, description="Exact editable task ID. Omit to start a new task.")
-    clarify: ParameterName | None = Field(default=None, description="Offer current alternatives for this task field.")
+    clarify: ParameterName | None = Field(default=None, description=_CLARIFY)
 
     def parameter_values(self):
         return self.model_dump(exclude={"task_id", "clarify"}, exclude_none=True)
@@ -116,19 +119,23 @@ class BusinessTaskInput(Contract):
 
 
 class LoanInquiryInput(LoanInquiryFields, BusinessTaskInput):
-    pass
+    clarify: Literal["query_type", "loan_reference", "installment_status", "installment_reference"] | None = Field(
+        default=None, description=_CLARIFY,
+    )
 
 
 class BalanceInput(BalanceFields, BusinessTaskInput):
-    pass
+    clarify: Literal["query_type", "source_type", "source_reference"] | None = Field(default=None, description=_CLARIFY)
 
 
 class MoneyTransferInput(TransferFields, BusinessTaskInput):
-    pass
+    clarify: Literal["amount", "recipient", "transfer_method", "source"] | None = Field(default=None, description=_CLARIFY)
 
 
 class InstallmentPaymentInput(InstallmentFields, BusinessTaskInput):
-    pass
+    clarify: Literal["loan_reference", "installment_reference", "source_reference"] | None = Field(
+        default=None, description=_CLARIFY,
+    )
 
 
 class TaskReferenceInput(Contract):
@@ -354,21 +361,13 @@ class ToolRegistry:
 def initial_registry() -> ToolRegistry:
     registry = ToolRegistry()
     tools = (
-        BaseTool("balance", "Start or continue an inquiry for the current balance of an account or card, even with an "
-                 "unspecified source. Use TOTAL for a total and LIST for itemized balances. For aggregates, source_type "
-                 "scopes the read to accounts or cards. Omit source_type for combined or unspecified scope. "
-                 "Use this tool for bound balance field selections. Transaction retrieval and history are outside this tool.",
+        BaseTool("balance", "Read current account or card balances, including totals and itemized lists.",
                  BalanceInput, BalanceResultData, ToolMetadata("read", capability_label="استعلام موجودی حساب و کارت")),
-        BaseTool("money_transfer", "Start or continue an intended money transfer, even if all business fields are "
-                 "missing. Use the existing task ID to fill or replace fields. The proposal does not authorize execution.",
+        BaseTool("money_transfer", "Prepare a money transfer.",
                  MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True, "انتقال وجه")),
-        BaseTool("installment_payment", "Start or continue an intended loan installment payment, even with missing "
-                 "loan, installment, or funding details. Use this tool for bound installment_payment field selections and "
-                 "pending clarifications. General loan and account inquiries are outside this tool.",
+        BaseTool("installment_payment", "Prepare payment of a loan installment.",
                  InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True, "پرداخت قسط")),
-        BaseTool("loan_inquiry", "Read-only inquiry: list or count loans, count loans with remaining debt, read loan "
-                 "debt, list or count paid or unpaid installments, or read an installment's amount and due date. "
-                 "Use for requests for information and bound loan_inquiry field selections, never for a payment.",
+        BaseTool("loan_inquiry", "Read loan, debt, and installment information.",
                  LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read", capability_label="استعلام وام و اقساط")),
         BaseTool("confirm_task", "Propose confirmation of the targeted task after explicit user approval of its "
                  "previously presented operation summary. The backend independently verifies authorization.",

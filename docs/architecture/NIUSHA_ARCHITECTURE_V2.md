@@ -137,7 +137,7 @@ Operation-specific semantics belong in the selected tool schema. Add no top-leve
 
 Validated UI choices project `task_id`, `task_tool`, and `interaction_type`, with `field` and `selected_value` for field selections only. A typed reply can carry a bound target without becoming a structured UI event. Presentation secrets remain server-side.
 
-The V2 Playground accepts only server-issued confirm and cancel actions while a financial task awaits confirmation. Either action requires exactly one matching native proposal for the bound task from one inference. Approval expires with the original presentation. Cancellation remains available for an expired, unexecuted operation. The composer stays disabled through execution and unresolved reconciliation.
+The V2 Playground accepts free-text edits while a financial task awaits confirmation. The Edit menu opens locally. Selecting a field sends a server-issued action bound to the task revision and presentation and requires one matching business-tool call with `clarify`. Accepted edits and clarifications invalidate the old summary. Financial approval still requires a valid Confirm action and a matching native call. Expired, unexecuted operations can be edited or cancelled. The composer stays disabled through execution and unresolved reconciliation.
 
 ## 4. Tool framework
 

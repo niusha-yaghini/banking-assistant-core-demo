@@ -213,7 +213,7 @@ function confirmationControl(actions, task) {
     card.append(values);
   }
   const confirm = actions.find((item) => item.field === "confirm");
-  card.append(node("p", confirm ? "عملیات را تأیید یا لغو کنید." : "مهلت تأیید پایان یافته است. عملیات را لغو کنید."));
+  card.append(node("p", confirm ? "عملیات را تأیید، ویرایش یا لغو کنید." : "مهلت تأیید پایان یافته است."));
   for (const [field, label] of [["confirm", "تأیید عملیات"], ["cancel", "لغو عملیات"]]) {
     const choice = actions.find((item) => item.field === field);
     const button = node("button", label, field === "confirm" ? "primary" : undefined);
@@ -225,6 +225,18 @@ function confirmationControl(actions, task) {
       button.disabled = true;
     }
     card.append(button);
+  }
+  const edits = actions.filter((item) => item.field === "edit");
+  if (edits.length && !financialChoicePending()) {
+    const choices = node("div", null, "actions option-buttons");
+    for (const choice of edits) {
+      const button = node("button", choice.text);
+      button.type = "button";
+      button.dataset.turnAction = "true";
+      button.addEventListener("click", () => submit(choice.text, choice.action));
+      choices.append(button);
+    }
+    card.append(detail("ویرایش عملیات", choices));
   }
   return card;
 }
@@ -293,7 +305,7 @@ function renderState() {
     for (const [taskId, options] of groups) {
       const group = node("div", null, "message-options");
       if (taskNumbers.size > 1) group.append(node("p", "درخواست " + persianNumber.format(taskNumbers.get(taskId)), "option-group-label"));
-      const operationActions = options.filter((action) => action.field === "confirm" || action.field === "cancel");
+      const operationActions = options.filter((action) => ["confirm", "cancel", "edit"].includes(action.field));
       if (operationActions.length) {
         group.append(confirmationControl(operationActions, tasks.get(taskId)));
         row.append(group);
@@ -525,7 +537,7 @@ async function renderInspection(requestId = null) {
 
 function financialChoicePending() {
   return session?.state.tasks.some((task) =>
-    ["AWAITING_CONFIRMATION", "EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status));
+    ["EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status));
 }
 
 function updateControls() {
@@ -650,7 +662,18 @@ async function submit(message, action) {
   }, "Inference in progress…", "در حال بررسی درخواست شما…");
 }
 
-form.addEventListener("submit", (event) => { event.preventDefault(); submit(input.value); });
+let composingMessage = false;
+input.addEventListener("compositionstart", () => { composingMessage = true; });
+input.addEventListener("compositionend", () => { composingMessage = false; });
+input.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || composingMessage || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!event.repeat && !send.disabled && input.value.trim()) form.requestSubmit(send);
+});
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!composingMessage && !send.disabled) submit(input.value);
+});
 reset.addEventListener("click", () => perform(async () => {
   setSession(await post("reset"));
   input.value = "";

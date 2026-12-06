@@ -308,7 +308,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                 if pending.reason == "ALTERNATIVE_SELECTION":
                     question = "کدام گزینه را می‌خواهید؟"
                 elif pending.reason == "NO_ELIGIBLE_ALTERNATIVE":
-                    question = "گزینهٔ دیگری برای این مورد در دسترس نیست. می‌توانید بخش دیگری از درخواست را تغییر دهید."
+                    question = "گزینهٔ دیگری در فهرست نیست. " + QUESTIONS.get(pending.field, "مقدار موردنظر را مشخص کنید.")
                 elif pending.reason == "RESTORED_VALUE_REQUIRES_CLARIFICATION":
                     question = QUESTIONS.get(pending.field, "لطفاً مقدار موردنظر را مشخص کنید.")
                     if pending.field == "query_type" and task and isinstance(task.data, BalanceTaskData):
