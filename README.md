@@ -299,7 +299,7 @@ The active playground still runs V1. The parallel V2 package lives in `app/v2/` 
 | `state.py`, `banking.py` | Task and session versions, focus, confirmation binding, trusted execution arguments, and financial outcomes |
 | `workflows.py`, `storage.py` | Workflow capabilities, version-aware state boundary, history records, and local trace interface |
 
-The current V2 registry contains eight tool declarations.
+The current V2 registry contains seven tool declarations.
 
 | Tool | Model inputs |
 | --- | --- |
@@ -307,7 +307,6 @@ The current V2 registry contains eight tool declarations.
 | `money_transfer` | Optional `task_id`, raw `amount`, `recipient`, `transfer_method`, `source` |
 | `installment_payment` | Optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` |
 | `loan_inquiry` | Optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` |
-| `update_task` | Required `task_id` and at least one editable value in `changes` or prior field revision in `restore` |
 | `confirm_task` | Required `task_id` |
 | `cancel_task` | Required `task_id` |
 | `conversation` | Required `type`, one of `GREETING`, `FAREWELL`, `GRATITUDE`, `INTRODUCTION`, `CAPABILITIES` |
@@ -339,7 +338,7 @@ For development, construct `BankingDataStore(make_bank_seed(...))` and pass it t
 
 ### V2.3 concrete tools and workflows
 
-`app/v2/tool_composition.py` registers the typed tools through `build_tool_registry(bank)`. The banking tools `balance`, `money_transfer`, `installment_payment`, and `loan_inquiry` start or resume their respective workflows using the injected service. `update_task`, `cancel_task`, and `confirm_task` delegate through a trusted, explicitly bound task. The declaration-only registry remains available separately.
+`app/v2/tool_composition.py` registers typed tools through `build_tool_registry(bank)`. Each banking tool starts a task or uses the exact editable task ID to fill or replace parameters, reuse an exact value from `state_changes`, or request field alternatives with `clarify`. `cancel_task` and `confirm_task` delegate through a trusted, explicitly bound task.
 
 `reference_resolution.py` checks exact IDs first, then compares normalized aliases among records visible to the customer. Ambiguous references return bounded choices. `amount_normalization.py` preserves the raw amount, accepts numeric Latin, Persian, and Arabic-Indic digits, and converts explicit supported units and scales to integer rials. Colloquial amounts such as `20 تومن` require scale clarification. General written numbers and fuzzy matching are deferred.
 

@@ -14,7 +14,7 @@ from .contracts import (
     StructuredError, Text, TransferMethod,
 )
 from .intelligence import ToolDefinition
-from .state import EDITABLE_PARAMETERS, ParameterName, PendingInput, TaskRevision, TaskState
+from .state import ParameterName, PendingInput, TaskRevision, TaskState
 
 if TYPE_CHECKING:
     from .workflows import VerifiedApproval, WorkflowResult
@@ -99,97 +99,36 @@ class LoanInquiryFields(Contract):
     )
 
 
-class LoanInquiryInput(LoanInquiryFields):
-    task_id: Identifier | None = Field(default=None, description="Exact existing loan inquiry task ID. Omit for a new inquiry.")
+class BusinessTaskInput(Contract):
+    task_id: Identifier | None = Field(default=None, description="Exact editable task ID. Omit to start a new task.")
+    clarify: ParameterName | None = Field(default=None, description="Offer current alternatives for this task field.")
 
-
-class BalanceInput(BalanceFields):
-    task_id: Identifier | None = Field(default=None, description="Exact targeted balance task ID from State. Omit for a new inquiry.")
-
-
-class MoneyTransferInput(TransferFields):
-    task_id: Identifier | None = Field(
-        default=None,
-        description="Exact targeted money transfer task ID from State. Omit for a new transfer.",
-    )
-
-
-class InstallmentPaymentInput(InstallmentFields):
-    task_id: Identifier | None = Field(default=None, description="Exact targeted installment payment task ID from State. Omit for a new payment.")
-
-
-class BalanceChanges(BalanceFields):
-    tool: Literal["balance"] = Field(description="The existing task's tool, balance.")
-
-
-class TransferChanges(TransferFields):
-    tool: Literal["money_transfer"] = Field(description="The existing task's tool, money_transfer.")
-
-
-class InstallmentChanges(InstallmentFields):
-    tool: Literal["installment_payment"] = Field(description="The existing task's tool, installment_payment.")
-
-
-class LoanInquiryChanges(LoanInquiryFields):
-    tool: Literal["loan_inquiry"] = Field(description="The existing read-only loan inquiry task, loan_inquiry.")
-
-
-TaskChanges = Annotated[
-    BalanceChanges | TransferChanges | InstallmentChanges | LoanInquiryChanges, Field(discriminator="tool"),
-]
-
-
-class ParameterChanges(TransferFields, InstallmentFields, BalanceFields):
-    query_type: BalanceQuery | LoanQuery | None = Field(
-        default=None, description="A balance or loan query type supported by the targeted task.",
-    )
-    installment_status: InstallmentStatus | None = Field(default=None, description="Loan inquiry installment status.")
-
-
-_TASK_CHANGE_MODELS = {
-    "balance": BalanceChanges, "money_transfer": TransferChanges,
-    "installment_payment": InstallmentChanges, "loan_inquiry": LoanInquiryChanges,
-}
-
-
-class UpdateTaskInput(Contract):
-    task_id: Identifier = Field(description="Exact targeted task ID from State for the requested correction.")
-    changes: ParameterChanges | None = Field(
-        default=None, description="Object of explicitly changed fields, including exact prior values selected from the task state_changes. "
-        "Use the values themselves, not revision numbers. Omit unchanged fields and any tool discriminator. Not for structured field selections.",
-    )
-    clarify: ParameterName | None = Field(
-        default=None, description="Offer current alternatives for this parameter when the intended choice is unclear.",
-    )
+    def parameter_values(self):
+        return self.model_dump(exclude={"task_id", "clarify"}, exclude_none=True)
 
     @model_validator(mode="after")
-    def require_change(self):
-        changes = self.new_values()
-        if self.clarify and changes:
-            raise ValueError("Clarify a parameter separately from changing it.")
-        if not changes and not self.clarify:
-            raise ValueError("Provide at least one change or clarification.")
-        if any(value is None for value in changes.values()):
-            raise ValueError("Supply non-null values for changed parameters.")
+    def check_clarification(self):
+        if self.clarify is not None and (
+            self.task_id is None or self.clarify not in type(self).model_fields or self.parameter_values()
+        ):
+            raise ValueError("Clarification requires an existing task and one applicable field without parameter values.")
         return self
 
-    def new_values(self):
-        return self.changes.model_dump(exclude_unset=True) if self.changes else {}
 
-    def new_changes(self, task: TaskState):
-        return _TASK_CHANGE_MODELS[task.tool].model_validate({"tool": task.tool, **self.new_values()})
+class LoanInquiryInput(LoanInquiryFields, BusinessTaskInput):
+    pass
 
-    def historical_values(self, task: TaskState):
-        """Internal provenance lookup; intelligence supplies values, not revision identifiers."""
-        return {field: entry for field, value in self.new_values().items()
-                if (entry := task.historical_value(field, value)) is not None}
 
-    def amendment(self, task: TaskState):
-        values = self.new_values()
-        fields = values.keys() | ({self.clarify} if self.clarify else set())
-        if fields - set(EDITABLE_PARAMETERS[task.tool]):
-            raise ValueError("Unsupported task parameter.")
-        return self.new_changes(task)
+class BalanceInput(BalanceFields, BusinessTaskInput):
+    pass
+
+
+class MoneyTransferInput(TransferFields, BusinessTaskInput):
+    pass
+
+
+class InstallmentPaymentInput(InstallmentFields, BusinessTaskInput):
+    pass
 
 
 class TaskReferenceInput(Contract):
@@ -421,8 +360,7 @@ def initial_registry() -> ToolRegistry:
                  "Use this tool for bound balance field selections. Transaction retrieval and history are outside this tool.",
                  BalanceInput, BalanceResultData, ToolMetadata("read", capability_label="استعلام موجودی حساب و کارت")),
         BaseTool("money_transfer", "Start or continue an intended money transfer, even if all business fields are "
-                 "missing. Fill pending fields and answer clarifications. For a bound field_selection with task_tool=money_transfer, use this tool with the exact task_id "
-                 "and selected field/value as a top-level argument, not update_task. The proposal does not authorize execution.",
+                 "missing. Use the existing task ID to fill or replace fields. The proposal does not authorize execution.",
                  MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True, "انتقال وجه")),
         BaseTool("installment_payment", "Start or continue an intended loan installment payment, even with missing "
                  "loan, installment, or funding details. Use this tool for bound installment_payment field selections and "
@@ -432,11 +370,6 @@ def initial_registry() -> ToolRegistry:
                  "debt, list or count paid or unpaid installments, or read an installment's amount and due date. "
                  "Use for requests for information and bound loan_inquiry field selections, never for a payment.",
                  LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read", capability_label="استعلام وام و اقساط")),
-        BaseTool("update_task", "Propose a correction to an established value, or return to an explicitly requested prior "
-                 "value from the targeted task state_changes, even if that prior value was unresolved. Put exact values "
-                 "in changes. Use the original banking tool for ordinary pending-field completion or a structured "
-                 "field_selection. Never use update_task for a structured field_selection.",
-                 UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),
         BaseTool("confirm_task", "Propose confirmation of the targeted task after explicit user approval of its "
                  "previously presented operation summary. The backend independently verifies authorization.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management", True)),

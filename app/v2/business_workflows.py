@@ -24,7 +24,7 @@ from .task_alternatives import field_alternatives
 from .tools import (
     BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
-    MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
+    MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus,
 )
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
@@ -85,7 +85,7 @@ class _BankingWorkflow:
     def _changes(self, arguments: BankingInput) -> dict:
         if not isinstance(arguments, self.input_model):
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_TOOL_INPUT", "The arguments do not match this workflow.")
-        return arguments.model_dump(exclude={"task_id"}, exclude_none=True)
+        return arguments.parameter_values()
 
     def start(self, context: WorkflowContext, arguments: BankingInput) -> WorkflowResult:
         try:
@@ -107,9 +107,11 @@ class _BankingWorkflow:
             self._check_task(context, task)
             self._require_editable(task, resume=True)
             changes = self._changes(arguments)
-            if arguments.task_id is not None and arguments.task_id != task.task_id:
+            if arguments.task_id != task.task_id:
                 raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
-            return self._advance(context, self._merge_resume(task, changes), task)
+            if arguments.clarify is not None:
+                return self._clarify_alternative(context, task, arguments.clarify)
+            return self._advance(context, self._merge(task, changes), task)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
 
@@ -125,27 +127,6 @@ class _BankingWorkflow:
             "prepared_operation": None, "confirmation": None,
         })
 
-    def _merge_resume(self, task: TaskState, changes: dict) -> TaskState:
-        return self._merge(task, changes)
-
-    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges) -> WorkflowResult:
-        try:
-            self._check_task(context, task)
-            self._require_editable(task)
-            if changes.tool != task.tool:
-                raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMENDMENT", "The amendment does not match this task.")
-            values = changes.model_dump(exclude={"tool"}, exclude_none=True)
-            if not any(getattr(task.data, field) != value for field, value in values.items()):
-                raise _error(ErrorCategory.INVALID_ARGUMENTS, "NO_MATERIAL_CHANGE", "Supply an editable value to change.")
-            draft = self._merge_resume(task, values)
-            # Re-evaluate the exact selected values under current banking rules.
-            # Unresolved historical amounts retain their original wording and
-            # therefore still produce normal ambiguity options. A field that was
-            # merely not reached by the old workflow needs no artificial hold.
-            return self._advance(context, draft, task)
-        except BankingError as error:
-            return rejected(context, self.tool, error.error)
-
     def cancel(self, context: WorkflowContext, task: TaskState) -> WorkflowResult:
         try:
             self._check_task(context, task)
@@ -158,13 +139,8 @@ class _BankingWorkflow:
         except BankingError as error:
             return rejected(context, self.tool, error.error)
 
-    def clarify_alternative(self, context, task, field):
-        try:
-            self._check_task(context, task)
-            self._require_editable(task, resume=True)
-            options = field_alternatives(self._bank, context.request, task, field).options
-        except BankingError as failure:
-            return rejected(context, self.tool, failure.error)
+    def _clarify_alternative(self, context, task, field):
+        options = field_alternatives(self._bank, context.request, task, field).options
         reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
         pending = [PendingInput(field=field, reason=reason, options=options)]
         pending.extend(item for item in task.pending_inputs if item.field != field)
@@ -236,19 +212,6 @@ class BalanceWorkflow(_BankingWorkflow):
     derived_by_field = {
         field: ("resolved_account_id", "resolved_card_id") for field in ("query_type", "source_reference", "source_type")
     }
-
-    def resume(self, context, task, arguments):
-        if (isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"}
-                and any(item.field == "source_reference" for item in task.pending_inputs)):
-            try:
-                self._check_task(context, task)
-                self._require_editable(task, resume=True)
-                if arguments.task_id != task.task_id:
-                    raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
-                return self._advance(context, self._merge(task, self._changes(arguments)), task)
-            except BankingError as failure:
-                return rejected(context, self.tool, failure.error)
-        return super().resume(context, task, arguments)
 
     def _merge(self, task, changes):
         if changes.get("query_type") in {"TOTAL", "LIST"}:
@@ -480,35 +443,34 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         "transfer_method": ("resolved_source_account_id", "resolved_destination_reference_id"),
     }
 
+    def _advance(self, context, draft, original):
+        raw = draft.data.amount
+        amount_rial = normalize_amount(raw).amount_rial if raw is not None else None
+        draft = draft.model_copy(update={"data": draft.data.model_copy(update={"amount_rial": amount_rial})})
+        return super()._advance(context, draft, original)
+
     def _merge(self, task, changes):
+        collection = task.data.destination_collection
+        reference = changes.get("recipient")
+        if collection is not None and reference is not None and reference != task.data.recipient:
+            kind = synthetic_destination_type(reference)
+            if kind is not None or not eligible_reference_text(reference):
+                # Collect synthetic details without treating them as a verified destination.
+                valid = kind is not None and (collection.qualifier is None or kind == collection.qualifier)
+                collection = DestinationCollection(
+                    qualifier=(collection.qualifier or kind) if valid else collection.qualifier,
+                    status="VALIDATION_UNAVAILABLE" if valid else "INVALID_DETAILS",
+                    synthetic_reference=reference if valid else None,
+                )
+                changes = {key: value for key, value in changes.items() if key != "recipient"}
+            else:
+                collection = None
         previous_method, next_method = task.data.transfer_method, changes.get("transfer_method")
         if (previous_method and next_method
                 and transfer_source_type(previous_method) != transfer_source_type(next_method)
-                and changes.get("source", task.data.source) == task.data.source):
+                and "source" not in changes):
             changes = {**changes, "source": None}
         draft = super()._merge(task, changes)
-        if "recipient" in changes and changes["recipient"] != task.data.recipient:
-            return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": None})})
-        return draft
-
-    def _merge_resume(self, task, changes):
-        collection = task.data.destination_collection
-        reference = changes.get("recipient")
-        if (collection is None or reference is None or reference == task.data.recipient
-                or any(item.field == "recipient" and item.reason == "ALTERNATIVE_SELECTION"
-                       for item in task.pending_inputs)):
-            return super()._merge_resume(task, changes)
-        # Resolve the pending field without replacing the name or creating a banking identity.
-        kind = synthetic_destination_type(reference)
-        if kind is None and eligible_reference_text(reference):
-            return super()._merge_resume(task, changes)
-        valid = kind is not None and (collection.qualifier is None or kind == collection.qualifier)
-        collection = DestinationCollection(
-            qualifier=(collection.qualifier or kind) if valid else collection.qualifier,
-            status="VALIDATION_UNAVAILABLE" if valid else "INVALID_DETAILS",
-            synthetic_reference=reference if valid else None,
-        )
-        draft = self._merge(task, {key: value for key, value in changes.items() if key != "recipient"})
         return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": collection})})
 
     def _transfer_source(self, context, method, reference, *, diagnostics=True):

@@ -12,7 +12,7 @@ from .reference_resolution import ReferenceResolution
 from .state import ConfirmationState, TaskRevision, TaskState
 from .tools import (
     BalanceInput, ConversationInput, ConversationResultData, ConversationType, InstallmentPaymentInput, LoanInquiryInput,
-    MoneyTransferInput, TaskChanges, ToolRegistry, ToolResult, ToolResultData, ToolResultStatus,
+    MoneyTransferInput, ToolRegistry, ToolResult, ToolResultData, ToolResultStatus,
 )
 
 
@@ -83,10 +83,6 @@ class BaseWorkflow(Protocol):
     def start(self, context: WorkflowContext, arguments: BankingInput) -> WorkflowResult: ...
 
     def resume(self, context: WorkflowContext, task: TaskState, arguments: BankingInput) -> WorkflowResult: ...
-
-
-class AmendableWorkflow(Protocol):
-    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges) -> WorkflowResult: ...
 
 
 class ConfirmableWorkflow(Protocol):

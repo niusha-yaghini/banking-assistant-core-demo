@@ -156,8 +156,10 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
     for task in eligible.values():
         fields = {name: getattr(task.data, name) for name in EDITABLE_PARAMETERS[task.tool]}
         pending = {item.field: item.reason for item in task.pending_inputs}
-        unresolved = set(pending) | {name for name, change in task.latest_field_changes().items()
-                                     if change.status != "VALIDATED"}
+        latest = task.latest_field_changes()
+        unresolved = (set(pending) - latest.keys()) | {
+            name for name, change in latest.items() if change.status in {"UNRESOLVED", "INVALID"}
+        }
         candidates = {name: value for name, value in fields.items() if value is not None and name in unresolved}
         collected = {name: value for name, value in fields.items() if value is not None and name not in unresolved}
         changes = [ContextStateChange(
@@ -165,7 +167,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             changes={name: ContextFieldChange(value=change.value, status=change.status)
                      for name, change in entry.changes.items()},
         ) for entry in task.model_state_changes()]
-        tools = ["update_task", "cancel_task"]
+        tools = ["cancel_task"]
         if task.status != TaskStatus.AWAITING_CONFIRMATION:
             tools.insert(0, task.tool)
         elif (task.confirmation is not None and task.confirmation.consumed_at is None
@@ -180,7 +182,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
                             and (task.tool != "balance" or name != "query_type")
                             and (task.tool != "loan_inquiry" or name in pending)],
             unresolved_fields=[name for name in fields if name in candidates
-                               or (name in pending and not pending[name].startswith("MISSING"))],
+                               or (fields[name] is None and name in pending and not pending[name].startswith("MISSING"))],
             awaiting_fields=list(pending),
             pending_inputs=[ContextPendingInput(field=name, reason=reason) for name, reason in pending.items()],
         ))

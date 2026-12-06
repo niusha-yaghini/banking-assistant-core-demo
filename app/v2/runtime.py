@@ -306,7 +306,7 @@ class AgentRuntime:
                     if result is not None:
                         historical = None
                         if task is not None:
-                            historical = args.historical_values(task) if call.name == "update_task" else {
+                            historical = {
                                 field: entry for field in EDITABLE_PARAMETERS[task.tool]
                                 if (value := getattr(args, field, None)) is not None
                                 and (entry := task.historical_value(field, value)) is not None
@@ -444,14 +444,9 @@ class AgentRuntime:
     @staticmethod
     def _contains_private_destination_output(response, state):
         for call in response.tool_calls:
-            arguments = call.arguments
-            if call.name == "update_task":
-                arguments = arguments.get("changes")
-                if not isinstance(arguments, dict):
-                    continue
-            elif call.name != "money_transfer":
+            if call.name != "money_transfer":
                 continue
-            reference = arguments.get("recipient")
+            reference = call.arguments.get("recipient")
             if isinstance(reference, str) and contains_private_destination_number(reference):
                 return True
         collecting = any(

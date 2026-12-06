@@ -46,7 +46,7 @@ def _introduced(words, start):
     return any(start >= len(prefix) and words[start - len(prefix):start] == prefix for prefix in _INTRODUCERS)
 
 
-def transfer_method_span(message: str, proposed: TransferMethod, *, awaiting: bool, amendment: bool):
+def transfer_method_span(message: str, proposed: TransferMethod):
     """Return only an original span for the proposed enum, or a bounded reason."""
     if len(message) > 4000:
         return None, "method_comparison_limit"
@@ -71,13 +71,8 @@ def transfer_method_span(message: str, proposed: TransferMethod, *, awaiting: bo
     while trimmed and words[trimmed - 1] in {".", "!", "\n", "\r"}:
         trimmed -= 1
     before, after = words[:start], words[end:trimmed]
-    if amendment:
-        if (before not in {("روش", "انتقال", "را", "به"), ("روش", "انتقال", "رو", "به")}
-                or after not in {("تغییر", "بده"), ("عوض", "کن")}):
-            return None, "method_amendment_not_explicit"
-        category = "explicit_method_amendment"
-    elif awaiting and not after and (not before or before in _INTRODUCERS):
-        category = "pending_method_answer"
+    if not before and not after:
+        category = "method_label"
     else:
         left = next((i + 1 for i in range(start - 1, -1, -1) if words[i] in _CLAUSE_BREAK), 0)
         right = next((i for i in range(end, trimmed) if words[i] in _CLAUSE_BREAK), trimmed)

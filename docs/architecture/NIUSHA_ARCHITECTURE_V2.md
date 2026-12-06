@@ -16,7 +16,7 @@ This document consolidates the eight groups of ten architectural principles agre
 1. Purpose, scope and non-goals
 2. Architectural overview and dependency boundaries
 3. Canonical input and intelligence contracts
-4. Tool framework and eight registered tools
+4. Tool framework and seven registered tools
 5. Hybrid task management and lifecycle
 6. Runtime orchestration and multiple calls
 7. Validation and confirmation protocol
@@ -167,7 +167,6 @@ Use composition to inject workflows and services. The abstract base must remain 
 | `money_transfer` | MoneyTransferTool | optional `task_id`, `amount`, `recipient`, `transfer_method`, `source` | Start or complete transfer preparation |
 | `installment_payment` | InstallmentPaymentTool | optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` | Start or complete installment preparation |
 | `loan_inquiry` | LoanInquiryTool | optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` | Read loans, recorded debt, and installment details or status |
-| `update_task` | UpdateTaskTool | `task_id`, optional typed `changes`, optional field-to-revision `restore` | Explicit correction or restoration of task parameters |
 | `confirm_task` | ConfirmTaskTool | `task_id` | Propose confirmation of a previously presented operation |
 | `cancel_task` | CancelTaskTool | `task_id` | Request cancellation of a cancellable operation |
 | `conversation` | ConversationTool | `type` | Publish a deterministic routine social or capability response |
@@ -188,11 +187,11 @@ Tool input required fields are not workflow completion requirements. A banking t
 
 A recipient phrase such as «به کارت علی» does not by itself select the card-to-card rail under the agreed Niusha semantics. «کارت به کارت کن برام» in the appropriate context does. Do not infer a rail merely from the destination noun. Enum constraints do not prove the selection is grounded. The precise evidence contract for semantic enums remains OPEN; see §7.
 
-`update_task` requires a nonempty change or restoration. The backend selects the editable schema from the bound task and rejects overlapping fields. Restoration reads prior committed parameter revisions on that same task. It reuses recorded evidence and revalidates against current dependencies and banking rules. An unresolved historical value requires fresh clarification. Neither changes nor restoration transfer prior confirmation or execution authority.
+Each banking tool accepts editable parameters directly. Omit `task_id` for a new task. Supply the original tool and exact editable task ID to apply changes or request alternatives with `clarify`. Intelligence selects historical values from `state_changes` and passes the exact value as a normal parameter. The backend checks the provenance and revalidates dependencies. An unresolved historical value still requires clarification.
 
 The task transition records changed parameter values and validation statuses with revision, request, evidence, and restoration provenance. The model sees pending candidates separately and up to three prior entries per field on actionable tasks. During collection, the business tool can replace a candidate in a pending field. Financial confirmation remains choice-only.
 
-Actionable tasks show current selections and scoped alternatives derived from current banking data. Intelligence may amend with an exact advertised value or use `update_task.clarify` to ask for the current choices for one field. A recoverable rejection leaves the task editable. An amendment must pass normal preparation and receive new authorization. Eligible installment funding choices group cards and accounts by authoritative account ID, while an explicit card reference retains its card identity.
+Actionable tasks show current selections and scoped alternatives derived from current banking data. Intelligence may send an exact advertised value or use the business tool's `clarify` field. A recoverable rejection leaves the task editable. A change must pass normal preparation and receive new authorization. Eligible installment funding choices group cards and accounts by authoritative account ID, while an explicit card reference retains its card identity.
 
 ### 4.3 Common ToolResult
 
@@ -224,7 +223,7 @@ Tool result status is separate from transport status, call processing status and
 
 ## 5. Hybrid task management (method C)
 
-This is the agreed choice, not an optional variant. Banking tools start and resume tasks and fill missing or ambiguous information. `update_task` is used for explicit amendments to already resolved data. `confirm_task` and `cancel_task` handle explicit lifecycle requests. All delegate to the same underlying workflow for the task.
+Banking tools start and resume tasks, fill or replace parameter values, and clarify ambiguity. `confirm_task` and `cancel_task` handle explicit lifecycle requests. All delegate to the underlying workflow for the task.
 
 | Call / situation | Runtime action |
 |---|---|
@@ -232,7 +231,7 @@ This is the agreed choice, not an optional variant. Banking tools start and resu
 | Banking tool without ID and clearly new operation | Create new task |
 | Banking tool without ID responding to a specific pending question | Bind only if reference is reliably established by context and allowed arguments; otherwise clarify |
 | Several plausible tasks or unclear new-versus-existing request | Ask which operation; no arbitrary merge |
-| Explicit amendment | `update_task`; validate editable fields and invalidate prior confirmation |
+| Explicit amendment | Original banking tool with `task_id`; validate editable fields and invalidate obsolete preparation |
 | Explicit confirmation | `confirm_task`; independent checks in §7 |
 | Cancellation before execution | `cancel_task`; verify target and lifecycle |
 | Invalid, foreign, terminal or stale task reference | Reject or request valid clarification; do not reopen implicitly |
@@ -451,7 +450,7 @@ For missing source, select only a trusted explicitly configured/default source i
 | 3 | کارت به کارت کن برام | money_transfer(task_id=T1, transfer_method=CARD_TO_CARD) | Resolve method, obtain required source if needed; prepare confirmation only when complete |
 | 4 | آره انجام بده | confirm_task(task_id=T1) | Only with matching presented summary and valid approval: one simulated write |
 
-Assume a valid default source, unique recipient, supported simulated rail and sufficient funds; otherwise more clarification turns occur. Each turn uses exactly one model generation in normal operation. An explicit correction «نه، برای مریم بفرست» uses `update_task` and must create a new summary, not execute. «بیخیال» uses `cancel_task` when target and lifecycle are clear. This is a target behavior, not a tested output of the installed model.
+Assume a valid default source, unique recipient, supported simulated rail and sufficient funds; otherwise more clarification turns occur. Each turn uses exactly one model generation in normal operation. An explicit correction «نه، برای مریم بفرست» uses the original banking tool with the editable task ID and must prepare a new summary before execution. «بیخیال» uses `cancel_task` when target and lifecycle are clear. This is a target behavior, not a tested output of the installed model.
 
 ### 9.2 Illustrative multi-tool request
 
@@ -723,7 +722,7 @@ The high-level architecture, eight principle groups, hybrid method C, parallel V
 | ID | Open decision | Target phase |
 |---|---|---|
 | O-01 | Actual repo package paths, reuse candidates, explicit V1/V2 selector and config integration | V2.0–1 |
-| O-02 | Exact typed schemas, nullable/omitted input behavior, update_task change representation and result enum names | V2.1 |
+| O-02 | Exact typed schemas, nullable/omitted input behavior, business-tool parameter representation and result enum names | V2.1 |
 | O-03 | Model-facing enum evidence contract, independent semantic validation without sentence-wide pattern matching, written-number support | V2.1–3 |
 | O-04 | Banking API signatures, fixture reset, seed customers, mock fees/limits, default source, installment selection rules | V2.2–3 |
 | O-05 | New-versus-existing task reference policy and multiple outstanding questions; conservative Task Focus binding | V2.3–4 |

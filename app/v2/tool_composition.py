@@ -14,7 +14,7 @@ from .tools import (
     InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryResultData, MoneyTransferInput, OutputT, TaskActionResultData, TaskReferenceInput,
     ToolRegistry, TransferResultData,
-    UpdateTaskInput, initial_registry,
+    initial_registry,
 )
 from .workflows import ConversationWorkflow, VerifiedApproval, WorkflowContext, WorkflowResult
 
@@ -87,15 +87,7 @@ class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
             return _invalid(context, self.name, ErrorCategory.INVALID_TASK_REFERENCE,
                             "TASK_UNAVAILABLE", "The task is unavailable.")
         workflow = next(item for item in self.workflows if item.tool == task.tool)
-        if self.action == "amend":
-            try:
-                changes = arguments.amendment(task)
-            except ValueError:
-                return _invalid(context, self.name, ErrorCategory.INVALID_ARGUMENTS,
-                                "INVALID_AMENDMENT_PARAMETERS", "Invalid amendment parameters.")
-            result = (workflow.clarify_alternative(context, task, arguments.clarify) if arguments.clarify
-                      else workflow.amend(context, task, changes))
-        elif self.action == "cancel":
+        if self.action == "cancel":
             result = workflow.cancel(context, task)
         else:
             if isinstance(workflow, (BalanceWorkflow, LoanInquiryWorkflow)):
@@ -110,10 +102,6 @@ class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
         elif isinstance(data, (TransferResultData, InstallmentResultData)):
             data = TaskActionResultData(execution=data.execution)
         return result.model_copy(update={"result": result.result.model_copy(update={"tool": self.name, "data": data})})
-
-
-class UpdateTaskTool(_TaskTool[UpdateTaskInput]):
-    action = "amend"
 
 
 class ConfirmTaskTool(_TaskTool[TaskReferenceInput]):
@@ -144,7 +132,6 @@ def build_tool_registry(banking: BankingService) -> ToolRegistry:
         "money_transfer": (MoneyTransferTool, workflows[1]),
         "installment_payment": (InstallmentPaymentTool, workflows[2]),
         "loan_inquiry": (LoanInquiryTool, workflows[3]),
-        "update_task": (UpdateTaskTool, workflows),
         "confirm_task": (ConfirmTaskTool, workflows),
         "cancel_task": (CancelTaskTool, workflows),
         "conversation": (ConversationTool, ConversationWorkflow(registry)),

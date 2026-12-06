@@ -10,11 +10,11 @@ from .banking import ExecutionStatus
 from .contracts import ErrorCategory, StructuredError
 from .state import (
     EDITABLE_PARAMETERS, ConfirmationState, StateFieldChange, TaskStateChange, SessionState, TaskFocus, TaskState,
-    TaskStatus as Status,
+    TaskStatus as Status, TransferTaskData,
 )
 
 EDITABLE = {Status.CREATED, Status.COLLECTING_INFORMATION, Status.VALIDATING, Status.AWAITING_CONFIRMATION}
-MANAGEMENT = {"update_task", "cancel_task", "confirm_task"}
+MANAGEMENT = {"cancel_task", "confirm_task"}
 
 
 def error(category, code, message):
@@ -38,35 +38,21 @@ def preflight(state, calls, registry):
             continue
         try:
             args = tool.validate_arguments(call.arguments)
-        except ValidationError as failure:
-            fields = ", ".join(".".join(str(part) for part in item["loc"] if isinstance(part, int)
-                                       or part in {"task_id", "changes", "clarify"})
-                               or "arguments" for item in failure.errors()[:3])
+        except ValidationError:
             yield call, None, None, error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_ARGUMENTS",
-                                          f"اطلاعات ابزار نامعتبر است. ({fields})" if call.name == "update_task"
-                                          else "اطلاعات ابزار نامعتبر است.")
+                                          "اطلاعات ابزار نامعتبر است.")
             continue
         ref = None if call.name in stateless else args.task_id
         task = tasks.get(ref)
-        # A single explicit amendment can proceed, but the paired confirmation is blocked.
-        amend_pair = call.name == "update_task" and sorted(targets[ref]) == ["confirm_task", "update_task"]
-        if counts[call.call_id] > 1 or (ref is not None and len(targets[ref]) > 1 and not amend_pair):
+        if counts[call.call_id] > 1 or (ref is not None and len(targets[ref]) > 1):
             issue = error(ErrorCategory.STATE_CONFLICT, "BATCH_CONFLICT", "درخواست‌های این کار با هم ناسازگارند.")
         elif ref is not None and (task is None or task.status not in EDITABLE
                                   or (call.name not in MANAGEMENT
                                       and (task.tool != call.name or task.status == Status.AWAITING_CONFIRMATION))
                                   or (call.name == "confirm_task" and task.status != Status.AWAITING_CONFIRMATION)):
             issue = error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "این کار در دسترس نیست.")
-        elif ref is None and any(item.tool == call.name and item.status in EDITABLE for item in tasks.values()):
-            issue = error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_REFERENCE_REQUIRED", "مشخص کنید منظورتان کدام کار است.")
         else:
             issue = None
-        if issue is None and call.name == "update_task":
-            try:
-                args.amendment(task)
-            except ValueError:
-                issue = error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMENDMENT_PARAMETERS",
-                              "پارامتر انتخاب‌شده برای این کار معتبر نیست.")
         yield call, args, task, issue
 
 
@@ -100,8 +86,19 @@ def _state_change(previous, proposed, result, context, revision, historical):
             status = latest.status
         elif field in pending:
             status = "UNRESOLVED"
-        elif proposed.status in {Status.AWAITING_CONFIRMATION, Status.COMPLETED} or (
-            field in resolutions and resolutions[field].status == "RESOLVED"
+        elif (
+            (field in resolutions and resolutions[field].status == "RESOLVED")
+            or field in {"query_type", "source_type", "installment_status"}
+            or (isinstance(proposed.data, TransferTaskData) and (
+                (field == "amount" and proposed.data.amount_rial is not None)
+                or (field == "transfer_method" and evidence is not None and evidence.value == value)
+            ))
+            or (getattr(proposed.data, {
+                "recipient": "resolved_destination_reference_id", "source": "resolved_source_account_id",
+                "source_reference": ("resolved_account_id" if proposed.tool == "balance"
+                                     else "resolved_source_account_id"),
+                "loan_reference": "resolved_loan_id", "installment_reference": "resolved_installment_id",
+            }.get(field, ""), None) is not None)
         ):
             status = "VALIDATED"
         elif latest and latest.value == value and proposed.status in {

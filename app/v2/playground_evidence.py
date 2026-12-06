@@ -24,8 +24,7 @@ from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .recent_references import ground_contextual_argument
 from .tools import (
-    BalanceInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput, TransferChanges,
-    UpdateTaskInput,
+    BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
 )
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
 from .task_alternatives import advertised_option, field_alternatives
@@ -186,7 +185,7 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
     # The model selects a concrete prior value. The backend checks that this exact
     # accepted value is in the task's model-visible log and retains its provenance.
     # No interpretation of the current sentence or a guessed revision is needed.
-    if task is not None and (getattr(args, "tool", None) or _CONTINUATION_TOOLS.get(type(args))) == task.tool and (
+    if task is not None and _CONTINUATION_TOOLS.get(type(args)) == task.tool and (
         task.session_id, task.customer_id
     ) == (request.context.session_id, request.context.customer_id):
         entry = task.historical_value(field, value)
@@ -225,11 +224,7 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
                                  request_id=request.context.request_id, source="span"), span, "matched"
         return None, None, "ambiguous_amount_evidence" if spans else "no_literal_span"
     if field == "transfer_method":
-        span, reason = transfer_method_span(
-            request.message, value, amendment=isinstance(args, TransferChanges),
-            awaiting=bool(task and task.tool == "money_transfer"
-                          and any(p.field == field for p in task.pending_inputs)),
-        )
+        span, reason = transfer_method_span(request.message, value)
         if span is None:
             return None, None, reason
     elif field == "recipient" and synthetic_destination_type(value) is not None:
@@ -256,7 +251,7 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
             span, reason = source_span(request, value, None, field=field,
                                        read_only=isinstance(args, LoanInquiryInput), loan_reference=loan_reference)
         source_type = None
-        if field == "source" and isinstance(args, (MoneyTransferInput, TransferChanges)):
+        if field == "source" and isinstance(args, MoneyTransferInput):
             method = task.data.transfer_method if task else None
             if args.transfer_method is not None and _argument_evidence(request, args, task, "transfer_method")[0]:
                 method = args.transfer_method
@@ -386,7 +381,7 @@ def _prior_evidence(task, field):
     return evidence if evidence is not None and getattr(task.data, field, None) == evidence.value else None
 
 
-def _stage_established(request, arguments, task, bank, *, selected=None):
+def _stage_established(request, arguments, task, bank, *, selected):
     if task is not None and (
         (task.customer_id, task.session_id) != (request.context.customer_id, request.context.session_id)
         or arguments.task_id != task.task_id or _CONTINUATION_TOOLS.get(type(arguments)) != task.tool
@@ -422,16 +417,7 @@ def _stage_established(request, arguments, task, bank, *, selected=None):
                 reason = ("pending_field" if any(p.field == field for p in task.pending_inputs)
                           else "no_matching_prior_evidence")
                 policy[field] = {"classification": "unresolved", "proposed_value": proposed, "reason": reason}
-                if not selected:
-                    policy[field]["prior_evidence_reason"] = reason
             continue
-        if field == "transfer_method" and selected is None:
-            # Ordinary method staging still owns conflicts and reaffirmation.
-            if proposed != previous:
-                continue
-            span, reason = transfer_method_span(request.message, proposed, amendment=False, awaiting=False)
-            if span is None and reason != "no_method_mention":
-                continue
         if field == "source" and task.data.transfer_method is not None:
             span = _source_span(request.message, proposed, reference=True, possessive=True)
             if span and conflicting_source_type(
@@ -492,18 +478,16 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         return replace(staged, arguments=effective, argument_policy=policy, error=issue)
     if current_interaction.get() is not None:
         return StagedArguments(arguments, (), (), (), error=_interaction_error())
-    amendment = isinstance(arguments, UpdateTaskInput)
-    if not amendment and type(arguments) not in _CONTINUATION_TOOLS:
+    if not isinstance(arguments, BusinessTaskInput):
         return None
-    changes = arguments.new_changes(task) if amendment else arguments
-    values = arguments.new_values() if amendment else arguments.model_dump(exclude={"task_id"}, exclude_none=True)
+    values = arguments.parameter_values()
     grounded, unresolved, observations, policy, canonical = [], [], {}, {}, {}
     for field, value in values.items():
         if field not in (*_RAW_FIELDS, "transfer_method"):
             continue
-        evidence, span, reason = _argument_evidence(request, changes, task, field, source_span=source_span)
+        evidence, span, reason = _argument_evidence(request, arguments, task, field, source_span=source_span)
         prior = _prior_evidence(task, field)
-        advertised = amendment and field != "amount" and advertised_option(request.context, task, field, value)
+        advertised = field != "amount" and advertised_option(request.context, task, field, value)
         observations[field] = _observation(evidence, span, reason)
         needs_reaffirmation = field == "transfer_method" and task is not None and any(
             item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
@@ -529,9 +513,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         policy[field] = {"classification": classification, "proposed_value": value,
                          "effective_value": canonical.get(field, value), "reason": reason}
     if canonical:
-        effective = changes.model_copy(update=canonical)
-        arguments = (arguments.model_copy(update={"changes": arguments.changes.model_copy(update=canonical)})
-                     if amendment else effective)
+        arguments = arguments.model_copy(update=canonical)
     return StagedArguments(arguments, tuple(grounded), (), tuple(unresolved), observations, argument_policy=policy)
 
 
@@ -579,27 +561,18 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     evidence = {field: item for field, item in previous.items() if getattr(data, field, None) == item.value}
     if proposed.status == TaskStatus.CANCELLED:
         return evidence
-    args = arguments.new_changes(old) if isinstance(arguments, UpdateTaskInput) else arguments
-    if isinstance(arguments, UpdateTaskInput):
-        for field, value in arguments.new_values().items():
-            if value != getattr(data, field, None):
-                continue
-            item = None
-            if field in (*_RAW_FIELDS, "transfer_method"):
-                item, _, _ = _argument_evidence(request, args, old, field)
-            if item is not None and item.value == value:
-                evidence[field] = item
-            elif field != "amount" and advertised_option(request.context, old, field, value):
-                evidence[field] = FieldEvidence(
-                    value=value, original=request.message, request_id=request.context.request_id, source="alternative",
-                )
     chosen = bound(request)
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field in evidence and not (chosen and chosen.field == field):
             continue
-        item, _, _ = _argument_evidence(request, args, old, field, source_span=(
-            None if isinstance(arguments, UpdateTaskInput) else source_span
-        ))
-        if item and getattr(data, field, None) == item.value:
+        value = getattr(arguments, field, None)
+        if value is None or value != getattr(data, field, None):
+            continue
+        item, _, _ = _argument_evidence(request, arguments, old, field, source_span=source_span)
+        if item and value == item.value:
             evidence[field] = item
+        elif not chosen and field != "amount" and advertised_option(request.context, old, field, value):
+            evidence[field] = FieldEvidence(
+                value=value, original=request.message, request_id=request.context.request_id, source="alternative",
+            )
     return evidence

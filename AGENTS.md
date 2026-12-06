@@ -21,7 +21,7 @@ Every banking tool delegates to a deterministic workflow. The backend checks str
 
 Accepting Intelligence output and publishing response text are separate decisions. Publish typed conversation outcomes first, then authoritative banking outcomes and errors. Keep accompanying model text in diagnostics under existing privacy controls. For unrestricted answer-only text, use the conservative structural fallback and retain the exact unsupported-response convention.
 
-The eight-tool registry includes stateless `conversation`. Intelligence alone selects its enum. The workflow uses localized output templates and registered capability labels without reading user text or banking data. Keep task IDs, approvals, and state transitions out of stateless invocations. Ollama can decode ordered native call lists, and the runtime dispatches independent calls from one inference with existing conflict and authorization safeguards. Treat the configured model's multi-call generation reliability as unverified.
+The seven-tool registry includes stateless `conversation`. Intelligence alone selects its enum. Each banking tool starts a task or uses its exact editable task ID to fill or replace parameters, reuse values from `state_changes`, or request field alternatives. Keep confirmation and cancellation separate. Keep task IDs, approvals, and transitions out of stateless invocations. Dispatch independent native calls from one inference with existing conflict and authorization safeguards.
 
 ## Current Architecture
 
@@ -92,7 +92,7 @@ Identify the current intent before checking slot completeness. A supported banki
 
 ## Coding Conventions
 
-V2 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate the eight native tool definitions from the strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
+V2 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate the seven native tool definitions from the strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
 
 Omitted or null model inputs supply no new value, and amendments require a non-null editable field. The backend owns customer identity, task/revision binding, confirmation, and execution. Keep call processing, tool result, task lifecycle, and banking outcome separate. V2.1 tool declarations remain non-executable. Keep V1 wiring intact.
 
@@ -208,7 +208,7 @@ V2.7.3.1 directs the model to call registered tools for supported banking reques
 
 V2.7.3.3 stages Playground argument evidence before ordinary collection. Omit unresolved candidates from workflow input and retain the original proposal in the trace. Keep stale choices, amendments, task binding, and approval checks strict. Require grounded prepared terms before publishing a confirmation. Resolve account aliases only within scoped candidates and keep execution safeguards independent of collection.
 
-V2.7.3.4 documents continuation and correction in the registry and typed parameter descriptions. Use the original banking tool and task ID for pending answers and offered choices. Reserve `update_task` guidance for explicit corrections to established values. Keep confirmation and cancellation separate, and preserve interaction mismatch rejection. Descriptive guidance has no effect on authorization, and model compliance remains unverified.
+Use the original banking tool for pending answers, offered choices, and corrections to an editable task. Preserve bound interaction mismatch rejection and independent authorization.
 
 V2.7.3.5 keeps actionable task IDs in projected State and separates collected values from pending fields. Preserve scoped selected interaction details and mask confirmation codes only in historical chat. Project Tools History as compact outcomes without correlation IDs or superseded questions. Keep complete stored records accessible separately in authorized diagnostics. An incorrect model-supplied task ID still fails preflight.
 
