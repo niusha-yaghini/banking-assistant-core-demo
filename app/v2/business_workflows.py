@@ -400,6 +400,7 @@ class _FinancialWorkflow(_BankingWorkflow):
     ) -> WorkflowResult:
         operation = PreparedOperation(
             operation_id=f"OP:{draft.task_id}:{context.request.request_id}:{context.call_id}", arguments=args, fee_rial=fee,
+            condition=draft.condition.predicate if draft.condition is not None else None,
         )
         waiting = draft.model_copy(update={"status": TaskStatus.AWAITING_CONFIRMATION, "prepared_operation": operation})
         return _result(context, self.tool, ToolResultStatus.NEEDS_CONFIRMATION, task=waiting, original=original,

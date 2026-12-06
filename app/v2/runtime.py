@@ -285,13 +285,14 @@ class AgentRuntime:
                 tool = self.registry.get(call.name)
                 stateless = tool.metadata.effect == "stateless"
                 new_id = uuid4().hex if task is None and not stateless else None
+                diagnostic = trace.stages["preflight"][index]
                 try:
-                    diagnostic = trace.stages["preflight"][index]
                     result, issue = self._invoke_workflow(
                         request, call, args, task, new_id, tool, diagnostic,
                         stage=staged_by_index.get(index), evaluation=evaluation, waiting=waiting,
                     )
                     if result is not None:
+                        diagnostic["invocation_stage"] = "state_transition"
                         historical = None
                         if task is not None:
                             historical = {
@@ -303,9 +304,12 @@ class AgentRuntime:
                             state, task, result, context, message_id, self.clock(), new_task_id=new_id,
                             historical=historical,
                         )
-                except Exception:
+                except Exception as failure:
+                    self._record_invocation_failure(diagnostic, failure)
                     result = None
                     issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش این ابزار انجام نشد.")
+                finally:
+                    diagnostic.pop("invocation_stage", None)
             if issue and issue.code == "CONDITION_NOT_MET" and evaluation is not None:
                 notices.append(self._condition_notice(evaluation, include_balance=args.condition is None))
             elif issue:
@@ -408,14 +412,17 @@ class AgentRuntime:
         context = request.context
         stateless = tool.metadata.effect == "stateless"
         issue = None
+        diagnostic["invocation_stage"] = "workflow_invocation"
         diagnostic["effective_arguments"] = args.model_dump(mode="json", exclude_none=True)
         result = tool.invoke(
             args.model_copy(update={"condition": None}) if getattr(args, "condition", None) else args,
             context, call_id=call.call_id, task=task, new_task_id=new_id,
             **({"pending_condition": waiting} if waiting is not None else {}),
         )
+        diagnostic["invocation_stage"] = "workflow_result"
         self._check_result(call, result)
         if evaluation is not None and result.proposed_task is not None:
+            diagnostic["invocation_stage"] = "condition_binding"
             proposed = result.proposed_task
             summary = result.prepared_summary
             operation = None
@@ -438,12 +445,14 @@ class AgentRuntime:
                 item.model_dump(mode="json", exclude_none=True) for item in result.reference_resolutions
             ]
         if record_evidence and self.record_evidence is not None and result.proposed_task is not None:
+            diagnostic["invocation_stage"] = "evidence_recording"
             proposed = result.proposed_task
             evidence = self.record_evidence(request, args, task, proposed)
             result = result.model_copy(update={
                 "proposed_task": with_task(proposed, evidence=evidence),
             })
         if evaluation is not None and result.proposed_task is not None:
+            diagnostic["invocation_stage"] = "relational_evidence"
             proposed = result.proposed_task
             resolution = next((item for item in reversed(result.reference_resolutions)
                                if item.field == "source" and item.status == "RESOLVED"), None)
@@ -464,6 +473,7 @@ class AgentRuntime:
         if result.proposed_task is not None and result.proposed_task.tool in {"money_transfer", "installment_payment"}:
             diagnostic["preparation_eligible"] = False
             if result.prepared_summary is not None:
+                diagnostic["invocation_stage"] = "preparation_validation"
                 proposed = result.proposed_task
                 if self.validate_preparation is not None:
                     issue = self.validate_preparation(proposed)
@@ -496,6 +506,25 @@ class AgentRuntime:
                     else:
                         result = None
         return result, issue
+
+    @staticmethod
+    def _record_invocation_failure(diagnostic, failure):
+        details = {"stage": diagnostic.get("invocation_stage", "workflow_invocation")}
+        if isinstance(failure, ValidationError):
+            details["kind"] = "contract_validation"
+            errors = failure.errors(include_url=False, include_input=False)
+            details["error_count"] = len(errors)
+            if any(
+                type(item.get("ctx", {}).get("error")) is ValueError
+                and item["ctx"]["error"].args == ("The prepared operation must match the task condition.",)
+                for item in errors
+            ):
+                details["reason"] = "PREPARED_CONDITION_MISMATCH"
+        else:
+            kinds = {AttributeError: "attribute_error", TypeError: "type_error", ValueError: "value_error",
+                     KeyError: "key_error", BankingError: "banking_error"}
+            details["kind"] = kinds.get(type(failure), "unexpected_exception")
+        diagnostic["invocation_failure"] = details
 
     def _funding_choices(self, context, task, field):
         if field not in {"source", "source_reference"}:
@@ -618,12 +647,16 @@ class AgentRuntime:
                     self.registry.get(call.name), diagnostic, evaluation=evaluation, record_evidence=False,
                 )
                 if result is not None and result.proposed_task is not None:
+                    diagnostic["invocation_stage"] = "state_transition"
                     state = apply_transition(state, task, result, context, message_id, self.clock())
                     diagnostic["workflow_status"] = result.result.status.value
                     outcomes.append(result)
                     continue
-            except Exception:
+            except Exception as failure:
+                self._record_invocation_failure(diagnostic, failure)
                 issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش انتقال انجام نشد.")
+            finally:
+                diagnostic.pop("invocation_stage", None)
             if issue:
                 issues.append(issue)
             elif result is not None:
