@@ -98,6 +98,8 @@ def export_attempt(record, trace, transport, *, submitted):
     selected = (stages.get("logical_context", {}).get("state", {}).get("selected_interaction") or None)
     if "reconciliation" in stages:
         interaction = "reconciliation"
+    elif selected and selected.get("interaction_type") == "cancellation":
+        interaction = "cancellation"
     elif ((selected and (selected.get("interaction_type") == "confirmation" or selected.get("field") == "confirm"))
           or stages.get("logical_context", {}).get("state", {}).get("confirmation_target")):
         interaction = "confirmation"

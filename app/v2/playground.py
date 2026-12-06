@@ -206,11 +206,14 @@ class Playground:
         task = next((task for task in state.tasks if task.task_id == item.task_id), None)
         if task is None or task.revision != item.revision:
             return False
-        if item.field == "confirm":
+        if item.field in {"confirm", "cancel"}:
             binding = task.confirmation
+            now = datetime.now(UTC)
             return bool(
                 binding and task.status == TaskStatus.AWAITING_CONFIRMATION and binding.consumed_at is None
-                and binding.presented_at <= datetime.now(UTC) < binding.expires_at
+                and binding.presented_at <= now and (item.field == "cancel" or now < binding.expires_at)
+                and task.prepared_operation == binding.prepared_operation
+                and (binding.session_id, binding.customer_id) == (state.session_id, state.customer_id)
                 and binding.assistant_message_id == item.message_id and binding.confirmation_id == item.value
                 and item.fingerprint == fingerprint(binding.prepared_operation)
             )
@@ -233,15 +236,16 @@ class Playground:
             if binding is None or binding.confirmation_id != reference.confirmation_id:
                 continue
             if binding.assistant_message_id == answer.assistant_message_id:
-                token = token_urlsafe(24)
-                public_code = binding.confirmation_id.translate(str.maketrans("0123456789", "ghijklmnop"))
-                phrase = CONFIRMATION_PHRASE_PREFIX + public_code
-                session.presentations[token] = Interaction(token, task.task_id, task.revision,
-                                                           binding.assistant_message_id, "confirm", phrase,
-                                                           binding.confirmation_id, fingerprint(binding.prepared_operation))
+                for field, label in (("confirm", "تأیید عملیات"), ("cancel", "لغو عملیات")):
+                    token = token_urlsafe(24)
+                    session.presentations[token] = Interaction(
+                        token, task.task_id, task.revision, binding.assistant_message_id, field, label,
+                        binding.confirmation_id, fingerprint(binding.prepared_operation),
+                    )
             else:
                 for token, item in session.presentations.items():
-                    if item.field == "confirm" and item.task_id == task.task_id and item.value == binding.confirmation_id:
+                    if (item.field in {"confirm", "cancel"} and item.task_id == task.task_id
+                            and item.value == binding.confirmation_id):
                         session.presentations[token] = replace(item, display_message_id=answer.assistant_message_id)
         for option in answer.options:
             task = tasks.get(option.task_id)
@@ -277,15 +281,13 @@ class Playground:
             if item is None or item.label != payload.message or not self.is_current(item, state):
                 raise HTTPException(409, detail="STALE_INTERACTION")
         else:
-            item = next((value for value in session.presentations.values()
-                         if value.field == "confirm" and value.label == payload.message), None)
-            if (item is not None and not self.is_current(item, state)) or (
-                item is None and _CONFIRMATION_CODE.fullmatch(payload.message)
-            ):
-                raise HTTPException(409, detail="STALE_INTERACTION")
+            item = None
+        if (any(task.status in _IN_FLIGHT or task.status == TaskStatus.AWAITING_CONFIRMATION for task in state.tasks)
+                and (item is None or item.field not in {"confirm", "cancel"})):
+            raise HTTPException(409, detail="FINANCIAL_CHOICE_REQUIRED")
         context = session.scope(request_id, item)
         marker = current_interaction.set(
-            BoundInteraction(session.session_id, request_id, item, structured=payload.action is not None) if item else None
+            BoundInteraction(session.session_id, request_id, item) if item else None
         )
         try:
             answer = self.runtime.process(AgentRequest(context=context, message=payload.message), context)

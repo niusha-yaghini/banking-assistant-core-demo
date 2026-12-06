@@ -138,6 +138,7 @@ const messages = {
 
 const publicErrors = {
   STALE_INTERACTION: "این گزینه دیگر معتبر نیست. از گزینه‌های فعلی استفاده کنید.",
+  FINANCIAL_CHOICE_REQUIRED: "برای ادامه از گزینه‌های عملیات یا بررسی نتیجه استفاده کنید.",
   SENSITIVE_INPUT: "فقط اطلاعات آزمایشی و غیرمحرمانه وارد کنید.",
   V2_NOT_READY: "مدل برای دریافت پیام آماده نیست. آمادگی مدل را بررسی کنید.",
   V2_SESSION_UNAVAILABLE: "نشست در دسترس نیست. صفحه را دوباره بار کنید.",
@@ -150,6 +151,7 @@ async function api(path, options = {}) {
   const body = await response.json();
   if (!response.ok) {
     const error = new Error(messages[body.detail] || (typeof body.detail === "string" ? body.detail : "Request failed."));
+    error.code = body.detail;
     error.publicMessage = publicErrors[body.detail];
     throw error;
   }
@@ -194,7 +196,8 @@ function visibleText(text) {
     .replace(bankingId, "مرجع ثبت‌شده").replace(confirmationPhrase, "تأیید عملیات");
 }
 
-function confirmationControl(action, task) {
+function confirmationControl(actions, task) {
+  const action = actions[0];
   const card = node("div", null, "confirmation-card");
   const binding = task?.confirmation;
   const operation = binding?.prepared_operation;
@@ -208,22 +211,20 @@ function confirmationControl(action, task) {
     }
     card.append(values);
   }
-  const button = node("button", "تأیید عملیات", "primary");
-  button.type = "button";
-  button.dataset.turnAction = "true";
-  button.addEventListener("click", () => submit(action.text, action.action));
-  const phrase = node("p", action.text, "approval-phrase");
-  phrase.dir = "rtl";
-  phrase.tabIndex = 0;
-  const copy = node("button", "کپی عبارت");
-  copy.type = "button";
-  copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(action.text); }
-    catch { showFeedback("عبارت را از همین بخش انتخاب و کپی کنید."); }
-  });
-  const instructions = node("div");
-  instructions.append(node("p", "برای تأیید با پیام، همین عبارت را بدون تغییر ارسال کنید."), phrase, copy);
-  card.append(button, detail("عبارت تأیید برای ارسال دستی", instructions));
+  const confirm = actions.find((item) => item.field === "confirm");
+  card.append(node("p", confirm ? "عملیات را تأیید یا لغو کنید." : "مهلت تأیید پایان یافته است. عملیات را لغو کنید."));
+  for (const [field, label] of [["confirm", "تأیید عملیات"], ["cancel", "لغو عملیات"]]) {
+    const choice = actions.find((item) => item.field === field);
+    const button = node("button", label, field === "confirm" ? "primary" : undefined);
+    button.type = "button";
+    if (choice) {
+      button.dataset.turnAction = "true";
+      button.addEventListener("click", () => submit(choice.text, choice.action));
+    } else {
+      button.disabled = true;
+    }
+    card.append(button);
+  }
   return card;
 }
 
@@ -291,14 +292,17 @@ function renderState() {
     for (const [taskId, options] of groups) {
       const group = node("div", null, "message-options");
       if (taskNumbers.size > 1) group.append(node("p", "درخواست " + persianNumber.format(taskNumbers.get(taskId)), "option-group-label"));
+      const operationActions = options.filter((action) => action.field === "confirm" || action.field === "cancel");
+      if (operationActions.length) {
+        group.append(confirmationControl(operationActions, tasks.get(taskId)));
+        row.append(group);
+        continue;
+      }
+      if (financialChoicePending()) continue;
       const choices = node("div", null, "actions option-buttons");
       const labels = options.map((action) => visibleText(action.text));
       const occurrences = new Map();
       for (const [index, action] of options.entries()) {
-        if (action.field === "confirm") {
-          group.append(confirmationControl(action, tasks.get(taskId)));
-          continue;
-        }
         const label = labels[index];
         const count = (occurrences.get(label) ?? 0) + 1;
         occurrences.set(label, count);
@@ -518,8 +522,13 @@ async function renderInspection(requestId = null) {
   renderPrimary(trace, inspection.transport);
 }
 
+function financialChoicePending() {
+  return session?.state.tasks.some((task) =>
+    ["AWAITING_CONFIRMATION", "EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status));
+}
+
 function updateControls() {
-  input.disabled = busy || !ready || !session;
+  input.disabled = busy || !ready || !session || financialChoicePending();
   send.disabled = input.disabled;
   reset.disabled = busy || !session;
   discover.disabled = busy;
@@ -595,7 +604,7 @@ async function perform(operation, loading = "Loading…", conversationLoading = 
 }
 
 async function submit(message, action) {
-  if (!message.trim() || !ready) return;
+  if (!message.trim() || !ready || (!action && financialChoicePending())) return;
   return perform(async () => {
     const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
     exportAttemptId = null;
@@ -607,6 +616,10 @@ async function submit(message, action) {
     try {
       session = await post("messages", request);
     } catch (error) {
+      if (["STALE_INTERACTION", "FINANCIAL_CHOICE_REQUIRED"].includes(error.code)) {
+        const current = await api("session").catch(() => null);
+        if (current) setSession(current);
+      }
       const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
       failedAttempts.set(request.request_id, { after, message,
         error: error.publicMessage ?? "درخواست پردازش نشد. لطفاً وضعیت را بررسی کنید." });

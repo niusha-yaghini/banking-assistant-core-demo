@@ -88,6 +88,8 @@ def projected_interaction() -> SelectedInteraction | None:
     selection = item.presentation
     if selection.field == "confirm":
         return SelectedInteraction(task_id=selection.task_id, interaction_type="confirmation")
+    if selection.field == "cancel":
+        return SelectedInteraction(task_id=selection.task_id, interaction_type="cancellation")
     return SelectedInteraction(task_id=selection.task_id, interaction_type="field_selection",
                                field=selection.field, selected_value=selection.value)
 
@@ -439,7 +441,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     """Omit unresolved candidates for ordinary collection; strict checks still run before dispatch."""
     chosen = bound(request)
     if chosen:
-        if chosen.field == "confirm":
+        if chosen.field in {"confirm", "cancel"}:
             return None
         staged = _stage_choice(request, arguments, task, chosen, bank)
         if staged.error is not None:
@@ -540,8 +542,13 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
     chosen = bound(request)
     if chosen:
         eligible = task and task.task_id == chosen.task_id and task.revision == chosen.revision
-        if chosen.field == "confirm":
-            eligible = eligible and tool == "confirm_task"
+        if chosen.field in {"confirm", "cancel"}:
+            binding = task.confirmation if eligible else None
+            eligible = (
+                binding and tool == f"{chosen.field}_task" and request.message == chosen.label
+                and binding.assistant_message_id == chosen.message_id and binding.confirmation_id == chosen.value
+                and chosen.fingerprint == fingerprint(binding.prepared_operation)
+            )
         else:
             eligible = (eligible and choice_is_current(chosen, task) and tool == task.tool
                         and arguments.task_id == task.task_id and request.message == chosen.label

@@ -106,7 +106,7 @@ class ContextTask(Contract):
 
 class SelectedInteraction(Contract):
     task_id: Identifier
-    interaction_type: Literal["field_selection", "confirmation"]
+    interaction_type: Literal["field_selection", "confirmation", "cancellation"]
     field: Identifier | None = None
     selected_value: Text | None = None
     task_tool: BankingTool | None = None

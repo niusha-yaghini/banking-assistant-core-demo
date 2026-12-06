@@ -154,6 +154,15 @@ class AgentRuntime:
             return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
                                          "SENSITIVE_DESTINATION_OUTPUT", "برای مقصد فقط شناسهٔ آزمایشی وارد کنید.")
         trace.intelligence_output = response
+        selected = model_context["state"].get("selected_interaction")
+        if selected and selected["interaction_type"] in {"confirmation", "cancellation"}:
+            expected = "confirm_task" if selected["interaction_type"] == "confirmation" else "cancel_task"
+            calls = response.tool_calls
+            if len(calls) != 1 or calls[0].name != expected or calls[0].arguments.get("task_id") != selected["task_id"]:
+                return self._attempt_failure(
+                    trace, context, ErrorCategory.INVALID_ARGUMENTS, "INTERACTION_PROPOSAL_MISMATCH",
+                    "انتخاب شما پردازش نشد. لطفاً از گزینه‌های همین خلاصه استفاده کنید.",
+                )
         structural = list(preflight(state, response.tool_calls, self.registry))
         batch = []
         staged_by_index = {}
