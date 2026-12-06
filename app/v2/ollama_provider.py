@@ -171,6 +171,7 @@ class OllamaProvider:
             advertised = self._advertisement
         return ModelCapabilities(
             native_tool_calling=advertised is not None and advertised.native_tools is True,
+            # Inventory does not establish model multi-call generation. The adapter still accepts native call lists.
             multiple_tool_calls=False, structured_output=False, context_tokens=self.config.num_ctx,
         )
 

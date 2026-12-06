@@ -5,10 +5,11 @@ from app.v2.contracts import RequestContext
 from app.v2.tools import initial_registry
 
 
-def test_registry_defines_all_seven_tools_from_their_input_models():
+def test_registry_defines_all_eight_tools_from_their_input_models():
     registry = initial_registry()
     assert [definition.name for definition in registry.definitions()] == [
         "balance", "money_transfer", "installment_payment", "loan_inquiry", "update_task", "confirm_task", "cancel_task",
+        "conversation",
     ]
     for tool, definition in zip(registry.tools(), registry.definitions(), strict=True):
         assert definition.parameters == tool.input_model.model_json_schema()
@@ -24,6 +25,18 @@ def test_registry_defines_all_seven_tools_from_their_input_models():
     assert set(inquiry.get_definition().parameters["properties"]) == {
         "task_id", "query_type", "loan_reference", "installment_status", "installment_reference",
     }
+
+
+@pytest.mark.parametrize("arguments", [
+    {}, {"type": "CHITCHAT"}, {"type": 1}, {"type": "GREETING", "task_id": "TASK"},
+    {"type": "GREETING", "message": "arbitrary model text"},
+])
+def test_conversation_contract_rejects_unknown_types_and_extra_arguments(arguments):
+    tool = initial_registry().get("conversation")
+    assert tool.metadata.effect == "stateless" and not tool.metadata.may_require_confirmation
+    assert tool.get_definition().parameters["required"] == ["type"]
+    with pytest.raises(ValidationError):
+        tool.validate_arguments(arguments)
 
 
 def test_model_facing_descriptions_distinguish_capabilities_and_fields():
@@ -150,13 +163,14 @@ def test_compact_catalog_preserves_authoritative_schema_structure_and_validation
         assert full.parameters["additionalProperties"] == compact.parameters["additionalProperties"] is False
     transfer = projected[1].parameters["properties"]
     assert transfer["transfer_method"]["anyOf"] == original[1].parameters["properties"]["transfer_method"]["anyOf"]
-    update = projected[3].parameters
+    update = next(tool.parameters for tool in projected if tool.name == "update_task")
     changes = update["properties"]["changes"]
-    previous = original[3].parameters["properties"]["changes"]
+    previous = registry.get("update_task").get_definition().parameters["properties"]["changes"]
+    original_branches = registry.get("update_task").get_definition().parameters["$defs"]
     assert changes["oneOf"] == previous["oneOf"] and changes["discriminator"] == previous["discriminator"]
     for name, branch in update["$defs"].items():
         assert branch["required"] == ["tool"] and branch["additionalProperties"] is False
-        assert branch["properties"]["tool"]["const"] == original[3].parameters["$defs"][name]["properties"]["tool"]["const"]
+        assert branch["properties"]["tool"]["const"] == original_branches[name]["properties"]["tool"]["const"]
         assert all("title" not in field and "default" not in field for field in branch["properties"].values())
     assert registry.get("balance").validate_arguments({"source_reference": None}).source_reference is None
     with pytest.raises(ValidationError):

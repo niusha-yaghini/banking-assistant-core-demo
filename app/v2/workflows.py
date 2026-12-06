@@ -1,5 +1,6 @@
 """Workflow interfaces. Runtime owns validation of transitions and commits."""
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from pydantic import AwareDatetime, ConfigDict, Field
@@ -9,7 +10,8 @@ from .contracts import Contract, Identifier, RequestContext, Text
 from .reference_resolution import ReferenceResolution
 from .state import ConfirmationState, TaskRevision, TaskState
 from .tools import (
-    BalanceInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput, TaskChanges, ToolResult, ToolResultData,
+    BalanceInput, ConversationInput, ConversationResultData, ConversationType, InstallmentPaymentInput, LoanInquiryInput,
+    MoneyTransferInput, TaskChanges, ToolRegistry, ToolResult, ToolResultData, ToolResultStatus,
 )
 
 
@@ -47,6 +49,33 @@ class WorkflowResult(Contract):
     expected_task_revision: TaskRevision | None = None
     prepared_summary: PreparedSummary | None = None
     reference_resolutions: list[ReferenceResolution] = Field(default_factory=list)
+
+
+_CONVERSATION_REPLIES = {
+    ConversationType.GREETING: "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟",
+    ConversationType.FAREWELL: "خداحافظ! روز خوبی داشته باشید.",
+    ConversationType.GRATITUDE: "خواهش می‌کنم!",
+    ConversationType.INTRODUCTION: "من نیوشا، دستیار بانکی شما هستم.",
+}
+
+
+@dataclass(frozen=True)
+class ConversationWorkflow:
+    registry: ToolRegistry
+
+    def respond(self, arguments: ConversationInput, *, call_id: Identifier) -> WorkflowResult:
+        if arguments.type == ConversationType.CAPABILITIES:
+            labels = [tool.metadata.capability_label for tool in self.registry.tools() if tool.metadata.capability_label]
+            text = (
+                f"در محیط آزمایشی می‌تونم در این موارد کمک کنم: {'، '.join(labels)}."
+                if labels else "در حال حاضر هیچ خدمت بانکی در دسترس نیست."
+            )
+        else:
+            text = _CONVERSATION_REPLIES[arguments.type]
+        return WorkflowResult(result=ToolResult[ToolResultData](
+            call_id=call_id, tool="conversation", status=ToolResultStatus.COMPLETED,
+            data=ConversationResultData(type=arguments.type, text=text),
+        ))
 
 
 class BaseWorkflow(Protocol):

@@ -19,7 +19,9 @@ Intelligence has exactly two semantic output components, `answer` and `tool_call
 
 Every banking tool delegates to a deterministic workflow. The backend checks structure, normalizes evidence, resolves authoritative identities, manages tasks, enforces business rules, authorizes independently, executes, and reconciles. A model confirmation proposal alone grants no authority. Keep Intelligence replaceable without changing banking workflows. Use exactly one inference per accepted message or structured interaction.
 
-Accepting Intelligence output and publishing response text are separate decisions. Phase A retains backend precedence and suppression of accompanying model text on tool turns. Safe user-facing mixed-response composition is deferred.
+Accepting Intelligence output and publishing response text are separate decisions. Publish typed conversation outcomes first, then authoritative banking outcomes and errors. Keep accompanying model text in diagnostics under existing privacy controls. For unrestricted answer-only text, use the conservative structural fallback and retain the exact unsupported-response convention.
+
+The eight-tool registry includes stateless `conversation`. Intelligence alone selects its enum. The workflow uses localized output templates and registered capability labels without reading user text or banking data. Keep task IDs, approvals, and state transitions out of stateless invocations. Ollama can decode ordered native call lists, and the runtime dispatches independent calls from one inference with existing conflict and authorization safeguards. Treat the configured model's multi-call generation reliability as unverified.
 
 ## Current Architecture
 
@@ -90,7 +92,7 @@ Identify the current intent before checking slot completeness. A supported banki
 
 ## Coding Conventions
 
-V2 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate the seven native tool definitions from the strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
+V2 lives in `app/v2/` alongside the active V1 playground. Use [the V2 architecture specification](docs/architecture/NIUSHA_ARCHITECTURE_V2.md) for V2 work. Keep `contracts`, `intelligence`, and `context` provider-independent. Generate the eight native tool definitions from the strict tool input models in `tools.py`. Keep trusted execution arguments in `banking.py`, lifecycle and confirmation binding in `state.py`, and abstract workflow and storage boundaries in `workflows.py` and `storage.py`.
 
 Omitted or null model inputs supply no new value, and amendments require a non-null editable field. The backend owns customer identity, task/revision binding, confirmation, and execution. Keep call processing, tool result, task lifecycle, and banking outcome separate. V2.1 tool declarations remain non-executable. Keep V1 wiring intact.
 
@@ -232,7 +234,7 @@ V2.7.5.2.2-C.1 supports bounded possessive and colloquial marker combinations fo
 
 V2.7.5.2.2-D validates only the proposed transfer enum using bounded terminology, clause cues, an eligible pending-task reply, or a bound interaction. Keep raw phrase offsets, omit unsupported ordinary method proposals, and retain independently grounded values. Block preparation when unresolved method evidence would otherwise reuse an established rail and require an explicit reaffirmation or amendment. Preserve independent financial authorization and execution.
 
-V2.7.5.2.2-E uses the exact answer-only phrase `در حال حاضر این درخواست پشتیبانی نمی‌شود.` for unsupported capabilities identified by Intelligence. V2.7.6.0.6-C validates bounded conversational clauses against the original user turn and permits only supported capability descriptions in response to capability questions. Return accepted model wording verbatim. Trusted selections without a native call retain their existing task and options. Backend validation and verified tool results take precedence over model text. Record response policy and suppression reasons separately from the original model answer.
+V2.7.5.2.2-E uses the exact answer-only phrase `در حال حاضر این درخواست پشتیبانی نمی‌شود.` for unsupported capabilities identified by Intelligence. Phase A.1 replaces the legacy conversational clause matcher with typed conversation results. Trusted selections that remain unprocessed retain their task and options. Record response policy and suppression reasons separately from the original model answer.
 
 V2.7.6.0 uses parameter-specific semantic extraction descriptions generated from the existing typed tool declarations. Preserve protected wording and identifiers, omit unresolved optional arguments, and retain exact trusted selection values. Current balance is separate from transaction retrieval. Use the original banking tool to start or continue incomplete tasks. Treat proposed references as evidence candidates and keep authoritative identity resolution and authorization in the Backend. Evaluate the native proposal separately from Backend grounding and model accuracy.
 

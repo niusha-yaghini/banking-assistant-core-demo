@@ -78,14 +78,14 @@ def prepare(runtime, provider, arguments=TRANSFER):
 def test_answer_only_context_replay_and_invalid_scope():
     runtime, provider, _, _ = setup()
     response = send(runtime, provider, scope(1), answer="سلام", text="درود")
-    assert response.message == "سلام"
+    assert response.message == "متأسفانه نتوانستم درخواست شما را پردازش کنم."
     assert provider.requests[0].messages[-1].content == "درود"
     assert runtime.process(AgentRequest(context=scope(1), message="بازپخش"), scope(1)) == response
     foreign = scope(2, customer=SECOND_CUSTOMER)
     assert runtime.process(AgentRequest(context=foreign, message="سلام"), foreign).error
     assert len(provider.requests) == 1
     chat, tools = runtime.stores.history(scope(0))
-    assert [item.content for item in chat] == ["درود", "سلام"] and not tools
+    assert [item.content for item in chat] == ["درود", response.message] and not tools
 
 
 def test_provider_exception_and_invalid_correlation_do_not_retry_or_commit():

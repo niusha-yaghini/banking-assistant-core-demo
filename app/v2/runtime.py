@@ -158,7 +158,7 @@ class AgentRuntime:
         batch = []
         staged_by_index = {}
         for index, (call, args, task, issue) in enumerate(structural):
-            if issue is None:
+            if issue is None and self.registry.get(call.name).metadata.effect != "stateless":
                 try:
                     staged = self.stage_arguments(request, args, task) if self.stage_arguments else None
                     if staged is not None:
@@ -219,14 +219,23 @@ class AgentRuntime:
                     issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
                                   "برای تأیید از گزینه یا عبارت دقیق کنار همین خلاصه استفاده کنید.")
             elif issue is None:
-                new_id = uuid4().hex if task is None else None
+                tool = self.registry.get(call.name)
+                stateless = tool.metadata.effect == "stateless"
+                new_id = uuid4().hex if task is None and not stateless else None
                 try:
                     diagnostic = trace.stages["preflight"][index]
                     diagnostic["effective_arguments"] = args.model_dump(mode="json", exclude_none=True)
-                    result = self.registry.get(call.name).invoke(
+                    result = tool.invoke(
                         args, context, call_id=call.call_id, task=task, new_task_id=new_id,
                     )
                     self._check_result(call, result)
+                    if stateless and (
+                        result.proposed_task is not None or result.expected_task_revision is not None
+                        or result.prepared_summary is not None or result.result.task_id is not None
+                        or result.result.required_inputs or result.result.confirmation is not None
+                        or getattr(result.result.data, "execution", None) is not None
+                    ):
+                        raise ValueError("A stateless tool cannot produce task or financial effects.")
                     if result.reference_resolutions:
                         diagnostic["reference_resolutions"] = [
                             item.model_dump(mode="json", exclude_none=True) for item in result.reference_resolutions
@@ -308,7 +317,6 @@ class AgentRuntime:
             rendered = self.respond(
                 context.request_id, message_id, rendered_outcomes, issues, response.answer,
                 state=state, selection=selection, native_call_count=len(response.tool_calls), diagnostics=policy,
-                user_request=request.message,
             )
             trace.stages["response_policy"] = policy
         else:

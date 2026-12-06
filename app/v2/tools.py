@@ -155,6 +155,20 @@ class TaskReferenceInput(Contract):
     task_id: Identifier = Field(description="Exact task ID from State explicitly targeted for confirmation or cancellation.")
 
 
+class ConversationType(StrEnum):
+    GREETING = "GREETING"
+    FAREWELL = "FAREWELL"
+    GRATITUDE = "GRATITUDE"
+    INTRODUCTION = "INTRODUCTION"
+    CAPABILITIES = "CAPABILITIES"
+
+
+class ConversationInput(Contract):
+    type: ConversationType = Field(
+        strict=False, description="Routine conversational interaction type selected from the user's intended meaning.",
+    )
+
+
 class ToolResultStatus(StrEnum):
     NEEDS_INPUT = "NEEDS_INPUT"
     NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
@@ -247,8 +261,15 @@ class TaskActionResultData(Contract):
     loan_inquiry: LoanInquiryResultData | None = None
 
 
+class ConversationResultData(Contract):
+    kind: Literal["conversation"] = "conversation"
+    type: ConversationType
+    text: Text
+
+
 ToolResultData = Annotated[
-    BalanceResultData | LoanInquiryResultData | TransferResultData | InstallmentResultData | TaskActionResultData,
+    BalanceResultData | LoanInquiryResultData | TransferResultData | InstallmentResultData | TaskActionResultData
+    | ConversationResultData,
     Field(discriminator="kind"),
 ]
 InputT = TypeVar("InputT", bound=Contract)
@@ -295,8 +316,9 @@ class ToolResult(Contract, Generic[OutputT]):
 
 @dataclass(frozen=True)
 class ToolMetadata:
-    effect: Literal["read", "financial_workflow", "task_management"]
+    effect: Literal["read", "financial_workflow", "task_management", "stateless"]
     may_require_confirmation: bool = False
+    capability_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -351,17 +373,17 @@ def initial_registry() -> ToolRegistry:
                  "unspecified source. Use TOTAL for a total and LIST for itemized balances. For aggregates, source_type "
                  "scopes the read to accounts or cards. Omit source_type for combined or unspecified scope. "
                  "Transaction retrieval and history are outside this tool.",
-                 BalanceInput, BalanceResultData, ToolMetadata("read")),
+                 BalanceInput, BalanceResultData, ToolMetadata("read", capability_label="استعلام موجودی حساب و کارت")),
         BaseTool("money_transfer", "Start or continue an intended money transfer, even if all business fields are "
                  "missing. Use this tool to fill pending fields and answer clarifications. The proposal does not authorize execution.",
-                 MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True)),
+                 MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True, "انتقال وجه")),
         BaseTool("installment_payment", "Start or continue an intended loan installment payment, even with missing "
                  "loan, installment, or funding details. General loan and account inquiries are outside this tool.",
-                 InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True)),
+                 InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True, "پرداخت قسط")),
         BaseTool("loan_inquiry", "Read-only inquiry: list or count loans, count loans with remaining debt, read loan "
                  "debt, list or count paid or unpaid installments, or read an installment's amount and due date. "
                  "Use for requests for information, never for a payment.",
-                 LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read")),
+                 LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read", capability_label="استعلام وام و اقساط")),
         BaseTool("update_task", "Propose an explicit correction to an established value in the targeted task. Use the "
                  "original banking tool to fill missing fields or resolve pending clarifications.",
                  UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),
@@ -371,6 +393,9 @@ def initial_registry() -> ToolRegistry:
         BaseTool("cancel_task", "Propose cancellation only when the user explicitly requests cancellation of that "
                  "existing task. Negation alone does not establish cancellation.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management")),
+        BaseTool("conversation", "Handle a routine social interaction or capability inquiry. Select the type based on "
+                 "the user's intended meaning. Use a separate banking tool for any independent supported banking request.",
+                 ConversationInput, ConversationResultData, ToolMetadata("stateless")),
     )
     for tool in tools:
         registry.register(tool)

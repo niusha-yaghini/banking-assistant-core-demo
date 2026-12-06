@@ -16,7 +16,7 @@ This document consolidates the eight groups of ten architectural principles agre
 1. Purpose, scope and non-goals
 2. Architectural overview and dependency boundaries
 3. Canonical input and intelligence contracts
-4. Tool framework and seven registered tools
+4. Tool framework and eight registered tools
 5. Hybrid task management and lifecycle
 6. Runtime orchestration and multiple calls
 7. Validation and confirmation protocol
@@ -168,6 +168,11 @@ Use composition to inject workflows and services. The abstract base must remain 
 | `update_task` | UpdateTaskTool | `task_id`, typed/allowlisted `changes` | Explicit correction of existing inputs |
 | `confirm_task` | ConfirmTaskTool | `task_id` | Propose confirmation of a previously presented operation |
 | `cancel_task` | CancelTaskTool | `task_id` | Request cancellation of a cancellable operation |
+| `conversation` | ConversationTool | `type` | Publish a deterministic routine social or capability response |
+
+`ConversationTool` is stateless. Intelligence selects `GREETING`, `FAREWELL`, `GRATITUDE`, `INTRODUCTION`, or `CAPABILITIES`. The workflow receives the typed selection and call correlation. It produces a typed reply using localized templates and actual registered banking capability labels. Localized output text never classifies input. The tool has no banking dependency, task binding, or authorization effect. Chat, tool history, and diagnostic records retain the result.
+
+The Ollama adapter preserves native call order, argument objects, and unique IDs. The runtime processes independent calls from one inference under the existing batch preflight and financial gates. Ollama inventory leaves multi-call generation capability unconfirmed. The response generator puts typed conversational replies before banking outcomes, preserving banking actions and errors. Arbitrary model text is suppressed on tool turns and handled conservatively on answer-only turns. The neutral Intelligence response contract is unchanged.
 
 Tool input required fields are not workflow completion requirements. A banking tool may legitimately be called with `{}` when the user clearly requests a new operation without details. Omitted arguments mean no new value, not deletion; null handling and clear-field semantics are OPEN and must be explicit. Do not require missing values merely to make the model emit a complete API payload.
 

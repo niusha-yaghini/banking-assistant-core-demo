@@ -10,12 +10,13 @@ from .business_workflows import BalanceWorkflow, InstallmentPaymentWorkflow, Loa
 from .contracts import ErrorCategory, RequestContext, StructuredError
 from .state import TaskState
 from .tools import (
-    BalanceInput, BalanceResultData, BaseTool, InputT, InstallmentPaymentInput, InstallmentResultData,
+    BalanceInput, BalanceResultData, BaseTool, ConversationInput, ConversationResultData, InputT,
+    InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryResultData, MoneyTransferInput, OutputT, TaskActionResultData, TaskReferenceInput,
     ToolRegistry, TransferResultData,
     UpdateTaskInput, initial_registry,
 )
-from .workflows import VerifiedApproval, WorkflowContext, WorkflowResult
+from .workflows import ConversationWorkflow, VerifiedApproval, WorkflowContext, WorkflowResult
 
 
 Workflow = BalanceWorkflow | MoneyTransferWorkflow | InstallmentPaymentWorkflow | LoanInquiryWorkflow
@@ -117,7 +118,19 @@ class CancelTaskTool(_TaskTool[TaskReferenceInput]):
     action = "cancel"
 
 
+@dataclass(frozen=True)
+class ConversationTool(_WorkflowTool[ConversationInput, ConversationResultData]):
+    workflow: ConversationWorkflow
+
+    def _delegate(self, context, arguments, task, approval, authorization) -> WorkflowResult:
+        if any(value is not None for value in (task, context.new_task_id, approval, authorization)):
+            return _invalid(context, self.name, ErrorCategory.INVALID_ARGUMENTS,
+                            "STATELESS_TOOL_BINDING", "A stateless tool cannot bind a task or approval.")
+        return self.workflow.respond(arguments, call_id=context.call_id)
+
+
 def build_tool_registry(banking: BankingService) -> ToolRegistry:
+    registry = ToolRegistry()
     workflows = (BalanceWorkflow(banking), MoneyTransferWorkflow(banking), InstallmentPaymentWorkflow(banking),
                  LoanInquiryWorkflow(banking))
     bindings = {
@@ -128,8 +141,8 @@ def build_tool_registry(banking: BankingService) -> ToolRegistry:
         "update_task": (UpdateTaskTool, workflows),
         "confirm_task": (ConfirmTaskTool, workflows),
         "cancel_task": (CancelTaskTool, workflows),
+        "conversation": (ConversationTool, ConversationWorkflow(registry)),
     }
-    registry = ToolRegistry()
     for declaration in initial_registry().tools():
         implementation, dependency = bindings[declaration.name]
         registry.register(implementation(

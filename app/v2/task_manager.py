@@ -22,9 +22,10 @@ def preflight(state, calls, registry):
     tasks = {task.task_id: task for task in state.tasks}
     counts = Counter(call.call_id for call in calls)
     targets = defaultdict(list)
+    stateless = {tool.name for tool in registry.tools() if tool.metadata.effect == "stateless"}
     for call in calls:
         reference = call.arguments.get("task_id")
-        if isinstance(reference, str):
+        if call.name not in stateless and isinstance(reference, str):
             targets[reference].append(call.name)
     for call in calls:
         try:
@@ -37,7 +38,7 @@ def preflight(state, calls, registry):
         except ValidationError:
             yield call, None, None, error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_ARGUMENTS", "اطلاعات ابزار نامعتبر است.")
             continue
-        ref = args.task_id
+        ref = None if call.name in stateless else args.task_id
         task = tasks.get(ref)
         # A single explicit amendment can proceed, but the paired confirmation is blocked.
         amend_pair = call.name == "update_task" and sorted(targets[ref]) == ["confirm_task", "update_task"]

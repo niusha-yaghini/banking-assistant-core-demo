@@ -65,7 +65,7 @@ def test_registry_schema_and_native_defaults():
     assert payload["stream"] is False and payload["keep_alive"] == "30m"
     assert payload["options"] == {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0,
                                   "seed": 42, "num_predict": 512, "num_thread": 8, "num_gpu": 0, "num_ctx": 4096}
-    assert len(payload["tools"]) == 7
+    assert len(payload["tools"]) == 8
     assert payload["tools"] == [{"type": "function", "function": item.model_dump(mode="json")} for item in request.tools]
     definitions = {item["function"]["name"]: item["function"]["parameters"] for item in payload["tools"]}
     assert definitions["confirm_task"]["required"] == ["task_id"]
@@ -89,7 +89,7 @@ def test_registry_schema_and_native_defaults():
 @pytest.mark.parametrize("answer,calls", [
     ("سلام", []),
     ("", [native()]),
-    ("", [native(), native("money_transfer", {"amount": "۲۰ هزار تومان"})]),
+    ("", [native("conversation", {"type": "GREETING"}), native("money_transfer", {"amount": "۲۰ هزار تومان"})]),
     ("متن همراه", [native(id="provider-call"), native("cancel_task", {"task_id": "task-1"})]),
 ])
 def test_preserves_answer_call_order_and_id_sources(answer, calls):
@@ -106,6 +106,7 @@ def test_preserves_answer_call_order_and_id_sources(answer, calls):
         (item["function"]["name"], item.get("id", f"ollama-generated:r1:{index}"))
         for index, item in enumerate(calls, 1)
     ]
+    assert [item.arguments for item in response.tool_calls] == [item["function"]["arguments"] for item in calls]
 
 
 @pytest.mark.parametrize("payload,code", [
@@ -290,7 +291,7 @@ def test_runtime_order_trace_and_financial_gate():
         assert [item["role"] for item in messages] == ["system", "user", "assistant", "user", "user"]
         assert messages[0]["content"] == SYSTEM_PROMPT
         assert messages[0]["content"].endswith(UNSUPPORTED_REQUEST_ANSWER)
-        assert trace.stages["prompt_version"] == PROMPT_VERSION == "v2.8.0-A"
+        assert trace.stages["prompt_version"] == PROMPT_VERSION == "v2.8.0-A.1"
         assert "exact selected_value" in messages[0]["content"]
         assert "no empty strings, placeholders, or invented values" in messages[0]["content"]
         assert len(calls) == 3

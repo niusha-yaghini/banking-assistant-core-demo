@@ -225,6 +225,10 @@ const studioViews = (() => {
       }
       if (result) {
         card.append(node("span", result.status, "badge"));
+        if (result.data?.kind === "conversation") {
+          card.append(table(null, [["Task binding", "Stateless"], ["Conversation type", result.data.type],
+            ["Workflow reply", result.data.text]]));
+        }
         const destination = trace.stages["workflow_" + index]?.proposed_task?.data?.destination_collection;
         if (destination) card.append(detail("Destination collection", table(null, [
           ["Qualifier", destination.qualifier ?? "Unspecified"],

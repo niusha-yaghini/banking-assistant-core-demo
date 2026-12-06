@@ -115,29 +115,103 @@ def by_field(turn, field):
     return next(item for item in turn["actions"] if item["field"] == field)
 
 
+GREETING_REPLY = "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟"
+
+
+def test_conversation_is_stateless_and_keeps_pending_confirmation(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        greeting = send(client, script, "حال شما چطوره؟", [native("conversation", type="GREETING")])
+        assert greeting["response"]["message"] == GREETING_REPLY and greeting["state"]["tasks"] == []
+        assert len(script.chats()) == 1
+        before = balance(client)
+        _, _, prepared = prepare(client, script)
+        action = by_field(prepared, "confirm")
+        reply = send(client, script, "سلام دوباره", [native("conversation", type="GREETING")])
+        assert reply["state"]["tasks"] == prepared["state"]["tasks"]
+        assert reply["state"]["focus"] == prepared["state"]["focus"]
+        assert by_field(reply, "confirm") == action and balance(client) == before
+        request_id = reply["response"]["request_id"]
+        exported = client.get("/api/v2/diagnostic-export", params={"request_id": request_id}).json()
+        trace = exported["attempt"]["trace"]
+        record, = trace["tool_records"]
+        assert record["task_id"] is record["result"]["task_id"] is None
+        assert record["validated_arguments"] == {"type": "GREETING"}
+        assert record["result"]["data"] == {"kind": "conversation", "type": "GREETING", "text": GREETING_REPLY}
+        assert trace["response"]["message"] == GREETING_REPLY
+        assert trace["stages"]["inference_invocations"] == 1 and len(script.chats()) == 4
+        confirmed = send(client, script, action["text"], [
+            native("confirm_task", task_id=action["task_id"]),
+        ], action["action"])
+        assert confirmed["state"]["tasks"][0]["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize(("message", "banking", "has_error"), [
+    ("سلام، موجودی حساب اصلیم چنده؟", native("balance", source_reference="حساب اصلی"), False),
+    ("سلام، موجودی حساب اصلیم چنده؟", native("balance", source_type=7), True),
+])
+def test_native_batch_preserves_order_and_composes_conversation_with_banking(monkeypatch, message, banking, has_error):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        calls = [{**banking, "id": "read-call"}, {**native("conversation", type="GREETING"), "id": "social-call"}]
+        raw = json.dumps({"done": True, "done_reason": "tool_calls", "message": {
+            "role": "assistant", "content": "رسید جعلی", "tool_calls": calls,
+        }}, ensure_ascii=False).encode()
+        turn = send(client, script, message, raw)
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert [call["call_id"] for call in trace["intelligence_output"]["tool_calls"]] == ["read-call", "social-call"]
+        assert [record["call_id"] for record in trace["tool_records"]] == ["read-call", "social-call"]
+        assert trace["intelligence_output"]["answer"] == "رسید جعلی"
+        assert trace["stages"]["inference_invocations"] == len(script.chats()) == 1
+        first, bank_reply = turn["response"]["message"].split("\n", 1)
+        assert first == GREETING_REPLY and "رسید جعلی" not in bank_reply
+        if has_error:
+            assert turn["response"]["error"]["code"] == "INVALID_ARGUMENTS"
+            assert bank_reply == "اطلاعات ابزار نامعتبر است."
+        else:
+            assert "موجودی حساب اصلی" in bank_reply
+
+
+def test_conversation_and_transfer_preserve_clarification_and_independent_approval(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = balance(client)
+        turn = send(client, script, "سلام، ۲۰ هزار تومان به علی از حساب اصلی انتقال بده", [
+            native("conversation", type="GREETING"),
+            native("money_transfer", amount="۲۰ هزار تومان", recipient="علی", source="حساب اصلی"),
+        ])
+        assert turn["response"]["message"].startswith(GREETING_REPLY + "\n")
+        assert turn["response"]["input_type"] == "choice_or_text" and len(script.chats()) == 1
+        action = next(item for item in turn["actions"] if item["field"] == "transfer_method" and item["text"] == "انتقال داخلی")
+        prepared = send(client, script, action["text"], [
+            native("money_transfer", task_id=action["task_id"], transfer_method="INTERNAL_TRANSFER"),
+        ], action["action"])
+        assert prepared["state"]["tasks"][0]["status"] == "AWAITING_CONFIRMATION"
+        denied = send(client, script, "ممنون", [
+            native("conversation", type="GRATITUDE"), native("confirm_task", task_id=action["task_id"]),
+        ])
+        assert denied["response"]["error"]["code"] == "CONFIRMATION_REQUIRED"
+        assert denied["state"]["tasks"] == prepared["state"]["tasks"] and balance(client) == before
+
+
 @pytest.mark.parametrize(("message", "answer", "expected", "policy"), [
     ("آخرین تراکنشم رو بگو", UNSUPPORTED_REQUEST_ANSWER, UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported"),
     ("نرخ ارز چنده؟", f"  {UNSUPPORTED_REQUEST_ANSWER}\n", UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported"),
-    ("سلام", "سلام!", "سلام!", "natural_conversation"),
-    ("خداحافظ", "خداحافظ.", "خداحافظ.", "natural_conversation"),
-    ("سلام چطوری", "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟",
-     "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟", "natural_conversation"),
-    ("درود، وقت بخیر", "  درود! وقت شما بخیر.  ", "  درود! وقت شما بخیر.  ", "natural_conversation"),
-    ("به امید دیدار", "خدا نگهدار. روز خوبی داشته باشید!", "خدا نگهدار. روز خوبی داشته باشید!", "natural_conversation"),
-    ("خیلی ممنون از کمکتون", "خواهش می‌کنم! 🌷", "خواهش می‌کنم! 🌷", "natural_conversation"),
-    ("چه کارهایی می‌تونی انجام بدی؟", "می‌توانم در استعلام موجودی حساب و پرداخت قسط به شما کمک کنم.",
-     "می‌توانم در استعلام موجودی حساب و پرداخت قسط به شما کمک کنم.", "natural_conversation"),
+    ("سلام", "سلام!", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("میخوام کارت به کارت کنم", "مبلغ را بفرمایید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("از طریق انتقال داخلی بفرست", "لطفاً مقصد را بگویید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("پایا بهتره یا ساتنا؟", "اطلاعات انتقال را وارد کنید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
-    ("کارت به کارت نکن", "انتقال لغو شد.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
-    ("موجودی حسابم چقدره", "موجودی شما ۴۸ میلیون ریال است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
-    ("سلام", "سلام! قسط وام شما پرداخت شده است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
-    ("چطوری؟", "خوبم. بدهی وام شما صفر است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
-    ("سلام", "سلام! کارت مقصد متعلق به شماست.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+    ("کارت به کارت نکن", "انتقال لغو شد.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("موجودی حسابم چقدره", "موجودی شما ۴۸ میلیون ریال است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("سلام", "سلام! قسط وام شما پرداخت شده است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("چطوری؟", "خوبم. بدهی وام شما صفر است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("سلام", "سلام! کارت مقصد متعلق به شماست.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("چه کارهایی می‌تونی انجام بدی؟", "می‌توانم نرخ ارز اعلام کنم.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("آخرین تراکنشم", UNSUPPORTED_REQUEST_ANSWER + " انتقال هم انجام شد.",
-     "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+     "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
 ])
 def test_answer_only_response_policy_without_a_task(monkeypatch, message, answer, expected, policy):
     script = Script()
@@ -152,8 +226,7 @@ def test_answer_only_response_policy_without_a_task(monkeypatch, message, answer
         assert trace["intelligence_output"]["answer"] == answer
         assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
         assert applied["applied_policy"] == policy and applied["native_tool_call_count"] == 0
-        reason = {"unusable_answer_only": "unrecognized_answer_only",
-                  "unverified_banking_answer": "unverified_banking_answer"}.get(policy)
+        reason = "unrestricted_answer_only" if policy == "unusable_answer_only" else None
         assert applied["model_text_disposition"] == ("suppressed" if reason else "accepted")
         assert applied["suppression_reason"] == reason
         assert not trace["tool_records"] and turn["state"]["tasks"] == []
@@ -171,14 +244,14 @@ def test_unusable_answer_only_preserves_pending_task(monkeypatch):
         assert "مبلغ دقیق چقدر است؟" in reply["response"]["message"]
         assert "انتقال انجام شد." not in reply["response"]["message"]
         assert trace["stages"]["response_policy"]["applied_policy"] == "pending_task_clarification"
-        assert trace["stages"]["response_policy"]["suppression_reason"] == "unverified_banking_answer"
+        assert trace["stages"]["response_policy"]["suppression_reason"] == "unrestricted_answer_only"
         assert reply["state"]["tasks"] == first["state"]["tasks"] and not trace["tool_records"]
         assert not reply["response"]["options"] and len(script.chats()) == 2
         unsupported = send(client, script, "نرخ ارز چقدره؟", UNSUPPORTED_REQUEST_ANSWER)
         assert unsupported["response"]["message"] == UNSUPPORTED_REQUEST_ANSWER
         assert unsupported["state"]["tasks"] == first["state"]["tasks"] and len(script.chats()) == 3
-        greeting = send(client, script, "سلام چطوری", "سلام! خوبم. 😊")
-        assert greeting["response"]["message"] == "سلام! خوبم. 😊"
+        greeting = send(client, script, "سلام چطوری", [native("conversation", type="GREETING")])
+        assert greeting["response"]["message"] == "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟"
         assert greeting["state"]["tasks"] == first["state"]["tasks"]
         assert greeting["state"]["focus"] == first["state"]["focus"] and len(script.chats()) == 4
 
@@ -385,7 +458,7 @@ def assert_model_projection(client, request, interaction=None):
     assert set(logical) == {"user_request", "chat_history", "state", "tools_catalog", "tools_history"}
     assert projection == {key: logical[key] for key in projection}
     assert body["messages"][-1]["content"] == logical["user_request"]
-    assert len(body["tools"]) == len(logical["tools_catalog"]) == 7
+    assert len(body["tools"]) == len(logical["tools_catalog"]) == 8
     if interaction is None:
         assert "selected_interaction" not in projection["state"]
     else:
@@ -2121,7 +2194,7 @@ def test_input_profiles_align_inspector_and_wire_without_removing_stored_history
         assert len(inspection["stored_tools_history"]) == 1
         assert inspection["stored_tools_history"][0]["result"]["data"]["balance_rial"] == before
         assert [tool["function"] for tool in body["tools"]] == logical["tools_catalog"] == config["tools"]
-        assert len(body["tools"]) == 7
+        assert len(body["tools"]) == 8
         amount = next(tool["parameters"]["properties"]["amount"] for tool in config["tools"]
                       if tool["name"] == "money_transfer")
         assert {"type": "null"} in amount["anyOf"]

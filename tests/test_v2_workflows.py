@@ -18,7 +18,7 @@ from app.v2.response_generator import render_response
 from app.v2.state import ConfirmationState, TaskState, TaskStatus
 from app.v2.tool_composition import (
     BalanceTool, CancelTaskTool, ConfirmTaskTool, InstallmentPaymentTool, LoanInquiryTool, MoneyTransferTool, UpdateTaskTool,
-    build_tool_registry,
+    ConversationTool, build_tool_registry,
 )
 from app.v2.tools import TaskReferenceInput, ToolResult, ToolResultStatus, initial_registry
 from app.v2.workflows import VerifiedApproval, WorkflowResult
@@ -38,6 +38,28 @@ def bank_and_tools(scenario=Scenario.NORMAL):
     store = BankingDataStore(make_bank_seed(scenario))
     bank = BankingSimulator(store, scenario=scenario)
     return bank, store, build_tool_registry(bank)
+
+
+@pytest.mark.parametrize(("kind", "reply"), [
+    ("GREETING", "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟"),
+    ("GRATITUDE", "خواهش می‌کنم!"),
+    ("FAREWELL", "خداحافظ! روز خوبی داشته باشید."),
+    ("INTRODUCTION", "من نیوشا، دستیار بانکی شما هستم."),
+    ("CAPABILITIES", "در محیط آزمایشی می‌تونم در این موارد کمک کنم: استعلام موجودی حساب و کارت، "
+                     "انتقال وجه، پرداخت قسط، استعلام وام و اقساط."),
+])
+def test_conversation_workflow_uses_only_validated_type_and_registry_metadata(kind, reply):
+    class UntouchableBank:
+        def __getattr__(self, name):
+            pytest.fail(f"Conversation unexpectedly accessed banking: {name}")
+
+    registry = build_tool_registry(UntouchableBank())
+    assert isinstance(registry.get("conversation"), ConversationTool)
+    outcome = invoke(registry, "conversation", {"type": kind})
+    assert outcome.result.data.model_dump(mode="json") == {"kind": "conversation", "type": kind, "text": reply}
+    assert outcome.result.status == ToolResultStatus.COMPLETED
+    assert outcome.proposed_task is outcome.result.task_id is outcome.prepared_summary is None
+    assert not outcome.result.required_inputs
 
 
 def prepare_transfer(registry, **changes):
@@ -98,6 +120,7 @@ def test_registry_reuses_definitions_and_does_not_touch_banking_state():
     before = store.snapshot()
     assert [type(tool) for tool in registry.tools()] == [
         BalanceTool, MoneyTransferTool, InstallmentPaymentTool, LoanInquiryTool, UpdateTaskTool, ConfirmTaskTool, CancelTaskTool,
+        ConversationTool,
     ]
     assert registry.definitions() == initial_registry().definitions()
     assert store.snapshot() == before
@@ -784,7 +807,7 @@ def test_card_qualifier_requires_explicit_card_compatibility():
 @pytest.mark.parametrize("answer", [None, "", " \n "])
 def test_empty_answer_only_uses_conservative_fallback(answer):
     policy = {}
-    response = render_response("request", "message", [], [], answer, user_request="سلام", diagnostics=policy)
+    response = render_response("request", "message", [], [], answer, diagnostics=policy)
     assert response.message == "متأسفانه نتوانستم درخواست شما را پردازش کنم."
     assert policy["applied_policy"] == "unusable_answer_only"
     assert policy["model_text_disposition"] == ("absent" if answer is None else "suppressed")
