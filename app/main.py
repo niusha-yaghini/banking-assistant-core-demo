@@ -29,7 +29,7 @@ from .v2.ollama_provider import DEFAULT_BASE_URL as V2_DEFAULT_BASE_URL
 from .v2.ollama_provider import DEFAULT_MAX_OUTPUT_TOKENS as V2_DEFAULT_MAX_OUTPUT_TOKENS
 from .v2.ollama_provider import DEFAULT_NUM_CTX as V2_DEFAULT_NUM_CTX
 from .v2.persian_text import PersianTextUnavailable
-from .v2.playground import Playground as V2Playground, install_routes as install_v2_routes
+from .v2.playground import LanAccess as V2LanAccess, Playground as V2Playground, install_routes as install_v2_routes
 
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -81,7 +81,13 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
     v2_config = None
     v2_configuration_error = None
     v2_input_profile = InputProfile.COMPACT
+    v2_lan_access = None
     if v2_enabled:
+        try:
+            v2_lan_access = V2LanAccess.from_environment(environment)
+        except ValueError:
+            v2_configuration_error = "invalid_lan_configuration"
+    if v2_enabled and v2_configuration_error is None:
         try:
             v2_input_profile = InputProfile(environment.get("NIUSHA_V2_INPUT_PROFILE", InputProfile.COMPACT))
             v2_config = V2OllamaConfig.model_validate({
@@ -133,7 +139,7 @@ def create_app(*, transport: httpx.BaseTransport | None = None, local_developmen
 
     app = FastAPI(title="Niusha Planner Playground", lifespan=lifespan)
     install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text,
-                      configuration_error=lambda: v2_configuration_error)
+                      configuration_error=lambda: v2_configuration_error, lan_access=v2_lan_access)
 
     def allows_local_io(request: Request) -> bool:
         server = request.scope.get("server")

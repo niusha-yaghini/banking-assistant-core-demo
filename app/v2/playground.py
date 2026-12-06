@@ -1,9 +1,9 @@
-"""Isolated loopback-only V2 Playground application boundary."""
+"""V2 synthetic Playground application boundary."""
 
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network, IPv4Network, IPv6Network
 from re import compile as compile_pattern, escape
 from secrets import token_urlsafe
 from threading import Lock
@@ -302,28 +302,84 @@ class Playground:
 def _loopback(value):
     try:
         return value == "localhost" or ip_address(value).is_loopback
-    except ValueError:
+    except (TypeError, ValueError):
         return False
 
 
-def _allow_local(request):
-    server = request.scope.get("server")
+@dataclass(frozen=True)
+class LanAccess:
+    networks: tuple[IPv4Network | IPv6Network, ...]
+    hosts: frozenset[str]
+
+    @classmethod
+    def from_environment(cls, environment):
+        enabled = (environment.get("NIUSHA_V2_ALLOW_LAN", "false") or "").strip().lower()
+        if enabled == "false":
+            return None
+        if enabled != "true":
+            raise ValueError("Invalid V2 LAN enable flag.")
+        networks = tuple(part.strip() for part in (environment.get("NIUSHA_V2_ALLOWED_NETWORKS") or "").split(","))
+        hosts = frozenset(part.strip().lower() for part in (environment.get("NIUSHA_V2_ALLOWED_HOSTS") or "").split(","))
+        if any("/" not in part or not part.rsplit("/", 1)[-1].isascii()
+               or not part.rsplit("/", 1)[-1].isdecimal() or "%" in part for part in networks):
+            raise ValueError("V2 LAN networks require explicit CIDR prefixes.")
+        hostname = compile_pattern(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
+        for host in hosts:
+            if "%" in host:
+                raise ValueError("Scoped V2 LAN hosts are unsupported.")
+            try:
+                ip_address(host)
+            except ValueError:
+                if not hostname.fullmatch(host):
+                    raise ValueError("Invalid V2 LAN host.") from None
+        return cls(tuple(ip_network(part) for part in networks), hosts)
+
+
+def _direct_origin(request):
     origin = request.headers.get("origin")
-    return (request.client is not None and _loopback(request.client.host) and server is not None
-            and _loopback(server[0]) and _loopback(request.url.hostname)
-            and not any(name == "forwarded" or name.startswith("x-forwarded-") for name in request.headers)
+    return (not any(name == "forwarded" or name.startswith("x-forwarded-") for name in request.headers)
             and request.headers.get("sec-fetch-site") != "cross-site"
             and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}"))
 
 
-def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_error):
+def _allow_local(request):
+    server = request.scope.get("server")
+    try:
+        return (request.client is not None and _loopback(request.client.host) and server is not None
+                and _loopback(server[0]) and _loopback(request.url.hostname) and _direct_origin(request))
+    except ValueError:
+        return False
+
+
+def _allow_lan(request, access):
+    hosts = request.headers.getlist("host")
+    if (request.client is None or len(hosts) != 1 or hosts[0].endswith(":")
+            or len(request.headers.getlist("origin")) > 1):
+        return False
+    try:
+        peer = ip_address(request.client.host)
+        peer = getattr(peer, "ipv4_mapped", None) or peer
+        url = request.url
+        port = url.port
+        host = url.hostname
+        return (host in access.hosts and url.netloc == hosts[0] and url.username is None
+                and (port is None or 1 <= port <= 65535) and _direct_origin(request)
+                and request.headers.get("sec-fetch-site") != "same-site"
+                and (peer.is_loopback or any(peer in network for network in access.networks)))
+    except ValueError:
+        return False
+
+
+def install_routes(app: FastAPI, get_playground, static, *, local_development, sensitive, configuration_error,
+                   lan_access=None):
     def no_store(response: Response):
         response.headers["Cache-Control"] = "no-store"
 
     router = APIRouter(dependencies=[Depends(no_store)])
 
     def local(request):
-        if not local_development or not _allow_local(request):
+        allowed = _allow_local(request) if lan_access is None else _allow_lan(request, lan_access)
+        if not local_development or not allowed:
             raise HTTPException(404)
 
     def playground(request):

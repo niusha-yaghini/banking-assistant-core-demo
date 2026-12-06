@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const studioViews = (() => {
   function node(tag, text, className) {
@@ -289,7 +289,7 @@ const studioViews = (() => {
       rows.push(...Object.entries(task.data ?? {}).filter(([key]) => key !== "tool"));
       const body = node("div");
       body.append(table(null, rows));
-      if (Object.keys(task.parameter_history ?? {}).length) body.append(original("Parameter history", task.parameter_history));
+      if (task.state_changes?.length) body.append(original("State changes (append-only)", task.state_changes));
       result.append(detail(task.tool + " · " + task.status + (change || ""), body));
     }
     return result;

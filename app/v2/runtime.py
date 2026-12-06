@@ -523,10 +523,10 @@ class AgentRuntime:
         except BankingError as failure:
             diagnostic.fail("bank_rejected")
             if failure.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}:
-                return self._invalidate_terms(task, state)
+                return self._invalidate_terms(task, state, request_id=context.request_id)
             if failure.error.code in _RECOVERABLE_REJECTIONS:
                 editable = self._editable_after_rejection(task, failure.error.code)
-                return None, state, replace_task(state, editable, state.focus), failure.error
+                return None, state, replace_task(state, editable, state.focus, request_id=context.request_id), failure.error
             return None, state, state, failure.error.model_copy(update={
                 "message": "شرایط بانکی این عملیات برقرار نیست.",
             })
@@ -535,7 +535,7 @@ class AgentRuntime:
             raise
         if (quote.amount_rial, quote.fee_rial) != (operation.arguments.amount_rial, operation.fee_rial):
             diagnostic.fail("terms_changed")
-            return self._invalidate_terms(task, state)
+            return self._invalidate_terms(task, state, request_id=context.request_id)
         diagnostic.complete()
         now = self.clock()
         if not presentation.presented_at <= now < presentation.expires_at:
@@ -550,7 +550,10 @@ class AgentRuntime:
         executing = with_task(task, revision=revision, status=Status.EXECUTING, execution=pending,
                               confirmation=consumed, pending_inputs=[])
         focus = state.focus if state.focus and state.focus.task_id != task.task_id else None
-        checkpoint = replace_task(state, executing, focus).model_copy(update={"version": state.version + 1})
+        checkpoint = replace_task(state, executing, focus, request_id=context.request_id).model_copy(
+            update={"version": state.version + 1})
+        # Use the exact committed task (including its append-only checkpoint record).
+        executing = next(item for item in checkpoint.tasks if item.task_id == task.task_id)
         diagnostic.begin("execution_checkpoint_publication")
         checkpoint_failure = "publication_rejected"
         try:
@@ -596,10 +599,11 @@ class AgentRuntime:
             diagnostic.complete()
             if (proposed.execution.status == ExecutionStatus.FAILED and proposed.execution.error
                     and proposed.execution.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
-                return self._invalidate_terms(executing, checkpoint, result=result)
+                return self._invalidate_terms(executing, checkpoint, request_id=context.request_id, result=result)
             code = self._recoverable_execution_error(proposed.execution)
             if code:
-                updated = replace_task(checkpoint, self._editable_after_rejection(executing, code), checkpoint.focus)
+                updated = replace_task(checkpoint, self._editable_after_rejection(executing, code), checkpoint.focus,
+                                       request_id=context.request_id)
         except Exception as failure:
             if diagnostic.current is not None:
                 diagnostic.fail("exception")
@@ -629,7 +633,7 @@ class AgentRuntime:
             unknown = pending.model_copy(update={"status": ExecutionStatus.UNKNOWN})
             updated = replace_task(checkpoint, with_task(executing, revision=revision + 1,
                                    status=Status.RECONCILIATION_REQUIRED, execution=unknown,
-                                   confirmation=None), focus)
+                                   confirmation=None), focus, request_id=context.request_id)
             return None, checkpoint, updated, error(ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME,
                                                      "RECONCILIATION_REQUIRED", "نتیجه عملیات باید بررسی شود.")
         if proposed.execution.status in (ExecutionStatus.UNKNOWN, ExecutionStatus.PENDING):
@@ -688,10 +692,11 @@ class AgentRuntime:
             recovery["banking_outcome_status"] = outcome.status.value
             if (not succeeded and outcome.error is not None and outcome.error.code in
                     {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
-                return self._invalidate_terms(executing, checkpoint, result=result)
+                return self._invalidate_terms(executing, checkpoint, request_id=context.request_id, result=result)
             code = self._recoverable_execution_error(outcome)
             if code:
-                updated = replace_task(checkpoint, self._editable_after_rejection(executing, code), checkpoint.focus)
+                updated = replace_task(checkpoint, self._editable_after_rejection(executing, code), checkpoint.focus,
+                                       request_id=context.request_id)
             return result, checkpoint, updated, None
         except Exception as failure:
             recovery["status"] = ("lookup_rejected" if isinstance(failure, BankingError)
@@ -712,11 +717,11 @@ class AgentRuntime:
                          prepared_operation=None, confirmation=None, execution=None, business_error=code)
 
     @staticmethod
-    def _invalidate_terms(task, state, *, result=None):
+    def _invalidate_terms(task, state, *, request_id, result=None):
         invalidated = with_task(task, revision=task.revision + 1, status=Status.COLLECTING_INFORMATION,
                                 prepared_operation=None, confirmation=None, execution=None)
         focus = state.focus if state.focus and state.focus.task_id != task.task_id else None
-        return result, state, replace_task(state, invalidated, focus), error(
+        return result, state, replace_task(state, invalidated, focus, request_id=request_id), error(
             ErrorCategory.CONFIRMATION_FAILURE, "TERMS_CHANGED", "شرایط عملیات تغییر کرده است؛ خلاصه تازه لازم است.")
 
     def reconcile(self, context: RequestContext, task_id: str) -> ExecutionOutcome | None:
@@ -783,7 +788,7 @@ class AgentRuntime:
                 updated = with_task(task, revision=task.revision + 1, status=status, execution=outcome, confirmation=None)
                 code = self._recoverable_execution_error(outcome)
                 published_task = self._editable_after_rejection(task, code) if code else updated
-                next_state = replace_task(state, published_task, state.focus).model_copy(
+                next_state = replace_task(state, published_task, state.focus, request_id=context.request_id).model_copy(
                     update={"version": state.version + 1},
                 )
                 diagnostic.complete()

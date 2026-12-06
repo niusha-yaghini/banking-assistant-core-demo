@@ -1,4 +1,4 @@
-﻿"""Task binding and authoritative transition checks."""
+"""Task binding and authoritative transition checks."""
 
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from .banking import ExecutionStatus
 from .contracts import ErrorCategory, StructuredError
 from .state import (
-    EDITABLE_PARAMETERS, ConfirmationState, ParameterHistoryEntry, SessionState, TaskFocus, TaskState,
+    EDITABLE_PARAMETERS, ConfirmationState, StateFieldChange, TaskStateChange, SessionState, TaskFocus, TaskState,
     TaskStatus as Status,
 )
 
@@ -70,8 +70,9 @@ def preflight(state, calls, registry):
         yield call, args, task, issue
 
 
-def _parameter_history(previous, proposed, result, context, revision, restored):
-    history = {field: list(entries) for field, entries in previous.parameter_history.items()} if previous else {}
+def _state_change(previous, proposed, result, context, revision, restored):
+    history = previous.parameter_history if previous else {}
+    changes = {}
     pending = {item.field: item.reason for item in proposed.pending_inputs}
     resolutions = {item.field: item for item in result.reference_resolutions}
     invalid_reasons = {
@@ -110,11 +111,12 @@ def _parameter_history(previous, proposed, result, context, revision, restored):
             status = "UNRESOLVED"
         if source_revision is None and latest and (latest.value, latest.status) == (value, status):
             continue
-        history.setdefault(field, []).append(ParameterHistoryEntry(
-            value=value, revision=revision, request_id=context.request_id, status=status,
-            evidence=evidence, restored_from_revision=source_revision,
-        ))
-    return history
+        changes[field] = StateFieldChange(
+            value=value, status=status, evidence=evidence, restored_from_revision=source_revision,
+        )
+    return [*(previous.state_changes if previous else []), TaskStateChange(
+        revision=revision, request_id=context.request_id, status=proposed.status, changes=changes,
+    )]
 
 
 def apply_transition(state, previous, result, context, message_id, now, *, new_task_id=None, restored=None):
@@ -171,8 +173,8 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
             task_id=proposed.task_id, task_revision=revision, assistant_message_id=message_id,
             prepared_operation=summary.operation, presented_at=now, expires_at=now + timedelta(minutes=10),
         )
-    history = _parameter_history(previous, proposed, result, context, revision, restored or {})
-    updated = with_task(proposed, revision=revision, confirmation=binding, parameter_history=history)
+    changes = _state_change(previous, proposed, result, context, revision, restored or {})
+    updated = with_task(proposed, revision=revision, confirmation=binding, state_changes=changes)
     focus = state.focus
     if focus and focus.task_id == updated.task_id:
         focus = None
@@ -186,6 +188,19 @@ def with_task(task, **changes):
     return TaskState.model_validate(task.model_copy(update=changes).model_dump())
 
 
-def replace_task(state, task, focus=None):
+def replace_task(state, task, focus=None, *, request_id=None):
+    # Direct runtime lifecycle transitions (checkpoint, rejection, reconciliation)
+    # do not modify editable parameters, but must preserve the same revision log.
+    if request_id is not None:
+        previous = next((item for item in state.tasks if item.task_id == task.task_id), None)
+        if (previous is None or task.revision != previous.revision + 1
+                or task.state_changes != previous.state_changes
+                or any(getattr(task.data, field) != getattr(previous.data, field)
+                       for field in EDITABLE_PARAMETERS[task.tool])):
+            raise ValueError("Invalid direct task lifecycle change.")
+        task = with_task(task, state_changes=[*previous.state_changes, TaskStateChange(
+            revision=task.revision, request_id=request_id, status=task.status,
+        )])
+    task.validate_committed_changes()
     tasks = [item for item in state.tasks if item.task_id != task.task_id] + [task]
     return SessionState.model_validate(state.model_copy(update={"tasks": tasks, "focus": focus}).model_dump())

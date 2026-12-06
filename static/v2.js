@@ -114,6 +114,7 @@ const messages = {
   invalid_model: "NIUSHA_V2_MODEL must be an explicit installed Ollama model tag.",
   V2_INVALID_MODEL: "NIUSHA_V2_MODEL must be an explicit installed Ollama model tag.",
   invalid_base_url: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
+  invalid_lan_configuration: "V2 LAN access requires a valid enable flag, CIDR list, and host list.",
   invalid_input_profile: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
   invalid_max_tokens: "NIUSHA_V2_MAX_TOKENS must be a decimal integer from 1 to 2147483647.",
   V2_INVALID_MAX_TOKENS: "NIUSHA_V2_MAX_TOKENS must be a decimal integer from 1 to 2147483647.",
@@ -533,8 +534,8 @@ function updateControls() {
   reset.disabled = busy || !session;
   discover.disabled = busy;
   bankRefresh.disabled = !session || bankLoad !== null;
-  exportAttempt.disabled = exporting || busy || !session || !exportAttemptId;
-  exportSession.disabled = exporting || busy || !session;
+  exportAttempt.disabled = exporting || busy || !session || !exportAttemptId || configuration?.diagnostic_export === false;
+  exportSession.disabled = exporting || busy || !session || configuration?.diagnostic_export === false;
   for (const button of log.querySelectorAll("[data-turn-action]")) button.disabled = busy || !ready;
 }
 
@@ -606,7 +607,13 @@ async function perform(operation, loading = "Loading…", conversationLoading = 
 async function submit(message, action) {
   if (!message.trim() || !ready || (!action && financialChoicePending())) return;
   return perform(async () => {
-    const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
+    // Plain HTTP on an internal IP can use getRandomValues but not randomUUID.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const requestId = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+    const request = { request_id: requestId, message, ...(action ? { action } : {}) };
     exportAttemptId = null;
     const after = session.chat.at(-1)?.message_id ?? null;
     for (const key of ["request", "response"]) raw(key);
@@ -676,7 +683,7 @@ perform(async () => {
     state = await api("readiness");
     renderReadiness(state);
     if (["disabled", "invalid_model", "invalid_base_url", "invalid_input_profile", "invalid_max_tokens", "invalid_num_ctx",
-      "persian_text_unavailable"]
+      "invalid_lan_configuration", "persian_text_unavailable"]
       .includes(state.status)) {
       bankStatus.textContent = messages[state.status];
       return messages[state.status];

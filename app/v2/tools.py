@@ -154,7 +154,7 @@ _TASK_CHANGE_MODELS = {
 class UpdateTaskInput(Contract):
     task_id: Identifier = Field(description="Exact targeted task ID from State for the requested correction.")
     changes: ParameterChanges | None = Field(
-        default=None, description="New values for editable parameters on the targeted task.",
+        default=None, description="Object of explicitly changed established parameters only. Omit unchanged fields and do not include a tool discriminator. Not for structured field selections.",
     )
     restore: dict[ParameterName, TaskRevision] | None = Field(
         default=None, description="Map editable parameters to explicitly selected historical revisions on this task.",
@@ -424,20 +424,23 @@ def initial_registry() -> ToolRegistry:
         BaseTool("balance", "Start or continue an inquiry for the current balance of an account or card, even with an "
                  "unspecified source. Use TOTAL for a total and LIST for itemized balances. For aggregates, source_type "
                  "scopes the read to accounts or cards. Omit source_type for combined or unspecified scope. "
-                 "Transaction retrieval and history are outside this tool.",
+                 "Use this tool for bound balance field selections. Transaction retrieval and history are outside this tool.",
                  BalanceInput, BalanceResultData, ToolMetadata("read", capability_label="استعلام موجودی حساب و کارت")),
         BaseTool("money_transfer", "Start or continue an intended money transfer, even if all business fields are "
-                 "missing. Use this tool to fill pending fields and answer clarifications. The proposal does not authorize execution.",
+                 "missing. Fill pending fields and answer clarifications. For a bound field_selection with task_tool=money_transfer, use this tool with the exact task_id "
+                 "and selected field/value as a top-level argument, not update_task. The proposal does not authorize execution.",
                  MoneyTransferInput, TransferResultData, ToolMetadata("financial_workflow", True, "انتقال وجه")),
         BaseTool("installment_payment", "Start or continue an intended loan installment payment, even with missing "
-                 "loan, installment, or funding details. General loan and account inquiries are outside this tool.",
+                 "loan, installment, or funding details. Use this tool for bound installment_payment field selections and "
+                 "pending clarifications. General loan and account inquiries are outside this tool.",
                  InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True, "پرداخت قسط")),
         BaseTool("loan_inquiry", "Read-only inquiry: list or count loans, count loans with remaining debt, read loan "
                  "debt, list or count paid or unpaid installments, or read an installment's amount and due date. "
-                 "Use for requests for information, never for a payment.",
+                 "Use for requests for information and bound loan_inquiry field selections, never for a payment.",
                  LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read", capability_label="استعلام وام و اقساط")),
         BaseTool("update_task", "Propose an explicit correction to an established value in the targeted task. Use the "
-                 "original banking tool to fill missing fields or resolve pending clarifications.",
+                 "original banking tool to fill missing fields, resolve pending clarifications, or process any structured "
+                 "field_selection. Never use update_task for a structured field_selection.",
                  UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),
         BaseTool("confirm_task", "Propose confirmation of the targeted task after explicit user approval of its "
                  "previously presented operation summary. The backend independently verifies authorization.",

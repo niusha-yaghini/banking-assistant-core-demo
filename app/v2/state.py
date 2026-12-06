@@ -143,13 +143,27 @@ EDITABLE_PARAMETERS = {
 }
 
 
-class ParameterHistoryEntry(Contract):
+class StateFieldChange(Contract):
     value: Text | None
-    revision: TaskRevision
-    request_id: Identifier
     status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
     evidence: FieldEvidence | None = None
     restored_from_revision: TaskRevision | None = None
+
+
+class TaskStateChange(Contract):
+    """One accepted revision: only changed editable fields, not a task snapshot."""
+
+    revision: TaskRevision
+    request_id: Identifier
+    status: TaskStatus
+    changes: dict[ParameterName, StateFieldChange] = Field(default_factory=dict)
+
+
+class ParameterHistoryEntry(StateFieldChange):
+    """Temporary read-only compatibility view for existing restore consumers."""
+
+    revision: TaskRevision
+    request_id: Identifier
 
 
 class TaskState(Contract):
@@ -166,8 +180,38 @@ class TaskState(Contract):
     confirmation: ConfirmationState | None = None
     execution: ExecutionOutcome | None = None
     evidence: dict[Identifier, FieldEvidence] = Field(default_factory=dict)
-    parameter_history: dict[ParameterName, list[ParameterHistoryEntry]] = Field(default_factory=dict)
+    state_changes: list[TaskStateChange] = Field(default_factory=list)
     business_error: Identifier | None = None
+
+    @property
+    def parameter_history(self) -> dict[ParameterName, list[ParameterHistoryEntry]]:
+        """Derived only; no second stored or serialized history."""
+        history = {}
+        for entry in self.state_changes:
+            for field, change in entry.changes.items():
+                history.setdefault(field, []).append(ParameterHistoryEntry(
+                    **change.model_dump(), revision=entry.revision, request_id=entry.request_id,
+                ))
+        return history
+
+    def effective_parameters(self) -> dict[str, Text | None]:
+        """Fold the accepted deltas, including explicit null invalidations."""
+        values = {field: None for field in EDITABLE_PARAMETERS[self.tool]}
+        for entry in self.state_changes:
+            values.update({field: change.value for field, change in entry.changes.items()})
+        return values
+
+    def validate_committed_changes(self) -> None:
+        """Only committed tasks must agree with the log; drafts may differ."""
+        if [item.revision for item in self.state_changes] != list(range(1, self.revision + 1)):
+            raise ValueError("Task change revisions must be contiguous.")
+        if self.state_changes[-1].status != self.status:
+            raise ValueError("Task change status does not match the committed task.")
+        allowed = set(EDITABLE_PARAMETERS[self.tool])
+        if any(set(item.changes) - allowed for item in self.state_changes):
+            raise ValueError("Task change contains an incompatible field.")
+        if self.effective_parameters() != {field: getattr(self.data, field) for field in allowed}:
+            raise ValueError("Effective task parameters do not match committed changes.")
 
     @model_validator(mode="after")
     def check_binding(self):

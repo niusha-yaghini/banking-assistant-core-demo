@@ -1,4 +1,4 @@
-﻿"""Owner-scoped, single-process storage for the V2 runtime."""
+"""Owner-scoped, single-process storage for the V2 runtime."""
 
 from dataclasses import dataclass, field
 from threading import Lock
@@ -97,6 +97,12 @@ class MemoryStores:
                 expected = 1 if old is None else old.revision + (old != task)
                 if expected != task.revision:
                     raise ValueError("Invalid task revision.")
+                task.validate_committed_changes()
+                if old is None or old != task:
+                    prefix = old.state_changes if old is not None else []
+                    if (task.state_changes[:-1] != prefix
+                            or task.state_changes[-1].request_id != context.request_id):
+                        raise ValueError("Task changes must append exactly one scoped revision.")
                 if old is not None and old != task:
                     if (task.tool, task.origin_request_id) != (old.tool, old.origin_request_id):
                         raise ValueError("Immutable task identity changed.")
