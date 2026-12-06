@@ -173,6 +173,12 @@ class MemoryStores:
             trace = traces[next(reversed(traces))] if traces else None
             return trace.model_copy(deep=True) if trace is not None else None
 
+    def retained_traces(self, context: RequestContext) -> tuple[tuple[TraceRecord, ...], int]:
+        with self._lock:
+            entry = self._owned(context)
+            return (tuple(record.model_copy(deep=True) for record in entry.traces.values()),
+                    len(entry.attempted.difference(entry.traces)))
+
     @property
     def chat_history(self):
         return MemoryHistory(self, ChatRecord)

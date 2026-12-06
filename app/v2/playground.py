@@ -18,6 +18,7 @@ from .banking_simulator import BankingSimulator
 from .banking_store import BankingDataStore
 from .context import CONFIRMATION_PHRASE_PREFIX, InputProfile, project_tool_catalog
 from .destination_collection import contains_private_destination_number
+from .diagnostic_export import ExportPrivacy, export_attempt
 from .persian_text import load_persian_text
 from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
 from .intelligence import ProviderError
@@ -106,6 +107,28 @@ def _public(value, *, trace=False):
     if trace and isinstance(value, str):
         return _CONFIRMATION_CODE.sub(CONFIRMATION_PHRASE_PREFIX + "[redacted]", value)
     return value
+
+
+def _recorded_transport(record, capture_enabled):
+    bodies = {}
+    for direction in ("request", "response"):
+        raw = getattr(record, f"raw_{direction}_body")
+        status = record.stages.get(f"transport_{direction}")
+        if raw is None:
+            if status == "withheld":
+                status = ("nonlocal_response" if record.error and record.error.code == "OLLAMA_REMOTE_MODEL"
+                          else "oversized")
+            if status is None:
+                status = ("no_inference" if "reconciliation" in record.stages else
+                          "provider_body_unavailable" if capture_enabled else "disabled")
+            bodies[direction] = {"status": status, "text": None,
+                                 "error": record.error.code if record.error else None}
+            continue
+        try:
+            bodies[direction] = {"status": "exact", "text": raw.decode("utf-8")}
+        except UnicodeDecodeError:
+            bodies[direction] = {"status": "non_utf8", "text": None}
+    return bodies
 
 
 class Playground:
@@ -427,28 +450,72 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
             stored_history = [item.model_dump(mode="json") for item in active.runtime.stores.tool_history.list(scope)]
             trace_data = _public(record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}),
                                  trace=True)
-            bodies = {}
-            for direction in ("request", "response"):
-                raw = getattr(record, f"raw_{direction}_body")
-                status = record.stages.get(f"transport_{direction}")
-                if raw is None:
-                    if status == "withheld":
-                        status = ("nonlocal_response" if record.error and record.error.code == "OLLAMA_REMOTE_MODEL"
-                                  else "oversized")
-                    if status is None:
-                        if "reconciliation" in record.stages:
-                            status = "no_inference"
-                        else:
-                            status = ("disabled" if not active.provider.config.capture_synthetic_transport
-                                      else "provider_body_unavailable")
-                    bodies[direction] = {"status": status, "text": None,
-                                         "error": record.error.code if record.error else None}
-                    continue
-                try:
-                    bodies[direction] = {"status": "exact", "text": raw.decode("utf-8")}
-                except UnicodeDecodeError:
-                    bodies[direction] = {"status": "non_utf8", "text": None}
+            bodies = _recorded_transport(record, active.provider.config.capture_synthetic_transport)
             return {"trace": trace_data, "transport": bodies, "stored_tools_history": _public(stored_history, trace=True)}
+
+    @router.get("/api/v2/diagnostic-export")
+    def diagnostic_export(request: Request, request_id: UUID | None = None):
+        active = playground(request)
+        session = session_for(active, request)
+        with session.lock:
+            check_session(session)
+            scope = session.scope(str(request_id) if request_id else None)
+            stores = active.runtime.stores
+            if request_id:
+                record = stores.trace(scope)
+                if record is None:
+                    raise HTTPException(404, detail="TRACE_UNAVAILABLE")
+                records, missing = (record,), None
+            else:
+                records, missing = stores.retained_traces(scope)
+            config = active.provider.config
+            private_values = {request.cookies.get(_COOKIE)}
+            private_values.update(item.token for item in session.presentations.values())
+            private_values.update(item.value for item in session.presentations.values() if item.field == "confirm")
+            private_values.update(payload.action for payload, _ in session.submitted.values())
+            privacy = ExportPrivacy(sensitive, private_values)
+            traces = [item.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}) for item in records]
+            privacy.register_correlations(traces)
+            attempts = []
+            for item, trace_data in zip(records, traces, strict=True):
+                raw = _recorded_transport(item, config.capture_synthetic_transport)
+                transport = {direction: privacy.transport(body) for direction, body in raw.items()}
+                submitted = session.submitted.get(item.request_id)
+                attempt = export_attempt(item, trace_data, {}, submitted=submitted[0] if submitted else None)
+                attempts.append({**privacy.scrub(attempt), "transport": transport})
+            document = {
+                "schema_version": 1, "architecture": "V2", "application_version": app.version,
+                "exported_at": datetime.now(UTC).isoformat(), "session_id": scope.session_id,
+                "current_configuration": privacy.scrub({
+                    "provider": "ollama", "input_profile": active.runtime.input_profile.value,
+                    "prompt_version": PROMPT_VERSION,
+                    "settings": config.model_dump(mode="json", exclude={"num_thread", "num_gpu"} if config.is_trusted_remote else None),
+                }),
+            }
+            if request_id:
+                document.update(scope="current_attempt", attempt=attempts[0])
+            else:
+                chat, tools = stores.history(scope)
+                banking = active.banking_view(scope)
+                document.update(
+                    scope="full_session", attempts=attempts,
+                    conversation=privacy.scrub([item.model_dump(mode="json") for item in chat]),
+                    stored_tools_history=privacy.scrub([item.model_dump(mode="json") for item in tools]),
+                    current_session_state=privacy.scrub(stores.load(scope).model_dump(mode="json")),
+                    current_banking_snapshot=privacy.scrub(banking),
+                    retention={"retained_attempts": len(attempts), "known_missing_attempts": missing,
+                               "incomplete_attempt_history": bool(missing),
+                               "expired_transport_bodies": sum(
+                                   body["status"] == "expired" for attempt in attempts
+                                   for body in attempt["transport"].values()
+                               )},
+                )
+                document["retention"]["incomplete_transport_history"] = bool(
+                    document["retention"]["expired_transport_bodies"]
+                )
+            document["privacy"] = {"structured_redactions": privacy.redactions,
+                                   "raw_policy": "exact only when capture and export privacy checks allow it"}
+            return document
 
     @router.get("/api/v2/configuration")
     def configuration(request: Request):

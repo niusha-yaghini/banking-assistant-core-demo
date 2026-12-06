@@ -33,8 +33,18 @@
     </div>
     <div class="studio-panels">
       <section class="studio-panel inspector" id="v2-inspector-panel" aria-labelledby="v2-inspector" lang="en" dir="ltr" hidden>
-        <header class="panel-header"><h2 id="v2-inspector">Inspector</h2></header>
+        <header class="panel-header">
+          <h2 id="v2-inspector">Inspector</h2>
+          <details>
+            <summary>Export JSON</summary>
+            <div class="actions detail-content">
+              <button id="v2-export-attempt" type="button" disabled>Current Attempt</button>
+              <button id="v2-export-session" type="button" disabled>Full Session</button>
+            </div>
+          </details>
+        </header>
         <div class="panel-scroll">
+          <p id="v2-export-error" role="alert" class="error-text" hidden></p>
           <p id="v2-correlation" class="correlation"></p>
           <div id="v2-sections"></div>
         </div>

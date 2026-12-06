@@ -641,6 +641,48 @@ def test_contextual_amount_method_and_beneficiary_do_not_reuse_approval(monkeypa
         assert client.get("/api/v2/banking").json() == before and len(script.chats()) == 4
 
 
+def test_diagnostic_export_keeps_failed_attempt_and_owner_scope(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, capture=True) as client:
+        boot(client)
+        success = send(client, script, "سلام", "سلام!")
+        raw = (' {"done":false,"done_reason":"length","eval_count":512,'
+               '"message":{"role":"assistant","content":"پاسخ ناتمام"},"eval_duration":11000000000}\n')
+        failed = send(client, script, "موجودی حسابم چقدره؟", raw.encode())
+        success_id = success["response"]["request_id"]
+        failed_id = failed["response"]["request_id"]
+        selected = client.get("/api/v2/diagnostic-export", params={"request_id": success_id}).json()
+        assert selected["attempt"]["attempt_id"] == success_id
+        assert selected["attempt"]["committed"] is True
+        full = client.get("/api/v2/diagnostic-export").json()
+        assert [item["attempt_id"] for item in full["attempts"]] == [success_id, failed_id]
+        error = full["attempts"][1]
+        assert error["committed"] is False and error["trace"]["error"]["code"] == "OLLAMA_INCOMPLETE_GENERATION"
+        assert error["transport"]["response"] == {"status": "exact", "text": raw}
+        assert error["user_message"] == "موجودی حسابم چقدره؟"
+        assert all(item["request_id"] != failed_id for item in full["conversation"])
+        assert "current_banking_snapshot" in full and len(script.chats()) == 2
+        client.cookies.clear()
+        boot(client)
+        assert client.get("/api/v2/diagnostic-export", params={"request_id": success_id}).status_code == 404
+
+
+def test_export_omits_unsafe_raw_without_changing_inspector_capture(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, capture=True) as client:
+        boot(client)
+        raw = b'{"done":false,"message":{"role":"assistant","content":"api_key=sk-synthetic-test-secret"}}'
+        turn = send(client, script, "سلام", raw)
+        request_id = turn["response"]["request_id"]
+        regular = client.get("/api/v2/trace", params={"request_id": request_id}).json()
+        assert regular["transport"]["response"]["text"] == raw.decode()
+        exported = client.get("/api/v2/diagnostic-export", params={"request_id": request_id})
+        assert exported.json()["attempt"]["transport"]["response"] == {
+            "status": "withheld_export_privacy", "text": None,
+        }
+        assert "sk-synthetic-test-secret" not in exported.text and len(script.chats()) == 1
+
+
 def prepare(client, script):
     first = send(client, script, "۲۰ هزار تومان به علی از حساب اصلی انتقال بده", [
         native("money_transfer", amount="20 هزار تومان", recipient="علی", source="حساب اصلی"),

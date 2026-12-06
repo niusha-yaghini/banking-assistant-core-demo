@@ -20,6 +20,11 @@ let busy = false;
 let ready = false;
 let session = null;
 let attemptedId = null;
+let exportAttemptId = null;
+let exporting = false;
+const exportAttempt = byId("v2-export-attempt");
+const exportSession = byId("v2-export-session");
+const exportError = byId("v2-export-error");
 let configuration = null;
 let bankingSnapshot = null;
 let bankLoad = null;
@@ -462,6 +467,8 @@ async function renderInspection(requestId = null) {
     }
   }
   attemptedId = requestId || trace?.request_id || null;
+  exportAttemptId = trace?.request_id ?? null;
+  updateControls();
   byId("v2-correlation").textContent =
     "Session " + session.session_id + " · Attempt " + (attemptedId ?? "—")
     + " · Latest committed " + (session.latest_committed_request_id ?? "—");
@@ -514,8 +521,49 @@ function updateControls() {
   reset.disabled = busy || !session;
   discover.disabled = busy;
   bankRefresh.disabled = !session || bankLoad !== null;
+  exportAttempt.disabled = exporting || busy || !session || !exportAttemptId;
+  exportSession.disabled = exporting || busy || !session;
   for (const button of log.querySelectorAll("[data-turn-action]")) button.disabled = busy || !ready;
 }
+
+async function downloadDiagnostics(attemptId = null) {
+  if (!session || exporting || busy) return;
+  const sessionId = session.session_id;
+  exporting = true;
+  exportError.hidden = true;
+  updateControls();
+  try {
+    const endpoint = attemptId ? "diagnostic-export?request_id=" + encodeURIComponent(attemptId) : "diagnostic-export";
+    const report = await api(endpoint);
+    if (report.session_id !== sessionId || session?.session_id !== sessionId ||
+        (attemptId && report.attempt?.attempt_id !== attemptId)) {
+      throw new Error("The selected diagnostics are no longer available.");
+    }
+    const basename = attemptId ? "attempt-" + attemptId : "session-" + sessionId;
+    const file = new Blob([JSON.stringify(report, null, 2) + "\n"], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(file);
+    const link = node("a");
+    link.href = url;
+    link.download = "niusha-" + basename + ".json";
+    document.body.append(link);
+    try { link.click(); }
+    finally {
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  } catch (error) {
+    exportError.textContent = "JSON download failed. " + error.message;
+    exportError.hidden = false;
+  } finally {
+    exporting = false;
+    updateControls();
+  }
+}
+
+exportAttempt.addEventListener("click", () => {
+  if (exportAttemptId) void downloadDiagnostics(exportAttemptId);
+});
+exportSession.addEventListener("click", () => void downloadDiagnostics());
 
 function showFeedback(message, tone = "") {
   feedback.textContent = message;
@@ -547,6 +595,7 @@ async function submit(message, action) {
   if (!message.trim() || !ready) return;
   return perform(async () => {
     const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
+    exportAttemptId = null;
     const after = session.chat.at(-1)?.message_id ?? null;
     for (const key of ["request", "response"]) raw(key);
     for (const key of ["context", "intelligence", "validation", "tools", "stored_tools", "before", "after", "confirmation", "final", "metadata"]) data(key, null);
@@ -584,6 +633,8 @@ reset.addEventListener("click", () => perform(async () => {
   input.value = "";
   failedMessages.clear();
   failedAttempts.clear();
+  exportAttemptId = null;
+  exportError.hidden = true;
   loanInquiryResults.clear();
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);
