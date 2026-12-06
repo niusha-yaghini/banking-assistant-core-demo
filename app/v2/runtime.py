@@ -559,6 +559,7 @@ class AgentRuntime:
         projection_state = project_state(
             state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
             alternatives=alternatives[1] if alternatives and alternatives[0] == request.context else None,
+            history=history,
         )
         try:
             projection_state.resources = [

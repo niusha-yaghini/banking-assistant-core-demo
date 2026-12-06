@@ -24,15 +24,15 @@ PERIOD_LABELS = {
 
 
 class TransactionInquiryFields(Contract):
-    query_type: TransactionQuery | None = Field(default=None, description="Requested result shape. Use TOTAL for income or spending totals.")
-    source_type: Literal["account", "card", "all"] | None = Field(default=None, description="Requested resource scope.")
-    source_reference: Text | None = Field(default=None, description="Owned account or card reference, or the selected ALL_TRANSACTIONS value.")
+    query_type: TransactionQuery | None = Field(default=None, description="Requested result shape. Use LIST_WITH_TOTAL for income or spending inquiries; TOTAL only when the user explicitly wants just the total.")
+    source_type: Literal["account", "card", "all"] | None = Field(default=None, description="Requested resource scope. Omit unspecified scope; use all for an explicit overall inquiry.")
+    source_reference: Text | None = Field(default=None, description="Owned specific account or card reference, or the selected ALL_TRANSACTIONS value. Omit for unspecified or generic references to accounts or cards.")
     period: TransactionPeriod | None = Field(default=None, description="Requested calendar or rolling period. Omit unspecified ranges; ALL_TIME is explicit.")
     days: int | None = Field(default=None, ge=1, le=3660, description="Number of local days for ROLLING_DAYS, including today.")
     start_date: Text | None = Field(default=None, max_length=16, description="Inclusive CUSTOM start date as YYYY-MM-DD in the stated calendar.")
     end_date: Text | None = Field(default=None, max_length=16, description="Inclusive CUSTOM end date as YYYY-MM-DD in the stated calendar.")
     date_calendar: Literal["PERSIAN", "GREGORIAN"] | None = None
-    direction: Literal["CREDIT", "DEBIT", "ALL"] | None = None
+    direction: Literal["CREDIT", "DEBIT", "ALL"] | None = Field(default=None, description="CREDIT for incoming funds, DEBIT for outgoing funds, ALL for both directions.")
     min_amount: Text | None = Field(default=None, description="Inclusive minimum absolute amount. Preserve the original monetary phrase.")
     max_amount: Text | None = Field(default=None, description="Inclusive maximum absolute amount. Preserve the original monetary phrase. Set both bounds for an exact amount.")
 
@@ -79,3 +79,6 @@ class TransactionInquiryResultData(Contract):
     credit_rial: int | None = Field(default=None, ge=0)
     debit_rial: int | None = Field(default=None, ge=0)
     rows: list[TransactionRow] = Field(default_factory=list, max_length=TRANSACTION_ROW_LIMIT)
+    scope_label: Text | None = None
+    direction: Literal["CREDIT", "DEBIT", "ALL"] = "ALL"
+    period_label: Text | None = None

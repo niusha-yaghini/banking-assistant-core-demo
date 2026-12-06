@@ -256,6 +256,12 @@ const studioViews = (() => {
           const rows = loanInquiryRows(inquiry);
           if (rows.childElementCount) card.append(detail("Loan inquiry records", rows));
         }
+        if (result.data?.kind === "transaction_inquiry") {
+          card.append(table(null, [["Query", result.data.query_type], ["Scope", result.data.scope_label ?? "—"],
+            ["Period", result.data.period_label ?? "—"], ["Direction", result.data.direction],
+            ["Count", result.data.count], ["Credits", amount(result.data.credit_rial)], ["Debits", amount(result.data.debit_rial)]]));
+          card.append(detail("Transaction inquiry records", transactionInquiryRows(result.data)));
+        }
         if (result.required_inputs?.length) {
           card.append(table(["Required field", "Reason"], result.required_inputs.map((field) => [field.field, field.reason])));
         }
@@ -446,6 +452,13 @@ const studioViews = (() => {
     if (!snapshot.transactions.length) ledger.append(empty("No posted transactions."));
     for (const transaction of snapshot.transactions) {
       const op = transaction.operation;
+      if (!op?.arguments) {
+        const body = node("div");
+        body.append(table(null, [["Transaction", transaction.transaction_id], ["Description", transaction.description],
+          ["Outcome", transaction.status], ["Committed at", transaction.committed_at]]), original("Historical postings", transaction));
+        ledger.append(detail(transaction.description + " · " + transaction.status, body));
+        continue;
+      }
       const args = op.arguments;
       const body = node("div");
       body.append(table(null, [["Transaction", transaction.transaction_id], ["Operation", args.tool],
@@ -459,6 +472,39 @@ const studioViews = (() => {
     if (unresolved.length) result.append(detail("Unresolved outcomes",
       table(["Operation", "Status"], unresolved.map((item) => [item.operation_id, item.status])), true));
     return result;
+  }
+
+  function transactionInquiryRows(result, persian = false) {
+    const body = node("div", null, "transaction-inquiry");
+    const rows = Array.isArray(result.rows) ? result.rows : [];
+    if (!rows.length) return body;
+    const pageSize = 10;
+    let page = 0;
+    const format = (value) => Number.isSafeInteger(value)
+      ? (value > 0 ? "+" : "") + value.toLocaleString(persian ? "fa-IR" : "en-US") + (persian ? " ریال" : " rial") : "—";
+    const show = () => {
+      const first = page * pageSize;
+      const last = Math.min(first + pageSize, rows.length);
+      const view = table(persian ? ["تاریخ", "شرح", "حساب یا کارت", "مبلغ"] : ["Local date", "Description", "Source", "Amount"],
+        rows.slice(first, last).map((item) => [item.local_date, item.description, item.source_label, format(item.signed_amount_rial)]));
+      const controls = node("div", null, "transaction-pagination");
+      const previous = node("button", persian ? "قبلی" : "Previous");
+      const next = node("button", persian ? "بعدی" : "Next");
+      previous.type = next.type = "button";
+      previous.disabled = page === 0;
+      next.disabled = last === rows.length;
+      previous.addEventListener("click", () => { if (page > 0) { page--; show(); } });
+      next.addEventListener("click", () => { if (last < rows.length) { page++; show(); } });
+      const range = `${first + 1}–${last} / ${rows.length}`;
+      controls.append(previous, node("span", range), next);
+      body.replaceChildren(view);
+      if (rows.length > pageSize) body.append(controls);
+      if (result.count > rows.length) body.append(node("p", persian ? "نمایش محدود به تراکنش‌های اخیر است." : "Only the bounded recent rows are available."));
+      if (result.credit_rial != null && result.direction !== "DEBIT") body.append(node("p", (persian ? "مجموع واریزی‌ها: " : "Total credits: ") + format(result.credit_rial)));
+      if (result.debit_rial != null && result.direction !== "CREDIT") body.append(node("p", (persian ? "مجموع برداشت‌ها: " : "Total debits: ") + format(-result.debit_rial)));
+    };
+    show();
+    return body;
   }
 
   function loanInquiryData(data) {
@@ -507,5 +553,5 @@ const studioViews = (() => {
   }
 
   return { node, empty, detail, table, overview, calls, tasks, inputs, configuration, banking,
-    loanInquiryData, loanInquiryRows };
+    loanInquiryData, loanInquiryRows, transactionInquiryRows };
 })();

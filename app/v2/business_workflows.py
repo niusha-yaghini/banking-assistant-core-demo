@@ -413,8 +413,17 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
 
     def _merge(self, task, changes):
         scope = changes.get("source_type")
-        if scope is not None and scope != task.data.source_type and "source_reference" not in changes:
+        if changes.get("source_reference") == ALL_TRANSACTIONS:
+            changes = {**changes, "source_type": "all"}
+        elif changes.get("source_reference") is not None and task.data.source_type == "all" and scope is None:
+            changes = {**changes, "source_type": None}
+        elif scope is not None and (scope == "all" or scope != task.data.source_type) and "source_reference" not in changes:
             changes = {**changes, "source_reference": None}
+        period = changes.get("period")
+        if period is not None and period != task.data.period:
+            changes = {**changes, **{field: None for field in ("days", "start_date", "end_date", "date_calendar")
+                                     if field not in changes and (period != "CUSTOM" or field == "days")
+                                     and (period != "ROLLING_DAYS" or field != "days")}}
         return super()._merge(task, changes)
 
     @staticmethod
@@ -427,6 +436,7 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
         query = data.query_type or "LIST"
         source_type, reference = data.source_type, data.source_reference
         account_id = card_id = None
+        scope_label = "همه حساب‌ها و کارت‌ها"
         if reference == ALL_TRANSACTIONS or source_type == "all":
             source_type = "all"
             if reference not in (None, ALL_TRANSACTIONS):
@@ -437,17 +447,21 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
                 self._bank, context.request, kind, balance_lookup=True,
             ), source_type=kind, compose_balance=True, selectable_only=True, diagnostics=context.reference_resolutions)
             account_id = resource.account_id
+            scope_label = resource.alias
             if isinstance(resource, Card):
                 card_id = resource.card_id
                 source_type = "card"
             else:
                 source_type = "account"
-        elif query == "LATEST" and source_type is None:
-            options = reference_options(source_candidates(self._bank, context.request, "card", balance_lookup=True))
+        elif query == "LATEST":
+            kind = source_type or "card"
+            options = reference_options(source_candidates(self._bank, context.request, kind, balance_lookup=True))
             self._ask("source_reference", "LATEST_TRANSACTION_SCOPE",
-                      [*options, ResponseOption(label="همه تراکنش‌ها", value=ALL_TRANSACTIONS)])
+                      [*options, ResponseOption(label="آخرین تراکنش کلی", value=ALL_TRANSACTIONS)])
 
-        if data.period is None and (query in {"TOTAL", "LIST_WITH_TOTAL"} or data.direction in {"CREDIT", "DEBIT"}):
+        if account_id is None and source_type in {"card", "account"}:
+            scope_label = "همه کارت‌ها" if source_type == "card" else "همه حساب‌ها"
+        if data.period is None and query in {"TOTAL", "LIST_WITH_TOTAL"}:
             self._ask("period", "TRANSACTION_PERIOD_REQUIRED",
                       [ResponseOption(label=label, value=period) for period, label in PERIOD_LABELS.items()])
         if data.period == "ROLLING_DAYS" and data.days is None:
@@ -496,22 +510,31 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
                     or ("max_amount" in bounds and abs(amount) > bounds["max_amount"])):
                 continue
             count += 1
-            if not event.internal:
-                credit += max(amount, 0)
-                debit += max(-amount, 0)
+            # For a particular account/card, report its actual signed movement.
+            # Across all owned resources the opposite principal postings cancel,
+            # while any net fee remains an outgoing amount.
+            credit += max(amount, 0)
+            debit += max(-amount, 0)
             if query in {"LATEST", "LIST", "LIST_WITH_TOTAL"} and len(rows) < TRANSACTION_ROW_LIMIT:
                 rows.append(transaction_row(event, movements))
             if query == "LATEST":
                 break
 
         totals = query in {"TOTAL", "LIST_WITH_TOTAL"}
-        draft = draft.model_copy(update={"status": TaskStatus.COMPLETED, "data": data.model_copy(update={
+        period_label = PERIOD_LABELS.get(data.period, None)
+        if data.period == "ROLLING_DAYS":
+            period_label = f"{data.days} روز اخیر"
+        elif data.period == "CUSTOM":
+            period_label = f"از {data.start_date} تا {data.end_date}"
+        draft = draft.model_copy(update={"status": TaskStatus.COMPLETED, "pending_inputs": [], "data": data.model_copy(update={
             "resolved_account_id": account_id, "resolved_card_id": card_id,
         })})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=draft, original=original,
                        data=TransactionInquiryResultData(query_type=query, count=count, rows=rows,
                                                          credit_rial=credit if totals else None,
-                                                         debit_rial=debit if totals else None))
+                                                         debit_rial=debit if totals else None,
+                                                         scope_label=scope_label, direction=data.direction or "ALL",
+                                                         period_label=period_label))
 
 
 class _FinancialWorkflow(_BankingWorkflow):

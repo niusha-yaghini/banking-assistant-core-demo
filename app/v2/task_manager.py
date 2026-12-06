@@ -63,7 +63,8 @@ def _state_change(previous, proposed, result, context, revision, historical):
     invalid_reasons = {
         "TRANSFER_LIMIT", "NO_MATCH", "INELIGIBLE_REFERENCE", "INCOMPATIBLE_FUNDING_SOURCE",
         "INVALID_DESTINATION_DETAILS", "INCOMPATIBLE_DESTINATION", "DESTINATION_UNAVAILABLE",
-        "DESTINATION_METHOD_CONFLICT",
+        "DESTINATION_METHOD_CONFLICT", "INVALID_TRANSACTION_DATE", "INVALID_TRANSACTION_RANGE",
+        "INVALID_TRANSACTION_AMOUNT", "INVALID_TRANSACTION_AMOUNT_RANGE", "TRANSACTION_SCOPE_CONFLICT",
     }
     for field in EDITABLE_PARAMETERS[proposed.tool]:
         value = getattr(proposed.data, field)
@@ -88,13 +89,17 @@ def _state_change(previous, proposed, result, context, revision, historical):
         elif (
             (field in resolutions and resolutions[field].status == "RESOLVED")
             or field in {"query_type", "source_type", "installment_status"}
+            or (proposed.tool == "transaction_inquiry" and (
+                proposed.status == Status.COMPLETED
+                or field in {"period", "direction", "date_calendar", "days"}
+            ))
             or (isinstance(proposed.data, TransferTaskData) and (
                 (field == "amount" and proposed.data.amount_rial is not None)
                 or (field == "transfer_method" and evidence is not None and evidence.value == value)
             ))
             or (getattr(proposed.data, {
                 "recipient": "resolved_destination_reference_id", "source": "resolved_source_account_id",
-                "source_reference": ("resolved_account_id" if proposed.tool == "balance"
+                "source_reference": ("resolved_account_id" if proposed.tool in {"balance", "transaction_inquiry"}
                                      else "resolved_source_account_id"),
                 "loan_reference": "resolved_loan_id", "installment_reference": "resolved_installment_id",
             }.get(field, ""), None) is not None)

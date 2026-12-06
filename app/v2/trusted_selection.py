@@ -33,7 +33,7 @@ def selection_equivalence(bank, context, task, arguments, field, selected, propo
     if field == "clarify" or (field == "recipient" and selected in REGISTRATION_CHOICES):
         return ("exact", "equivalent") if selected == proposed else (None, "different_field")
     if task.tool == "transaction_inquiry" and (
-        field in {"period", "direction", "date_calendar", "query_type"} or (field == "source_reference" and selected == ALL_TRANSACTIONS)
+        field in {"period", "direction", "date_calendar", "query_type", "source_type"} or (field == "source_reference" and selected == ALL_TRANSACTIONS)
     ):
         return ("exact", "equivalent") if selected == proposed else (None, "different_" + field)
     return argument_equivalence(bank, context, task, arguments, field, selected, proposed, selected_id=True)
@@ -51,6 +51,8 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         if left.amount_rial != right.amount_rial:
             return None, "different_amount"
         return ("exact" if exact else "equal_normalized_rial"), "equivalent"
+    if task.tool == "transaction_inquiry" and field in {"period", "direction", "date_calendar", "query_type", "days", "start_date", "end_date", "min_amount", "max_amount"}:
+        return ("exact", "equivalent") if exact else (None, "different_" + field)
     if field in {"transfer_method", "source_type"}:
         return ("exact", "equivalent") if exact else (None, "different_" + field)
     if bank is None:
@@ -92,7 +94,7 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
     else:
         return None, "unsupported_selection_field"
 
-    rules = {"source_type": scope, "qualified_recipient": field == "recipient", "compose_balance": balance_lookup}
+    rules = {"source_type": scope, "qualified_recipient": field == "recipient", "compose_balance": balance_lookup or task.tool == "transaction_inquiry"}
     if selected_id:
         target = next((item for item in candidates if item.identifier == established), None)
     else:

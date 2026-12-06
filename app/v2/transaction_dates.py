@@ -45,7 +45,7 @@ def persian_parts(day: date) -> tuple[int, int, int]:
     if day < _new_year(year):
         year -= 1
     elapsed = (day - _new_year(year)).days
-    month = 1 + elapsed // 31 if elapsed < 186 else 7 + (elapsed - 186) // 30
+    month = 1 + elapsed // 31 if elapsed < 186 else min(12, 7 + (elapsed - 186) // 30)
     return year, month, (day - persian_month_start(year, month)).days + 1
 
 

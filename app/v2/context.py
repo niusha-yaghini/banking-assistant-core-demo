@@ -16,6 +16,7 @@ from .task_alternatives import TaskAlternatives
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
+from .transaction_history import TransactionInquiryResultData
 
 
 class InputProfile(StrEnum):
@@ -137,6 +138,7 @@ class ContextState(Contract):
     confirmation_target: Identifier | None = None
     unresolved_operations: list[ContextUnresolvedOperation] = Field(default_factory=list)
     recent_references: list[dict[str, str]] = Field(default_factory=list)
+    recent_transaction_query: dict[Identifier, JsonValue] = Field(default_factory=dict)
 
 
 class ContextToolOutcome(Contract):
@@ -147,7 +149,7 @@ class ContextToolOutcome(Contract):
     error_code: Identifier | None = None
 
 
-def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime, *, alternatives=None) -> ContextState:
+def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime, *, alternatives=None, history=()) -> ContextState:
     eligible = {task.task_id: task for task in state.tasks if task.status in EDITABLE and task.execution is None}
     tasks = []
     for task in eligible.values():
@@ -195,7 +197,27 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             interaction = None
         else:
             interaction = interaction.model_copy(update={"task_tool": task.tool})
-    return ContextState(tasks=tasks, focus=focus, selected_interaction=interaction, unresolved_operations=[
+    recent_query = {}
+    completed = {task.task_id: task for task in state.tasks
+                 if task.tool == "transaction_inquiry" and task.status == TaskStatus.COMPLETED}
+    for record in reversed(history):
+        if (record.session_id != state.session_id or record.task_id not in completed or record.result is None
+                or record.result.status != ToolResultStatus.COMPLETED
+                or not isinstance(record.result.data, TransactionInquiryResultData)):
+            continue
+        data = completed[record.task_id].data
+        recent_query = {name: getattr(data, name) for name in EDITABLE_PARAMETERS["transaction_inquiry"]
+                        if getattr(data, name) is not None}
+        recent_query["query_type"] = record.result.data.query_type
+        if data.resolved_card_id:
+            recent_query.update(source_type="card", source_reference=data.resolved_card_id)
+        elif data.resolved_account_id:
+            recent_query.update(source_type="account", source_reference=data.resolved_account_id)
+        elif data.source_reference == "ALL_TRANSACTIONS" or data.source_type is None:
+            recent_query.update(source_type="all")
+        break
+    return ContextState(tasks=tasks, focus=focus, selected_interaction=interaction,
+                        recent_transaction_query=recent_query, unresolved_operations=[
         ContextUnresolvedOperation(tool=task.tool, status=task.status,
                                    execution_status=task.execution.status if task.execution else None)
         for task in state.tasks if task.status in {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
@@ -239,6 +261,8 @@ def project_history(history: tuple[ToolHistoryRecord, ...], state: SessionState)
             if balance.query_type in {"TOTAL", "LIST"}:
                 payload.update(query_type=balance.query_type, scope=balance.scope,
                                excluded_resource_count=balance.excluded_resource_count)
+        elif isinstance(data, TransactionInquiryResultData):
+            payload = data.model_dump(mode="json", exclude={"rows"}, exclude_none=True)
         elif inquiry:
             payload = inquiry.model_dump(mode="json", include={
                 "query_type", "loan_label", "installment_status", "count", "debt_rial",
@@ -279,7 +303,7 @@ class AgentContext(Contract):
                           "business_error", "condition"):
                 if not task[field]:
                     del task[field]
-        for field in ("focus", "recent_references", "unresolved_operations", "resources"):
+        for field in ("focus", "recent_references", "unresolved_operations", "resources", "recent_transaction_query"):
             if not projection["state"][field]:
                 del projection["state"][field]
         if self.state.confirmation_target is None:

@@ -1,4 +1,4 @@
-﻿"""Conservative deterministic response rendering."""
+"""Conservative deterministic response rendering."""
 
 from .banking import ExecutionStatus, transfer_source_type
 from .contracts import AgentResponse
@@ -10,6 +10,7 @@ from .reference_resolution import generic_source_type, recipient_name_and_qualif
 from .state import BalanceTaskData, TaskStatus, TransferTaskData
 from .tools import BalanceResultData, ConversationResultData, LoanInquiryResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
+from .transaction_history import TransactionInquiryResultData
 from .workflows import CONVERSATION_OPENINGS
 
 
@@ -38,6 +39,41 @@ _BANKING_ERRORS = {
     "SERVICE_UNAVAILABLE": "سرویس بانکی در حال حاضر در دسترس نیست.",
     "REGISTRATION_SELECTION_REQUIRED": "لطفاً به پرسش ثبت شماره پاسخ دهید.",
 }
+
+
+_TRANSACTION_QUESTIONS = {
+    "LATEST_TRANSACTION_SCOPE": "آخرین تراکنش کدام کارت یا حساب را می‌خواهید؟",
+    "TRANSACTION_SCOPE_REQUIRED": "تراکنش‌های کدام حساب یا کارت را می‌خواهید؟",
+    "TRANSACTION_SCOPE_CONFLICT": "لطفاً حساب، کارت یا همه تراکنش‌ها را مشخص کنید.",
+    "TRANSACTION_PERIOD_REQUIRED": "تراکنش‌های کدام بازه زمانی را می‌خواهید؟",
+    "TRANSACTION_DAYS_REQUIRED": "تراکنش‌های چند روز اخیر را می‌خواهید؟",
+    "TRANSACTION_DATE_REQUIRED": "لطفاً تاریخ موردنظر را وارد کنید.",
+    "INVALID_TRANSACTION_DATE": "تاریخ واردشده معتبر نیست. لطفاً دوباره وارد کنید.",
+    "INVALID_TRANSACTION_RANGE": "بازه زمانی معتبر نیست. لطفاً تاریخ شروع و پایان را اصلاح کنید.",
+    "INVALID_TRANSACTION_AMOUNT": "لطفاً مبلغ معتبر و دقیق را وارد کنید.",
+    "INVALID_TRANSACTION_AMOUNT_RANGE": "حداکثر مبلغ نباید کمتر از حداقل مبلغ باشد.",
+}
+
+
+def _transaction_inquiry_response(data):
+    scope = data.scope_label or "همه حساب‌ها و کارت‌ها"
+    period = f" · {data.period_label}" if data.period_label else ""
+    heading = f"{scope}{period}"
+    if not data.count:
+        return f"{heading}\nتراکنشی مطابق درخواست شما پیدا نشد."
+    if data.query_type == "LATEST":
+        row = data.rows[0]
+        return (f"آخرین تراکنش · {heading}\n{row.description} · {row.source_label}\n"
+                f"{row.local_date} · {row.signed_amount_rial:+,} ریال")
+    lines = [heading, f"تعداد تراکنش‌ها: {data.count:,}"]
+    if data.query_type in {"TOTAL", "LIST_WITH_TOTAL"}:
+        if data.direction != "DEBIT" and data.credit_rial is not None:
+            lines.append(f"مجموع واریزی‌ها: {data.credit_rial:,} ریال")
+        if data.direction != "CREDIT" and data.debit_rial is not None:
+            lines.append(f"مجموع برداشت‌ها: {data.debit_rial:,} ریال")
+    if data.rows and len(data.rows) < data.count:
+        lines.append(f"{len(data.rows):,} تراکنش اخیر از {data.count:,} نتیجه قابل نمایش است.")
+    return "\n".join(lines)
 
 
 def _banking_error(error):
@@ -325,7 +361,13 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             rendered_outcomes.extend(pending.reason for pending in result.required_inputs)
             for pending in result.required_inputs:
                 task = workflow.proposed_task
-                if pending.reason == "EDIT_FIELD_SELECTION":
+                if task and task.tool == "transaction_inquiry" and pending.reason in _TRANSACTION_QUESTIONS:
+                    question = _TRANSACTION_QUESTIONS[pending.reason]
+                    if pending.reason == "TRANSACTION_DATE_REQUIRED":
+                        question = "لطفاً تاریخ شروع را وارد کنید." if pending.field == "start_date" else "لطفاً تاریخ پایان را وارد کنید."
+                elif task and task.tool == "transaction_inquiry" and pending.field == "source_reference" and pending.reason in {"NO_MATCH", "AMBIGUOUS_REFERENCE", "INELIGIBLE_REFERENCE", "MISSING_REFERENCE"}:
+                    question = "لطفاً حساب یا کارت موردنظر را انتخاب کنید."
+                elif pending.reason == "EDIT_FIELD_SELECTION":
                     question = "کدام گزینه را می‌خواهید تغییر دهید؟"
                 elif pending.reason == "BUSINESS_CORRECTION":
                     notice = _banking_error(result.error) if result.error else None
@@ -372,6 +414,9 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         elif balance is not None:
             rendered_outcomes.append("verified_balance")
             lines.append(_balance_response(balance))
+        elif isinstance(data, TransactionInquiryResultData):
+            rendered_outcomes.append("verified_transaction_inquiry")
+            lines.append(_transaction_inquiry_response(data))
         elif inquiry is not None:
             rendered_outcomes.append("verified_loan_inquiry")
             lines.append(_loan_inquiry_response(inquiry))

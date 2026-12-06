@@ -177,3 +177,9 @@ button.primary:hover:not(:disabled) { background: #075d59; }
   .studio[data-mode="presentation"] { min-height: 30rem; }
   .message { max-width: 95%; }
 }
+
+/* Transaction inquiry: bounded result pages, independent of Inspector. */
+.transaction-inquiry { margin-top: .65rem; max-width: 100%; min-width: 0; }
+.transaction-inquiry .kv-wrap { overflow-x: auto; }
+.transaction-inquiry table { width: 100%; }
+.transaction-pagination { display: flex; align-items: center; justify-content: center; gap: .75rem; margin-top: .5rem; }

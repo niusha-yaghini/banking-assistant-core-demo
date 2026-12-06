@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const byId = (id) => document.getElementById(id);
 const log = byId("v2-log");
@@ -287,6 +287,11 @@ function renderState() {
       row.append(anchor);
       inquiryAnchors.set(record.message_id, anchor);
       renderLoanInquiryDetails(record.message_id);
+      if (Array.isArray(record.transaction_inquiries)) {
+        for (const result of record.transaction_inquiries) {
+          row.append(studioViews.transactionInquiryRows(result, true));
+        }
+      }
     }
     for (const action of rowActions) {
       if (!groups.has(action.task_id)) groups.set(action.task_id, []);
@@ -415,7 +420,8 @@ function validateBanking(snapshot) {
   if (typeof snapshot?.customer?.customer_id !== "string" || typeof snapshot.customer.name !== "string"
       || lists.some((key) => !Array.isArray(snapshot[key])
         || snapshot[key].some((record) => record === null || typeof record !== "object" || Array.isArray(record)))
-      || snapshot.transactions.some((record) => typeof record.operation?.arguments?.tool !== "string")) {
+      || snapshot.transactions.some((record) => typeof record.operation?.arguments?.tool !== "string"
+        && !(typeof record.description === "string" && Array.isArray(record.postings)))) {
     throw new Error("Invalid banking response.");
   }
 }

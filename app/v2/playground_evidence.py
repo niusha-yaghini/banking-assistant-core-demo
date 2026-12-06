@@ -322,16 +322,18 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
                 return None, None, "incompatible_source_qualifier" if source_type else "source_qualifier_required"
         if (source_span is not None and chosen is None and
                 ((isinstance(args, MoneyTransferInput) and field == "source")
-                 or (isinstance(args, (BalanceInput, InstallmentPaymentInput)) and field == "source_reference"))):
-            if isinstance(args, BalanceInput):
+                 or (isinstance(args, (BalanceInput, InstallmentPaymentInput, TransactionInquiryInput)) and field == "source_reference"))):
+            if isinstance(args, (BalanceInput, TransactionInquiryInput)):
                 source_type = args.source_type or (task.data.source_type if task else None)
+                if source_type == "all":
+                    source_type = None
             if span and source_type and eligible_reference_text(value) and conflicting_source_type(
                 request.message, span.start, value, source_type,
             ):
                 return None, None, "incompatible_source_qualifier"
             if span is None or span.category == "legacy_possessive":
                 scoped, reason = source_span(
-                    request, value, source_type, balance_lookup=isinstance(args, BalanceInput),
+                    request, value, source_type, balance_lookup=isinstance(args, (BalanceInput, TransactionInquiryInput)),
                 )
                 if scoped is None or span is None or (scoped.start, scoped.end) != (span.start, span.end):
                     span = scoped
@@ -453,7 +455,8 @@ def _stage_established(request, arguments, task, bank, *, selected):
     policy = {}
     updates = {}
     issue = None
-    for field in _ARGUMENT_FIELDS:
+    fields = (*_ARGUMENT_FIELDS, "query_type", "period", "direction", "date_calendar", "days", "start_date", "end_date", "min_amount", "max_amount") if isinstance(arguments, TransactionInquiryInput) else _ARGUMENT_FIELDS
+    for field in fields:
         if field == selected or field not in type(arguments).model_fields:
             continue
         proposed = getattr(arguments, field)
@@ -461,6 +464,14 @@ def _stage_established(request, arguments, task, bank, *, selected):
             policy[field] = {"classification": "missing"}
             continue
         previous = getattr(task.data, field, None) if task else None
+        if isinstance(arguments, TransactionInquiryInput) and field != selected:
+            if proposed != previous:
+                policy[field] = {"classification": "conflicting", "proposed_value": proposed, "reason": "unexpected_selection_parameter"}
+                issue = _evidence_error()
+            else:
+                updates[field] = None
+                policy[field] = {"classification": "reused_established_exact", "effective_value": previous}
+            continue
         if field == "source_type":
             aggregate_continuation = isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"} and (
                 task is not None and any(item.field == "source_reference" for item in task.pending_inputs)
@@ -650,7 +661,10 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     if (registered is not None and registered.source == "registration"
             and registered.request_id == request.context.request_id and registered.value == getattr(data, "recipient", None)):
         evidence["recipient"] = registered
-    for field in (*_RAW_FIELDS, "transfer_method"):
+    fields = (*_RAW_FIELDS, "transfer_method", "period", "direction", "date_calendar", "query_type", "source_type") if isinstance(arguments, TransactionInquiryInput) else (*_RAW_FIELDS, "transfer_method")
+    for field in fields:
+        if isinstance(arguments, TransactionInquiryInput) and field not in (*_RAW_FIELDS, "transfer_method") and not (chosen and chosen.field == field):
+            continue
         if field in evidence and not (chosen and chosen.field == field):
             continue
         value = getattr(arguments, field, None)

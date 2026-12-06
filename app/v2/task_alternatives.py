@@ -13,7 +13,7 @@ from .reference_resolution import (
 )
 from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
 from .transfer_method_evidence import METHOD_LABELS
-from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS
+from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQuery
 
 
 class TaskAlternatives(Contract):
@@ -197,10 +197,21 @@ def field_alternatives(bank, scope, task, field):
             return TaskAlternatives(current=value, options=options)
     else:
         enum = {
-            "query_type": BalanceQuery if task.tool == "balance" else LoanQuery,
+            "query_type": (TransactionQuery if task.tool == "transaction_inquiry" else
+                           BalanceQuery if task.tool == "balance" else LoanQuery),
             "source_type": BalanceScope,
             "installment_status": InstallmentStatus,
         }.get(field)
+        if task.tool == "transaction_inquiry":
+            labels = {
+                "query_type": {"LATEST": "آخرین تراکنش", "LIST": "فهرست تراکنش‌ها", "COUNT": "تعداد تراکنش‌ها",
+                               "TOTAL": "مجموع مبالغ", "LIST_WITH_TOTAL": "فهرست و مجموع"},
+                "source_type": {"card": "کارت", "account": "حساب", "all": "همه منابع"},
+                "direction": {"CREDIT": "واریزی‌ها", "DEBIT": "برداشت‌ها", "ALL": "همه تراکنش‌ها"},
+                "date_calendar": {"PERSIAN": "شمسی", "GREGORIAN": "میلادی"},
+            }.get(field, {})
+            return TaskAlternatives(current=value, options=[ResponseOption(label=label, value=key)
+                                                            for key, label in labels.items() if key != value])
         if enum and (field != "installment_status" or data.query_type in {"LIST_INSTALLMENTS", "COUNT_INSTALLMENTS"}):
             options = [ResponseOption(label=item, value=item) for item in get_args(enum)
                        if item != "combined" or data.query_type in {"TOTAL", "LIST"}]

@@ -36,6 +36,8 @@ from .runtime import build_runtime
 from .trusted_selection import choice_is_current
 from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
+from .transaction_history import TransactionInquiryResultData
+from .tools import ToolResultStatus
 
 _COOKIE = "niusha_v2"
 _IN_FLIGHT = {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
@@ -159,11 +161,20 @@ class Playground:
     def snapshot(self, session):
         scope = session.scope()
         state = self.runtime.stores.load(scope)
-        chat, _ = self.runtime.stores.history(scope)
+        chat, history = self.runtime.stores.history(scope)
+        inquiries = {}
+        for record in history:
+            result = record.result
+            if (result is not None and result.status == ToolResultStatus.COMPLETED
+                    and isinstance(result.data, TransactionInquiryResultData)):
+                inquiries.setdefault(record.request_id, []).append(result.data.model_dump(mode="json"))
         return {
             "architecture": "V2", "session_id": scope.session_id,
             "state": _public(state.model_dump(mode="json")),
-            "chat": [record.model_dump(mode="json") for record in chat],
+            "chat": [{**record.model_dump(mode="json"),
+                      **({"transaction_inquiries": inquiries[record.request_id]}
+                         if record.role == "assistant" and record.request_id in inquiries else {})}
+                     for record in chat],
             "latest_committed_request_id": chat[-1].request_id if chat else None,
             "actions": self.actions(session, state),
         }
