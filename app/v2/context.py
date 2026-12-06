@@ -131,6 +131,7 @@ class ContextUnresolvedOperation(Contract):
 
 class ContextState(Contract):
     tasks: list[ContextTask] = Field(default_factory=list)
+    resources: list[dict[Identifier, JsonValue]] = Field(default_factory=list)
     focus: ContextFocus | None = None
     selected_interaction: SelectedInteraction | None = None
     confirmation_target: Identifier | None = None
@@ -177,7 +178,10 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             condition=({
                 "source": task.condition.source_label, "operator": task.condition.predicate.operator,
                 "threshold_rial": task.condition.predicate.threshold_rial, "met": task.condition.met,
-            } if task.condition else {}),
+            } if task.condition else {
+                "status": "awaiting_balance", "balance_task_id": task.pending_condition.balance_task_id,
+                "operator": task.pending_condition.operator, "threshold_rial": task.pending_condition.threshold_rial,
+            } if task.pending_condition else {}),
             pending_inputs=[ContextPendingInput(field=name, reason=reason) for name, reason in pending.items()],
         ))
     focus = state.focus
@@ -275,7 +279,7 @@ class AgentContext(Contract):
                           "business_error", "condition"):
                 if not task[field]:
                     del task[field]
-        for field in ("focus", "recent_references", "unresolved_operations"):
+        for field in ("focus", "recent_references", "unresolved_operations", "resources"):
             if not projection["state"][field]:
                 del projection["state"][field]
         if self.state.confirmation_target is None:

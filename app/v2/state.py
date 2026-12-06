@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
-from .conditions import BalanceConditionEvaluation
+from .conditions import BalanceConditionEvaluation, PendingBalanceCondition
 from .contracts import (
     BalanceQuery, BalanceScope, BankingTool, Contract, Identifier, InstallmentStatus, LoanQuery, ResponseOption,
     SourceType, Text, TransferMethod,
@@ -160,6 +160,7 @@ class TaskStateChange(Contract):
     status: TaskStatus
     changes: dict[ParameterName, StateFieldChange] = Field(default_factory=dict)
     condition_evaluation: BalanceConditionEvaluation | None = None
+    pending_condition: PendingBalanceCondition | None = None
 
 
 class HistoricalFieldValue(StateFieldChange):
@@ -186,6 +187,7 @@ class TaskState(Contract):
     state_changes: list[TaskStateChange] = Field(default_factory=list)
     business_error: Identifier | None = None
     condition: BalanceConditionEvaluation | None = None
+    pending_condition: PendingBalanceCondition | None = None
 
     def latest_field_changes(self) -> dict[ParameterName, StateFieldChange]:
         """Latest accepted value/status/evidence for each field; not a stored history."""
@@ -253,6 +255,11 @@ class TaskState(Contract):
             raise ValueError("The prepared operation must match the task capability.")
         if self.condition is not None and self.tool != "money_transfer":
             raise ValueError("A balance condition can only bind a transfer task.")
+        if self.pending_condition is not None and (
+            self.tool != "money_transfer" or self.condition is not None or self.prepared_operation is not None
+            or self.confirmation is not None or self.execution is not None
+        ):
+            raise ValueError("A deferred condition cannot bind a prepared or executing operation.")
         if self.prepared_operation is not None and self.prepared_operation.condition != (
             self.condition.predicate if self.condition is not None else None
         ):

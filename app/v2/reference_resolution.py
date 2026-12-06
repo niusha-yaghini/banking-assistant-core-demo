@@ -138,20 +138,32 @@ def source_candidates(
     bank, request, source_type: SourceType | None, *, balance_lookup: bool = False, linked_cards: bool = False,
 ) -> list[Reference[Account | Card]]:
     candidates: list[Reference[Account | Card]] = []
-    accounts = bank.get_customer_accounts(request) if source_type != "card" or balance_lookup or linked_cards else ()
+    accounts = bank.get_customer_accounts(request)
     if source_type in (None, "account"):
         candidates.extend(Reference(item.account_id, item.alias, item,
                                     item.reference_aliases + (item.balance_reference_aliases if balance_lookup else ()),
                                     selectable=item.status == "ACTIVE", possessive=True)
                           for item in accounts)
     if source_type in (None, "card"):
-        active_accounts = {item.account_id for item in accounts if item.status == "ACTIVE"}
-        candidates.extend(Reference(item.card_id, item.alias, item, item.reference_aliases,
-                                    selectable=item.status == "ACTIVE" and (
-                                        not (balance_lookup or linked_cards) or item.account_id in active_accounts
-                                    ), possessive=True,
-                                    literal_aliases=(item.masked_reference,))
-                          for item in bank.get_customer_cards(request))
+        account_by_id = {item.account_id: item for item in accounts}
+        for item in bank.get_customer_cards(request):
+            account = account_by_id.get(item.account_id)
+            aliases = item.reference_aliases
+            if account is not None:
+                # Translate only the registered resource qualifier, keeping the linked identity's label.
+                prefix = _TYPE_LABELS["account"] + " "
+                aliases += tuple(
+                    _TYPE_LABELS["card"] + " " + key.removeprefix(prefix)
+                    for label in (account.alias, *account.reference_aliases)
+                    if (key := normalized_reference(label)) and key != _TYPE_LABELS["account"]
+                )
+            candidates.append(Reference(
+                item.card_id, item.alias, item, tuple(dict.fromkeys(aliases)),
+                selectable=item.status == "ACTIVE" and (
+                    not (balance_lookup or linked_cards) or (account is not None and account.status == "ACTIVE")
+                ),
+                possessive=True, literal_aliases=(item.masked_reference,),
+            ))
     return candidates
 
 

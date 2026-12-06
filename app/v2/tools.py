@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, model_validator
 
 from .banking import AuthorizedExecution, ExecutionOutcome, ExecutionStatus
-from .conditions import BalanceConditionInput
+from .conditions import BalanceConditionInput, PendingBalanceCondition
 from .contracts import (
     BalanceQuery, BalanceScope, Contract, Identifier, InstallmentStatus, LoanQuery, RequestContext,
     StructuredError, Text, TransferMethod,
@@ -155,6 +155,7 @@ class TaskReferenceInput(Contract):
 
 
 class ConversationType(StrEnum):
+    UNSUPPORTED_LANGUAGE = "UNSUPPORTED_LANGUAGE"
     GREETING = "GREETING"
     FAREWELL = "FAREWELL"
     GRATITUDE = "GRATITUDE"
@@ -345,6 +346,7 @@ class BaseTool(Generic[InputT, OutputT]):
         self, arguments: InputT, context: RequestContext, *, call_id: Identifier,
         task: TaskState | None = None, new_task_id: Identifier | None = None,
         approval: "VerifiedApproval | None" = None, authorization: AuthorizedExecution | None = None,
+        pending_condition: PendingBalanceCondition | None = None,
     ) -> "WorkflowResult":
         raise NotImplementedError("A tool declaration requires an executable workflow binding.")
 

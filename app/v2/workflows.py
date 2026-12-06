@@ -6,6 +6,7 @@ from typing import Protocol
 from pydantic import AwareDatetime, ConfigDict, Field
 
 from .banking import AuthorizedExecution, PreparedOperation
+from .conditions import PendingBalanceCondition
 from .contracts import Contract, Identifier, RequestContext, Text
 from .reference_resolution import ReferenceResolution
 # from .state import ConfirmationState, ParameterHistoryEntry, TaskRevision, TaskState
@@ -25,6 +26,7 @@ class WorkflowContext(Contract):
     request: RequestContext
     call_id: Identifier
     new_task_id: Identifier | None = None
+    pending_condition: PendingBalanceCondition | None = None
     reference_resolutions: list[ReferenceResolution] = Field(default_factory=list, exclude=True)
 
 
@@ -53,7 +55,7 @@ class WorkflowResult(Contract):
 
 
 _CONVERSATION_REPLIES = {
-    ConversationType.GREETING: "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟",
+    ConversationType.GREETING: "سلام! ممنون، خوبم. 😊",
     ConversationType.FAREWELL: "خداحافظ! روز خوبی داشته باشید.",
     ConversationType.GRATITUDE: "خواهش می‌کنم!",
     ConversationType.INTRODUCTION: "من نیوشا، دستیار بانکی شما هستم.",
@@ -65,12 +67,17 @@ class ConversationWorkflow:
     registry: ToolRegistry
 
     def respond(self, arguments: ConversationInput, *, call_id: Identifier) -> WorkflowResult:
-        if arguments.type == ConversationType.CAPABILITIES:
+        if arguments.type in {ConversationType.CAPABILITIES, ConversationType.GREETING,
+                              ConversationType.UNSUPPORTED_LANGUAGE}:
             labels = [tool.metadata.capability_label for tool in self.registry.tools() if tool.metadata.capability_label]
             text = (
                 f"در محیط آزمایشی می‌تونم در این موارد کمک کنم: {'، '.join(labels)}."
                 if labels else "در حال حاضر هیچ خدمت بانکی در دسترس نیست."
             )
+            if arguments.type != ConversationType.CAPABILITIES:
+                opening = (_CONVERSATION_REPLIES[ConversationType.GREETING] if arguments.type == ConversationType.GREETING
+                           else "لطفاً به فارسی تایپ کنید.")
+                text = f"{opening} {text} چطور می‌تونم کمکتون کنم؟"
         else:
             text = _CONVERSATION_REPLIES[arguments.type]
         return WorkflowResult(result=ToolResult[ToolResultData](

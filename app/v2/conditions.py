@@ -17,7 +17,7 @@ class BalanceConditionInput(Contract):
     call_index: Annotated[int, Field(ge=1, description="One-based position of an earlier balance call in this response.")]
     result_field: Literal["balance_rial"]
     operator: BalanceOperator
-    threshold: Text = Field(description="Exact monetary threshold, with enough currency and scale information to resolve.")
+    threshold: Text = Field(description="Original monetary threshold phrase, preserving its stated currency, scale, and ambiguity. Do not guess or convert it.")
 
 
 class BalancePredicate(Contract):
@@ -28,6 +28,14 @@ class BalancePredicate(Contract):
 
     def matches(self, balance_rial: int) -> bool:
         return _COMPARE[self.operator](balance_rial, self.threshold_rial)
+
+
+class PendingBalanceCondition(Contract):
+    balance_task_id: Identifier
+    source_request_id: Identifier
+    source_call_id: Identifier
+    operator: BalanceOperator
+    threshold_rial: Annotated[int, Field(gt=0)]
 
 
 class BalanceConditionEvaluation(Contract):

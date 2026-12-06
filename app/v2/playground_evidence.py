@@ -129,9 +129,9 @@ def _source_span(message, value, *, reference=False, possessive=False):
 
 
 def scoped_source_span(request, value, source_type, *, bank, persian, balance_lookup=False):
-    if not eligible_reference_text(value):
-        return None, "protected_or_unsupported_reference"
     candidates = source_candidates(bank, request.context, source_type, balance_lookup=balance_lookup)
+    if not eligible_reference_text(value) and not any(value == item.identifier for item in candidates):
+        return None, "protected_or_unsupported_reference"
     return _scoped_reference_span(request, value, candidates, persian, source_type=source_type,
                                   source_lookup=True, allow_unavailable=balance_lookup)
 
@@ -143,13 +143,22 @@ def _scoped_reference_span(request, value, candidates, persian, *, source_type=N
         return None, "unknown_scoped_reference"
     if len(matches) != 1 and source_lookup:
         return None, "ambiguous_scoped_reference"
-    if any(method not in {"label_or_alias", "scoped_short"} or (not item.selectable and not allow_unavailable)
+    if any(method not in {"identifier", "label_or_alias", "scoped_short"} or (not item.selectable and not allow_unavailable)
            for item, method in matches.values()):
         return None, "ineligible_scoped_reference"
     actual_type = None
     if source_lookup:
         item = next(iter(matches.values()))[0]
         actual_type = "card" if isinstance(item.record, Card) else "account"
+        if value == item.identifier:
+            spans = {}
+            for label in (item.label, *item.aliases):
+                candidate, _ = persian.find_reference_span(request.message, label, actual_type)
+                if candidate is not None and matching_references(
+                    candidate.original, candidates, source_type=source_type, compose_balance=True,
+                ).keys() == matches.keys():
+                    spans[(candidate.start, candidate.end)] = candidate
+            return (next(iter(spans.values())), "matched") if len(spans) == 1 else (None, "no_unique_scoped_span")
     span, reason = persian.find_reference_span(request.message, value, actual_type)
     if span is not None:
         literal_matches = matching_references(span.original, candidates, source_type=source_type)

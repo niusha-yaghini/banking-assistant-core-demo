@@ -100,6 +100,11 @@ class _BankingWorkflow:
                 session_id=context.request.session_id, customer_id=context.request.customer_id,
                 tool=self.tool, revision=1, status=TaskStatus.CREATED, data=self.data_model(**changes),
             )
+            if context.pending_condition is not None:
+                draft = draft.model_copy(update={
+                    "status": TaskStatus.COLLECTING_INFORMATION, "pending_condition": context.pending_condition,
+                })
+                return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=draft)
             return self._advance(context, draft, None)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
@@ -113,6 +118,9 @@ class _BankingWorkflow:
                 raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
             if arguments.clarify is not None:
                 return self._clarify_alternative(context, task, arguments.clarify)
+            if task.pending_condition is not None:
+                return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION,
+                               task=self._merge(task, changes), original=task)
             if task.status == TaskStatus.AWAITING_CONFIRMATION and not any(
                 getattr(task.data, field) != value for field, value in changes.items()
             ):

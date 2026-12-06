@@ -11,22 +11,24 @@ from pydantic import ValidationError
 
 from .amount_normalization import normalize_amount
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
-from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate
+from .banking_models import Card
+from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate, PendingBalanceCondition
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .destination_collection import contains_private_destination_number
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
-from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
+from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, LLMToolCall, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
 from .recent_references import active_references, recent_references
+from .reference_resolution import source_candidates
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from .task_alternatives import RECOVERABLE_FIELDS, active_alternatives, correction_input, task_alternatives
 from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
-from .tools import BalanceResultData, TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
+from .tools import BalanceResultData, ConversationType, MoneyTransferInput, TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
 from .workflows import VerifiedApproval, WorkflowResult
 
 
@@ -162,6 +164,14 @@ class AgentRuntime:
             return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
                                          "SENSITIVE_DESTINATION_OUTPUT", "برای مقصد فقط شناسهٔ آزمایشی وارد کنید.")
         trace.intelligence_output = response
+        if (len(response.tool_calls) != 1 or (response.answer and response.answer.strip())) and any(
+            call.name == "conversation" and call.arguments.get("type") == ConversationType.UNSUPPORTED_LANGUAGE
+            for call in response.tool_calls
+        ):
+            return self._attempt_failure(
+                trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT, "UNSUPPORTED_LANGUAGE_NOT_EXCLUSIVE",
+                "لطفاً به فارسی تایپ کنید.",
+            )
         selected = model_context["state"].get("selected_interaction")
         if selected and selected["interaction_type"] in {"confirmation", "cancellation", "edit_field"}:
             expected = {"confirmation": "confirm_task", "cancellation": "cancel_task"}.get(
@@ -181,6 +191,12 @@ class AgentRuntime:
         staged_by_index = {}
         for index, (call, args, task, issue) in enumerate(structural):
             condition = getattr(args, "condition", None)
+            if (issue is None and call.name == "balance" and task is not None
+                    and args.query_type not in (None, "SINGLE")
+                    and any(item.pending_condition and item.pending_condition.balance_task_id == task.task_id
+                            and item.status == Status.COLLECTING_INFORMATION for item in state.tasks)):
+                issue = error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_REQUIRES_SINGLE_BALANCE",
+                              "برای بررسی شرط انتقال، موجودی یک حساب یا کارت را انتخاب کنید.")
             if issue is None and condition is not None:
                 target = condition.call_index - 1
                 if (target >= index or structural[target][0].name != "balance" or structural[target][3] is not None
@@ -220,7 +236,7 @@ class AgentRuntime:
             for index, (call, _, task, issue) in enumerate(batch)
         ]
         message_id = uuid4().hex
-        outcomes, issues, records = {}, [], {}
+        outcomes, issues, records, notices = {}, [], {}, []
         base = state
         # At most one confirmation can bind the ingress presentation. Process it before
         # staging read-only proposals so the write checkpoint cannot publish unseen summaries.
@@ -229,9 +245,14 @@ class AgentRuntime:
             call, args, task, issue = batch[index]
             result = None
             evaluation = None
+            waiting = None
             if issue is None and call.name == "money_transfer":
-                evaluation, issue = self._evaluate_transfer_condition(args, task, batch, outcomes, context)
-                if evaluation is not None or issue is not None:
+                waiting = self._pending_balance_condition(args, batch, outcomes, context)
+                if waiting is not None:
+                    trace.stages["preflight"][index]["condition"] = {"status": "waiting", **waiting.model_dump(mode="json")}
+                else:
+                    evaluation, issue = self._evaluate_transfer_condition(args, task, batch, outcomes, context)
+                if waiting is None and (evaluation is not None or issue is not None):
                     trace.stages["preflight"][index]["condition"] = (
                         self._condition_diagnostic(evaluation) if evaluation is not None else {"status": "unresolved"}
                     )
@@ -266,74 +287,10 @@ class AgentRuntime:
                 new_id = uuid4().hex if task is None and not stateless else None
                 try:
                     diagnostic = trace.stages["preflight"][index]
-                    diagnostic["effective_arguments"] = args.model_dump(mode="json", exclude_none=True)
-                    result = tool.invoke(
-                        args.model_copy(update={"condition": None}) if getattr(args, "condition", None) else args,
-                        context, call_id=call.call_id, task=task, new_task_id=new_id,
+                    result, issue = self._invoke_workflow(
+                        request, call, args, task, new_id, tool, diagnostic,
+                        stage=staged_by_index.get(index), evaluation=evaluation, waiting=waiting,
                     )
-                    self._check_result(call, result)
-                    if evaluation is not None and result.proposed_task is not None:
-                        proposed = result.proposed_task
-                        summary = result.prepared_summary
-                        operation = None
-                        if summary is not None:
-                            operation = summary.operation.model_copy(update={"condition": evaluation.predicate})
-                            summary = summary.model_copy(update={"operation": operation})
-                        result = result.model_copy(update={
-                            "proposed_task": with_task(proposed, condition=evaluation, prepared_operation=operation),
-                            "prepared_summary": summary,
-                        })
-                    if stateless and (
-                        result.proposed_task is not None or result.expected_task_revision is not None
-                        or result.prepared_summary is not None or result.result.task_id is not None
-                        or result.result.required_inputs or result.result.confirmation is not None
-                        or getattr(result.result.data, "execution", None) is not None
-                    ):
-                        raise ValueError("A stateless tool cannot produce task or financial effects.")
-                    if result.reference_resolutions:
-                        diagnostic["reference_resolutions"] = [
-                            item.model_dump(mode="json", exclude_none=True) for item in result.reference_resolutions
-                        ]
-                    if self.record_evidence is not None and result.proposed_task is not None:
-                        proposed = result.proposed_task
-                        evidence = self.record_evidence(request, args, task, proposed)
-                        result = result.model_copy(update={
-                            "proposed_task": with_task(proposed, evidence=evidence),
-                        })
-                    if result.proposed_task is not None and result.proposed_task.tool in {"money_transfer", "installment_payment"}:
-                        diagnostic["preparation_eligible"] = False
-                        stage = staged_by_index.get(index)
-                        if result.prepared_summary is not None:
-                            proposed = result.proposed_task
-                            if self.validate_preparation is not None:
-                                issue = self.validate_preparation(proposed)
-                            elif stage is not None and stage.unresolved:
-                                issue = error(ErrorCategory.CONFIRMATION_FAILURE, "PREPARATION_EVIDENCE_REQUIRED",
-                                              "پیش از تأیید، اطلاعات نامشخص عملیات را روشن کنید.")
-                            diagnostic["preparation_eligible"] = issue is None
-                            if issue is not None:
-                                diagnostic["preparation_error"] = issue.code
-                                pending = [
-                                    PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED")
-                                    for field in EDITABLE_PARAMETERS[proposed.tool]
-                                    if field not in proposed.evidence
-                                    or proposed.evidence[field].value != getattr(proposed.data, field)
-                                ]
-                                if issue.code == "PREPARATION_EVIDENCE_REQUIRED" and pending:
-                                    result = result.model_copy(update={
-                                        "proposed_task": with_task(
-                                            proposed, status=Status.COLLECTING_INFORMATION,
-                                            prepared_operation=None, pending_inputs=pending,
-                                        ),
-                                        "prepared_summary": None,
-                                        "result": result.result.model_copy(update={
-                                            "status": ToolResultStatus.NEEDS_CLARIFICATION,
-                                            "required_inputs": pending, "confirmation": None,
-                                        }),
-                                    })
-                                    issue = None
-                                else:
-                                    result = None
                     if result is not None:
                         historical = None
                         if task is not None:
@@ -349,7 +306,9 @@ class AgentRuntime:
                 except Exception:
                     result = None
                     issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش این ابزار انجام نشد.")
-            if issue:
+            if issue and issue.code == "CONDITION_NOT_MET" and evaluation is not None:
+                notices.append(self._condition_notice(evaluation, include_balance=args.condition is None))
+            elif issue:
                 issues.append(issue)
             if result:
                 outcomes[index] = result
@@ -367,6 +326,7 @@ class AgentRuntime:
             records[index] = record
         trace.tool_records = [records[index] for index in range(len(batch))]
         rendered_outcomes = [outcomes[i] for i in sorted(outcomes)]
+        state = self._resume_waiting_transfers(request, state, rendered_outcomes, issues, notices, trace, message_id)
         if self.respond is render_response:
             policy = {}
             selection = model_context["state"].get("selected_interaction")
@@ -386,6 +346,8 @@ class AgentRuntime:
         else:
             rendered = self.respond(context.request_id, message_id, rendered_outcomes,
                                     issues, response.answer if not batch else None)
+        if notices:
+            rendered.message = "\n".join(([rendered.message] if rendered_outcomes or issues else []) + notices)
         recovered = {record.task_id: record.error.code for record in trace.tool_records
                      if record.proposed_call.name == "confirm_task" and record.error}
         for task in state.tasks:
@@ -441,12 +403,95 @@ class AgentRuntime:
         trace.response = rendered
         return rendered
 
+    def _invoke_workflow(self, request, call, args, task, new_id, tool, diagnostic, *,
+                         stage=None, evaluation=None, waiting=None, record_evidence=True):
+        context = request.context
+        stateless = tool.metadata.effect == "stateless"
+        issue = None
+        diagnostic["effective_arguments"] = args.model_dump(mode="json", exclude_none=True)
+        result = tool.invoke(
+            args.model_copy(update={"condition": None}) if getattr(args, "condition", None) else args,
+            context, call_id=call.call_id, task=task, new_task_id=new_id,
+            **({"pending_condition": waiting} if waiting is not None else {}),
+        )
+        self._check_result(call, result)
+        if evaluation is not None and result.proposed_task is not None:
+            proposed = result.proposed_task
+            summary = result.prepared_summary
+            operation = None
+            if summary is not None:
+                operation = summary.operation.model_copy(update={"condition": evaluation.predicate})
+                summary = summary.model_copy(update={"operation": operation})
+            result = result.model_copy(update={
+                "proposed_task": with_task(proposed, condition=evaluation, prepared_operation=operation, pending_condition=None),
+                "prepared_summary": summary,
+            })
+        if stateless and (
+            result.proposed_task is not None or result.expected_task_revision is not None
+            or result.prepared_summary is not None or result.result.task_id is not None
+            or result.result.required_inputs or result.result.confirmation is not None
+            or getattr(result.result.data, "execution", None) is not None
+        ):
+            raise ValueError("A stateless tool cannot produce task or financial effects.")
+        if result.reference_resolutions:
+            diagnostic["reference_resolutions"] = [
+                item.model_dump(mode="json", exclude_none=True) for item in result.reference_resolutions
+            ]
+        if record_evidence and self.record_evidence is not None and result.proposed_task is not None:
+            proposed = result.proposed_task
+            evidence = self.record_evidence(request, args, task, proposed)
+            result = result.model_copy(update={
+                "proposed_task": with_task(proposed, evidence=evidence),
+            })
+        if result.proposed_task is not None and result.proposed_task.tool in {"money_transfer", "installment_payment"}:
+            diagnostic["preparation_eligible"] = False
+            if result.prepared_summary is not None:
+                proposed = result.proposed_task
+                if self.validate_preparation is not None:
+                    issue = self.validate_preparation(proposed)
+                elif not record_evidence or (stage is not None and stage.unresolved):
+                    issue = error(ErrorCategory.CONFIRMATION_FAILURE, "PREPARATION_EVIDENCE_REQUIRED",
+                                  "پیش از تأیید، اطلاعات نامشخص عملیات را روشن کنید.")
+                diagnostic["preparation_eligible"] = issue is None
+                if issue is not None:
+                    diagnostic["preparation_error"] = issue.code
+                    pending = [
+                        PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED")
+                        for field in EDITABLE_PARAMETERS[proposed.tool]
+                        if field not in proposed.evidence
+                        or proposed.evidence[field].value != getattr(proposed.data, field)
+                    ]
+                    if issue.code == "PREPARATION_EVIDENCE_REQUIRED" and pending:
+                        result = result.model_copy(update={
+                            "proposed_task": with_task(
+                                proposed, status=Status.COLLECTING_INFORMATION,
+                                prepared_operation=None, pending_inputs=pending,
+                            ),
+                            "prepared_summary": None,
+                            "result": result.result.model_copy(update={
+                                "status": ToolResultStatus.NEEDS_CLARIFICATION,
+                                "required_inputs": pending, "confirmation": None,
+                            }),
+                        })
+                        issue = None
+                    else:
+                        result = None
+        return result, issue
+
     def _context(self, request, state, chat, history, *, presentation=None):
         alternatives = active_alternatives.get()
         projection_state = project_state(
             state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
             alternatives=alternatives[1] if alternatives and alternatives[0] == request.context else None,
         )
+        try:
+            projection_state.resources = [
+                {"id": item.identifier, "label": item.label, "type": "card", "account_id": item.record.account_id}
+                if isinstance(item.record, Card) else {"id": item.identifier, "label": item.label, "type": "account"}
+                for item in source_candidates(self.bank, request.context, None, linked_cards=True) if item.selectable
+            ]
+        except BankingError:
+            pass
         if (projection_state.selected_interaction is None and presentation is not None
                 and request.context.reply_to_confirmation_id == presentation.confirmation_id
                 and any(task.task_id == presentation.task_id and task.status == Status.AWAITING_CONFIRMATION
@@ -483,14 +528,78 @@ class AgentRuntime:
         return {**evaluation.model_dump(mode="json"), "status": "met" if evaluation.met else "not_met"}
 
     @staticmethod
-    def _unmet_condition(evaluation):
+    def _condition_notice(evaluation, *, include_balance):
         predicate = evaluation.predicate
         relation = BALANCE_OPERATOR_LABELS[predicate.operator]
+        balance = f"موجودی {evaluation.source_label}: {evaluation.observed_rial:,} ریال. " if include_balance else ""
+        return f"{balance}شرط {relation} {predicate.threshold_rial:,} ریال برقرار نیست؛ انتقال انجام نشد."
+
+    def _unmet_condition(self, evaluation):
         return error(
             ErrorCategory.BUSINESS_ERROR, "CONDITION_NOT_MET",
-            f"موجودی {evaluation.source_label}: {evaluation.observed_rial:,} ریال. "
-            f"شرط {relation} {predicate.threshold_rial:,} ریال برقرار نیست؛ انتقال انجام نشد.",
+            self._condition_notice(evaluation, include_balance=True),
         )
+
+    @staticmethod
+    def _pending_balance_condition(args, batch, outcomes, context):
+        condition = args.condition
+        if condition is None:
+            return None
+        target = condition.call_index - 1
+        dependency = outcomes.get(target)
+        if (dependency is None or dependency.proposed_task is None or dependency.result.error is not None
+                or dependency.result.status not in {ToolResultStatus.NEEDS_INPUT, ToolResultStatus.NEEDS_CLARIFICATION}
+                or not isinstance(dependency.proposed_task.data, BalanceTaskData)
+                or dependency.proposed_task.data.query_type not in (None, "SINGLE")):
+            return None
+        return PendingBalanceCondition(
+            balance_task_id=dependency.proposed_task.task_id, source_request_id=context.request_id,
+            source_call_id=batch[target][0].call_id, operator=condition.operator,
+            threshold_rial=normalize_amount(condition.threshold).amount_rial,
+        )
+
+    def _resume_waiting_transfers(self, request, state, outcomes, issues, notices, trace, message_id):
+        context = request.context
+        completed = {result.result.task_id: result for result in outcomes if result.result.tool == "balance"
+                     and result.result.status == ToolResultStatus.COMPLETED and result.result.error is None}
+        for task in tuple(state.tasks):
+            waiting = task.pending_condition
+            if waiting is None or task.status != Status.COLLECTING_INFORMATION:
+                continue
+            dependency = completed.get(waiting.balance_task_id)
+            if dependency is None:
+                continue
+            evaluation = self._balance_evaluation(dependency, waiting.operator, waiting.threshold_rial, context)
+            if evaluation is None:
+                continue
+            diagnostic = self._condition_diagnostic(evaluation)
+            trace.stages.setdefault("condition_resumptions", {})[task.task_id] = diagnostic
+            bound = with_task(task, pending_condition=None, condition=evaluation)
+            focus = state.focus if not state.focus or state.focus.task_id != task.task_id else None
+            if not evaluation.met:
+                finished = with_task(bound, revision=task.revision + 1, status=Status.CANCELLED, pending_inputs=[])
+                state = replace_task(state, finished, focus, request_id=context.request_id)
+                notices.append(self._condition_notice(evaluation, include_balance=False))
+                continue
+            call = LLMToolCall(call_id=uuid4().hex, name="money_transfer", arguments={"task_id": task.task_id})
+            try:
+                result, issue = self._invoke_workflow(
+                    request, call, MoneyTransferInput(task_id=task.task_id), bound, None,
+                    self.registry.get(call.name), diagnostic, evaluation=evaluation, record_evidence=False,
+                )
+                if result is not None and result.proposed_task is not None:
+                    state = apply_transition(state, task, result, context, message_id, self.clock())
+                    diagnostic["workflow_status"] = result.result.status.value
+                    outcomes.append(result)
+                    continue
+            except Exception:
+                issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش انتقال انجام نشد.")
+            if issue:
+                issues.append(issue)
+            elif result is not None:
+                outcomes.append(result)
+            state = replace_task(state, with_task(bound, revision=task.revision + 1), focus, request_id=context.request_id)
+        return state
 
     def _read_condition(self, context, evaluation):
         predicate = evaluation.predicate
@@ -513,29 +622,32 @@ class AgentRuntime:
         else:
             target = args.condition.call_index - 1
             dependency = outcomes.get(target)
-            if (dependency is None or dependency.result.status != ToolResultStatus.COMPLETED
-                    or not isinstance(dependency.result.data, BalanceResultData)
-                    or dependency.result.error is not None
-                    or dependency.proposed_task is None or not isinstance(dependency.proposed_task.data, BalanceTaskData)
-                    or dependency.result.data.query_type not in (None, "SINGLE")):
+            evaluation = self._balance_evaluation(
+                dependency, args.condition.operator, normalize_amount(args.condition.threshold).amount_rial, context,
+            )
+            if evaluation is None:
                 return None, error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_UNRESOLVED",
                                    "شرط انتقال به نتیجهٔ معتبر موجودی یک حساب یا کارت نیاز دارد.")
-            data = dependency.proposed_task.data
-            source_id = data.resolved_card_id if data.source_type == "card" else data.resolved_account_id
-            if source_id is None or data.source_type not in {"account", "card"}:
-                return None, error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_UNRESOLVED",
-                                   "منبع موجودی برای بررسی شرط مشخص نیست.")
-            evaluation = BalanceConditionEvaluation(
-                predicate=BalancePredicate(
-                    source_type=data.source_type, source_id=source_id, operator=args.condition.operator,
-                    threshold_rial=normalize_amount(args.condition.threshold).amount_rial,
-                ),
-                source_label=dependency.result.data.source_label, source_request_id=context.request_id,
-                source_call_id=batch[target][0].call_id, evaluated_request_id=context.request_id,
-                observed_rial=dependency.result.data.balance_rial,
-            )
         return evaluation, None if evaluation.met else self._unmet_condition(evaluation)
 
+    @staticmethod
+    def _balance_evaluation(dependency, operator, threshold_rial, context):
+        if (dependency is None or dependency.result.status != ToolResultStatus.COMPLETED
+                or not isinstance(dependency.result.data, BalanceResultData) or dependency.result.error is not None
+                or dependency.proposed_task is None or not isinstance(dependency.proposed_task.data, BalanceTaskData)
+                or dependency.result.data.query_type not in (None, "SINGLE")):
+            return None
+        data = dependency.proposed_task.data
+        source_id = data.resolved_card_id if data.source_type == "card" else data.resolved_account_id
+        if source_id is None or data.source_type not in {"account", "card"}:
+            return None
+        return BalanceConditionEvaluation(
+            predicate=BalancePredicate(source_type=data.source_type, source_id=source_id, operator=operator,
+                                       threshold_rial=threshold_rial),
+            source_label=dependency.result.data.source_label, source_request_id=context.request_id,
+            source_call_id=dependency.result.call_id, evaluated_request_id=context.request_id,
+            observed_rial=dependency.result.data.balance_rial,
+        )
     @staticmethod
     def _contains_private_destination_output(response, state):
         for call in response.tool_calls:

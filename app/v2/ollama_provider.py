@@ -3,6 +3,7 @@
 import json
 import re
 from contextlib import closing
+from math import isfinite
 from threading import Lock
 from time import perf_counter
 
@@ -118,6 +119,68 @@ def _invalid_constant(_value):
     raise ValueError("Invalid JSON constant.")
 
 
+def _finite_float(value):
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Invalid JSON number.")
+    return number
+
+
+def _schema_branches(schema, root, refs=()):
+    if not isinstance(schema, dict):
+        return ({},)
+    reference = schema.get("$ref")
+    if reference is not None:
+        if not reference.startswith("#/") or reference in refs:
+            raise ValueError("Unsupported local schema reference.")
+        target = root
+        for token in reference[2:].split("/"):
+            key = token.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or key not in target:
+                raise ValueError("Unresolved local schema reference.")
+            target = target[key]
+        return _schema_branches(target, root, (*refs, reference))
+    for keyword in ("anyOf", "oneOf"):
+        if keyword in schema:
+            return tuple(branch for item in schema[keyword] for branch in _schema_branches(item, root, refs))
+    return (schema,)
+
+
+def _normalize_arguments(value, schemas, root):
+    branches = [branch for schema in schemas for branch in _schema_branches(schema, root)]
+    types = [
+        set(branch["type"]) if isinstance(branch.get("type"), list) else {branch.get("type")}
+        for branch in branches
+    ]
+    expected = set().union(*types)
+    containers = expected & {"object", "array"}
+    if isinstance(value, str) and containers and expected <= {"object", "array", "null"}:
+        value = json.loads(value, object_pairs_hook=_unique_object, parse_constant=_invalid_constant,
+                           parse_float=_finite_float)
+        if not (("object" in containers and isinstance(value, dict))
+                or ("array" in containers and isinstance(value, list))):
+            raise ValueError("Encoded argument does not match the declared container type.")
+    if isinstance(value, dict):
+        applicable = [branch for branch, kinds in zip(branches, types) if kinds & {"object", None}]
+        return {
+            key: _normalize_arguments(item, [
+                branch.get("properties", {}).get(key, branch.get("additionalProperties", {}))
+                for branch in applicable
+            ], root) if applicable else item
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        applicable = [branch for branch, kinds in zip(branches, types) if kinds & {"array", None}]
+        return [
+            _normalize_arguments(item, [
+                branch["prefixItems"][index] if index < len(branch.get("prefixItems", ())) else branch.get("items", {})
+                for branch in applicable
+            ], root) if applicable else item
+            for index, item in enumerate(value)
+        ]
+    return value
+
+
 class OllamaProvider:
     def __init__(self, config: OllamaConfig, *, transport: httpx.BaseTransport | None = None):
         self.config = OllamaConfig.model_validate(config.model_dump())
@@ -192,7 +255,8 @@ class OllamaProvider:
             raise _failure("OLLAMA_THINKING_UNSUPPORTED", "تنظیم تفکر برای این مدل تأیید نشده است.")
         body = self._body(request)
         result, elapsed = self._post("/api/chat", body, capture=capture if self.config.capture_synthetic_transport else None)
-        return self._adapt(request.request_id, result, elapsed, body["options"]["num_predict"])
+        schemas = {definition.name: definition.parameters for definition in request.tools}
+        return self._adapt(request.request_id, result, elapsed, body["options"]["num_predict"], schemas)
 
     def _body(self, request: LLMRequest) -> dict:
         config = self.config
@@ -267,7 +331,7 @@ class OllamaProvider:
         return result, (perf_counter() - started) * 1000
 
     @staticmethod
-    def _adapt(request_id, payload, elapsed, budget):
+    def _adapt(request_id, payload, elapsed, budget, schemas=None):
         reason = payload.get("done_reason")
         counts = (payload.get("prompt_eval_count"), payload.get("eval_count"))
         if (payload.get("done") is not True or reason not in (None, "stop", "tool_calls")
@@ -299,13 +363,20 @@ class OllamaProvider:
                 if not isinstance(entry, dict) or entry.get("type", "function") != "function":
                     raise ValueError("Expected a native function call.")
                 function = entry.get("function")
-                if not isinstance(function, dict) or not isinstance(function.get("arguments"), dict):
+                if not isinstance(function, dict):
+                    raise ValueError("Expected a native function.")
+                name = function.get("name")
+                arguments = function.get("arguments")
+                schema = (schemas or {}).get(name) if isinstance(name, str) else None
+                if schema is not None:
+                    arguments = _normalize_arguments(arguments, (schema,), schema)
+                if not isinstance(arguments, dict):
                     raise ValueError("Expected an argument object.")
                 provider_id = entry.get("id")
                 if "id" in entry and (not isinstance(provider_id, str) or provider_id.startswith(_GENERATED_PREFIX)):
                     raise ValueError("Invalid provider call ID.")
                 call_id = provider_id if "id" in entry else f"{_GENERATED_PREFIX}{request_id}:{index}"
-                call = LLMToolCall(call_id=call_id, name=function.get("name"), arguments=function["arguments"],
+                call = LLMToolCall(call_id=call_id, name=name, arguments=arguments,
                                    provider_index=function.get("index"))
                 if call_id in seen:
                     raise ValueError("Duplicate call ID.")

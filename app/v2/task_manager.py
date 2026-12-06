@@ -114,6 +114,7 @@ def _state_change(previous, proposed, result, context, revision, historical):
     return [*(previous.state_changes if previous else []), TaskStateChange(
         revision=revision, request_id=context.request_id, status=proposed.status, changes=changes,
         condition_evaluation=proposed.condition if previous is None or previous.condition != proposed.condition else None,
+        pending_condition=proposed.pending_condition if previous is None else None,
     )]
 
 

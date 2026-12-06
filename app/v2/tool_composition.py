@@ -6,6 +6,7 @@ from typing import ClassVar, Generic, TypeVar
 from pydantic import ValidationError
 
 from .banking import AuthorizedExecution, BankingService
+from .conditions import PendingBalanceCondition
 from .business_workflows import BalanceWorkflow, InstallmentPaymentWorkflow, LoanInquiryWorkflow, MoneyTransferWorkflow, rejected
 from .contracts import ErrorCategory, RequestContext, StructuredError
 from .state import TaskState
@@ -33,8 +34,10 @@ class _WorkflowTool(BaseTool[InputT, OutputT], Generic[InputT, OutputT]):
         self, arguments: InputT, context: RequestContext, *, call_id: str,
         task: TaskState | None = None, new_task_id: str | None = None,
         approval: VerifiedApproval | None = None, authorization: AuthorizedExecution | None = None,
+        pending_condition: PendingBalanceCondition | None = None,
     ) -> WorkflowResult:
-        invocation = WorkflowContext(request=context, call_id=call_id, new_task_id=new_task_id)
+        invocation = WorkflowContext(request=context, call_id=call_id, new_task_id=new_task_id,
+                                     pending_condition=pending_condition)
         try:
             payload = arguments.model_dump(exclude_unset=True) if isinstance(arguments, self.input_model) else arguments
             validated = self.validate_arguments(payload)
