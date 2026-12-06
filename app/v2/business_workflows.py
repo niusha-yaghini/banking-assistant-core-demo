@@ -474,7 +474,8 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
     input_model = MoneyTransferInput
     data_model = TransferTaskData
     derived_by_field = {
-        "amount": ("amount_rial",), "recipient": ("resolved_destination_id", "resolved_destination_reference_id"),
+        "amount": ("amount_rial",),
+        "recipient": ("resolved_destination_id", "resolved_destination_reference_id", "recipient_destination_type"),
         "source": ("resolved_source_account_id",),
         "transfer_method": ("resolved_source_account_id", "resolved_destination_reference_id"),
     }
@@ -755,6 +756,16 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             )
             raise _error(ErrorCategory.BUSINESS_ERROR, "INVALID_DESTINATION", "The transfer destination is unavailable.")
         selected = next(iter(matches.values()))[0].registered_destination
+        qualifier = data.recipient_destination_type
+        if selected is None and original is not None and data.recipient != original.data.recipient and any(
+            item.field == "recipient" and item.reason == "AMBIGUOUS_REFERENCE"
+            and any(option.value == recipient.recipient_id for option in item.options)
+            for item in original.pending_inputs
+        ):
+            _, qualifier = recipient_name_and_qualifier(original.data.recipient or "")
+            data = data.model_copy(update={"recipient_destination_type": qualifier})
+            draft = draft.model_copy(update={"data": data})
+        destinations = [item for item in recipient.destinations() if qualifier is None or item.destination_type == qualifier]
         alternatives = [item for item in candidates if item.record.recipient_id == recipient.recipient_id
                         and item.registered_destination is not None
                         and compatible(item.registered_destination)]
@@ -766,24 +777,30 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                     return self._add_destination(context, draft, original, recipient)
                 return self._recipient_pending(context, draft, original, "DESTINATION_METHOD_CONFLICT", alternatives)
             if selected is None:
-                destinations = [item for item in recipient.destinations() if compatible(item)]
-                if not destinations:
+                compatible_destinations = [item for item in destinations if compatible(item)]
+                if not compatible_destinations:
+                    if alternatives:
+                        return self._recipient_pending(context, draft, original, "DESTINATION_METHOD_CONFLICT", alternatives)
                     return self._add_destination(context, draft, original, recipient)
-                if len(destinations) != 1:
-                    return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", alternatives)
-                selected = destinations[0]
+                if len(compatible_destinations) != 1:
+                    choices = [item for item in alternatives if item.registered_destination in compatible_destinations]
+                    return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", choices)
+                selected = compatible_destinations[0]
                 if not selected.active:
                     return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
         if data.transfer_method is None:
-            destinations = [selected] if selected is not None else [item for item in recipient.destinations() if item.active]
-            if not destinations:
+            eligible_destinations = [selected] if selected is not None else [item for item in destinations if item.active]
+            if not eligible_destinations:
+                if not destinations:
+                    return self._add_destination(context, draft, original, recipient)
                 return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
-            if len(destinations) == 1:
-                selected = destinations[0]
+            if len(eligible_destinations) == 1:
+                selected = eligible_destinations[0]
             options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()
-                       if any(permits(method, item) for item in destinations)]
+                       if any(permits(method, item) for item in eligible_destinations)]
             if len(options) == 1 and selected is None:
-                return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", alternatives)
+                choices = [item for item in alternatives if item.registered_destination in eligible_destinations]
+                return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", choices)
         data = data.model_copy(update={
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_destination_reference_id": selected.reference_id if selected else None,

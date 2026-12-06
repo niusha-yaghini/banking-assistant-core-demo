@@ -83,6 +83,7 @@ class TransferTaskData(Contract):
     amount: Text | None = None
     amount_rial: int | None = Field(default=None, gt=0)
     recipient: Text | None = None
+    recipient_destination_type: DestinationType | None = None
     transfer_method: TransferMethod | None = None
     source: Text | None = None
     resolved_source_account_id: Identifier | None = None

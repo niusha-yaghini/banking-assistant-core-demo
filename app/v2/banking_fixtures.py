@@ -36,6 +36,7 @@ SALARY_CARD = "SYN-CARD-SALARY"
 SAVINGS_CARD = "SYN-CARD-SAVINGS"
 SECOND_CARD = "SYN-CARD-OTHER"
 ALI = "SYN-RECIPIENT-ALI"
+ALI_ALT = "SYN-RECIPIENT-ALI-ALT"
 MARYAM = "SYN-RECIPIENT-MARYAM"
 REZA = "SYN-RECIPIENT-REZA"
 MARRIAGE_LOAN = "SYN-LOAN-MARRIAGE"
@@ -81,15 +82,13 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
         Card(card_id=SECOND_CARD, account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
     )
     recipients = [
-        _registered_recipient(ALI, "علی", InternalDestination(account_id=SECOND_ACCOUNT), card_id=SECOND_CARD),
-        _registered_recipient(MARYAM, "مریم", ExternalDestination(reference="SYN-EXTERNAL-MARYAM")),
-        _registered_recipient(REZA, "رضا", ExternalDestination(reference="SYN-EXTERNAL-REZA")),
+        _registered_recipient(ALI, "علی رضایی", InternalDestination(account_id=SECOND_ACCOUNT), card_id=SECOND_CARD),
+        _registered_recipient(ALI_ALT, "علی محمدی", ExternalDestination(reference="SYN-EXTERNAL-ALI-ALT")),
+        _registered_recipient(MARYAM, "مریم احمدی", ExternalDestination(reference="SYN-EXTERNAL-MARYAM")),
+        _registered_recipient(REZA, "رضا کریمی", ExternalDestination(reference="SYN-EXTERNAL-REZA")),
         Recipient(recipient_id="SYN-RECIPIENT-OTHER", customer_id=SECOND_CUSTOMER, name="گیرنده نمونه دوم",
                   destination=ExternalDestination(reference="SYN-EXTERNAL-OTHER")),
     ]
-    if scenario == Scenario.AMBIGUOUS_DATA:
-        recipients.append(Recipient(recipient_id="SYN-RECIPIENT-ALI-ALT", customer_id=PRIMARY_CUSTOMER,
-                                    name="علی", destination=ExternalDestination(reference="SYN-EXTERNAL-ALI")))
     loans = (
         Loan(loan_id=MARRIAGE_LOAN, customer_id=PRIMARY_CUSTOMER, alias="وام ازدواج", remaining_debt_rial=1_200_000_000),
         Loan(loan_id=HOUSING_LOAN, customer_id=PRIMARY_CUSTOMER, alias="وام مسکن", remaining_debt_rial=4_500_000_000),

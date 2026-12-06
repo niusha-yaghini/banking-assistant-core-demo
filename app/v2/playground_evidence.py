@@ -13,10 +13,13 @@ from .banking import BankingError, InstallmentExecutionArguments, TransferExecut
 from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
-from .destination_collection import offers_registration_consent, synthetic_destination_span, synthetic_destination_type
+from .destination_collection import (
+    DESTINATION_LABELS, offers_registration_consent, synthetic_destination_span, synthetic_destination_type,
+)
 from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key, reference_key
 from .reference_resolution import (
-    loan_references, matching_references, recipient_name_and_qualifier, scoped_installment_candidates, source_candidates,
+    loan_references, matching_references, recipient_candidates, recipient_name_and_qualifier,
+    scoped_installment_candidates, source_candidates,
 )
 from .runtime import StagedArguments
 from .response_generator import QUESTIONS
@@ -61,7 +64,7 @@ _CONTINUATION_TOOLS = {
 }
 _ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
 _EVIDENCE_CONFLICTS = {
-    "recipient_qualifier_required", "source_qualifier_required", "incompatible_source_qualifier",
+    "recipient_qualifier_required", "recipient_reference_conflict", "source_qualifier_required", "incompatible_source_qualifier",
     "conflicting_scoped_alias", "no_exact_destination_span", "protected_or_unsupported_reference",
 }
 
@@ -171,6 +174,8 @@ def scoped_banking_span(request, value, source_type, *, bank, persian, balance_l
                         field="source", read_only=False, loan_reference=None):
     if field in {"source", "source_reference"}:
         return scoped_source_span(request, value, source_type, bank=bank, persian=persian, balance_lookup=balance_lookup)
+    if field == "recipient":
+        return _scoped_recipient_span(request, value, recipient_candidates(bank, request.context))
     if not eligible_reference_text(value):
         return None, "protected_or_unsupported_reference"
     if field == "loan_reference":
@@ -181,6 +186,41 @@ def scoped_banking_span(request, value, source_type, *, bank, persian, balance_l
             return None, "loan_scope_unresolved"
     # Eligibility to read or pay is determined in the workflow. Grounding alone grants no permission.
     return _scoped_reference_span(request, value, candidates, persian, allow_unavailable=True)
+
+
+def _scoped_recipient_span(request, value, candidates):
+    proposed = matching_references(value, candidates, qualified_recipient=True)
+    if len(proposed) != 1:
+        return None, "no_literal_span"
+    target = next(iter(proposed.values()))[0]
+    names = {label for item in candidates if item.registered_destination is None for label in (item.label, *item.aliases)}
+    labels = names | {f"{kind} {name}" for kind in DESTINATION_LABELS.values() for name in names}
+    spans = [span for label in labels if (span := _source_span(request.message, label, reference=True)) is not None]
+    exact = []
+    ambiguous = []
+    other_owner = False
+    for span in spans:
+        if any(other.start <= span.start and other.end >= span.end
+               and (other.start, other.end) != (span.start, span.end) for other in spans):
+            continue
+        matches = matching_references(span.original, candidates, qualified_recipient=True)
+        owners = {item.record.recipient_id for item, _ in matches.values()}
+        if target.record.recipient_id not in owners:
+            other_owner |= bool(owners)
+            continue
+        if len(owners) > 1:
+            ambiguous.append(span)
+        elif target.registered_destination is None or target.identifier in matches:
+            exact.append(span)
+    if len(exact) == 1:
+        span = exact[0]
+        _, qualifier = recipient_name_and_qualifier(span.original)
+        return span, "qualified_recipient_span" if qualifier is not None and target.registered_destination is None else "matched"
+    if not exact and len(ambiguous) == 1:
+        return ambiguous[0], "ambiguous_recipient_span"
+    if not exact and not ambiguous and other_owner:
+        return None, "recipient_reference_conflict"
+    return None, "recipient_reference_unverified"
 
 
 def _argument_evidence(request, args, task, field, *, source_span=None):
@@ -253,6 +293,11 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
         if field == "recipient" and _drops_recipient_qualifier(request.message, value, span):
             return None, None, "recipient_qualifier_required"
         reason = "no_literal_span"
+        if field == "recipient" and span is None and source_span is not None and chosen is None:
+            span, reason = source_span(request, value, None, field=field)
+            if span is not None and reason in {"ambiguous_recipient_span", "qualified_recipient_span"}:
+                return FieldEvidence(value=span.original, original=span.original, request_id=request.context.request_id,
+                                     source="span"), span, "matched"
         if (span is None and source_span is not None and chosen is None
                 and field in {"loan_reference", "installment_reference"}):
             loan_reference = None
@@ -532,7 +577,8 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
             grounded.append(field)
             classification = "advertised_alternative" if advertised else "reused_established_exact"
         else:
-            if field == "amount" and normalize_amount(value).status == "RESOLVED":
+            if (field == "amount" and normalize_amount(value).status == "RESOLVED"
+                    or field == "recipient" and reason == "recipient_reference_unverified"):
                 return StagedArguments(arguments, tuple(grounded), (), (field,), observations,
                                        error=_parameter_question(field), argument_policy=policy)
             unresolved.append(field)

@@ -192,14 +192,19 @@ def reference_options(choices, *, group_funding=False):
 def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
     candidates = []
     for item in bank.get_customer_recipients(request):
-        candidates.append(Reference(item.recipient_id, item.name, item, selectable=item.active))
+        words = normalized_reference(item.name).split()
+        # Match complete name tokens, including contiguous parts of multi-part names.
+        aliases = tuple(dict.fromkeys(" ".join(words[start:end]) for start in range(len(words))
+                                     for end in range(start + 1, len(words) + 1)
+                                     if end - start < len(words)))
+        candidates.append(Reference(item.recipient_id, item.name, item, aliases=aliases, selectable=item.active))
         for destination in item.destinations():
             kind = destination.destination_type
             if kind is not None:
                 candidates.append(Reference(
                     destination.reference_id, " ".join(filter(None, (
                         DESTINATION_LABELS[kind], item.name, destination.masked_reference,
-                    ))), item, aliases=(item.name,),
+                    ))), item, aliases=(item.name, *aliases),
                     selectable=item.active and destination.active, destination_types=(kind,),
                     registered_destination=destination,
                 ))
@@ -254,6 +259,14 @@ def matching_references(raw, candidates, *, source_type=None, qualified_recipien
     if matches:
         return matches
     key = normalized_reference(raw)
+    if qualified_recipient:
+        name, kind = recipient_name_and_qualifier(key)
+        if kind is not None:
+            owners = {item.identifier: (item, "label_or_alias") for item in candidates
+                      if item.registered_destination is None
+                      and _match_text(item, name, None, False) == "label_or_alias"}
+            if len(owners) > 1:
+                return owners
     if compose_balance and source_type is not None:
         qualifier = key.partition(" ")[0]
         if qualifier in _TYPE_LABELS.values() and qualifier != _TYPE_LABELS[source_type]:

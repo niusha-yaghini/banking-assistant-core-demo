@@ -142,6 +142,12 @@ def field_alternatives(bank, scope, task, field):
             candidates = scoped_installment_candidates(bank, scope, data.loan_reference, read_only=read_only)
     elif field == "recipient":
         candidates = recipient_candidates(bank, scope)
+        if any(item.field == field and item.reason == "AMBIGUOUS_REFERENCE" for item in task.pending_inputs):
+            matches = matching_references(value, candidates, qualified_recipient=True) if value else {}
+            owners = {item.record.recipient_id for item, _ in matches.values()}
+            return TaskAlternatives(current=value, options=reference_options([
+                item for item in candidates if item.registered_destination is None and item.identifier in owners
+            ]))
         if data.transfer_method:
             candidates = [item for item in candidates if item.registered_destination and
                           transfer_destination_compatible(

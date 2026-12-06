@@ -569,10 +569,15 @@ class AgentRuntime:
         except BankingError:
             pass
         try:
+            recipients = recipient_candidates(self.bank, request.context)
+            projection_state.resources.extend([
+                {"id": item.identifier, "label": item.label, "type": "recipient"}
+                for item in recipients if item.selectable and item.registered_destination is None
+            ][:24])
             projection_state.resources.extend([
                 {"id": item.identifier, "label": item.label, "type": "recipient_destination",
                  "recipient_id": item.record.recipient_id, "destination_type": item.registered_destination.destination_type}
-                for item in recipient_candidates(self.bank, request.context)
+                for item in recipients
                 if item.selectable and item.registered_destination and item.registered_destination.masked_reference
             ][:24])
         except BankingError:
