@@ -167,7 +167,7 @@ Use composition to inject workflows and services. The abstract base must remain 
 | `money_transfer` | MoneyTransferTool | optional `task_id`, `amount`, `recipient`, `transfer_method`, `source` | Start or complete transfer preparation |
 | `installment_payment` | InstallmentPaymentTool | optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` | Start or complete installment preparation |
 | `loan_inquiry` | LoanInquiryTool | optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` | Read loans, recorded debt, and installment details or status |
-| `update_task` | UpdateTaskTool | `task_id`, typed/allowlisted `changes` | Explicit correction of existing inputs |
+| `update_task` | UpdateTaskTool | `task_id`, optional typed `changes`, optional field-to-revision `restore` | Explicit correction or restoration of task parameters |
 | `confirm_task` | ConfirmTaskTool | `task_id` | Propose confirmation of a previously presented operation |
 | `cancel_task` | CancelTaskTool | `task_id` | Request cancellation of a cancellable operation |
 | `conversation` | ConversationTool | `type` | Publish a deterministic routine social or capability response |
@@ -188,7 +188,9 @@ Tool input required fields are not workflow completion requirements. A banking t
 
 A recipient phrase such as «به کارت علی» does not by itself select the card-to-card rail under the agreed Niusha semantics. «کارت به کارت کن برام» in the appropriate context does. Do not infer a rail merely from the destination noun. Enum constraints do not prove the selection is grounded. The precise evidence contract for semantic enums remains OPEN; see §7.
 
-`update_task.changes` must not be an unrestricted JSON patch. Workflow-specific editable fields and types are allowlisted; no changes to lifecycle, identity, revision, confirmation metadata, execution IDs or bank balances. Whether a discriminated union, typed change list or provider-compatible object representation is used is OPEN. No new tools are required to update internal state or invoke low-level banking APIs.
+`update_task` requires a nonempty change or restoration. The backend selects the editable schema from the bound task and rejects overlapping fields. Restoration reads prior committed parameter revisions on that same task. It reuses recorded evidence and revalidates against current dependencies and banking rules. An unresolved historical value requires fresh clarification. Neither changes nor restoration transfer prior confirmation or execution authority.
+
+The task transition records changed parameter values and validation statuses with revision, request, evidence, and restoration provenance. The model sees pending candidates separately and up to three prior entries per field on actionable tasks. During collection, the business tool can replace a candidate in a pending field. Financial confirmation remains choice-only.
 
 ### 4.3 Common ToolResult
 

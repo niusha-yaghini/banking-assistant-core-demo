@@ -287,7 +287,10 @@ const studioViews = (() => {
         ["Confirmation", task.confirmation ? task.confirmation.consumed_at ? "Consumed" : "Presentation recorded" : "None recorded"],
         ["Execution", task.execution?.status ?? unavailable]];
       rows.push(...Object.entries(task.data ?? {}).filter(([key]) => key !== "tool"));
-      result.append(detail(task.tool + " · " + task.status + (change || ""), table(null, rows)));
+      const body = node("div");
+      body.append(table(null, rows));
+      if (Object.keys(task.parameter_history ?? {}).length) body.append(original("Parameter history", task.parameter_history));
+      result.append(detail(task.tool + " · " + task.status + (change || ""), body));
     }
     return result;
   }
@@ -314,6 +317,7 @@ const studioViews = (() => {
             ["Task", task.task_id], ["Revision", task.revision],
             ["Eligible tools", task.eligible_tools?.join(", ") || unavailable],
             ["Collected values", task.collected_fields ?? {}], ["Missing", task.missing_fields?.join(", ") || "None"],
+            ["Pending candidates", task.pending_candidates ?? {}], ["Parameter history", task.parameter_history ?? {}],
             ["Unresolved", task.unresolved_fields?.join(", ") || "None"],
             ["Awaiting", task.pending_inputs?.map((item) => item.field + " · " + item.reason).join(", ")
               || task.awaiting_fields?.join(", ") || "None"],

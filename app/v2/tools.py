@@ -14,7 +14,7 @@ from .contracts import (
     StructuredError, Text, TransferMethod,
 )
 from .intelligence import ToolDefinition
-from .state import PendingInput, TaskRevision, TaskState
+from .state import EDITABLE_PARAMETERS, ParameterName, PendingInput, TaskRevision, TaskState
 
 if TYPE_CHECKING:
     from .workflows import VerifiedApproval, WorkflowResult
@@ -138,17 +138,58 @@ TaskChanges = Annotated[
 ]
 
 
+class ParameterChanges(TransferFields, InstallmentFields, BalanceFields):
+    query_type: BalanceQuery | LoanQuery | None = Field(
+        default=None, description="A balance or loan query type supported by the targeted task.",
+    )
+    installment_status: InstallmentStatus | None = Field(default=None, description="Loan inquiry installment status.")
+
+
+_TASK_CHANGE_MODELS = {
+    "balance": BalanceChanges, "money_transfer": TransferChanges,
+    "installment_payment": InstallmentChanges, "loan_inquiry": LoanInquiryChanges,
+}
+
+
 class UpdateTaskInput(Contract):
     task_id: Identifier = Field(description="Exact targeted task ID from State for the requested correction.")
-    changes: TaskChanges = Field(
-        description="Include only established fields the user explicitly wants to correct.",
+    changes: ParameterChanges | None = Field(
+        default=None, description="New values for editable parameters on the targeted task.",
+    )
+    restore: dict[ParameterName, TaskRevision] | None = Field(
+        default=None, description="Map editable parameters to explicitly selected historical revisions on this task.",
     )
 
     @model_validator(mode="after")
     def require_change(self):
-        if not self.changes.model_dump(exclude={"tool"}, exclude_none=True):
-            raise ValueError("Provide at least one editable value.")
+        changes = self.new_values()
+        if not changes and not self.restore:
+            raise ValueError("Provide at least one change or restoration.")
+        if any(value is None for value in changes.values()):
+            raise ValueError("Supply non-null values for changed parameters.")
+        if changes.keys() & (self.restore or {}).keys():
+            raise ValueError("A parameter cannot be changed and restored together.")
         return self
+
+    def new_values(self):
+        return self.changes.model_dump(exclude_unset=True) if self.changes else {}
+
+    def new_changes(self, task: TaskState):
+        return _TASK_CHANGE_MODELS[task.tool].model_validate({"tool": task.tool, **self.new_values()})
+
+    def amendment(self, task: TaskState):
+        values = self.new_values()
+        if (values.keys() | (self.restore or {}).keys()) - set(EDITABLE_PARAMETERS[task.tool]):
+            raise ValueError("Unsupported task parameter.")
+        restored = {}
+        for field, revision in (self.restore or {}).items():
+            entries = task.parameter_history.get(field, [])
+            entry = next((item for item in entries[:-1] if item.revision == revision), None)
+            if entry is None or entry.value is None or entry.status not in {"VALIDATED", "UNRESOLVED"}:
+                raise ValueError("Historical parameter is unavailable for restoration.")
+            restored[field] = entry
+        values.update({field: entry.value for field, entry in restored.items()})
+        return _TASK_CHANGE_MODELS[task.tool].model_validate({"tool": task.tool, **values}), restored
 
 
 class TaskReferenceInput(Contract):

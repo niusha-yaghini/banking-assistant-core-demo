@@ -8,7 +8,10 @@ from pydantic import ValidationError
 
 from .banking import ExecutionStatus
 from .contracts import ErrorCategory, StructuredError
-from .state import ConfirmationState, SessionState, TaskFocus, TaskState, TaskStatus as Status
+from .state import (
+    EDITABLE_PARAMETERS, ConfirmationState, ParameterHistoryEntry, SessionState, TaskFocus, TaskState,
+    TaskStatus as Status,
+)
 
 EDITABLE = {Status.CREATED, Status.COLLECTING_INFORMATION, Status.VALIDATING, Status.AWAITING_CONFIRMATION}
 MANAGEMENT = {"update_task", "cancel_task", "confirm_task"}
@@ -35,8 +38,13 @@ def preflight(state, calls, registry):
             continue
         try:
             args = tool.validate_arguments(call.arguments)
-        except ValidationError:
-            yield call, None, None, error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_ARGUMENTS", "اطلاعات ابزار نامعتبر است.")
+        except ValidationError as failure:
+            fields = ", ".join(".".join(str(part) for part in item["loc"] if isinstance(part, int)
+                                       or part in {"task_id", "changes", "restore"})
+                               or "arguments" for item in failure.errors()[:3])
+            yield call, None, None, error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_ARGUMENTS",
+                                          f"اطلاعات ابزار نامعتبر است. ({fields})" if call.name == "update_task"
+                                          else "اطلاعات ابزار نامعتبر است.")
             continue
         ref = None if call.name in stateless else args.task_id
         task = tasks.get(ref)
@@ -47,17 +55,67 @@ def preflight(state, calls, registry):
         elif ref is not None and (task is None or task.status not in EDITABLE
                                   or (call.name not in MANAGEMENT
                                       and (task.tool != call.name or task.status == Status.AWAITING_CONFIRMATION))
-                                  or (call.name == "confirm_task" and task.status != Status.AWAITING_CONFIRMATION)
-                                  or (call.name == "update_task" and task.tool != args.changes.tool)):
+                                  or (call.name == "confirm_task" and task.status != Status.AWAITING_CONFIRMATION)):
             issue = error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "این کار در دسترس نیست.")
         elif ref is None and any(item.tool == call.name and item.status in EDITABLE for item in tasks.values()):
             issue = error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_REFERENCE_REQUIRED", "مشخص کنید منظورتان کدام کار است.")
         else:
             issue = None
+        if issue is None and call.name == "update_task":
+            try:
+                args.amendment(task)
+            except ValueError:
+                issue = error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMENDMENT_PARAMETERS",
+                              "پارامتر یا نسخهٔ تاریخی برای این کار معتبر نیست.")
         yield call, args, task, issue
 
 
-def apply_transition(state, previous, result, context, message_id, now, *, new_task_id=None):
+def _parameter_history(previous, proposed, result, context, revision, restored):
+    history = {field: list(entries) for field, entries in previous.parameter_history.items()} if previous else {}
+    pending = {item.field: item.reason for item in proposed.pending_inputs}
+    resolutions = {item.field: item for item in result.reference_resolutions}
+    invalid_reasons = {
+        "TRANSFER_LIMIT", "NO_MATCH", "INELIGIBLE_REFERENCE", "INCOMPATIBLE_FUNDING_SOURCE",
+        "INVALID_DESTINATION_DETAILS", "INCOMPATIBLE_DESTINATION", "DESTINATION_UNAVAILABLE",
+        "DESTINATION_METHOD_CONFLICT",
+    }
+    for field in EDITABLE_PARAMETERS[proposed.tool]:
+        value = getattr(proposed.data, field)
+        evidence = proposed.evidence.get(field)
+        entries = history.get(field, [])
+        latest = entries[-1] if entries else None
+        source_revision = next((item.revision for item in entries
+                                if item.revision == restored.get(field) and item.value == value), None)
+        if value is None:
+            if (not latest or latest.value is None) and (previous is None or getattr(previous.data, field) is None):
+                continue
+            status = "INVALIDATED"
+        elif pending.get(field) in invalid_reasons or (
+            field in resolutions and resolutions[field].status in invalid_reasons
+        ):
+            status = "INVALID"
+        elif field in pending:
+            status = "UNRESOLVED"
+        elif proposed.status in {Status.AWAITING_CONFIRMATION, Status.COMPLETED} or (
+            field in resolutions and resolutions[field].status == "RESOLVED" and result.result.error is None
+        ):
+            status = "VALIDATED"
+        elif latest and latest.value == value and proposed.status in {
+            Status.CANCELLED, Status.FAILED, Status.RECONCILIATION_REQUIRED,
+        }:
+            status = latest.status
+        else:
+            status = "UNRESOLVED"
+        if source_revision is None and latest and (latest.value, latest.status) == (value, status):
+            continue
+        history.setdefault(field, []).append(ParameterHistoryEntry(
+            value=value, revision=revision, request_id=context.request_id, status=status,
+            evidence=evidence, restored_from_revision=source_revision,
+        ))
+    return history
+
+
+def apply_transition(state, previous, result, context, message_id, now, *, new_task_id=None, restored=None):
     proposed = result.proposed_task
     if proposed is None:
         return state
@@ -101,7 +159,7 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
             raise ValueError("Inconsistent financial outcome.")
     elif proposed.execution is not None:
         raise ValueError("Unexpected execution outcome.")
-    if proposed == previous:
+    if proposed == previous and not restored:
         return state
     revision = expected + 1 if expected is not None else 1
     binding = None
@@ -111,7 +169,8 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
             task_id=proposed.task_id, task_revision=revision, assistant_message_id=message_id,
             prepared_operation=summary.operation, presented_at=now, expires_at=now + timedelta(minutes=10),
         )
-    updated = with_task(proposed, revision=revision, confirmation=binding)
+    history = _parameter_history(previous, proposed, result, context, revision, restored or {})
+    updated = with_task(proposed, revision=revision, confirmation=binding, parameter_history=history)
     focus = state.focus
     if focus and focus.task_id == updated.task_id:
         focus = None

@@ -307,12 +307,12 @@ The current V2 registry contains eight tool declarations.
 | `money_transfer` | Optional `task_id`, raw `amount`, `recipient`, `transfer_method`, `source` |
 | `installment_payment` | Optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` |
 | `loan_inquiry` | Optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` |
-| `update_task` | Required `task_id` and a banking-tool-tagged object of editable field values |
+| `update_task` | Required `task_id` and at least one editable value in `changes` or prior field revision in `restore` |
 | `confirm_task` | Required `task_id` |
 | `cancel_task` | Required `task_id` |
 | `conversation` | Required `type`, one of `GREETING`, `FAREWELL`, `GRATITUDE`, `INTRODUCTION`, `CAPABILITIES` |
 
-For optional inputs, omission and null supply no new value. Amendments require at least one non-null editable value. Clearing fields is deferred. `update_task.changes.tool` identifies the amendment schema. The runtime must later validate it against the target task. Balance source types are `account` and `card`. Transfer rails are `CARD_TO_CARD`, `PAYA`, `SATNA`, and `INTERNAL_TRANSFER`. The model supplies raw references and amount text. The backend supplies customer identity, resolved banking IDs, integer-rial execution arguments, operation snapshots, and approval evidence.
+For optional banking inputs, omission and null supply no new value. Amendment values must be non-null. The runtime chooses the amendment schema from the target task and rejects a field supplied in both `changes` and `restore`. Balance source types are `account` and `card`. Transfer rails are `CARD_TO_CARD`, `PAYA`, `SATNA`, and `INTERNAL_TRANSFER`. The model supplies raw references and amount text. The backend supplies customer identity, resolved banking IDs, integer-rial execution arguments, operation snapshots, and approval evidence.
 
 Tool result status, call processing status, task status, and financial outcome are separate. `RECONCILIATION_REQUIRED` represents a pending or unknown financial outcome in the tool envelope. An accepted `confirm_task` proposal still needs independent authorization. Concrete agent store behavior, enum evidence, written-number coverage, native schema compatibility, confirmation policies, and the explicit V2 activation mechanism remain open.
 

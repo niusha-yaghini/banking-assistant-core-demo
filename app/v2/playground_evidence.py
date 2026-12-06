@@ -372,7 +372,8 @@ def _stage_established(request, arguments, task, bank, *, selected=None):
             aggregate_continuation = isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"} and (
                 task is not None and any(item.field == "source_reference" for item in task.pending_inputs)
             )
-            if previous is not None and proposed != previous and not aggregate_continuation:
+            pending_scope = task is not None and any(item.field == field for item in task.pending_inputs)
+            if previous is not None and proposed != previous and not (aggregate_continuation or pending_scope):
                 policy[field] = {"classification": "conflicting", "proposed_value": proposed,
                                  "reason": "source_type_conflict"}
                 issue = _evidence_error()
@@ -459,9 +460,10 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     if current_interaction.get() is not None:
         return StagedArguments(arguments, (), (), (), error=_interaction_error())
     if isinstance(arguments, UpdateTaskInput):
-        if getattr(arguments.changes, "transfer_method", None) is None:
+        changes = arguments.new_changes(task)
+        if getattr(changes, "transfer_method", None) is None:
             return None
-        observation = _observation(*_argument_evidence(request, arguments.changes, task, "transfer_method"))
+        observation = _observation(*_argument_evidence(request, changes, task, "transfer_method"))
         return StagedArguments(arguments, (), (), (), {"transfer_method": observation})
     if type(arguments) not in _CONTINUATION_TOOLS:
         return None
@@ -562,7 +564,7 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
         return None
     if tool == "cancel_task":
         return None
-    args = arguments.changes if isinstance(arguments, UpdateTaskInput) else arguments
+    args = arguments.new_changes(task) if isinstance(arguments, UpdateTaskInput) else arguments
     for field in (*_RAW_FIELDS, "transfer_method"):
         value = getattr(args, field, None)
         old = _prior_evidence(task, field)
@@ -587,7 +589,13 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     evidence = {field: item for field, item in previous.items() if getattr(data, field, None) == item.value}
     if proposed.status == TaskStatus.CANCELLED:
         return evidence
-    args = arguments.changes if isinstance(arguments, UpdateTaskInput) else arguments
+    args = arguments.new_changes(old) if isinstance(arguments, UpdateTaskInput) else arguments
+    if isinstance(arguments, UpdateTaskInput) and arguments.restore:
+        _, restored = arguments.amendment(old)
+        for field, entry in restored.items():
+            evidence.pop(field, None)
+            if entry.evidence and entry.evidence.value == getattr(data, field):
+                evidence[field] = entry.evidence
     chosen = bound(request)
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field in evidence and not (chosen and chosen.field == field):

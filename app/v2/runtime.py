@@ -265,13 +265,16 @@ class AgentRuntime:
                         method_unresolved = "transfer_method" in unresolved
                         limit_blocked = result.result.error is not None and result.result.error.code == "TRANSFER_LIMIT"
                         amendment_keeps_hold = (had_method_hold and call.name == "update_task"
-                                                and getattr(args.changes, "transfer_method", None) is None)
+                                                and "transfer_method" not in (args.new_values() | (args.restore or {})))
                         if (amendment_keeps_hold
                                 or task is not None and task.tool == "money_transfer" and method_unresolved
                                 and (had_method_hold or limit_blocked
                                      or result.prepared_summary is not None and unresolved == ("transfer_method",))):
                             # Keep the hold even if the early amount check prevented a quote.
-                            pending = [PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED)]
+                            pending = [PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED), *(
+                                item for item in result.proposed_task.pending_inputs
+                                if item.requires_explicit_replacement and item.field != "transfer_method"
+                            )]
                             result = result.model_copy(update={
                                 "proposed_task": with_task(result.proposed_task, status=Status.COLLECTING_INFORMATION,
                                                            prepared_operation=None, pending_inputs=pending),
@@ -293,7 +296,10 @@ class AgentRuntime:
                                 diagnostic["preparation_error"] = issue.code
                                 result = None
                     if result is not None:
-                        state = apply_transition(state, task, result, context, message_id, self.clock(), new_task_id=new_id)
+                        state = apply_transition(
+                            state, task, result, context, message_id, self.clock(), new_task_id=new_id,
+                            restored=args.restore if call.name == "update_task" else None,
+                        )
                 except Exception:
                     result = None
                     issue = error(ErrorCategory.STATE_CONFLICT, "TOOL_INVOCATION_FAILED", "پردازش این ابزار انجام نشد.")
@@ -424,7 +430,7 @@ class AgentRuntime:
             arguments = call.arguments
             if call.name == "update_task":
                 arguments = arguments.get("changes")
-                if not isinstance(arguments, dict) or arguments.get("tool") != "money_transfer":
+                if not isinstance(arguments, dict):
                     continue
             elif call.name != "money_transfer":
                 continue

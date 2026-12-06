@@ -33,6 +33,7 @@ class PendingInput(Contract):
     field: Identifier
     reason: Identifier
     options: list[ResponseOption] = Field(default_factory=list)
+    requires_explicit_replacement: bool = False
 
 
 class TaskFocus(Contract):
@@ -130,6 +131,27 @@ class FieldEvidence(Contract):
     origin_turn: Identifier | None = None
 
 
+ParameterName = Literal[
+    "query_type", "source_type", "source_reference", "amount", "recipient", "transfer_method", "source",
+    "loan_reference", "installment_reference", "installment_status",
+]
+EDITABLE_PARAMETERS = {
+    "balance": ("query_type", "source_type", "source_reference"),
+    "money_transfer": ("amount", "recipient", "transfer_method", "source"),
+    "installment_payment": ("loan_reference", "installment_reference", "source_reference"),
+    "loan_inquiry": ("query_type", "loan_reference", "installment_status", "installment_reference"),
+}
+
+
+class ParameterHistoryEntry(Contract):
+    value: Text | None
+    revision: TaskRevision
+    request_id: Identifier
+    status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
+    evidence: FieldEvidence | None = None
+    restored_from_revision: TaskRevision | None = None
+
+
 class TaskState(Contract):
     task_id: Identifier
     origin_request_id: Identifier
@@ -144,6 +166,7 @@ class TaskState(Contract):
     confirmation: ConfirmationState | None = None
     execution: ExecutionOutcome | None = None
     evidence: dict[Identifier, FieldEvidence] = Field(default_factory=dict)
+    parameter_history: dict[ParameterName, list[ParameterHistoryEntry]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def check_binding(self):

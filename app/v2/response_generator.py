@@ -305,7 +305,11 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             rendered_outcomes.extend(pending.reason for pending in result.required_inputs)
             for pending in result.required_inputs:
                 task = workflow.proposed_task
-                if pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
+                if pending.reason == "RESTORED_VALUE_REQUIRES_CLARIFICATION":
+                    question = QUESTIONS.get(pending.field, "لطفاً مقدار موردنظر را مشخص کنید.")
+                    if pending.field == "query_type" and task and isinstance(task.data, BalanceTaskData):
+                        question = "موجودی یک منبع، مجموع موجودی یا فهرست موجودی‌ها را می‌خواهید؟"
+                elif pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
                     question = _balance_source_prompt(task, pending)
                 elif pending.field == "recipient" and task and isinstance(task.data, TransferTaskData):
                     question = _transfer_recipient_prompt(task, pending)

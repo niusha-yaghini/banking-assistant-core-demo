@@ -11,7 +11,7 @@ from pydantic import Field, JsonValue
 from .banking import ExecutionStatus
 from .contracts import BankingTool, Contract, Identifier, Text
 from .intelligence import LLMMessage, ToolDefinition
-from .state import SessionState, TaskRevision, TaskStatus, TransferTaskData
+from .state import EDITABLE_PARAMETERS, SessionState, TaskRevision, TaskStatus
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
@@ -62,12 +62,6 @@ def project_tool_catalog(definitions: tuple[ToolDefinition, ...], profile: Input
     return catalog
 
 
-_COLLECTION_FIELDS = {
-    "balance": ("query_type", "source_type", "source_reference"),
-    "money_transfer": ("amount", "recipient", "transfer_method", "source"),
-    "installment_payment": ("loan_reference", "installment_reference", "source_reference"),
-    "loan_inquiry": ("query_type", "loan_reference", "installment_status", "installment_reference"),
-}
 CONFIRMATION_PHRASE_PREFIX = "تأیید عملیات "
 _PRESENTATION_REPLY = re.compile(re.escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
 
@@ -91,6 +85,12 @@ class ContextPendingInput(Contract):
     reason: Identifier
 
 
+class ContextParameterVersion(Contract):
+    value: Text
+    revision: TaskRevision
+    status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
+
+
 class ContextTask(Contract):
     task_id: Identifier
     tool: BankingTool
@@ -98,6 +98,8 @@ class ContextTask(Contract):
     status: TaskStatus
     eligible_tools: list[Identifier]
     collected_fields: dict[Identifier, Text]
+    pending_candidates: dict[Identifier, Text] = Field(default_factory=dict)
+    parameter_history: dict[Identifier, list[ContextParameterVersion]] = Field(default_factory=dict)
     missing_fields: list[Identifier]
     unresolved_fields: list[Identifier]
     awaiting_fields: list[Identifier] = Field(default_factory=list)
@@ -144,11 +146,19 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
     eligible = {task.task_id: task for task in state.tasks if task.status in EDITABLE and task.execution is None}
     tasks = []
     for task in eligible.values():
-        fields = {name: getattr(task.data, name) for name in _COLLECTION_FIELDS[task.tool]}
+        fields = {name: getattr(task.data, name) for name in EDITABLE_PARAMETERS[task.tool]}
         pending = {item.field: item.reason for item in task.pending_inputs}
-        collected = {name: value for name, value in fields.items() if value is not None and name not in pending}
-        if isinstance(task.data, TransferTaskData) and task.data.destination_collection is not None:
-            collected["recipient"] = task.data.recipient
+        unresolved = set(pending) | {name for name, entries in task.parameter_history.items()
+                                     if entries and entries[-1].status != "VALIDATED"}
+        candidates = {name: value for name, value in fields.items() if value is not None and name in unresolved}
+        collected = {name: value for name, value in fields.items() if value is not None and name not in unresolved}
+        history = {}
+        for name, entries in task.parameter_history.items():
+            versions = [ContextParameterVersion(value=item.value, revision=item.revision, status=item.status)
+                        for item in entries[:-1] if item.value is not None
+                        and (item.value, item.status) != (entries[-1].value, entries[-1].status)]
+            if versions:
+                history[name] = versions[-3:]
         tools = ["update_task", "cancel_task"]
         if task.status != TaskStatus.AWAITING_CONFIRMATION:
             tools.insert(0, task.tool)
@@ -158,11 +168,12 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         tasks.append(ContextTask(
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
+            pending_candidates=candidates, parameter_history=history,
             missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"
                             and (task.tool != "balance" or name != "query_type")
                             and (task.tool != "loan_inquiry" or name in pending)],
-            unresolved_fields=[name for name in pending if fields.get(name) is not None
-                               or not pending[name].startswith("MISSING")],
+            unresolved_fields=[name for name in fields if name in candidates
+                               or (name in pending and not pending[name].startswith("MISSING"))],
             awaiting_fields=list(pending),
             pending_inputs=[ContextPendingInput(field=name, reason=reason) for name, reason in pending.items()],
         ))
@@ -246,6 +257,10 @@ class AgentContext(Contract):
         interaction = self.state.selected_interaction
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
+        for task in projection["state"]["tasks"]:
+            for field in ("pending_candidates", "parameter_history"):
+                if not task[field]:
+                    del task[field]
         if not self.state.recent_references:
             del projection["state"]["recent_references"]
         if self.state.confirmation_target is None:

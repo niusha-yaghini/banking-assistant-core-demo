@@ -15,7 +15,7 @@ def validate_current_turn_evidence(request, tool: str, arguments: Contract, task
         return StructuredError(category=ErrorCategory.CONFIRMATION_FAILURE, code="SEMANTIC_APPROVAL_UNAVAILABLE",
                                message="شواهد مستقل برای تأیید این عملیات در دسترس نیست.")
     if isinstance(arguments, UpdateTaskInput):
-        arguments = arguments.changes
+        arguments = arguments.new_changes(task)
         if arguments.tool == "balance":
             return None
     elif not isinstance(arguments, (MoneyTransferInput, InstallmentPaymentInput, LoanInquiryInput)):

@@ -88,7 +88,12 @@ class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
                             "TASK_UNAVAILABLE", "The task is unavailable.")
         workflow = next(item for item in self.workflows if item.tool == task.tool)
         if self.action == "amend":
-            result = workflow.amend(context, task, arguments.changes)
+            try:
+                changes, restored = arguments.amendment(task)
+            except ValueError:
+                return _invalid(context, self.name, ErrorCategory.INVALID_ARGUMENTS,
+                                "INVALID_AMENDMENT_PARAMETERS", "Invalid parameters or historical revision.")
+            result = workflow.amend(context, task, changes, restored=restored)
         elif self.action == "cancel":
             result = workflow.cancel(context, task)
         else:

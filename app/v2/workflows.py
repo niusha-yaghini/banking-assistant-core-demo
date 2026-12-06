@@ -8,7 +8,7 @@ from pydantic import AwareDatetime, ConfigDict, Field
 from .banking import AuthorizedExecution, PreparedOperation
 from .contracts import Contract, Identifier, RequestContext, Text
 from .reference_resolution import ReferenceResolution
-from .state import ConfirmationState, TaskRevision, TaskState
+from .state import ConfirmationState, ParameterHistoryEntry, TaskRevision, TaskState
 from .tools import (
     BalanceInput, ConversationInput, ConversationResultData, ConversationType, InstallmentPaymentInput, LoanInquiryInput,
     MoneyTransferInput, TaskChanges, ToolRegistry, ToolResult, ToolResultData, ToolResultStatus,
@@ -85,7 +85,8 @@ class BaseWorkflow(Protocol):
 
 
 class AmendableWorkflow(Protocol):
-    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges) -> WorkflowResult: ...
+    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges, *,
+              restored: dict[str, ParameterHistoryEntry] | None = None) -> WorkflowResult: ...
 
 
 class ConfirmableWorkflow(Protocol):
