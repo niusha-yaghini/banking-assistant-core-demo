@@ -15,13 +15,13 @@ from .banking_models import Card
 from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate, PendingBalanceCondition
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
-from .destination_collection import contains_private_destination_number
+from .destination_collection import REGISTRATION_CHOICES, contains_private_destination_number
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, LLMToolCall, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
 from .recent_references import ResourceOrigin, active_references, ground_related_source, recent_references
-from .reference_resolution import reference_options, source_candidates
+from .reference_resolution import recipient_candidates, reference_options, source_candidates
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
@@ -173,6 +173,16 @@ class AgentRuntime:
                 "لطفاً به فارسی تایپ کنید.",
             )
         selected = model_context["state"].get("selected_interaction")
+        if (selected and selected.get("field") == "recipient"
+                and selected.get("selected_value") in REGISTRATION_CHOICES):
+            calls = response.tool_calls
+            if (len(calls) != 1 or calls[0].name != "money_transfer"
+                    or calls[0].arguments.get("task_id") != selected["task_id"]
+                    or calls[0].arguments.get("recipient") != selected["selected_value"]):
+                return self._attempt_failure(
+                    trace, context, ErrorCategory.INVALID_ARGUMENTS, "INTERACTION_PROPOSAL_MISMATCH",
+                    "گزینهٔ ثبت مقصد پردازش نشد. لطفاً دوباره تلاش کنید.",
+                )
         if selected and selected["interaction_type"] in {"confirmation", "cancellation", "edit_field"}:
             expected = {"confirmation": "confirm_task", "cancellation": "cancel_task"}.get(
                 selected["interaction_type"], selected.get("task_tool"),
@@ -190,6 +200,11 @@ class AgentRuntime:
         batch = []
         staged_by_index = {}
         for index, (call, args, task, issue) in enumerate(structural):
+            if (issue is None and call.name == "money_transfer" and args.recipient in REGISTRATION_CHOICES
+                    and (not selected or selected.get("field") != "recipient"
+                         or selected.get("selected_value") != args.recipient)):
+                issue = error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
+                              "از گزینهٔ فعلی ثبت مقصد استفاده کنید.")
             condition = getattr(args, "condition", None)
             if (issue is None and call.name == "balance" and task is not None
                     and args.query_type not in (None, "SINGLE")
@@ -549,6 +564,15 @@ class AgentRuntime:
                 if isinstance(item.record, Card) else {"id": item.identifier, "label": item.label, "type": "account"}
                 for item in source_candidates(self.bank, request.context, None, linked_cards=True) if item.selectable
             ]
+        except BankingError:
+            pass
+        try:
+            projection_state.resources.extend([
+                {"id": item.identifier, "label": item.label, "type": "recipient_destination",
+                 "recipient_id": item.record.recipient_id, "destination_type": item.registered_destination.destination_type}
+                for item in recipient_candidates(self.bank, request.context)
+                if item.selectable and item.registered_destination and item.registered_destination.masked_reference
+            ][:24])
         except BankingError:
             pass
         if (projection_state.selected_interaction is None and presentation is not None

@@ -7,7 +7,10 @@ from .banking import (
 )
 from .banking_models import Account, Card, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
-from .destination_collection import synthetic_destination_type
+from .destination_collection import (
+    DECLINE_DESTINATION, DESTINATION_CHOICES, DESTINATION_INPUT, DESTINATION_LABELS, REGISTER_DESTINATION,
+    REGISTRATION_CHOICES, destination_submission,
+)
 from .financial_diagnostics import active_confirmation
 from .persian_text import eligible_reference_text
 from .reference_resolution import (
@@ -17,8 +20,8 @@ from .reference_resolution import (
     source_candidates, transfer_source_candidates,
 )
 from .state import (
-    EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, InstallmentTaskData, LoanInquiryTaskData, PendingInput, TaskState,
-    TaskStatus, TransferTaskData,
+    EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
+    PendingInput, TaskState, TaskStatus, TransferTaskData,
 )
 from .task_alternatives import RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options
 from .tools import (
@@ -486,25 +489,85 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         collection = task.data.destination_collection
         reference = changes.get("recipient")
         if collection is not None and reference is not None and reference != task.data.recipient:
-            kind = synthetic_destination_type(reference)
-            if kind is not None or not eligible_reference_text(reference):
-                # Collect synthetic details without treating them as a verified destination.
-                valid = kind is not None and (collection.qualifier is None or kind == collection.qualifier)
-                collection = DestinationCollection(
-                    qualifier=(collection.qualifier or kind) if valid else collection.qualifier,
-                    status="VALIDATION_UNAVAILABLE" if valid else "INVALID_DETAILS",
-                    synthetic_reference=reference if valid else None,
-                )
-                changes = {key: value for key, value in changes.items() if key != "recipient"}
-            else:
-                collection = None
+            collection = None
         previous_method, next_method = task.data.transfer_method, changes.get("transfer_method")
         if (previous_method and next_method
                 and transfer_source_type(previous_method) != transfer_source_type(next_method)
                 and "source" not in changes):
             changes = {**changes, "source": None}
         draft = super()._merge(task, changes)
+        if (collection is not None and collection.selected_type is not None
+                and collection.selected_type not in self._registration_types(draft.data.transfer_method)):
+            collection = collection.model_copy(update={"status": "CONSENT", "selected_type": None})
         return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": collection})})
+
+    @staticmethod
+    def _registration_types(method):
+        return [kind for kind in DESTINATION_LABELS if method is None or transfer_destination_compatible(
+            method, kind, internal=False,
+        )]
+
+    def resume(self, context: WorkflowContext, task: TaskState, arguments: BankingInput) -> WorkflowResult:
+        if not isinstance(arguments, MoneyTransferInput):
+            return super().resume(context, task, arguments)
+        if arguments.recipient not in REGISTRATION_CHOICES:
+            return super().resume(context, task, arguments)
+        try:
+            self._check_task(context, task)
+            self._require_editable(task)
+            self._changes(arguments)
+            submitted = destination_submission.get()
+            collection = task.data.destination_collection
+            if (submitted is None or submitted.scope != context.request or submitted.task_id != task.task_id
+                    or submitted.revision != task.revision or submitted.value != arguments.recipient
+                    or arguments.task_id != task.task_id or collection is None or task.pending_condition is not None
+                    or task.status != TaskStatus.COLLECTING_INFORMATION or arguments.clarify is not None
+                    or arguments.parameter_values() != {"recipient": submitted.value}):
+                raise _error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
+                             "Use the current destination registration interaction.")
+            types = self._registration_types(task.data.transfer_method)
+            draft = self._merge(task, {})
+            value = submitted.value
+            if collection.status == "CONSENT" and value == DECLINE_DESTINATION:
+                collection = collection.model_copy(update={"status": "DECLINED"})
+            elif collection.status == "CONSENT" and value == REGISTER_DESTINATION and types:
+                collection = collection.model_copy(update={"status": "TYPE"})
+            elif collection.status == "TYPE" and value in [DESTINATION_CHOICES[kind] for kind in types]:
+                kind = next(kind for kind in types if DESTINATION_CHOICES[kind] == value)
+                collection = collection.model_copy(update={"status": "IDENTIFIER", "selected_type": kind})
+            elif (collection.status == "IDENTIFIER" and value == DESTINATION_INPUT
+                  and collection.selected_type in types and submitted.identifier is not None):
+                if collection.recipient_id is None and (
+                    (evidence := task.evidence.get("recipient")) is None or evidence.value != task.data.recipient
+                ):
+                    return self._recipient_pending(context, draft, task, "REGISTRATION_RECIPIENT_REQUIRED")
+                try:
+                    destination = self._bank.register_destination(
+                        context.request, recipient_id=collection.recipient_id, name=collection.recipient_name,
+                        kind=collection.selected_type, identifier=submitted.identifier,
+                    )
+                except BankingError as failure:
+                    if failure.error.code in {"INVALID_DESTINATION_DETAILS", "DUPLICATE_DESTINATION"}:
+                        return self._destination_pending(context, draft, task, collection, reason=failure.error.code)
+                    if failure.error.code == "RECIPIENT_REGISTRATION_CONFLICT":
+                        return self._recipient_pending(context, draft, task, "REGISTRATION_RECIPIENT_REQUIRED")
+                    raise
+                result = super().resume(context, task, arguments.model_copy(update={"recipient": destination.reference_id}))
+                proposed = result.proposed_task
+                if proposed is not None and proposed.data.recipient == destination.reference_id:
+                    evidence = FieldEvidence(value=destination.reference_id,
+                                             original=destination.masked_reference or destination.reference_id,
+                                             request_id=context.request.request_id, source="registration")
+                    result = result.model_copy(update={"proposed_task": proposed.model_copy(update={
+                        "evidence": {**proposed.evidence, "recipient": evidence},
+                    })})
+                return result
+            else:
+                raise _error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
+                             "Use the current destination registration interaction.")
+            return self._destination_pending(context, draft, task, collection)
+        except BankingError as failure:
+            return rejected(context, self.tool, failure.error)
 
     def _transfer_source(self, context, method, reference):
         scope = transfer_source_type(method)
@@ -532,29 +595,46 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         return require_reference("source", reference, candidates, source_type=scope, selectable_only=True,
                                  diagnostics=context.reference_resolutions)
 
-    def _destination_pending(self, context, draft, original, amount_rial, collection):
-        if collection.status == "DETAILS_REQUIRED":
-            reason = {
-                "card": "DESTINATION_CARD_REQUIRED", "account": "DESTINATION_ACCOUNT_REQUIRED",
-            }.get(collection.qualifier, "DESTINATION_DETAILS_REQUIRED")
+    def _destination_pending(self, context, draft, original, collection, *, reason=None):
+        types = self._registration_types(draft.data.transfer_method)
+        options = []
+        if not types:
+            reason = "DESTINATION_REGISTRATION_UNAVAILABLE"
+        elif collection.status == "CONSENT":
+            reason = "DESTINATION_REGISTRATION_CONSENT"
+            options = [ResponseOption(label="ثبت مقصد آزمایشی", value=REGISTER_DESTINATION),
+                       ResponseOption(label="ثبت نمی‌کنم", value=DECLINE_DESTINATION)]
+        elif collection.status == "TYPE":
+            reason = "DESTINATION_REGISTRATION_TYPE"
+            options = [ResponseOption(label=DESTINATION_LABELS[kind], value=DESTINATION_CHOICES[kind]) for kind in types]
+        elif collection.status == "IDENTIFIER":
+            reason = reason or "DESTINATION_IDENTIFIER_REQUIRED"
         else:
-            reason = "INVALID_DESTINATION_DETAILS" if collection.status == "INVALID_DETAILS" else "DESTINATION_VALIDATION_UNAVAILABLE"
-        context.reference_resolutions.append(ReferenceResolution(
-            field="destination_details", effective_reference=collection.synthetic_reference, normalized_reference=None,
-            status="DESTINATION_DETAILS_REQUIRED" if collection.status == "DETAILS_REQUIRED" else reason,
-        ))
-        pending = PendingInput(field="recipient", reason=reason)
-        data = draft.data.model_copy(update={"destination_collection": collection, "amount_rial": amount_rial})
+            reason = "DESTINATION_REGISTRATION_DECLINED"
+        pending = PendingInput(field="recipient", reason=reason, options=options)
+        data = draft.data.model_copy(update={
+            "destination_collection": collection, "resolved_destination_id": None,
+            "resolved_destination_reference_id": None,
+        })
         collecting = draft.model_copy(update={
             "data": data, "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [pending],
         })
         return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
 
+    def _add_destination(self, context, draft, original, recipient):
+        registered = tuple(dict.fromkeys(
+            item.destination_type for item in recipient.destinations() if item.destination_type is not None
+        ))
+        return self._destination_pending(context, draft, original, DestinationCollection(
+            recipient_id=recipient.recipient_id, recipient_name=recipient.name, registered_types=registered,
+        ))
+
     def _recipient_pending(self, context, draft, original, reason, choices=()):
         options = [ResponseOption(label=item.label + (f" ({item.identifier})" if sum(
             candidate.label == item.label for candidate in choices
         ) > 1 else ""), value=item.identifier) for item in choices if item.selectable]
-        data = draft.data.model_copy(update={"resolved_destination_id": None, "resolved_destination_reference_id": None})
+        data = draft.data.model_copy(update={"resolved_destination_id": None, "resolved_destination_reference_id": None,
+                                            "destination_collection": None})
         collecting = draft.model_copy(update={
             "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
             "pending_inputs": [PendingInput(field="recipient", reason=reason, options=options)],
@@ -582,7 +662,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                     raise
                 return self._business_rejection(context, draft, original, error.error)
         if data.destination_collection is not None:
-            return self._destination_pending(context, draft, original, amount.amount_rial, data.destination_collection)
+            return self._destination_pending(context, draft, original, data.destination_collection)
         candidates = recipient_candidates(self._bank, context.request)
         beneficiaries = [item for item in candidates if item.registered_destination is None]
         matches = matching_references(data.recipient, candidates, qualified_recipient=True) if data.recipient else {}
@@ -605,6 +685,8 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                     alternatives = [item for item in candidates if item.record.recipient_id in owners
                                     and item.registered_destination is not None
                                     and compatible(item.registered_destination)]
+                    if len(owners) == 1 and not alternatives and choices[0].record.active:
+                        return self._add_destination(context, draft, original, choices[0].record)
                     return self._recipient_pending(context, draft, original, "DESTINATION_METHOD_CONFLICT", alternatives)
                 if len({item.record.recipient_id for item in choices}) == 1:
                     return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", eligible)
@@ -617,6 +699,13 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 options = [item for item in candidates if item.registered_destination is not None
                            and item.record.recipient_id in recognized
                            and compatible(item.registered_destination)]
+                if len(recognized) == 1 and not options:
+                    candidate = next(iter(recognized.values()))[0].record
+                    if candidate.active:
+                        return self._add_destination(context, draft, original, candidate)
+                if len(recognized) > 1:
+                    return self._recipient_pending(context, draft, original, "AMBIGUOUS_REFERENCE",
+                                                   [item for item, _ in recognized.values()])
                 return self._recipient_pending(context, draft, original, "INCOMPATIBLE_DESTINATION", options)
             elif not eligible_reference_text(name) or name in {"حساب", "کارت"}:
                 reason = "INVALID_DESTINATION_DETAILS"
@@ -625,7 +714,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                     update={"status": "UNREGISTERED_RECIPIENT"},
                 )
                 return self._destination_pending(
-                    context, draft, original, amount.amount_rial, DestinationCollection(qualifier=qualifier),
+                    context, draft, original, DestinationCollection(recipient_name=name),
                 )
             context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(update={"status": reason})
             raise NeedInput(PendingInput(field="recipient", reason=reason), ToolResultStatus.NEEDS_CLARIFICATION) from None
@@ -642,12 +731,15 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
         if data.transfer_method is not None:
             if selected is not None and not compatible(selected):
+                if not alternatives:
+                    return self._add_destination(context, draft, original, recipient)
                 return self._recipient_pending(context, draft, original, "DESTINATION_METHOD_CONFLICT", alternatives)
             if selected is None:
                 destinations = [item for item in recipient.destinations() if compatible(item)]
+                if not destinations:
+                    return self._add_destination(context, draft, original, recipient)
                 if len(destinations) != 1:
-                    reason = "AMBIGUOUS_DESTINATION" if destinations else "DESTINATION_METHOD_CONFLICT"
-                    return self._recipient_pending(context, draft, original, reason, alternatives)
+                    return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", alternatives)
                 selected = destinations[0]
                 if not selected.active:
                     return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
@@ -685,7 +777,8 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_source_account_id": source.account_id,
         })})
-        label = {"card": "کارت ", "account": "حساب ", None: ""}[selected.destination_type] + recipient.name
+        label = " ".join(filter(None, (DESTINATION_LABELS.get(selected.destination_type), recipient.name,
+                                       selected.masked_reference)))
         same_kind = [item for item in recipient.destinations() if item.destination_type == selected.destination_type]
         if len(same_kind) > 1:
             label += f" · گزینهٔ {same_kind.index(selected) + 1}"

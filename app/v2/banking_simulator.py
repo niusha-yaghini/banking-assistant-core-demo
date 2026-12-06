@@ -1,7 +1,9 @@
 """Deterministic implementation of the internal synthetic BankingService."""
 
 from datetime import timedelta
+from hashlib import sha256
 from typing import TypeVar
+from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -11,10 +13,16 @@ from .banking import (
 )
 from .banking_fixtures import SEED_TIME, Scenario, TimeoutPhase, make_bank_seed
 from .banking_models import (
-    Account, Card, Installment, InternalDestination, Loan, Posting, Recipient, SimulatorPolicy, Transaction,
+    Account, Card, ExternalDestination, Installment, InternalDestination, Loan, Posting, Recipient,
+    RegisteredDestination, SimulatorPolicy, Transaction,
 )
 from .banking_store import BankingDataStore, BankingState, IdempotencyRecord
-from .contracts import BalanceScope, Contract, ErrorCategory, RequestContext, StructuredError, TransferMethod
+from .contracts import BalanceScope, Contract, DestinationType, ErrorCategory, RequestContext, StructuredError, TransferMethod
+from .destination_collection import validate_destination_identifier
+from .persian_text import reference_key
+
+
+_ID_ALPHABET = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
 
 
 def _error(code: str, message: str, category: ErrorCategory = ErrorCategory.BUSINESS_ERROR) -> BankingError:
@@ -141,6 +149,40 @@ class BankingSimulator:
             destination.model_copy(update={"active": self.destination_available(state, destination)})
             for destination in item.destinations()
         )}) for item in state.recipients.values() if item.customer_id == context.customer_id)
+
+    def register_destination(self, context: RequestContext, *, recipient_id: str | None, name: str,
+                             kind: DestinationType, identifier: str) -> RegisteredDestination:
+        self._available()
+        normalized = validate_destination_identifier(kind, identifier, self._policy.destination_account_pattern)
+        if normalized is None:
+            raise _error("INVALID_DESTINATION_DETAILS", "The synthetic destination format is invalid.")
+        fingerprint = sha256(f"{context.customer_id}:{kind}:{normalized}".encode()).hexdigest()
+        settlement = ExternalDestination(reference=f"SYN-REGISTERED-{fingerprint}")
+        destination = RegisteredDestination(
+            reference_id="SYN-DEST-X" + uuid4().hex.translate(_ID_ALPHABET),
+            destination_type=kind, settlement=settlement,
+            masked_reference=("IR " if kind == "iban" else "") + "•••• " + normalized[-4:],
+        )
+        with self._store.transaction() as state:
+            self._check_customer(state, context)
+            owned = [item for item in state.recipients.values() if item.customer_id == context.customer_id]
+            if any(target.settlement == settlement for item in owned for target in item.destinations()):
+                raise _error("DUPLICATE_DESTINATION", "This identifier is already registered for this customer.")
+            if recipient_id is None:
+                if any(reference_key(item.name) == reference_key(name) for item in owned):
+                    raise _error("RECIPIENT_REGISTRATION_CONFLICT", "The recipient list changed. Select the recipient again.")
+                recipient_id = "SYN-RECIPIENT-X" + uuid4().hex.translate(_ID_ALPHABET)
+                recipient = Recipient(recipient_id=recipient_id, customer_id=context.customer_id,
+                                      name=name, destination=settlement, registered_destinations=(destination,))
+            else:
+                recipient = state.recipients.get(recipient_id)
+                if recipient is None or recipient.customer_id != context.customer_id or not recipient.active:
+                    raise _unavailable_resource()
+                recipient = recipient.model_copy(update={
+                    "registered_destinations": (*recipient.destinations(), destination),
+                })
+            state.recipients[recipient.recipient_id] = recipient
+        return destination
 
     @staticmethod
     def destination_available(state, destination):

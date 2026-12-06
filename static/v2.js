@@ -132,6 +132,7 @@ const messages = {
   capability_unknown: "The local model capability is unknown.",
   STALE_INTERACTION: "This option or confirmation is stale. Use the current presentation.",
   SENSITIVE_INPUT: "Use synthetic, non-confidential data only.",
+  DESTINATION_TASK_AMBIGUOUS: "More than one transfer is waiting for a destination identifier.",
   V2_SESSION_UNAVAILABLE: "The V2 session is unavailable. Reload to start a session.",
   OUTCOME_UNAVAILABLE: "The banking outcome is still unavailable.",
   RECONCILIATION_REQUIRED: "Reconcile the unresolved financial operation before resetting.",
@@ -141,6 +142,7 @@ const publicErrors = {
   STALE_INTERACTION: "این گزینه دیگر معتبر نیست. از گزینه‌های فعلی استفاده کنید.",
   FINANCIAL_CHOICE_REQUIRED: "برای ادامه از گزینه‌های عملیات یا بررسی نتیجه استفاده کنید.",
   SENSITIVE_INPUT: "فقط اطلاعات آزمایشی و غیرمحرمانه وارد کنید.",
+  DESTINATION_TASK_AMBIGUOUS: "چند انتقال منتظر شناسهٔ مقصد هستند. ابتدا یکی از درخواست‌ها را لغو کنید.",
   V2_NOT_READY: "مدل برای دریافت پیام آماده نیست. آمادگی مدل را بررسی کنید.",
   V2_SESSION_UNAVAILABLE: "نشست در دسترس نیست. صفحه را دوباره بار کنید.",
   RECONCILIATION_REQUIRED: "پیش از شروع گفت‌وگوی جدید، نتیجهٔ عملیات نامشخص را بررسی کنید.",
@@ -607,6 +609,10 @@ async function perform(operation, loading = "Loading…", conversationLoading = 
 
 async function submit(message, action) {
   if (!message.trim() || !ready || (!action && financialChoicePending())) return;
+  const identifierEntry = !action && session.state.tasks.some((task) =>
+    task.status === "COLLECTING_INFORMATION" && task.data.destination_collection?.status === "IDENTIFIER"
+  ) && /^(?:IR)?[\p{Nd} \t-]+$/iu.test(message.trim().replace(/^[ \t-]+/, ""));
+  const failureMessage = identifierEntry ? "شناسهٔ مقصد آزمایشی وارد شد." : message;
   return perform(async () => {
     // Plain HTTP on an internal IP can use getRandomValues but not randomUUID.
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -629,7 +635,7 @@ async function submit(message, action) {
         if (current) setSession(current);
       }
       const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
-      failedAttempts.set(request.request_id, { after, message,
+      failedAttempts.set(request.request_id, { after, message: failureMessage,
         error: error.publicMessage ?? "درخواست پردازش نشد. لطفاً وضعیت را بررسی کنید." });
       renderState();
       if (inspection.status === "rejected") {
@@ -641,7 +647,7 @@ async function submit(message, action) {
     if (!action) input.value = "";
     if (session.response.error) {
       if (session.response.assistant_message_id) failedMessages.add(session.response.assistant_message_id);
-      else failedAttempts.set(request.request_id, { after, message, error: session.response.error.message });
+      else failedAttempts.set(request.request_id, { after, message: failureMessage, error: session.response.error.message });
     }
     renderState();
     const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);

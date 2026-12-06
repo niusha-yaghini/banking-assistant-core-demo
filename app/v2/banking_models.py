@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, InstallmentExecutionArguments, PreparedOperation
-from .contracts import Contract, Identifier, SourceType, Text, TransferMethod
+from .contracts import Contract, DestinationType, Identifier, Text, TransferMethod
 
 
 class BankingRecord(Contract):
@@ -55,10 +55,11 @@ class ExternalDestination(BankingRecord):
 
 class RegisteredDestination(BankingRecord):
     reference_id: Identifier
-    destination_type: SourceType | None
+    destination_type: DestinationType | None
     settlement: Annotated[InternalDestination | ExternalDestination, Field(discriminator="kind")]
     card_id: Identifier | None = None
     active: bool = True
+    masked_reference: Text | None = None
 
     @model_validator(mode="after")
     def check_card(self):
@@ -173,6 +174,8 @@ class TransferPolicy(BankingRecord):
 
 
 class SimulatorPolicy(BankingRecord):
+    # Account numbering rule for this simulator bank only.
+    destination_account_pattern: Text = r"90[0-9]{8}"
     card_to_card: TransferPolicy = TransferPolicy(limit_rial=100_000_000, fee_rial=10_000)
     paya: TransferPolicy = TransferPolicy(limit_rial=500_000_000, fee_rial=20_000)
     satna: TransferPolicy = TransferPolicy(limit_rial=1_000_000_000, fee_rial=50_000)

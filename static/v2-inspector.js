@@ -428,7 +428,9 @@ const studioViews = (() => {
     const types = { card: "Card", account: "Account" };
     result.append(detail("Recipients", table(["Recipient", "Registered destinations", "Status"], snapshot.recipients.map((item) => [
       item.name, item.registered_destinations?.map((target) =>
-        (types[target.type] ?? "Settlement") + " · " + (target.settlement === "INTERNAL" ? "Internal" : "External")
+        (target.type === "iban" ? "IBAN" : types[target.type] ?? "Settlement")
+          + (target.masked_reference ? " · " + target.masked_reference : "")
+          + " · " + (target.settlement === "INTERNAL" ? "Internal" : "External")
           + " · " + (target.available ? "Available" : "Unavailable")
       ).join("\n") || item.destination_type, item.active ? "Active" : "Inactive",
     ]))));

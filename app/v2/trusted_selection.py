@@ -3,6 +3,7 @@
 from .amount_normalization import normalize_amount
 from .banking import transfer_source_type
 from .banking_models import Card
+from .destination_collection import DESTINATION_INPUT, IDENTIFIER_REASONS, REGISTRATION_CHOICES, destination_submission
 from .reference_resolution import (
     explicit_source_type, loan_candidates, loan_references, matching_references, recipient_candidates,
     scoped_installment_candidates, source_candidates, transfer_source_candidates,
@@ -15,8 +16,12 @@ def choice_is_current(choice, task):
         task and task.task_id == choice.task_id and task.revision == choice.revision
         and task.status == TaskStatus.COLLECTING_INFORMATION
         and any(
-            pending.field == choice.field and any(
-                option.value == choice.value and option.label == choice.label for option in pending.options
+            pending.field == choice.field and (
+                (choice.value == DESTINATION_INPUT and pending.reason in IDENTIFIER_REASONS
+                 and (submitted := destination_submission.get()) is not None
+                 and (submitted.task_id, submitted.revision) == (task.task_id, task.revision)
+                 and submitted.identifier is not None)
+                or any(option.value == choice.value and option.label == choice.label for option in pending.options)
             )
             for pending in task.pending_inputs
         )
@@ -24,7 +29,7 @@ def choice_is_current(choice, task):
 
 
 def selection_equivalence(bank, context, task, arguments, field, selected, proposed):
-    if field == "clarify":
+    if field == "clarify" or (field == "recipient" and selected in REGISTRATION_CHOICES):
         return ("exact", "equivalent") if selected == proposed else (None, "different_field")
     return argument_equivalence(bank, context, task, arguments, field, selected, proposed, selected_id=True)
 

@@ -1,8 +1,55 @@
-"""Phase A format checks for unverified, synthetic-only destination collection."""
+"""Synthetic destination registration values and identifier format checks."""
 
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 import re
 
-from .contracts import SourceType
+from .contracts import RequestContext, SourceType
+from .persian_text import fold_digits
+
+
+DESTINATION_LABELS = {"card": "کارت", "account": "حساب", "iban": "شبا"}
+REGISTER_DESTINATION = "REGISTER_DESTINATION"
+DECLINE_DESTINATION = "DECLINE_DESTINATION"
+DESTINATION_INPUT = "DESTINATION_INPUT"
+DESTINATION_CHOICES = {kind: f"REGISTER_{kind.upper()}" for kind in DESTINATION_LABELS}
+REGISTRATION_CHOICES = {REGISTER_DESTINATION, DECLINE_DESTINATION, DESTINATION_INPUT, *DESTINATION_CHOICES.values()}
+IDENTIFIER_REASONS = {"DESTINATION_IDENTIFIER_REQUIRED", "INVALID_DESTINATION_DETAILS", "DUPLICATE_DESTINATION"}
+
+
+@dataclass(frozen=True)
+class DestinationSubmission:
+    scope: RequestContext
+    task_id: str
+    revision: int
+    value: str
+    identifier: str | None = field(default=None, repr=False)
+
+
+destination_submission: ContextVar[DestinationSubmission | None] = ContextVar("destination_submission", default=None)
+
+
+def compact_identifier(value: str) -> str:
+    return re.sub(r"[ \t-]", "", fold_digits(value.strip())).upper()
+
+
+def is_identifier_entry(value: str) -> bool:
+    return re.fullmatch(r"(?:IR)?[0-9]+", compact_identifier(value)) is not None
+
+
+def validate_destination_identifier(kind: str, value: str, account_pattern: str) -> str | None:
+    compact = compact_identifier(value)
+    if kind == "account":
+        return compact if re.fullmatch(r"[0-9]+", compact) and re.fullmatch(account_pattern, compact) else None
+    if kind == "iban":
+        if (re.fullmatch(r"IR[0-9]{24}", compact) and 2 <= int(compact[2:4]) <= 98
+                and int(compact[4:] + "1827" + compact[2:4]) % 97 == 1):
+            return compact
+    if kind == "card" and re.fullmatch(r"[0-9]{16}", compact) and int(compact):
+        digits = [int(digit) * (2 if index % 2 == 0 else 1) for index, digit in enumerate(compact)]
+        if sum(digit - 9 if digit > 9 else digit for digit in digits) % 10 == 0:
+            return compact
+    return None
 
 
 _SYNTHETIC_TOKEN = re.compile(r"SYN-DEST-(CARD|ACCOUNT)-[A-Z0-9]{1,8}")

@@ -7,20 +7,22 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import ConfigDict, Field, model_validator
 
-from .contracts import BalanceScope, Contract, Identifier, RequestContext, SourceType, StructuredError, TransferMethod
+from .contracts import BalanceScope, Contract, DestinationType, Identifier, RequestContext, SourceType, StructuredError, TransferMethod
 from .conditions import BalancePredicate
 
 if TYPE_CHECKING:
-    from .banking_models import Account, Card, Installment, Loan, Recipient
+    from .banking_models import Account, Card, Installment, Loan, Recipient, RegisteredDestination
 
 
 def transfer_source_type(method: TransferMethod) -> SourceType:
     return {"CARD_TO_CARD": "card", "PAYA": "account", "SATNA": "account", "INTERNAL_TRANSFER": "account"}[method]
 
 
-def transfer_destination_compatible(method: TransferMethod, kind: SourceType | None, *, internal: bool) -> bool:
+def transfer_destination_compatible(method: TransferMethod, kind: DestinationType | None, *, internal: bool) -> bool:
     if method == "INTERNAL_TRANSFER" and not internal:
         return False
+    if kind == "iban":
+        return method in {"PAYA", "SATNA"}
     return kind is None or kind == ("card" if method == "CARD_TO_CARD" else "account")
 
 
@@ -136,6 +138,9 @@ class BankingService(Protocol):
     def get_account_balance(self, context: RequestContext, account_id: Identifier) -> int: ...
     def get_card_balance(self, context: RequestContext, card_id: Identifier) -> int: ...
     def get_customer_recipients(self, context: RequestContext) -> tuple[Recipient, ...]: ...
+
+    def register_destination(self, context: RequestContext, *, recipient_id: str | None, name: str,
+                             kind: DestinationType, identifier: str) -> RegisteredDestination: ...
     def get_customer_loans(self, context: RequestContext) -> tuple[Loan, ...]: ...
     def get_customer_loan_records(self, context: RequestContext) -> tuple[tuple[Loan, ...], tuple[Installment, ...]]: ...
     def get_loan_installments(self, context: RequestContext, loan_id: Identifier) -> tuple[Installment, ...]: ...

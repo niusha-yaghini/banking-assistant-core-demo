@@ -579,6 +579,10 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     if proposed.status == TaskStatus.CANCELLED:
         return evidence
     chosen = bound(request)
+    registered = proposed.evidence.get("recipient")
+    if (registered is not None and registered.source == "registration"
+            and registered.request_id == request.context.request_id and registered.value == getattr(data, "recipient", None)):
+        evidence["recipient"] = registered
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field in evidence and not (chosen and chosen.field == field):
             continue

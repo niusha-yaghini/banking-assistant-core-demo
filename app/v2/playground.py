@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from ipaddress import ip_address, ip_network, IPv4Network, IPv6Network
 from re import compile as compile_pattern, escape
 from secrets import token_urlsafe
@@ -17,7 +18,10 @@ from .banking_fixtures import PRIMARY_CUSTOMER, Scenario, make_bank_seed
 from .banking_simulator import BankingSimulator
 from .banking_store import BankingDataStore
 from .context import CONFIRMATION_PHRASE_PREFIX, InputProfile, project_tool_catalog
-from .destination_collection import contains_private_destination_number
+from .destination_collection import (
+    DESTINATION_INPUT, IDENTIFIER_REASONS, REGISTRATION_CHOICES, DestinationSubmission,
+    contains_private_destination_number, destination_submission, is_identifier_entry,
+)
 from .diagnostic_export import ExportPrivacy, export_attempt
 from .persian_text import load_persian_text
 from .contracts import AgentRequest, Contract, Identifier, RequestContext, Text
@@ -55,7 +59,7 @@ class _BrowserSession:
     session_id: str = field(default_factory=lambda: uuid4().hex)
     lock: Lock = field(default_factory=Lock)
     presentations: dict[str, Interaction] = field(default_factory=dict)
-    submitted: dict[str, tuple[MessageSubmission, dict]] = field(default_factory=dict)
+    submitted: dict[str, tuple[MessageSubmission, dict, str]] = field(default_factory=dict)
     active: bool = True
 
     def scope(self, request_id=None, interaction=None):
@@ -175,6 +179,7 @@ class Playground:
                        "destination_type": item.destination.kind, "active": item.active,
                        "registered_destinations": [
                            {"type": target.destination_type, "settlement": target.settlement.kind,
+                            "masked_reference": target.masked_reference,
                             "available": item.active and self.bank.destination_available(state, target)}
                            for target in item.destinations()
                        ]}
@@ -259,33 +264,50 @@ class Playground:
                 session.presentations[token] = Interaction(token, task.task_id, task.revision,
                                                            answer.assistant_message_id, fields[0], option.label, option.value)
 
-    def submit(self, session, payload):
+    def submit(self, session, payload, *, sensitive=None):
         request_id = str(payload.request_id)
+        submission_digest = sha256(payload.model_dump_json().encode()).hexdigest()
         old = session.submitted.get(request_id)
         if old:
-            if payload != old[0]:
+            if old[2] != submission_digest:
                 raise HTTPException(409, detail="REQUEST_ID_REUSE")
             return {"response": old[1], **self.snapshot(session)}
         # Stale browser actions fail before inference; the supplied handle alone never approves a write.
         state = self.runtime.stores.load(session.scope())
-        collecting_destination = any(
+        destination_tasks = [
+            task for task in state.tasks if
             isinstance(task.data, TransferTaskData) and task.data.destination_collection is not None
+            and task.data.destination_collection.status == "IDENTIFIER"
             and task.status == TaskStatus.COLLECTING_INFORMATION
-            and any(item.field == "recipient" for item in task.pending_inputs)
-            for task in state.tasks
-        )
-        if contains_private_destination_number(payload.message, require_label=not collecting_destination):
-            raise HTTPException(422, detail="SENSITIVE_INPUT")
+            and any(item.field == "recipient" and item.reason in IDENTIFIER_REASONS for item in task.pending_inputs)
+        ]
+        raw_identifier = None
         if payload.action is not None:
             item = session.presentations.get(payload.action)
             if item is None or item.label != payload.message or not self.is_current(item, state):
                 raise HTTPException(409, detail="STALE_INTERACTION")
+        elif destination_tasks and is_identifier_entry(payload.message):
+            if len(destination_tasks) != 1:
+                raise HTTPException(409, detail="DESTINATION_TASK_AMBIGUOUS")
+            task = destination_tasks[0]
+            raw_identifier = payload.message
+            label = "شناسهٔ مقصد آزمایشی وارد شد."
+            item = Interaction(token_urlsafe(24), task.task_id, task.revision, request_id,
+                               "recipient", label, DESTINATION_INPUT)
+            payload = payload.model_copy(update={"message": label})
         else:
             item = None
+        if ((sensitive is not None and sensitive(payload.message))
+                or contains_private_destination_number(payload.message, require_label=not destination_tasks)):
+            raise HTTPException(422, detail="SENSITIVE_INPUT")
         if (any(task.status in _IN_FLIGHT for task in state.tasks)
                 and (item is None or item.field not in {"confirm", "cancel"})):
             raise HTTPException(409, detail="FINANCIAL_CHOICE_REQUIRED")
         context = session.scope(request_id, item)
+        registration = destination_submission.set(
+            DestinationSubmission(context, item.task_id, item.revision, item.value, raw_identifier)
+            if item and item.field == "recipient" and item.value in REGISTRATION_CHOICES else None
+        )
         marker = current_interaction.set(
             BoundInteraction(session.session_id, request_id, item) if item else None
         )
@@ -293,9 +315,10 @@ class Playground:
             answer = self.runtime.process(AgentRequest(context=context, message=payload.message), context)
         finally:
             current_interaction.reset(marker)
+            destination_submission.reset(registration)
         self.add_presentations(session, answer, self.runtime.stores.load(context))
         result = answer.model_dump(mode="json")
-        session.submitted[request_id] = (payload, result)
+        session.submitted[request_id] = (payload, result, submission_digest)
         return {"response": result, **self.snapshot(session)}
 
 
@@ -436,13 +459,11 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
     def message(request: Request, payload: MessageSubmission):
         active = playground(request)
         session = session_for(active, request)
-        if sensitive(payload.message):
-            raise HTTPException(422, detail="SENSITIVE_INPUT")
         if active.readiness_status()["status"] != "advertised_ready":
             raise HTTPException(503, detail="V2_NOT_READY")
         with session.lock:
             check_session(session)
-            return active.submit(session, payload)
+            return active.submit(session, payload, sensitive=sensitive)
 
     @router.get("/api/v2/trace")
     def trace(request: Request, request_id: UUID | None = None):
@@ -481,7 +502,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
             private_values = {request.cookies.get(_COOKIE)}
             private_values.update(item.token for item in session.presentations.values())
             private_values.update(item.value for item in session.presentations.values() if item.field == "confirm")
-            private_values.update(payload.action for payload, _ in session.submitted.values())
+            private_values.update(payload.action for payload, _, _ in session.submitted.values())
             privacy = ExportPrivacy(sensitive, private_values)
             traces = [item.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}) for item in records]
             privacy.register_correlations(traces)

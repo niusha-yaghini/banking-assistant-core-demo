@@ -8,7 +8,8 @@ from pydantic import Field
 
 from .banking import transfer_source_type
 from .banking_models import Account, Card, Installment, Loan, Recipient, RegisteredDestination
-from .contracts import Contract, Identifier, ResponseOption, SourceType, Text
+from .contracts import Contract, DestinationType, Identifier, ResponseOption, SourceType, Text
+from .destination_collection import DESTINATION_LABELS
 from .persian_text import (
     compound_possessive_suffix, eligible_reference_text, load_persian_text, persian_words, possessive_forms,
     reference_key,
@@ -54,7 +55,7 @@ class Reference(Generic[RecordT]):
     selectable: bool = True
     possessive: bool = False
     literal_aliases: tuple[str, ...] = ()
-    destination_types: tuple[SourceType, ...] = ()
+    destination_types: tuple[DestinationType, ...] = ()
     registered_destination: RegisteredDestination | None = None
     bounded_compounds: bool = False
 
@@ -99,7 +100,7 @@ def _match_text(item, key, source_type, qualified_recipient):
     return None
 
 
-def recipient_name_and_qualifier(reference: str) -> tuple[str, SourceType | None]:
+def recipient_name_and_qualifier(reference: str) -> tuple[str, DestinationType | None]:
     """Parse only a proposed reference; preserve its name text."""
     raw = reference.strip()
     without_preposition = re.sub(r"^به[\s\u200c]+", "", raw, count=1)
@@ -108,7 +109,7 @@ def recipient_name_and_qualifier(reference: str) -> tuple[str, SourceType | None
     pieces = re.split(r"[\s\u200c]+", without_preposition, maxsplit=1)
     if len(pieces) == 2:
         prefix = reference_key(pieces[0])
-        for kind, label in (("card", "کارت"), ("account", "حساب")):
+        for kind, label in DESTINATION_LABELS.items():
             if prefix == label:
                 return pieces[1], kind
     return without_preposition, None
@@ -196,7 +197,9 @@ def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
             kind = destination.destination_type
             if kind is not None:
                 candidates.append(Reference(
-                    destination.reference_id, f"{_TYPE_LABELS[kind]} {item.name}", item, aliases=(item.name,),
+                    destination.reference_id, " ".join(filter(None, (
+                        DESTINATION_LABELS[kind], item.name, destination.masked_reference,
+                    ))), item, aliases=(item.name,),
                     selectable=item.active and destination.active, destination_types=(kind,),
                     registered_destination=destination,
                 ))

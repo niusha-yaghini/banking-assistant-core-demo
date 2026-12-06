@@ -3,6 +3,7 @@
 from .banking import ExecutionStatus, transfer_source_type
 from .contracts import AgentResponse
 from .conditions import BALANCE_OPERATOR_LABELS
+from .destination_collection import DESTINATION_LABELS
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type, recipient_name_and_qualifier
@@ -103,25 +104,34 @@ def _transfer_recipient_prompt(task, pending):
         _, qualifier = recipient_name_and_qualifier(task.data.recipient or "")
         kind = {"card": "کارت", "account": "حساب"}.get(qualifier, "مقصد")
         return f"این گیرنده ثبت شده است، اما {kind} معتبری برای او ثبت نشده است. مقصد دیگری مشخص کنید."
-    if reason == "DESTINATION_VALIDATION_UNAVAILABLE":
-        return "شناسهٔ آزمایشی فقط در همین درخواست نگه داشته شد. اعتبارسنجی یا انتقال به مقصد ثبت‌نشده در این مرحله در دسترس نیست."
+    if reason == "REGISTRATION_RECIPIENT_REQUIRED":
+        return "لطفاً نام گیرنده را دوباره مشخص کنید."
     collection = task.data.destination_collection
     if collection is None:
         if reason == "INVALID_DESTINATION_DETAILS":
             return "مرجع مقصد قابل استفاده نیست. لطفاً نام گیرنده یا مرجع ثبت‌شدهٔ او را مشخص کنید."
         return QUESTIONS["recipient"]
+    if reason == "DESTINATION_REGISTRATION_CONSENT":
+        if collection.recipient_id is None:
+            return f"«{collection.recipient_name}» ثبت نشده است. می‌خواهید برای او یک مقصد آزمایشی ثبت کنید؟"
+        types = "، ".join(DESTINATION_LABELS[kind] for kind in collection.registered_types) or "بدون نوع مشخص"
+        return f"انواع مقصد ثبت‌شده برای «{collection.recipient_name}»: {types}. می‌خواهید مقصد آزمایشی سازگار اضافه کنید؟"
+    if reason == "DESTINATION_REGISTRATION_TYPE":
+        return "نوع مقصد آزمایشی را انتخاب کنید."
+    if reason == "DESTINATION_REGISTRATION_UNAVAILABLE":
+        return "این روش به مقصد داخلی نیاز دارد. مقصد ثبت‌شده‌ای را انتخاب کنید یا روش انتقال را تغییر دهید."
+    if reason == "DESTINATION_REGISTRATION_DECLINED":
+        return "مقصدی ثبت نشد. گیرندهٔ دیگری انتخاب کنید یا درخواست را لغو کنید."
     prompt = {
-        "card": "لطفاً برای شماره کارت مقصد فقط شناسهٔ آزمایشی مانند SYN-DEST-CARD-0001 وارد کنید.",
-        "account": "لطفاً برای شماره حساب مقصد فقط شناسهٔ آزمایشی مانند SYN-DEST-ACCOUNT-0001 وارد کنید.",
-    }.get(collection.qualifier, "لطفاً نوع مقصد و شناسهٔ آزمایشی کارت یا حساب مقصد را وارد کنید.")
+        "card": "شمارهٔ کارت ۱۶ رقمی آزمایشی را وارد کنید.",
+        "account": "شمارهٔ حساب آزمایشی مطابق قالب بانک شبیه‌ساز را وارد کنید.",
+        "iban": "شمارهٔ شبای آزمایشی با IR و ۲۴ رقم را وارد کنید.",
+    }.get(collection.selected_type, "شناسهٔ مقصد آزمایشی را وارد کنید.")
     if reason == "INVALID_DESTINATION_DETAILS":
         return "شناسهٔ مقصد معتبر یا با نوع مقصد سازگار نیست. " + prompt
-    evidence = task.evidence.get("recipient")
-    if evidence and evidence.value == task.data.recipient:
-        name, _ = recipient_name_and_qualifier(evidence.value)
-        if eligible_reference_text(name):
-            return f"{name} در فهرست گیرندگان ثبت‌شده شما پیدا نشد. {prompt}"
-    return "گیرنده در فهرست گیرندگان ثبت‌شده شما پیدا نشد. " + prompt
+    if reason == "DUPLICATE_DESTINATION":
+        return "این شناسه قبلاً ثبت شده است. " + prompt
+    return prompt
 
 
 def _answer_only(answer, state, selection):

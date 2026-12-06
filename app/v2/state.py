@@ -8,10 +8,9 @@ from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
 from .conditions import BalanceConditionEvaluation, PendingBalanceCondition
 from .contracts import (
-    BalanceQuery, BalanceScope, BankingTool, Contract, Identifier, InstallmentStatus, LoanQuery, ResponseOption,
-    SourceType, Text, TransferMethod,
+    BalanceQuery, BalanceScope, BankingTool, Contract, DestinationType, Identifier, InstallmentStatus, LoanQuery,
+    ResponseOption, Text, TransferMethod,
 )
-from .destination_collection import synthetic_destination_type
 
 
 TaskRevision = Annotated[int, Field(ge=1)]
@@ -72,19 +71,11 @@ class BalanceTaskData(Contract):
 
 
 class DestinationCollection(Contract):
-    qualifier: SourceType | None = None
-    status: Literal["DETAILS_REQUIRED", "INVALID_DETAILS", "VALIDATION_UNAVAILABLE"] = "DETAILS_REQUIRED"
-    synthetic_reference: Identifier | None = None
-
-    @model_validator(mode="after")
-    def check_collection(self):
-        if self.status == "VALIDATION_UNAVAILABLE":
-            kind = synthetic_destination_type(self.synthetic_reference or "")
-            if kind is None or (self.qualifier is not None and kind != self.qualifier):
-                raise ValueError("Collected details require a compatible synthetic reference.")
-        elif self.synthetic_reference is not None:
-            raise ValueError("Store destination details only after synthetic format checks.")
-        return self
+    recipient_id: Identifier | None = None
+    recipient_name: Text
+    registered_types: tuple[DestinationType, ...] = ()
+    selected_type: DestinationType | None = None
+    status: Literal["CONSENT", "TYPE", "IDENTIFIER", "DECLINED"] = "CONSENT"
 
 
 class TransferTaskData(Contract):
@@ -129,7 +120,7 @@ class FieldEvidence(Contract):
     value: Text
     original: Text
     request_id: Identifier
-    source: Literal["span", "choice", "context", "alternative", "relationship"]
+    source: Literal["span", "choice", "context", "alternative", "relationship", "registration"]
     origin_turn: Identifier | None = None
     origin_call_id: Identifier | None = None
     origin_reference: Identifier | None = None
