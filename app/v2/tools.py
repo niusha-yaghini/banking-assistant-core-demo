@@ -105,7 +105,7 @@ class LoanInquiryFields(Contract):
     )
 
 
-_CLARIFY = "Field whose alternatives should be offered. Send only with task_id."
+_CLARIFY = "Existing editable task only: request alternatives for one field with its exact task_id and no other parameter values. Omit for new tasks; omit unknown values instead."
 EDIT_FIELD_MENU = "editable_fields"
 
 
