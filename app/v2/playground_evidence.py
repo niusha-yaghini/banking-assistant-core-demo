@@ -6,6 +6,8 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from secrets import compare_digest
 
+from app.amount_policy import UNITS, whole_amount_mention
+
 from .amount_normalization import normalize_amount
 from .banking import BankingError, InstallmentExecutionArguments, TransferExecutionArguments, transfer_source_type
 from .banking_models import Card
@@ -17,6 +19,7 @@ from .reference_resolution import (
     loan_references, matching_references, recipient_name_and_qualifier, scoped_installment_candidates, source_candidates,
 )
 from .runtime import StagedArguments
+from .response_generator import QUESTIONS
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .recent_references import ground_contextual_argument
@@ -58,6 +61,11 @@ _CONTINUATION_TOOLS = {
     LoanInquiryInput: "loan_inquiry",
 }
 _ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
+_EVIDENCE_CONFLICTS = {
+    "recipient_qualifier_required", "source_qualifier_required", "incompatible_source_qualifier",
+    "conflicting_scoped_alias", "conflicting_method_evidence", "unsafe_method_context",
+    "method_comparison_limit", "no_exact_destination_span", "protected_or_unsupported_reference",
+}
 
 
 def fingerprint(operation):
@@ -173,15 +181,12 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
         return literal
     # A historical value cannot override an explicit incompatibility detected
     # by the existing literal/identity validation. No new phrase rules are used.
-    if literal[2] in {"recipient_qualifier_required", "source_qualifier_required",
-                      "incompatible_source_qualifier", "conflicting_scoped_alias",
-                      "conflicting_method_evidence", "unsafe_method_context",
-                      "method_comparison_limit"}:
+    if literal[2] in _EVIDENCE_CONFLICTS:
         return literal
     # The model selects a concrete prior value. The backend checks that this exact
     # accepted value is in the task's model-visible log and retains its provenance.
     # No interpretation of the current sentence or a guessed revision is needed.
-    if task is not None and getattr(args, "tool", None) == task.tool and (
+    if task is not None and (getattr(args, "tool", None) or _CONTINUATION_TOOLS.get(type(args))) == task.tool and (
         task.session_id, task.customer_id
     ) == (request.context.session_id, request.context.customer_id):
         entry = task.historical_value(field, value)
@@ -205,6 +210,20 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
             and chosen.revision == task.revision and chosen.value == value):
         return (FieldEvidence(value=value, original=request.message, request_id=request.context.request_id, source="choice"),
                 None, "matched")
+    if field == "amount":
+        stem, unit = value.strip().rsplit(maxsplit=1) if len(value.split()) > 1 else ("", "")
+        spellings = [value]
+        if unit in UNITS:
+            spellings.extend(f"{stem} {alias}" for alias, currency in UNITS.items()
+                             if alias != unit and currency == UNITS[unit])
+        spans = {match.start: match for spelling in spellings if
+                 (match := _source_span(request.message, spelling)) is not None
+                 and whole_amount_mention(fold_digits(match.original), fold_digits(request.message))}
+        if len(spans) == 1:
+            span = next(iter(spans.values()))
+            return FieldEvidence(value=span.original, original=span.original,
+                                 request_id=request.context.request_id, source="span"), span, "matched"
+        return None, None, "ambiguous_amount_evidence" if spans else "no_literal_span"
     if field == "transfer_method":
         span, reason = transfer_method_span(
             request.message, value, amendment=isinstance(args, TransferChanges),
@@ -318,14 +337,6 @@ def _observation(evidence, span, reason):
     if evidence.origin_turn:
         result["origin_turn"] = evidence.origin_turn
     return result
-
-
-def _accepts_semantic_balance_reference(arguments, field, lexical_reason):
-    return (
-        isinstance(arguments, BalanceInput) and field == "source_reference"
-        and not (lexical_reason or "").startswith("context_")
-        and lexical_reason not in {"incompatible_source_qualifier", "conflicting_scoped_alias"}
-    )
 
 
 def _interaction_error():
@@ -481,118 +492,52 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         return replace(staged, arguments=effective, argument_policy=policy, error=issue)
     if current_interaction.get() is not None:
         return StagedArguments(arguments, (), (), (), error=_interaction_error())
-    if isinstance(arguments, UpdateTaskInput):
-        changes = arguments.new_changes(task)
-        grounded, unresolved, observations, policy, canonical = [], [], {}, {}, {}
-        for field, value in arguments.new_values().items():
-            if field not in (*_RAW_FIELDS, "transfer_method"):
-                continue
-            evidence, span, reason = _argument_evidence(request, changes, task, field)
-            if evidence is not None:
-                grounded.append(field)
-                observations[field] = _observation(evidence, span, reason)
-                policy[field] = {"classification": "historical_context" if evidence.source == "context" else "newly_grounded",
-                                 "proposed_value": value, "effective_value": evidence.value, "reason": reason}
-                if evidence.source == "context" and evidence.value != value:
-                    canonical[field] = evidence.value
-            elif reason and reason.startswith("context_"):
-                unresolved.append(field)
-                observations[field] = {"reason": reason}
-                policy[field] = {"classification": "unresolved", "proposed_value": value, "reason": reason}
-            elif (prior := _prior_evidence(task, field)) is not None and prior.value == value:
-                grounded.append(field)
-                observations[field] = {"source": prior.source, "reason": "established_value"}
-                policy[field] = {"classification": "reused_established_exact", "proposed_value": value,
-                                 "effective_value": value}
-            elif advertised_option(request.context, task, field, value):
-                grounded.append(field)
-                observations[field] = {"source": "alternative", "reason": "advertised_option"}
-                policy[field] = {"classification": "advertised_alternative", "proposed_value": value,
-                                 "effective_value": value}
-            else:
-                unresolved.append(field)
-                observations[field] = {"reason": reason}
-                policy[field] = {"classification": "unresolved", "proposed_value": value, "reason": reason}
-        effective = arguments.model_copy(update={
-            "changes": arguments.changes.model_copy(update=canonical),
-        }) if canonical else arguments
-        # An amendment is atomic: do not silently drop one of several changed fields.
-        # The semantic validation below still checks refreshed alternatives and ownership.
-        return StagedArguments(effective, tuple(grounded), (), tuple(unresolved), observations,
-                               error=_evidence_error() if unresolved else None, argument_policy=policy)
-    if type(arguments) not in _CONTINUATION_TOOLS:
+    amendment = isinstance(arguments, UpdateTaskInput)
+    if not amendment and type(arguments) not in _CONTINUATION_TOOLS:
         return None
-    if (isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"}
-            and arguments.source_reference is not None):
-        return StagedArguments(arguments, (), (), (), error=StructuredError(
-            category=ErrorCategory.INVALID_ARGUMENTS, code="INVALID_BALANCE_QUERY",
-            message="برای موجودی کل یا فهرست موجودی‌ها، یک حساب یا کارت را به‌تنهایی مشخص نکنید.",
-        ))
-    effective, policy, issue = _stage_established(request, arguments, task, bank)
-    if issue is not None:
-        return StagedArguments(arguments, (), (), (), error=issue, argument_policy=policy)
-    arguments = effective
-    grounded, missing, unresolved = [], [], []
-    observations = {}
-    contextual_updates = {}
-    for field in (*_RAW_FIELDS, "transfer_method"):
-        if field not in type(arguments).model_fields:
+    changes = arguments.new_changes(task) if amendment else arguments
+    values = arguments.new_values() if amendment else arguments.model_dump(exclude={"task_id"}, exclude_none=True)
+    grounded, unresolved, observations, policy, canonical = [], [], {}, {}, {}
+    for field, value in values.items():
+        if field not in (*_RAW_FIELDS, "transfer_method"):
             continue
-        value = getattr(arguments, field)
-        if policy.get(field, {}).get("classification", "").startswith("reused_established_"):
-            continue
-        reaffirm_method = field == "transfer_method" and task and any(
+        evidence, span, reason = _argument_evidence(request, changes, task, field, source_span=source_span)
+        prior = _prior_evidence(task, field)
+        advertised = amendment and field != "amount" and advertised_option(request.context, task, field, value)
+        observations[field] = _observation(evidence, span, reason)
+        needs_reaffirmation = field == "transfer_method" and task is not None and any(
             item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
         )
-        if value is None:
-            if reaffirm_method:
-                unresolved.append(field)
-                observations[field] = {"reason": "method_reaffirmation_missing"}
-                policy[field] = {"classification": "unresolved", "reason": "method_reaffirmation_missing"}
-            elif task is None or getattr(task.data, field) is None:
-                missing.append(field)
+        if (reason in _EVIDENCE_CONFLICTS or (reason or "").startswith("context_")
+                or (needs_reaffirmation and evidence is None)
+                or (advertised and not advertised_option(request.context, task, field, value, refresh=True))):
+            return StagedArguments(arguments, tuple(grounded), (), (field,), observations,
+                                   error=_parameter_question(field), argument_policy=policy)
+        if evidence is not None:
+            grounded.append(field)
+            canonical[field] = evidence.value
+            classification = "historical_context" if evidence.source == "context" else "newly_grounded"
+        elif advertised or (prior is not None and prior.value == value):
+            grounded.append(field)
+            classification = "advertised_alternative" if advertised else "reused_established_exact"
         else:
-            evidence, span, reason = _argument_evidence(request, arguments, task, field, source_span=source_span)
-            observations[field] = _observation(evidence, span, reason)
-            policy.setdefault(field, {}).update(classification="unresolved", proposed_value=value, reason=reason)
-            if evidence is None:
-                if _accepts_semantic_balance_reference(arguments, field, reason):
-                    observations[field].update(
-                        acceptance_policy="semantic_balance_reference", lexical_evidence="unavailable",
-                    )
-                    policy[field].update(classification="semantic_balance_reference", effective_value=value)
-                else:
-                    unresolved.append(field)
-            else:
-                grounded.append(field)
-                classification = "historical_context" if evidence.source == "context" else "newly_grounded"
-                policy[field].update(classification=classification, effective_value=evidence.value)
-                if evidence.source == "context":
-                    contextual_updates[field] = evidence.value
-    contextual_issue = next((observations[field]["reason"] for field in unresolved
-                             if str(observations[field]["reason"]).startswith("context_")), None)
-    if contextual_issue:
-        return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
-                               error=StructuredError(category=ErrorCategory.INVALID_ARGUMENTS,
-                                   code="CONTEXT_REFERENCE_UNRESOLVED",
-                                   message="مرجع قبلی مشخص یا قابل استفاده نیست. لطفاً مرجع موردنظر را دقیق مشخص کنید."),
-                               argument_policy=policy)
-    unavailable = next((field for field in unresolved if field in {"loan_reference", "installment_reference"}
-                        and observations[field]["reason"] == "unknown_scoped_reference"), None)
-    if unavailable:
-        noun = "وام" if unavailable == "loan_reference" else "قسط"
-        issue = StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="REFERENCE_NOT_FOUND",
-                                message=f"مرجع پیشنهادی {noun} در محدودهٔ این درخواست پیدا نشد.")
-        return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
-                               error=issue, argument_policy=policy)
-    if unresolved and isinstance(arguments, LoanInquiryInput):
-        # A dropped scope or reference would turn a specific read into a broader one.
-        return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
-                               error=_evidence_error(), argument_policy=policy)
-    updates = dict.fromkeys(unresolved) | contextual_updates
-    effective = arguments.model_copy(update=updates) if updates else arguments
-    return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations,
-                           argument_policy=policy)
+            if field == "amount" and normalize_amount(value).status == "RESOLVED":
+                return StagedArguments(arguments, tuple(grounded), (), (field,), observations,
+                                       error=_parameter_question(field), argument_policy=policy)
+            unresolved.append(field)
+            classification = "model_candidate"
+        policy[field] = {"classification": classification, "proposed_value": value,
+                         "effective_value": canonical.get(field, value), "reason": reason}
+    if canonical:
+        effective = changes.model_copy(update=canonical)
+        arguments = (arguments.model_copy(update={"changes": arguments.changes.model_copy(update=canonical)})
+                     if amendment else effective)
+    return StagedArguments(arguments, tuple(grounded), (), tuple(unresolved), observations, argument_policy=policy)
+
+
+def _parameter_question(field):
+    return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="PARAMETER_CLARIFICATION_REQUIRED",
+                           message=QUESTIONS.get(field, "لطفاً مقدار موردنظر را مشخص کنید."))
 
 
 def validate_playground_evidence(request, tool, arguments, task, *, source_span=None):
@@ -619,29 +564,12 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
         return None
     if tool == "cancel_task":
         return None
-    args = arguments.new_changes(task) if isinstance(arguments, UpdateTaskInput) else arguments
-    if isinstance(arguments, UpdateTaskInput):
-        for field, value in arguments.new_values().items():
-            if (advertised_option(request.context, task, field, value)
-                    and not advertised_option(request.context, task, field, value, refresh=True)):
-                return _evidence_error()
-    for field in (*_RAW_FIELDS, "transfer_method"):
-        value = getattr(args, field, None)
-        old = _prior_evidence(task, field)
-        if value is None or (old and old.value == value):
-            continue
-        if isinstance(arguments, UpdateTaskInput) and advertised_option(request.context, task, field, value):
-            continue
-        evidence = None
-        reason = None
-        if not chosen or chosen.field == field:
-            evidence, _, reason = _argument_evidence(request, args, task, field, source_span=(
-                None if isinstance(arguments, UpdateTaskInput) else source_span
-            ))
-        if evidence is None and not (
-            not chosen and tool == "balance" and _accepts_semantic_balance_reference(arguments, field, reason)
-        ):
-            return _evidence_error()
+    if chosen:
+        for field in (*_RAW_FIELDS, "transfer_method"):
+            value = getattr(arguments, field, None)
+            old = _prior_evidence(task, field)
+            if value is not None and field != chosen.field and (old is None or old.value != value):
+                return _parameter_question(field)
     return None
 
 
@@ -661,7 +589,7 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
                 item, _, _ = _argument_evidence(request, args, old, field)
             if item is not None and item.value == value:
                 evidence[field] = item
-            elif advertised_option(request.context, old, field, value):
+            elif field != "amount" and advertised_option(request.context, old, field, value):
                 evidence[field] = FieldEvidence(
                     value=value, original=request.message, request_id=request.context.request_id, source="alternative",
                 )

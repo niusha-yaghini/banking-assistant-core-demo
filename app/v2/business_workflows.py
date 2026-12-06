@@ -26,7 +26,7 @@ from .tools import (
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
     MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
 )
-from .transfer_method_evidence import METHOD_LABELS
+from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
 
 
@@ -109,12 +109,6 @@ class _BankingWorkflow:
             changes = self._changes(arguments)
             if arguments.task_id is not None and arguments.task_id != task.task_id:
                 raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
-            for field, value in changes.items():
-                previous = getattr(task.data, field)
-                if (previous is not None and previous != value
-                        and not any(item.field == field for item in task.pending_inputs)):
-                    raise _error(ErrorCategory.STATE_CONFLICT, "AMENDMENT_REQUIRED",
-                                 "Use an explicit amendment to replace existing information.")
             return self._advance(context, self._merge_resume(task, changes), task)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
@@ -125,8 +119,9 @@ class _BankingWorkflow:
         data = task.data.model_copy(update={**changed, **derived})
         return task.model_copy(update={
             "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
-            "pending_inputs": [item for item in task.pending_inputs
-                               if item.requires_explicit_replacement and item.field not in changes],
+            "pending_inputs": [item.model_copy(update={"requires_explicit_replacement": True})
+                               for item in task.pending_inputs if item.field not in changes
+                               and (item.requires_explicit_replacement or item.reason == METHOD_REAFFIRMATION_REQUIRED)],
             "prepared_operation": None, "confirmation": None,
         })
 
@@ -142,7 +137,7 @@ class _BankingWorkflow:
             values = changes.model_dump(exclude={"tool"}, exclude_none=True)
             if not any(getattr(task.data, field) != value for field, value in values.items()):
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "NO_MATERIAL_CHANGE", "Supply an editable value to change.")
-            draft = self._merge(task, values)
+            draft = self._merge_resume(task, values)
             # Re-evaluate the exact selected values under current banking rules.
             # Unresolved historical amounts retain their original wording and
             # therefore still produce normal ambiguity options. A field that was
@@ -579,11 +574,9 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         if data.amount is None:
             raise NeedInput(PendingInput(field="amount", reason="MISSING_AMOUNT"), ToolResultStatus.NEEDS_INPUT)
         amount = normalize_amount(data.amount)
-        if amount.status == "AMBIGUOUS_SCALE":
-            raise NeedInput(PendingInput(field="amount", reason="AMBIGUOUS_SCALE", options=scale_options(amount)),
+        if amount.status in ("AMBIGUOUS_SCALE", "MISSING_UNIT", "MISSING_NUMBER"):
+            raise NeedInput(PendingInput(field="amount", reason=amount.status, options=scale_options(amount)),
                             ToolResultStatus.NEEDS_CLARIFICATION)
-        if amount.status in ("MISSING_UNIT", "MISSING_NUMBER"):
-            raise NeedInput(PendingInput(field="amount", reason=amount.status), ToolResultStatus.NEEDS_CLARIFICATION)
         if amount.amount_rial is None:
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
         if data.transfer_method is not None:

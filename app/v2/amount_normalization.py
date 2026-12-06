@@ -23,7 +23,14 @@ def normalize_amount(raw: str) -> AmountEvidence:
 
 
 def scale_options(amount: AmountEvidence) -> list[ResponseOption]:
-    if amount.status != "AMBIGUOUS_SCALE":
+    # A positive unscaled amount without a currency may use the same
+    # clarification choices as an ambiguous toman amount. Neither choice
+    # is accepted until the user explicitly selects or supplies an amount.
+    if amount.digit is None or amount.digit <= 0:
+        return []
+    if not (amount.status == "AMBIGUOUS_SCALE" or (
+        amount.status == "MISSING_UNIT" and amount.scale is None
+    )):
         return []
     number = str(amount.digit).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
     return [ResponseOption(label=f"{number} {scale} تومان", value=f"{number} {scale} تومان")

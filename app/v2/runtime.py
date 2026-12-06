@@ -18,14 +18,13 @@ from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest,
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
 from .recent_references import active_references, recent_references
-from .state import ConfirmationState, PendingInput, TaskState, TaskStatus as Status
+from .state import EDITABLE_PARAMETERS, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from .task_alternatives import active_alternatives, task_alternatives
 from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
 from .tools import TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
-from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
 from .workflows import VerifiedApproval, WorkflowResult
 
 
@@ -273,47 +272,48 @@ class AgentRuntime:
                     if result.proposed_task is not None and result.proposed_task.tool in {"money_transfer", "installment_payment"}:
                         diagnostic["preparation_eligible"] = False
                         stage = staged_by_index.get(index)
-                        had_method_hold = task is not None and task.tool == "money_transfer" and any(
-                            item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
-                        )
-                        unresolved = stage.unresolved if stage is not None else ()
-                        method_unresolved = "transfer_method" in unresolved
-                        limit_blocked = result.result.error is not None and result.result.error.code == "TRANSFER_LIMIT"
-                        amendment_keeps_hold = (had_method_hold and call.name == "update_task"
-                                                and "transfer_method" not in args.new_values())
-                        if (amendment_keeps_hold
-                                or task is not None and task.tool == "money_transfer" and method_unresolved
-                                and (had_method_hold or limit_blocked
-                                     or result.prepared_summary is not None and unresolved == ("transfer_method",))):
-                            # Keep the hold even if the early amount check prevented a quote.
-                            pending = [PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED), *(
-                                item for item in result.proposed_task.pending_inputs
-                                if item.requires_explicit_replacement and item.field != "transfer_method"
-                            )]
-                            result = result.model_copy(update={
-                                "proposed_task": with_task(result.proposed_task, status=Status.COLLECTING_INFORMATION,
-                                                           prepared_operation=None, pending_inputs=pending),
-                                "prepared_summary": None,
-                                "result": result.result.model_copy(update={
-                                    "status": ToolResultStatus.NEEDS_CLARIFICATION, "required_inputs": pending,
-                                    "confirmation": None, "error": None,
-                                }),
-                            })
-                            diagnostic["preparation_error"] = METHOD_REAFFIRMATION_REQUIRED
-                        elif result.prepared_summary is not None:
-                            if stage is not None and stage.unresolved:
+                        if result.prepared_summary is not None:
+                            proposed = result.proposed_task
+                            if self.validate_preparation is not None:
+                                issue = self.validate_preparation(proposed)
+                            elif stage is not None and stage.unresolved:
                                 issue = error(ErrorCategory.CONFIRMATION_FAILURE, "PREPARATION_EVIDENCE_REQUIRED",
                                               "پیش از تأیید، اطلاعات نامشخص عملیات را روشن کنید.")
-                            elif self.validate_preparation is not None:
-                                issue = self.validate_preparation(result.proposed_task)
-                            diagnostic["preparation_eligible"] = issue is None and result.prepared_summary is not None
+                            diagnostic["preparation_eligible"] = issue is None
                             if issue is not None:
                                 diagnostic["preparation_error"] = issue.code
-                                result = None
+                                pending = [
+                                    PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED")
+                                    for field in EDITABLE_PARAMETERS[proposed.tool]
+                                    if field not in proposed.evidence
+                                    or proposed.evidence[field].value != getattr(proposed.data, field)
+                                ]
+                                if issue.code == "PREPARATION_EVIDENCE_REQUIRED" and pending:
+                                    result = result.model_copy(update={
+                                        "proposed_task": with_task(
+                                            proposed, status=Status.COLLECTING_INFORMATION,
+                                            prepared_operation=None, pending_inputs=pending,
+                                        ),
+                                        "prepared_summary": None,
+                                        "result": result.result.model_copy(update={
+                                            "status": ToolResultStatus.NEEDS_CLARIFICATION,
+                                            "required_inputs": pending, "confirmation": None,
+                                        }),
+                                    })
+                                    issue = None
+                                else:
+                                    result = None
                     if result is not None:
+                        historical = None
+                        if task is not None:
+                            historical = args.historical_values(task) if call.name == "update_task" else {
+                                field: entry for field in EDITABLE_PARAMETERS[task.tool]
+                                if (value := getattr(args, field, None)) is not None
+                                and (entry := task.historical_value(field, value)) is not None
+                            }
                         state = apply_transition(
                             state, task, result, context, message_id, self.clock(), new_task_id=new_id,
-                            historical=args.historical_values(task) if call.name == "update_task" else None,
+                            historical=historical,
                         )
                 except Exception:
                     result = None
