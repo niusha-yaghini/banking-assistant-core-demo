@@ -20,6 +20,7 @@ from .state import (
     BalanceTaskData, DestinationCollection, InstallmentTaskData, LoanInquiryTaskData, PendingInput, TaskState,
     TaskStatus, TransferTaskData,
 )
+from .task_alternatives import field_alternatives
 from .tools import (
     BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData,
@@ -161,6 +162,19 @@ class _BankingWorkflow:
         except BankingError as error:
             return rejected(context, self.tool, error.error)
 
+    def clarify_alternative(self, context, task, field):
+        try:
+            self._check_task(context, task)
+            self._require_editable(task, resume=True)
+            options = field_alternatives(self._bank, context.request, task, field).options
+        except BankingError as failure:
+            return rejected(context, self.tool, failure.error)
+        reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
+        pending = [PendingInput(field=field, reason=reason, options=options)]
+        pending.extend(item for item in task.pending_inputs if item.field != field)
+        draft = task.model_copy(update={"pending_inputs": pending, "status": TaskStatus.COLLECTING_INFORMATION})
+        return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=draft, original=task)
+
     def _advance(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         try:
             result = self._evaluate(context, draft, original)
@@ -173,11 +187,16 @@ class _BankingWorkflow:
             status = (ToolResultStatus.FAILED if error.error.category == ErrorCategory.FINANCIAL_EXECUTION_ERROR
                       else ToolResultStatus.REJECTED)
             if status == ToolResultStatus.REJECTED and error.error.category == ErrorCategory.BUSINESS_ERROR:
-                draft = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION})
+                draft = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
+                                                 "business_error": error.error.code})
                 result = _result(context, self.tool, status, task=draft, original=original, error=error.error)
             else:
                 return rejected(context, self.tool, error.error)
         hold = [item for item in draft.pending_inputs if item.requires_explicit_replacement]
+        if result.proposed_task is not None and result.result.error is None:
+            result = result.model_copy(update={
+                "proposed_task": result.proposed_task.model_copy(update={"business_error": None}),
+            })
         if not hold or result.proposed_task is None:
             return result
         held_fields = {item.field for item in hold}
@@ -204,10 +223,13 @@ class _BankingWorkflow:
         for_balance = self.tool == "balance"
         generic_type = generic_source_type(reference) if for_balance else None
         source_type = source_type or generic_type
-        candidates = source_candidates(self._bank, context.request, source_type, balance_lookup=for_balance)
+        funding = self.tool == "installment_payment"
+        candidates = source_candidates(self._bank, context.request, source_type, balance_lookup=for_balance,
+                                       linked_cards=funding)
         return require_reference(field, reference, candidates, source_type=source_type,
                                  generic_source=generic_type is not None,
                                  compose_balance=for_balance,
+                                 group_funding=funding, selectable_only=funding,
                                  diagnostics=context.reference_resolutions)
 
 
@@ -467,7 +489,9 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
     def _merge_resume(self, task, changes):
         collection = task.data.destination_collection
         reference = changes.get("recipient")
-        if collection is None or reference is None or reference == task.data.recipient:
+        if (collection is None or reference is None or reference == task.data.recipient
+                or any(item.field == "recipient" and item.reason == "ALTERNATIVE_SELECTION"
+                       for item in task.pending_inputs)):
             return super()._merge_resume(task, changes)
         # Resolve the pending field without replacing the name or creating a banking identity.
         kind = synthetic_destination_type(reference)

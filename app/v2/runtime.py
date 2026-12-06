@@ -21,11 +21,19 @@ from .recent_references import active_references, recent_references
 from .state import ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
-from .task_manager import apply_transition, error, preflight, replace_task, with_task
+from .task_alternatives import active_alternatives, task_alternatives
+from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
 from .tools import TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
 from .workflows import VerifiedApproval, WorkflowResult
+
+
+_RECOVERABLE_REJECTIONS = {
+    "INSUFFICIENT_FUNDS", "TRANSFER_LIMIT", "INVALID_DESTINATION", "UNSUPPORTED_METHOD",
+    "ACCOUNT_RESTRICTED", "CARD_BLOCKED", "INCOMPATIBLE_FUNDING_SOURCE", "INSTALLMENT_ALREADY_PAID",
+    "RESOURCE_UNAVAILABLE",
+}
 
 
 class ApprovalVerifier(Protocol):
@@ -99,10 +107,17 @@ class AgentRuntime:
             try:
                 chat, history = self.stores.history(context)
                 references = recent_references(state, history) if state is not None else ()
+                alternatives = {
+                    task.task_id: task_alternatives(self.bank, context, task)
+                    for task in state.tasks if task.status in EDITABLE and task.status != Status.AWAITING_CONFIRMATION
+                    and task.execution is None
+                } if state is not None else {}
                 token = active_references.set((context, references, self.bank))
+                choices_token = active_alternatives.set((context, alternatives, self.bank))
                 try:
                     return self._turn(request, state, presentation, trace, chat, history)
                 finally:
+                    active_alternatives.reset(choices_token)
                     active_references.reset(token)
             finally:
                 trace.stages["runtime_duration_ms"] = (perf_counter() - started) * 1000
@@ -390,8 +405,10 @@ class AgentRuntime:
         return rendered
 
     def _context(self, request, state, chat, history, *, presentation=None):
+        alternatives = active_alternatives.get()
         projection_state = project_state(
             state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
+            alternatives=alternatives[1] if alternatives and alternatives[0] == request.context else None,
         )
         if (projection_state.selected_interaction is None and presentation is not None
                 and request.context.reply_to_confirmation_id == presentation.confirmation_id
@@ -507,6 +524,9 @@ class AgentRuntime:
             diagnostic.fail("bank_rejected")
             if failure.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}:
                 return self._invalidate_terms(task, state)
+            if failure.error.code in _RECOVERABLE_REJECTIONS:
+                editable = self._editable_after_rejection(task, failure.error.code)
+                return None, state, replace_task(state, editable, state.focus), failure.error
             return None, state, state, failure.error.model_copy(update={
                 "message": "شرایط بانکی این عملیات برقرار نیست.",
             })
@@ -577,6 +597,9 @@ class AgentRuntime:
             if (proposed.execution.status == ExecutionStatus.FAILED and proposed.execution.error
                     and proposed.execution.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
                 return self._invalidate_terms(executing, checkpoint, result=result)
+            code = self._recoverable_execution_error(proposed.execution)
+            if code:
+                updated = replace_task(checkpoint, self._editable_after_rejection(executing, code), checkpoint.focus)
         except Exception as failure:
             if diagnostic.current is not None:
                 diagnostic.fail("exception")
@@ -666,12 +689,27 @@ class AgentRuntime:
             if (not succeeded and outcome.error is not None and outcome.error.code in
                     {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}):
                 return self._invalidate_terms(executing, checkpoint, result=result)
+            code = self._recoverable_execution_error(outcome)
+            if code:
+                updated = replace_task(checkpoint, self._editable_after_rejection(executing, code), checkpoint.focus)
             return result, checkpoint, updated, None
         except Exception as failure:
             recovery["status"] = ("lookup_rejected" if isinstance(failure, BankingError)
                                   else "invalid_result" if isinstance(failure, ValidationError)
                                   else "recovery_failed")
             return None
+
+    @staticmethod
+    def _recoverable_execution_error(outcome):
+        if (outcome.status == ExecutionStatus.FAILED and outcome.transaction_id is None and outcome.error
+                and outcome.error.code in _RECOVERABLE_REJECTIONS):
+            return outcome.error.code
+        return None
+
+    @staticmethod
+    def _editable_after_rejection(task, code):
+        return with_task(task, revision=task.revision + 1, status=Status.COLLECTING_INFORMATION,
+                         prepared_operation=None, confirmation=None, execution=None, business_error=code)
 
     @staticmethod
     def _invalidate_terms(task, state, *, result=None):
@@ -743,7 +781,11 @@ class AgentRuntime:
             diagnostic.begin("reconciliation_state_transition")
             try:
                 updated = with_task(task, revision=task.revision + 1, status=status, execution=outcome, confirmation=None)
-                next_state = replace_task(state, updated, state.focus).model_copy(update={"version": state.version + 1})
+                code = self._recoverable_execution_error(outcome)
+                published_task = self._editable_after_rejection(task, code) if code else updated
+                next_state = replace_task(state, published_task, state.focus).model_copy(
+                    update={"version": state.version + 1},
+                )
                 diagnostic.complete()
                 diagnostic.begin("reconciliation_state_publication")
                 # A terminal reconciliation is a runtime-generated conversation event,

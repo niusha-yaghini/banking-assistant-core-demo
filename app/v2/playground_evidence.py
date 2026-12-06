@@ -25,6 +25,7 @@ from .tools import (
     UpdateTaskInput,
 )
 from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
+from .task_alternatives import advertised_option, field_alternatives
 from .trusted_selection import argument_equivalence, choice_is_current, selection_equivalence
 
 
@@ -327,7 +328,12 @@ def _stage_choice(request, arguments, task, chosen, bank):
         method, reason = None, "interaction_binding_mismatch"
     else:
         try:
-            method, reason = selection_equivalence(bank, request.context, task, arguments, field, chosen.value, proposed)
+            if any(item.field == field and item.reason == "ALTERNATIVE_SELECTION" for item in task.pending_inputs):
+                fresh = field_alternatives(bank, request.context, task, field).options
+                match = proposed == chosen.value and any(item.value == chosen.value for item in fresh)
+                method, reason = ("exact", "equivalent") if match else (None, "alternative_unavailable")
+            else:
+                method, reason = selection_equivalence(bank, request.context, task, arguments, field, chosen.value, proposed)
         except BankingError:
             method, reason = None, "resolver_unavailable"
     observation["reason"] = reason
@@ -565,10 +571,17 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
     if tool == "cancel_task":
         return None
     args = arguments.new_changes(task) if isinstance(arguments, UpdateTaskInput) else arguments
+    if isinstance(arguments, UpdateTaskInput):
+        for field, value in arguments.new_values().items():
+            if (advertised_option(request.context, task, field, value)
+                    and not advertised_option(request.context, task, field, value, refresh=True)):
+                return _evidence_error()
     for field in (*_RAW_FIELDS, "transfer_method"):
         value = getattr(args, field, None)
         old = _prior_evidence(task, field)
         if value is None or (old and old.value == value):
+            continue
+        if isinstance(arguments, UpdateTaskInput) and advertised_option(request.context, task, field, value):
             continue
         evidence = None
         reason = None
@@ -596,6 +609,12 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
             evidence.pop(field, None)
             if entry.evidence and entry.evidence.value == getattr(data, field):
                 evidence[field] = entry.evidence
+    if isinstance(arguments, UpdateTaskInput):
+        for field, value in arguments.new_values().items():
+            if value == getattr(data, field) and advertised_option(request.context, old, field, value):
+                evidence[field] = FieldEvidence(
+                    value=value, original=request.message, request_id=request.context.request_id, source="alternative",
+                )
     chosen = bound(request)
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field in evidence and not (chosen and chosen.field == field):

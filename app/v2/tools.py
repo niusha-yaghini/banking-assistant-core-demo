@@ -159,11 +159,16 @@ class UpdateTaskInput(Contract):
     restore: dict[ParameterName, TaskRevision] | None = Field(
         default=None, description="Map editable parameters to explicitly selected historical revisions on this task.",
     )
+    clarify: ParameterName | None = Field(
+        default=None, description="Offer current alternatives for this parameter when the intended choice is unclear.",
+    )
 
     @model_validator(mode="after")
     def require_change(self):
         changes = self.new_values()
-        if not changes and not self.restore:
+        if self.clarify and (changes or self.restore):
+            raise ValueError("Clarify a parameter separately from changing or restoring it.")
+        if not changes and not self.restore and not self.clarify:
             raise ValueError("Provide at least one change or restoration.")
         if any(value is None for value in changes.values()):
             raise ValueError("Supply non-null values for changed parameters.")
@@ -179,7 +184,8 @@ class UpdateTaskInput(Contract):
 
     def amendment(self, task: TaskState):
         values = self.new_values()
-        if (values.keys() | (self.restore or {}).keys()) - set(EDITABLE_PARAMETERS[task.tool]):
+        fields = values.keys() | (self.restore or {}).keys() | ({self.clarify} if self.clarify else set())
+        if fields - set(EDITABLE_PARAMETERS[task.tool]):
             raise ValueError("Unsupported task parameter.")
         restored = {}
         for field, revision in (self.restore or {}).items():

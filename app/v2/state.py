@@ -127,7 +127,7 @@ class FieldEvidence(Contract):
     value: Text
     original: Text
     request_id: Identifier
-    source: Literal["span", "choice", "context"]
+    source: Literal["span", "choice", "context", "alternative"]
     origin_turn: Identifier | None = None
 
 
@@ -167,6 +167,7 @@ class TaskState(Contract):
     execution: ExecutionOutcome | None = None
     evidence: dict[Identifier, FieldEvidence] = Field(default_factory=dict)
     parameter_history: dict[ParameterName, list[ParameterHistoryEntry]] = Field(default_factory=dict)
+    business_error: Identifier | None = None
 
     @model_validator(mode="after")
     def check_binding(self):

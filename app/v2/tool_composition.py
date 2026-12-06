@@ -93,7 +93,8 @@ class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
             except ValueError:
                 return _invalid(context, self.name, ErrorCategory.INVALID_ARGUMENTS,
                                 "INVALID_AMENDMENT_PARAMETERS", "Invalid parameters or historical revision.")
-            result = workflow.amend(context, task, changes, restored=restored)
+            result = (workflow.clarify_alternative(context, task, arguments.clarify) if arguments.clarify
+                      else workflow.amend(context, task, changes, restored=restored))
         elif self.action == "cancel":
             result = workflow.cancel(context, task)
         else:

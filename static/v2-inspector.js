@@ -318,6 +318,7 @@ const studioViews = (() => {
             ["Eligible tools", task.eligible_tools?.join(", ") || unavailable],
             ["Collected values", task.collected_fields ?? {}], ["Missing", task.missing_fields?.join(", ") || "None"],
             ["Pending candidates", task.pending_candidates ?? {}], ["Parameter history", task.parameter_history ?? {}],
+            ["Alternatives", task.alternatives ?? {}], ["Business rejection", task.business_error ?? "—"],
             ["Unresolved", task.unresolved_fields?.join(", ") || "None"],
             ["Awaiting", task.pending_inputs?.map((item) => item.field + " · " + item.reason).join(", ")
               || task.awaiting_fields?.join(", ") || "None"],

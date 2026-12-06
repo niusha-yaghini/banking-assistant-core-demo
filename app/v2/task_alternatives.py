@@ -1,0 +1,178 @@
+"""Read-only task choices from current scoped banking resources."""
+
+from contextvars import ContextVar
+from typing import get_args
+
+from .amount_normalization import normalize_amount, scale_options
+from .banking import BankingError, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type
+from .banking_models import Card, InternalDestination
+from .contracts import BalanceQuery, BalanceScope, Contract, InstallmentStatus, LoanQuery, ResponseOption, Text
+from .reference_resolution import (
+    loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
+    scoped_installment_candidates, source_candidates,
+)
+from .state import EDITABLE_PARAMETERS
+from .transfer_method_evidence import METHOD_LABELS
+
+
+class TaskAlternatives(Contract):
+    current: Text | None = None
+    options: list[ResponseOption]
+
+
+active_alternatives = ContextVar("v2_task_alternatives", default=None)
+
+
+def task_alternatives(bank, scope, task):
+    fields = {}
+    for field in EDITABLE_PARAMETERS[task.tool]:
+        try:
+            choices = field_alternatives(bank, scope, task, field)
+        except BankingError:
+            continue
+        if choices.options or choices.current is not None:
+            fields[field] = choices
+    return fields
+
+
+def _funding_with_available_balance(bank, scope, task, candidates):
+    if task.business_error != "INSUFFICIENT_FUNDS":
+        return candidates
+    data = task.data
+    destination = None
+    if task.tool == "installment_payment":
+        installments = scoped_installment_candidates(bank, scope, data.loan_reference, read_only=False)
+        matches = matching_references(data.installment_reference, installments or []) if data.installment_reference else {}
+        amount = next(iter(matches.values()))[0].record.amount_rial if len(matches) == 1 else None
+    else:
+        amount = normalize_amount(data.amount).amount_rial if data.amount else None
+        recipients = recipient_candidates(bank, scope)
+        matches = matching_references(data.recipient, recipients, qualified_recipient=True) if data.recipient else {}
+        if len(matches) != 1:
+            return candidates
+        recipient = next(iter(matches.values()))[0]
+        destinations = ([recipient.registered_destination] if recipient.registered_destination else
+                        list(recipient.record.destinations()))
+        eligible = [item for item in destinations if item.active and transfer_destination_compatible(
+            data.transfer_method, item.destination_type, internal=isinstance(item.settlement, InternalDestination),
+        )]
+        if len(eligible) != 1:
+            return candidates
+        destination = eligible[0]
+    if amount is None:
+        return candidates
+    balances = {item.account_id: item.available_balance_rial for item in bank.get_customer_accounts(scope)}
+    funded = []
+    for candidate in candidates:
+        if not candidate.selectable:
+            continue
+        resource = candidate.record
+        fee = 0
+        if destination is not None:
+            try:
+                fee = bank.calculate_transfer_fee(scope, TransferExecutionArguments(
+                    source_account_id=resource.account_id,
+                    source_card_id=resource.card_id if isinstance(resource, Card) else None,
+                    destination_id=recipient.record.recipient_id, destination_reference_id=destination.reference_id,
+                    destination_binding=destination.binding(), amount_rial=amount, method=data.transfer_method,
+                ))
+            except BankingError:
+                continue
+        if balances.get(resource.account_id, 0) >= amount + fee:
+            funded.append(candidate)
+    return funded
+
+
+def field_alternatives(bank, scope, task, field):
+    data = task.data
+    value = getattr(data, field)
+    group_funding = task.tool == "installment_payment" and field == "source_reference"
+    candidates = None
+    options = []
+    if field in {"source", "source_reference"}:
+        balance = task.tool == "balance"
+        if balance and data.query_type in {"TOTAL", "LIST"}:
+            return TaskAlternatives(current=value, options=[])
+        method = data.transfer_method if field == "source" else None
+        if field == "source" and method is None:
+            return TaskAlternatives(current=value, options=[])
+        kind = transfer_source_type(method) if method else getattr(data, "source_type", None)
+        candidates = source_candidates(bank, scope, kind, balance_lookup=balance, linked_cards=not balance)
+    elif field == "loan_reference":
+        if task.tool == "loan_inquiry":
+            if data.query_type != "TOTAL_DEBT":
+                candidates = loan_references(bank.get_customer_loan_records(scope)[0], read_only=True)
+        else:
+            candidates = loan_candidates(bank, scope)
+    elif field == "installment_reference":
+        read_only = task.tool == "loan_inquiry"
+        if not read_only or data.query_type == "INSTALLMENT_DETAILS":
+            candidates = scoped_installment_candidates(bank, scope, data.loan_reference, read_only=read_only)
+    elif field == "recipient":
+        candidates = recipient_candidates(bank, scope)
+        if data.transfer_method:
+            candidates = [item for item in candidates if item.registered_destination and
+                          transfer_destination_compatible(
+                              data.transfer_method, item.registered_destination.destination_type,
+                              internal=isinstance(item.registered_destination.settlement, InternalDestination),
+                          )]
+        else:
+            candidates = [item for item in candidates if item.registered_destination is None]
+    elif field == "amount" and value:
+        options = scale_options(normalize_amount(value))
+    elif field == "transfer_method":
+        recipients = recipient_candidates(bank, scope) if data.recipient else []
+        matches = matching_references(data.recipient, recipients, qualified_recipient=True) if recipients else {}
+        selected = next(iter(matches.values()))[0] if len(matches) == 1 else None
+        destinations = ([selected.registered_destination] if selected and selected.registered_destination else
+                        list(selected.record.destinations()) if selected else [])
+        amount = normalize_amount(data.amount).amount_rial if data.amount else None
+        for method, label in METHOD_LABELS.items():
+            if destinations and not any(
+                item.active and transfer_destination_compatible(
+                    method, item.destination_type, internal=isinstance(item.settlement, InternalDestination),
+                ) for item in destinations
+            ):
+                continue
+            if amount is not None:
+                try:
+                    bank.validate_transfer_amount(scope, method, amount)
+                except BankingError:
+                    continue
+            options.append(ResponseOption(label=label, value=method))
+    else:
+        enum = {
+            "query_type": BalanceQuery if task.tool == "balance" else LoanQuery,
+            "source_type": BalanceScope,
+            "installment_status": InstallmentStatus,
+        }.get(field)
+        if enum and (field != "installment_status" or data.query_type in {"LIST_INSTALLMENTS", "COUNT_INSTALLMENTS"}):
+            options = [ResponseOption(label=item, value=item) for item in get_args(enum)
+                       if item != "combined" or data.query_type in {"TOTAL", "LIST"}]
+
+    if candidates is not None:
+        matches = matching_references(value, candidates, qualified_recipient=field == "recipient") if value else {}
+        current = next(iter(matches.values()))[0] if len(matches) == 1 else None
+        if field == "recipient" and data.resolved_destination_reference_id:
+            current = next((item for item in candidates if item.identifier == data.resolved_destination_reference_id),
+                           current)
+        if current:
+            value = current.identifier
+            candidates = [item for item in candidates if item.identifier != value
+                          and (not group_funding or item.record.account_id != current.record.account_id)]
+        if field == "source" or group_funding:
+            candidates = _funding_with_available_balance(bank, scope, task, candidates)
+        options = reference_options(candidates, group_funding=group_funding)
+    return TaskAlternatives(current=value, options=[option for option in options if option.value != value])
+
+
+def advertised_option(scope, task, field, value, *, refresh=False):
+    active = active_alternatives.get()
+    if active is None or scope != active[0] or task is None:
+        return False
+    options = active[1].get(task.task_id, {}).get(field)
+    if options is None or all(item.value != value for item in options.options):
+        return False
+    return not refresh or any(
+        item.value == value for item in field_alternatives(active[2], scope, task, field).options
+    )

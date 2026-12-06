@@ -192,6 +192,8 @@ A recipient phrase such as «به کارت علی» does not by itself select th
 
 The task transition records changed parameter values and validation statuses with revision, request, evidence, and restoration provenance. The model sees pending candidates separately and up to three prior entries per field on actionable tasks. During collection, the business tool can replace a candidate in a pending field. Financial confirmation remains choice-only.
 
+Actionable tasks show current selections and scoped alternatives derived from current banking data. Intelligence may amend with an exact advertised value or use `update_task.clarify` to ask for the current choices for one field. A recoverable rejection leaves the task editable. An amendment must pass normal preparation and receive new authorization. Eligible installment funding choices group cards and accounts by authoritative account ID, while an explicit card reference retains its card identity.
+
 ### 4.3 Common ToolResult
 
 ```json

@@ -12,6 +12,7 @@ from .banking import ExecutionStatus
 from .contracts import BankingTool, Contract, Identifier, Text
 from .intelligence import LLMMessage, ToolDefinition
 from .state import EDITABLE_PARAMETERS, SessionState, TaskRevision, TaskStatus
+from .task_alternatives import TaskAlternatives
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
@@ -100,6 +101,8 @@ class ContextTask(Contract):
     collected_fields: dict[Identifier, Text]
     pending_candidates: dict[Identifier, Text] = Field(default_factory=dict)
     parameter_history: dict[Identifier, list[ContextParameterVersion]] = Field(default_factory=dict)
+    alternatives: dict[Identifier, TaskAlternatives] = Field(default_factory=dict)
+    business_error: Identifier | None = None
     missing_fields: list[Identifier]
     unresolved_fields: list[Identifier]
     awaiting_fields: list[Identifier] = Field(default_factory=list)
@@ -142,7 +145,7 @@ class ContextToolOutcome(Contract):
     error_code: Identifier | None = None
 
 
-def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime) -> ContextState:
+def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime, *, alternatives=None) -> ContextState:
     eligible = {task.task_id: task for task in state.tasks if task.status in EDITABLE and task.execution is None}
     tasks = []
     for task in eligible.values():
@@ -169,6 +172,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
             pending_candidates=candidates, parameter_history=history,
+            alternatives=(alternatives or {}).get(task.task_id, {}), business_error=task.business_error,
             missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"
                             and (task.tool != "balance" or name != "query_type")
                             and (task.tool != "loan_inquiry" or name in pending)],
@@ -258,7 +262,7 @@ class AgentContext(Contract):
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
         for task in projection["state"]["tasks"]:
-            for field in ("pending_candidates", "parameter_history"):
+            for field in ("pending_candidates", "parameter_history", "alternatives", "business_error"):
                 if not task[field]:
                     del task[field]
         if not self.state.recent_references:

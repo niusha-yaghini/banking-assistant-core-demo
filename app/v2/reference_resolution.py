@@ -159,6 +159,23 @@ def transfer_source_candidates(bank, request, method):
     return source_candidates(bank, request, transfer_source_type(method), linked_cards=True)
 
 
+def reference_options(choices, *, group_funding=False):
+    eligible = {item.identifier: item for item in choices if item.selectable}
+    if group_funding:
+        grouped = {}
+        for item in eligible.values():
+            account_id = item.record.account_id
+            if account_id not in grouped or isinstance(item.record, Account):
+                grouped[account_id] = item
+        eligible = {item.identifier: item for item in grouped.values()}
+    return [
+        ResponseOption(label=f"{item.label} ({item.identifier})"
+                       if sum(other.label == item.label for other in eligible.values()) > 1 else item.label,
+                       value=item.identifier)
+        for item in eligible.values()
+    ]
+
+
 def recipient_candidates(bank, request) -> list[Reference[Recipient]]:
     candidates = []
     for item in bank.get_customer_recipients(request):
@@ -247,6 +264,7 @@ def require_reference(
     *, diagnostics: list[ReferenceResolution] | None = None,
     source_type: SourceType | None = None, qualified_recipient: bool = False,
     generic_source: bool = False, compose_balance: bool = False, selectable_only: bool = False,
+    group_funding: bool = False,
 ) -> RecordT:
     matches = {}
     key = None
@@ -283,12 +301,7 @@ def require_reference(
     )
     if diagnostics is not None:
         diagnostics.append(ReferenceResolution(field=field, effective_reference=raw, normalized_reference=key, status=reason))
-    options = [
-        ResponseOption(label=f"{item.label} ({item.identifier})"
-                       if sum(other.label == item.label for other in choices) > 1 else item.label,
-                       value=item.identifier)
-        for item in choices if item.selectable
-    ]
+    options = reference_options(choices, group_funding=group_funding)
     raise NeedInput(
         PendingInput(field=field, reason=reason, options=options),
         ToolResultStatus.NEEDS_INPUT if raw is None else ToolResultStatus.NEEDS_CLARIFICATION,

@@ -94,10 +94,12 @@ def _parameter_history(previous, proposed, result, context, revision, restored):
             field in resolutions and resolutions[field].status in invalid_reasons
         ):
             status = "INVALID"
+        elif latest and latest.value == value and pending.get(field) in {"ALTERNATIVE_SELECTION", "NO_ELIGIBLE_ALTERNATIVE"}:
+            status = latest.status
         elif field in pending:
             status = "UNRESOLVED"
         elif proposed.status in {Status.AWAITING_CONFIRMATION, Status.COMPLETED} or (
-            field in resolutions and resolutions[field].status == "RESOLVED" and result.result.error is None
+            field in resolutions and resolutions[field].status == "RESOLVED"
         ):
             status = "VALIDATED"
         elif latest and latest.value == value and proposed.status in {
