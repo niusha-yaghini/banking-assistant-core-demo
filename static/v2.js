@@ -117,6 +117,8 @@ const messages = {
   invalid_input_profile: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
   invalid_max_tokens: "NIUSHA_V2_MAX_TOKENS must be a decimal integer from 1 to 2147483647.",
   V2_INVALID_MAX_TOKENS: "NIUSHA_V2_MAX_TOKENS must be a decimal integer from 1 to 2147483647.",
+  invalid_num_ctx: "NIUSHA_V2_NUM_CTX must be a positive decimal integer greater than NIUSHA_V2_MAX_TOKENS.",
+  V2_INVALID_NUM_CTX: "NIUSHA_V2_NUM_CTX must be a positive decimal integer greater than NIUSHA_V2_MAX_TOKENS.",
   V2_INVALID_INPUT_PROFILE: "NIUSHA_V2_INPUT_PROFILE must be full, no_history, or compact.",
   V2_INVALID_BASE_URL: "NIUSHA_V2_BASE_URL must be a loopback or approved internal Ollama origin.",
   V2_PERSIAN_TEXT_UNAVAILABLE: "V2 requires Hazm 0.12.1 and its packaged linguistic resources.",
@@ -659,7 +661,8 @@ perform(async () => {
   try {
     state = await api("readiness");
     renderReadiness(state);
-    if (["disabled", "invalid_model", "invalid_base_url", "invalid_input_profile", "invalid_max_tokens", "persian_text_unavailable"]
+    if (["disabled", "invalid_model", "invalid_base_url", "invalid_input_profile", "invalid_max_tokens", "invalid_num_ctx",
+      "persian_text_unavailable"]
       .includes(state.status)) {
       bankStatus.textContent = messages[state.status];
       return messages[state.status];

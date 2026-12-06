@@ -7,7 +7,7 @@ from threading import Lock
 from time import perf_counter
 
 import httpx
-from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
 from .contracts import Contract, ErrorCategory, Identifier, StructuredError
 from .intelligence import (
@@ -21,6 +21,7 @@ _GENERATED_PREFIX = "ollama-generated:"
 DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_MAX_OUTPUT_TOKENS = 512
+DEFAULT_NUM_CTX = 4096
 TRUSTED_REMOTE_ORIGIN = "http://192.168.250.223:11434"
 
 
@@ -38,7 +39,7 @@ class OllamaConfig(Contract):
     max_output_tokens: int = Field(default=DEFAULT_MAX_OUTPUT_TOKENS, gt=0, le=2**31 - 1)
     num_thread: int = Field(default=8, gt=0)
     num_gpu: int = Field(default=0, ge=0)
-    num_ctx: int = Field(default=4096, gt=0)
+    num_ctx: int = Field(default=DEFAULT_NUM_CTX, gt=0, validate_default=True)
     keep_alive: str = Field(default="30m", pattern=r"^(?:0|-1|[0-9]+(?:ms|s|m|h))$")
     think: bool | Identifier | None = None
     capture_synthetic_transport: bool = False
@@ -52,6 +53,21 @@ class OllamaConfig(Contract):
                 significant = digits.lstrip("0") or "0"
                 if len(significant) <= 10:
                     return int(significant)
+        return value
+
+    @field_validator("num_ctx", mode="before")
+    @classmethod
+    def parse_context_window(cls, value: object) -> object:
+        if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+            return int(value.strip().lstrip("0") or "0")
+        return value
+
+    @field_validator("num_ctx")
+    @classmethod
+    def check_context_window(cls, value: int, info: ValidationInfo) -> int:
+        budget = info.data.get("max_output_tokens")
+        if budget is not None and budget >= value:
+            raise ValueError("The V2 context window must exceed the maximum output token budget.")
         return value
 
     @field_validator("base_url")
@@ -183,7 +199,8 @@ class OllamaProvider:
         temperature = config.temperature if generation.temperature is None else generation.temperature
         seed = config.seed if generation.seed is None else generation.seed
         budget = config.max_output_tokens if generation.max_output_tokens is None else generation.max_output_tokens
-        if not (0 <= temperature <= 2 and 0 <= seed <= 2**31 - 1 and 0 < budget <= 2**31 - 1):
+        if not (0 <= temperature <= 2 and 0 <= seed <= 2**31 - 1 and 0 < budget <= 2**31 - 1
+                and budget < config.num_ctx):
             raise _failure("INVALID_OLLAMA_GENERATION_CONFIG", "تنظیمات تولید مدل Ollama معتبر نیست.")
         if any(message.role == "tool" or message.tool_calls for message in request.messages):
             raise _failure("OLLAMA_HISTORY_ASSOCIATION_UNSUPPORTED", "تاریخچه بومی ابزار برای این مسیر تعریف نشده است.")

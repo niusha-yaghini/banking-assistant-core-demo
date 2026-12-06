@@ -66,7 +66,7 @@ class Script:
 
 
 def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None,
-               base_url=None, input_profile="full", max_tokens=None, v1_max_tokens=None):
+               base_url=None, input_profile="full", max_tokens=None, v1_max_tokens=None, num_ctx=None):
     settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower(),
                 "LLM_PROVIDER": "ollama", "LLM_MODEL": "qwen3:1.7b"}
     if model is not None:
@@ -75,6 +75,8 @@ def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scen
         settings["NIUSHA_V2_INPUT_PROFILE"] = input_profile
     if max_tokens is not None:
         settings["NIUSHA_V2_MAX_TOKENS"] = max_tokens
+    if num_ctx is not None:
+        settings["NIUSHA_V2_NUM_CTX"] = num_ctx
     if v1_max_tokens is not None:
         settings["LLM_MAX_TOKENS"] = v1_max_tokens
     if base_url is not None:
@@ -275,6 +277,33 @@ def test_invalid_v2_output_budget_blocks_v2_only(monkeypatch, configured):
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_max_tokens"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MAX_TOKENS"
         assert not script.requests
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 4096), ("8192", 8192)])
+def test_v2_context_window_configuration_and_serialization(monkeypatch, configured, expected):
+    script = Script()
+    with client_for(monkeypatch, script, capture=False, num_ctx=configured) as client:
+        assert main.load_config().num_ctx == 4096
+        boot(client)
+        config = client.get("/api/v2/configuration").json()["settings"]
+        assert config["num_ctx"] == expected and config["max_output_tokens"] == 512
+        send(client, script, "سلام", "سلام")
+        chat, = script.chats()
+        options = json.loads(chat.content)["options"]
+        assert options["num_ctx"] == expected and options["num_predict"] == 512
+
+
+@pytest.mark.parametrize(("num_ctx", "max_tokens"), [
+    ("", None), ("0", None), ("-1", None), ("6.5", None), ("8e3", None),
+    ("invalid", None), ("512", None), ("513", "1024"), (None, "4096"),
+])
+def test_invalid_v2_context_window_blocks_only_v2(monkeypatch, num_ctx, max_tokens):
+    script = Script()
+    with client_for(monkeypatch, script, num_ctx=num_ctx, max_tokens=max_tokens) as client:
+        assert client.get("/api/v2/readiness").json() == {"status": "invalid_num_ctx"}
+        assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_NUM_CTX"
+        assert client.post("/api/sessions").status_code == 201
+        assert main.load_config().num_ctx == 4096 and not script.requests
 
 
 def test_invalid_v2_model_leaves_v1_available(monkeypatch):
