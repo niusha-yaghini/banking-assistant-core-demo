@@ -129,8 +129,17 @@ class FieldEvidence(Contract):
     value: Text
     original: Text
     request_id: Identifier
-    source: Literal["span", "choice", "context", "alternative"]
+    source: Literal["span", "choice", "context", "alternative", "relationship"]
     origin_turn: Identifier | None = None
+    origin_call_id: Identifier | None = None
+    origin_reference: Identifier | None = None
+    relationship: Literal["same_resource", "linked_account", "linked_card"] | None = None
+
+    @model_validator(mode="after")
+    def check_relationship_provenance(self):
+        if self.source == "relationship" and not (self.origin_turn and self.origin_reference and self.relationship):
+            raise ValueError("Relationship evidence requires a verified origin and relationship.")
+        return self
 
 
 ParameterName = Literal[

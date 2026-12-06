@@ -45,6 +45,14 @@ class RecentReference:
         return f"ref_{index + 1}" if self.kind in {"beneficiary", "destination"} else self.value
 
 
+@dataclass(frozen=True)
+class ResourceOrigin:
+    kind: str
+    identifier: str
+    request_id: str
+    call_id: str | None = None
+
+
 _FIELDS = {
     "source": {"account", "card"}, "source_reference": {"account", "card"},
     "recipient": {"beneficiary", "destination"}, "loan_reference": {"loan"},
@@ -225,6 +233,56 @@ def _target_candidates(bank, scope, args, task, field, item):
     return None, None
 
 
+def ground_related_source(bank, request, args, task, field, value, origins, *, verified_target=None, exact_id=False):
+    """Prove the selected identity is the origin or its unique permitted counterpart."""
+    if field not in {"source", "source_reference"} or value is None or not origins:
+        return None
+    kind = getattr(args, "source_type", None) or getattr(getattr(task, "data", None), "source_type", None)
+    if field == "source":
+        method = getattr(args, "transfer_method", None) or getattr(getattr(task, "data", None), "transfer_method", None)
+        kind = transfer_source_type(method) if method is not None else kind
+    if kind not in {None, "account", "card"}:
+        return None
+    try:
+        resources = source_candidates(bank, request.context, None, linked_cards=True)
+        candidates = [item for item in resources if kind is None or
+                      isinstance(item.record, Card) == (kind == "card")]
+        target = _unique(value, candidates, source_type=kind, compose_balance=True)
+    except BankingError:
+        return None
+    if (target is None or (verified_target is not None and target.identifier != verified_target)
+            or (exact_id and target.identifier != value)):
+        return None
+    source_by_id = {item.identifier: item for item in resources if item.selectable}
+    target_is_card = isinstance(target.record, Card)
+    linked_cards = [item.identifier for item in resources if item.selectable and isinstance(item.record, Card)
+                    and item.record.account_id == target.record.account_id]
+    matches = {}
+    for origin in origins:
+        source = source_by_id.get(origin.identifier)
+        if source is None or isinstance(source.record, Card) != (origin.kind == "card"):
+            continue
+        if source.identifier == target.identifier:
+            relation = "same_resource"
+        elif isinstance(source.record, Card) == target_is_card or source.record.account_id != target.record.account_id:
+            continue
+        elif target_is_card:
+            if linked_cards != [target.identifier]:
+                continue
+            relation = "linked_card"
+        else:
+            relation = "linked_account"
+        matches.setdefault(origin.identifier, (origin, relation))
+    if len(matches) != 1:
+        return None
+    origin, relation = next(iter(matches.values()))
+    return FieldEvidence(
+        value=value, original=request.message, request_id=request.context.request_id, source="relationship",
+        origin_turn=origin.request_id, origin_call_id=origin.call_id, origin_reference=origin.identifier,
+        relationship=relation,
+    )
+
+
 def ground_contextual_argument(request, args, task, field, proposed):
     """Validate the model's explicit value selection, not the wording of its user request.
 
@@ -238,6 +296,13 @@ def ground_contextual_argument(request, args, task, field, proposed):
     matches = [(index, item) for index, item in enumerate(references)
                if proposed in {item.model_value(index), item.value}]
     if not matches:
+        origins = [ResourceOrigin(item.kind, item.value, item.turn) for item in references
+                   if item.kind in {"account", "card"} and item.value_status == "VALIDATED"]
+        related = None
+        if getattr(args, "condition", None) is None and (task is None or task.condition is None):
+            related = ground_related_source(bank, request, args, task, field, proposed, origins, exact_id=True)
+        if related is not None:
+            return related, None, "matched"
         if isinstance(proposed, str) and proposed.startswith("ref_") and proposed[4:].isdigit():
             return None, None, "context_reference_unavailable"
         return None, None, None

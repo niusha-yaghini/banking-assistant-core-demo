@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .amount_normalization import normalize_amount
-from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
+from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus, transfer_source_type
 from .banking_models import Card
 from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate, PendingBalanceCondition
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
@@ -20,8 +20,8 @@ from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, LLMToolCall, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
-from .recent_references import active_references, recent_references
-from .reference_resolution import source_candidates
+from .recent_references import ResourceOrigin, active_references, ground_related_source, recent_references
+from .reference_resolution import reference_options, source_candidates
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
@@ -443,6 +443,24 @@ class AgentRuntime:
             result = result.model_copy(update={
                 "proposed_task": with_task(proposed, evidence=evidence),
             })
+        if evaluation is not None and result.proposed_task is not None:
+            proposed = result.proposed_task
+            resolution = next((item for item in reversed(result.reference_resolutions)
+                               if item.field == "source" and item.status == "RESOLVED"), None)
+            if resolution is not None and resolution.entity_id is not None and "source" not in proposed.evidence:
+                origin = ResourceOrigin(
+                    evaluation.predicate.source_type, evaluation.predicate.source_id,
+                    evaluation.source_request_id, evaluation.source_call_id,
+                )
+                related = ground_related_source(
+                    self.bank, request, args, proposed, "source", proposed.data.source, (origin,),
+                    verified_target=resolution.entity_id,
+                )
+                if related is not None:
+                    diagnostic["relational_evidence"] = {"source": related.model_dump(mode="json", exclude_none=True)}
+                    result = result.model_copy(update={
+                        "proposed_task": with_task(proposed, evidence=proposed.evidence | {"source": related}),
+                    })
         if result.proposed_task is not None and result.proposed_task.tool in {"money_transfer", "installment_payment"}:
             diagnostic["preparation_eligible"] = False
             if result.prepared_summary is not None:
@@ -456,7 +474,8 @@ class AgentRuntime:
                 if issue is not None:
                     diagnostic["preparation_error"] = issue.code
                     pending = [
-                        PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED")
+                        PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED",
+                                     options=self._funding_choices(context, proposed, field))
                         for field in EDITABLE_PARAMETERS[proposed.tool]
                         if field not in proposed.evidence
                         or proposed.evidence[field].value != getattr(proposed.data, field)
@@ -477,6 +496,17 @@ class AgentRuntime:
                     else:
                         result = None
         return result, issue
+
+    def _funding_choices(self, context, task, field):
+        if field not in {"source", "source_reference"}:
+            return []
+        method = getattr(task.data, "transfer_method", None)
+        try:
+            candidates = source_candidates(self.bank, context, transfer_source_type(method) if method else None,
+                                           linked_cards=True)
+        except BankingError:
+            return []
+        return reference_options(candidates, group_funding=task.tool == "installment_payment")
 
     def _context(self, request, state, chat, history, *, presentation=None):
         alternatives = active_alternatives.get()
