@@ -51,6 +51,8 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         if left.amount_rial != right.amount_rial:
             return None, "different_amount"
         return ("exact" if exact else "equal_normalized_rial"), "equivalent"
+    if task.tool == "banking_details" and field == "query_type":
+        return ("exact", "equivalent") if exact else (None, "different_query_type")
     if task.tool == "transaction_inquiry" and field in {"period", "direction", "date_calendar", "query_type", "days", "start_date", "end_date", "min_amount", "max_amount"}:
         return ("exact", "equivalent") if exact else (None, "different_" + field)
     if field in {"transfer_method", "source_type"}:
@@ -59,7 +61,7 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         return None, "resolver_unavailable"
 
     scope = None
-    balance_lookup = task.tool == "balance"
+    balance_lookup = task.tool in {"balance", "banking_details"}
     if field == "recipient":
         candidates = recipient_candidates(bank, context)
     elif field in {"source", "source_reference"}:

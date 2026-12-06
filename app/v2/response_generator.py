@@ -1,6 +1,7 @@
 """Conservative deterministic response rendering."""
 
 from .banking import ExecutionStatus, transfer_source_type
+from .banking_details import BankingDetailsResultData, DETAIL_LABELS, default_details_scope
 from .contracts import AgentResponse
 from .conditions import BALANCE_OPERATOR_LABELS
 from .destination_collection import DESTINATION_LABELS, DESTINATION_NUMBER_LABELS
@@ -38,6 +39,8 @@ _BANKING_ERRORS = {
     "INSTALLMENT_ALREADY_PAID": "این قسط قبلاً پرداخت شده است.",
     "SERVICE_UNAVAILABLE": "سرویس بانکی در حال حاضر در دسترس نیست.",
     "REGISTRATION_SELECTION_REQUIRED": "لطفاً به پرسش ثبت شماره پاسخ دهید.",
+    "CARD_DETAILS_UNAVAILABLE": "کارت مرتبط با حساب موردنظر در دسترس نیست.",
+    "BANKING_DETAILS_UNAVAILABLE": "اطلاعات درخواستی در دسترس نیست.",
 }
 
 
@@ -402,6 +405,20 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                     question = QUESTIONS.get(pending.field, "لطفاً مقدار موردنظر را مشخص کنید.")
                     if pending.field == "query_type" and task and isinstance(task.data, BalanceTaskData):
                         question = "موجودی یک منبع، مجموع موجودی یا فهرست موجودی‌ها را می‌خواهید؟"
+                elif task and task.tool == "banking_details" and pending.field == "source_reference":
+                    kind = task.data.source_type or generic_source_type(task.data.source_reference)
+                    if kind is None and task.data.source_reference is None:
+                        kind = default_details_scope(task.data.query_type)
+                    noun = {"account": "حساب", "card": "کارت"}.get(kind, "حساب یا کارت")
+                    question = f"اطلاعات کدام {noun} را می‌خواهید؟"
+                    if pending.reason == "DETAILS_LINKED_CARD_REQUIRED":
+                        question = "کدام کارت مرتبط با این حساب را می‌خواهید؟"
+                    elif pending.reason in {"NO_MATCH", "INELIGIBLE_REFERENCE"}:
+                        question = f"{noun} موردنظر در دسترس نیست. لطفاً یکی از گزینه‌ها را انتخاب کنید."
+                    elif pending.reason == "AMBIGUOUS_REFERENCE":
+                        question = f"چند {noun} مطابق پیدا شد. منظورتان کدام است؟"
+                elif task and task.tool == "banking_details" and pending.field == "query_type":
+                    question = "کدام اطلاعات بانکی را می‌خواهید؟"
                 elif pending.field == "source_reference" and task and isinstance(task.data, BalanceTaskData):
                     question = _balance_source_prompt(task, pending)
                 elif pending.field == "recipient" and task and isinstance(task.data, TransferTaskData):
@@ -432,6 +449,11 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         elif balance is not None:
             rendered_outcomes.append("verified_balance")
             lines.append(_balance_response(balance))
+        elif isinstance(data, BankingDetailsResultData):
+            rendered_outcomes.append("verified_banking_details")
+            # Keep full synthetic identifiers out of the conversation transcript and model input.
+            title = "اطلاعات" if data.query_type == "DETAILS" else DETAIL_LABELS[data.query_type]
+            lines.append(f"{title} {data.source_label}:")
         elif isinstance(data, TransactionInquiryResultData):
             rendered_outcomes.append("verified_transaction_inquiry")
             lines.append(_transaction_inquiry_response(data))

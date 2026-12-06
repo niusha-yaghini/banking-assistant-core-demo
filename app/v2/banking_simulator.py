@@ -12,6 +12,7 @@ from .banking import (
     InstallmentExecutionArguments, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type,
 )
 from .banking_fixtures import Scenario, TimeoutPhase, make_bank_seed
+from .banking_details import ResourceDetails
 from .banking_models import (
     Account, Card, ExternalDestination, HistoricalTransaction, Installment, InternalDestination, Loan, Posting, Recipient,
     RegisteredDestination, SimulatorPolicy, Transaction,
@@ -126,6 +127,20 @@ class BankingSimulator:
     def get_card_balance(self, context: RequestContext, card_id: str) -> int:
         state = self._read(context)
         return self._account(state, context, self._card(state, context, card_id).account_id).available_balance_rial
+
+    def get_resource_details(self, context: RequestContext, source_id: str, source_type: str) -> ResourceDetails:
+        """Return only customer-owned, eligible synthetic resources and their linked account."""
+        state = self._read(context)
+        card = self._card(state, context, source_id) if source_type == "card" else None
+        if source_type not in {"card", "account"}:
+            raise _unavailable_resource()
+        account = self._account(state, context, card.account_id if card else source_id)
+        return ResourceDetails(
+            source_type=source_type, source_label=card.alias if card else account.alias,
+            card_number=card.card_number if card else None, cvv2=card.cvv2 if card else None,
+            expiry_date=card.expiry_date if card else None, account_number=account.account_number,
+            iban=account.iban, balance_rial=account.balance_rial,
+        )
 
     @staticmethod
     def _card(state: BankingState, context: RequestContext, card_id: str) -> Card:

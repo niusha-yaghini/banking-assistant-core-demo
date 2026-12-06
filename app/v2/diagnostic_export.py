@@ -11,7 +11,7 @@ PRIVATE_FIELDS = frozenset({
     "access_token", "refresh_token", "password", "credentials", "auth", "authorization", "bearer", "headers",
     "cookie", "cookies", "set_cookie", "environment", "env", "execution_grant", "authorized_execution",
     "idempotency_key", "approval_reference", "reconciliation_id", "confirmation_id", "reply_to_confirmation_id",
-    "confirmation_code", "account_number", "card_number", "iban", "pan", "cvv", "pin",
+    "confirmation_code", "account_number", "card_number", "iban", "pan", "cvv", "cvv2", "expiry_date", "pin",
 })
 _CREDENTIAL = re.compile(
     r"\b(?:sk-[\w-]{8,}|Bearer\s+[\w.+/=-]{6,}|(?:api[_ -]?key|password|secret|cookie)[\"']?\s*[:=]\s*\S+)",

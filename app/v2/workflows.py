@@ -13,11 +13,11 @@ from .reference_resolution import ReferenceResolution
 from .state import ConfirmationState, TaskRevision, TaskState
 from .tools import (
     BalanceInput, ConversationInput, ConversationResultData, ConversationType, InstallmentPaymentInput, LoanInquiryInput,
-    MoneyTransferInput, ToolRegistry, ToolResult, ToolResultData, ToolResultStatus, TransactionInquiryInput,
+    MoneyTransferInput, ToolRegistry, ToolResult, ToolResultData, ToolResultStatus, TransactionInquiryInput, BankingDetailsInput,
 )
 
 
-BankingInput = BalanceInput | InstallmentPaymentInput | LoanInquiryInput | MoneyTransferInput | TransactionInquiryInput
+BankingInput = BalanceInput | InstallmentPaymentInput | LoanInquiryInput | MoneyTransferInput | TransactionInquiryInput | BankingDetailsInput
 
 
 class WorkflowContext(Contract):

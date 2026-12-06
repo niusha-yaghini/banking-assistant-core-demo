@@ -28,7 +28,7 @@ from .state import FieldEvidence, TaskStatus
 from .recent_references import ground_contextual_argument
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
-    TransactionInquiryInput,
+    TransactionInquiryInput, BankingDetailsInput,
 )
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .task_alternatives import advertised_option, field_alternatives
@@ -62,7 +62,7 @@ INSTALLMENT_FIELDS = ("loan_reference", "installment_reference", "source_referen
 _CONTINUATION_TOOLS = {
     BalanceInput: "balance", MoneyTransferInput: "money_transfer", InstallmentPaymentInput: "installment_payment",
     LoanInquiryInput: "loan_inquiry",
-    TransactionInquiryInput: "transaction_inquiry",
+    TransactionInquiryInput: "transaction_inquiry", BankingDetailsInput: "banking_details",
 }
 _ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
 _EVIDENCE_CONFLICTS = {
@@ -322,8 +322,8 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
                 return None, None, "incompatible_source_qualifier" if source_type else "source_qualifier_required"
         if (source_span is not None and chosen is None and
                 ((isinstance(args, MoneyTransferInput) and field == "source")
-                 or (isinstance(args, (BalanceInput, InstallmentPaymentInput, TransactionInquiryInput)) and field == "source_reference"))):
-            if isinstance(args, (BalanceInput, TransactionInquiryInput)):
+                 or (isinstance(args, (BalanceInput, InstallmentPaymentInput, TransactionInquiryInput, BankingDetailsInput)) and field == "source_reference"))):
+            if isinstance(args, (BalanceInput, TransactionInquiryInput, BankingDetailsInput)):
                 source_type = args.source_type or (task.data.source_type if task else None)
                 if source_type == "all":
                     source_type = None
@@ -333,7 +333,7 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
                 return None, None, "incompatible_source_qualifier"
             if span is None or span.category == "legacy_possessive":
                 scoped, reason = source_span(
-                    request, value, source_type, balance_lookup=isinstance(args, (BalanceInput, TransactionInquiryInput)),
+                    request, value, source_type, balance_lookup=isinstance(args, (BalanceInput, TransactionInquiryInput, BankingDetailsInput)),
                 )
                 if scoped is None or span is None or (scoped.start, scoped.end) != (span.start, span.end):
                     span = scoped
@@ -455,7 +455,7 @@ def _stage_established(request, arguments, task, bank, *, selected):
     policy = {}
     updates = {}
     issue = None
-    fields = (*_ARGUMENT_FIELDS, "query_type", "period", "direction", "date_calendar", "days", "start_date", "end_date", "min_amount", "max_amount") if isinstance(arguments, TransactionInquiryInput) else _ARGUMENT_FIELDS
+    fields = (*_ARGUMENT_FIELDS, "query_type", "period", "direction", "date_calendar", "days", "start_date", "end_date", "min_amount", "max_amount") if isinstance(arguments, TransactionInquiryInput) else (*_ARGUMENT_FIELDS, "query_type") if isinstance(arguments, BankingDetailsInput) else _ARGUMENT_FIELDS
     for field in fields:
         if field == selected or field not in type(arguments).model_fields:
             continue
@@ -464,7 +464,7 @@ def _stage_established(request, arguments, task, bank, *, selected):
             policy[field] = {"classification": "missing"}
             continue
         previous = getattr(task.data, field, None) if task else None
-        if isinstance(arguments, TransactionInquiryInput) and field != selected:
+        if isinstance(arguments, (TransactionInquiryInput, BankingDetailsInput)) and field != selected:
             if proposed != previous:
                 policy[field] = {"classification": "conflicting", "proposed_value": proposed, "reason": "unexpected_selection_parameter"}
                 issue = _evidence_error()

@@ -8,6 +8,7 @@ from .banking import (
     PreparedOperation, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type,
 )
 from .banking_models import Account, Card, InternalDestination
+from .banking_details import BankingDetailsResultData, CARD_QUERIES, DETAIL_FIELDS, default_details_scope
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .destination_collection import (
     DECLINE_DESTINATION, DESTINATION_CHOICES, DESTINATION_INPUT, DESTINATION_LABELS, DESTINATION_NUMBER_LABELS,
@@ -23,7 +24,7 @@ from .reference_resolution import (
 )
 from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
-    PendingInput, TaskState, TaskStatus, TransactionInquiryTaskData, TransferTaskData,
+    PendingInput, TaskState, TaskStatus, TransactionInquiryTaskData, TransferTaskData, BankingDetailsTaskData,
 )
 from .task_alternatives import (
     RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options, transaction_scope_options,
@@ -31,7 +32,7 @@ from .task_alternatives import (
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
-    MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus, TransactionInquiryInput,
+    MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus, TransactionInquiryInput, BankingDetailsInput,
 )
 from .transaction_dates import parse_date, tehran_today, transaction_bounds
 from .transaction_history import (
@@ -77,7 +78,7 @@ def rejected(context: WorkflowContext, tool: str, error: StructuredError) -> Wor
 class _BankingWorkflow:
     tool: str
     input_model: type[BankingInput]
-    data_model: type[BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData | TransactionInquiryTaskData]
+    data_model: type[BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData | TransactionInquiryTaskData | BankingDetailsTaskData]
     derived_by_field: dict[str, tuple[str, ...]]
 
     def __init__(self, banking: BankingService) -> None:
@@ -312,6 +313,66 @@ class BalanceWorkflow(_BankingWorkflow):
         completed = draft.model_copy(update={"data": data, "status": TaskStatus.COMPLETED})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
                        data=BalanceResultData(source_label=source.alias, balance_rial=balance, query_type=data.query_type))
+
+
+class BankingDetailsWorkflow(_BankingWorkflow):
+    tool = "banking_details"
+    input_model = BankingDetailsInput
+    data_model = BankingDetailsTaskData
+    derived_by_field = {
+        field: ("resolved_account_id", "resolved_card_id") for field in ("query_type", "source_type", "source_reference")
+    }
+
+    def _evaluate(self, context, draft, original):
+        data = draft.data
+        query = data.query_type or "DETAILS"
+        generic = generic_source_type(data.source_reference)
+        scope = data.source_type or generic
+        if scope is None and data.source_reference is None:
+            scope = default_details_scope(query)
+        source = require_reference(
+            "source_reference", data.source_reference,
+            source_candidates(self._bank, context.request, scope, balance_lookup=True),
+            source_type=scope, generic_source=generic is not None, compose_balance=True,
+            selectable_only=True, diagnostics=context.reference_resolutions,
+        )
+        account_id = source.account_id
+        kind = "card" if isinstance(source, Card) else "account"
+        card = source if isinstance(source, Card) else None
+        if card is None and query in CARD_QUERIES:
+            # The user selected an account but asked for a card field. Resolve only authoritative links.
+            linked = [item for item in source_candidates(self._bank, context.request, "card", balance_lookup=True)
+                      if item.selectable and item.record.account_id == account_id]
+            if not linked:
+                raise _error(ErrorCategory.BUSINESS_ERROR, "CARD_DETAILS_UNAVAILABLE", "No eligible linked card.")
+            if len(linked) > 1:
+                pending = PendingInput(field="source_reference", reason="DETAILS_LINKED_CARD_REQUIRED",
+                                       options=reference_options(linked))
+                collecting = draft.model_copy(update={
+                    "data": data.model_copy(update={"query_type": query, "source_type": "card",
+                                                     "source_reference": None, "resolved_account_id": account_id,
+                                                     "resolved_card_id": None}),
+                    "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [pending],
+                })
+                return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
+            card = linked[0].record
+        # All values are read from the owner-scoped bank; only the requested field(s) leave this workflow.
+        details = self._bank.get_resource_details(context.request, card.card_id if card else account_id,
+                                                 "card" if card else "account")
+        if query == "DETAILS":
+            payload = details.model_dump(exclude_none=True)
+        else:
+            field = DETAIL_FIELDS[query]
+            value = getattr(details, field)
+            if value is None:
+                raise _error(ErrorCategory.BUSINESS_ERROR, "BANKING_DETAILS_UNAVAILABLE", "Requested detail unavailable.")
+            payload = {"source_label": details.source_label, "source_type": details.source_type, field: value}
+        resolved = data.model_copy(update={"query_type": query, "source_type": kind,
+                                           "resolved_account_id": account_id,
+                                           "resolved_card_id": card.card_id if card else None})
+        completed = draft.model_copy(update={"data": resolved, "status": TaskStatus.COMPLETED})
+        return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
+                       data=BankingDetailsResultData(query_type=query, **payload))
 
 
 class LoanInquiryWorkflow(_BankingWorkflow):

@@ -8,12 +8,13 @@ from .banking import BankingError, TransferExecutionArguments, transfer_destinat
 from .banking_models import Card, InternalDestination
 from .contracts import BalanceQuery, BalanceScope, Contract, InstallmentStatus, LoanQuery, ResponseOption, Text
 from .reference_resolution import (
-    loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
+    generic_source_type, loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
     scoped_installment_candidates, source_candidates,
 )
 from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
 from .transfer_method_evidence import METHOD_LABELS
 from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQuery, is_directional_report
+from .banking_details import DETAIL_LABELS, default_details_scope
 
 
 class TaskAlternatives(Contract):
@@ -144,6 +145,19 @@ def field_alternatives(bank, scope, task, field):
     group_funding = task.tool == "installment_payment" and field == "source_reference"
     candidates = None
     options = []
+    if task.tool == "banking_details":
+        if field == "source_reference":
+            kind = data.source_type or generic_source_type(data.source_reference)
+            if kind is None and data.source_reference is None:
+                kind = default_details_scope(data.query_type)
+            candidates = source_candidates(bank, scope, kind, balance_lookup=True)
+            if any(item.reason == "DETAILS_LINKED_CARD_REQUIRED" for item in task.pending_inputs):
+                candidates = [item for item in candidates if item.record.account_id == data.resolved_account_id]
+            options = reference_options(candidates)
+            return TaskAlternatives(current=value, options=[item for item in options if item.value != value])
+        labels = DETAIL_LABELS if field == "query_type" else {"card": "کارت", "account": "حساب"} if field == "source_type" else {}
+        return TaskAlternatives(current=value, options=[ResponseOption(label=label, value=key)
+                                                        for key, label in labels.items() if key != value])
     if field in {"source", "source_reference"}:
         balance = task.tool == "balance"
         if task.tool == "transaction_inquiry":

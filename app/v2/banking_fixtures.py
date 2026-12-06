@@ -128,6 +128,14 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL, *, as_of: datetime | No
         Card(card_id=SAVINGS_CARD, account_id=SAVINGS_ACCOUNT, masked_reference="SYN-****-03", alias="کارت پس انداز"),
         Card(card_id=SECOND_CARD, account_id=SECOND_ACCOUNT, masked_reference="SYN-****-04", alias="کارت نمونه دوم"),
     )
+    # Display-only demo values. Zero issuer prefix and IR00 are deliberately non-operational.
+    accounts = tuple(item.model_copy(update={
+        "account_number": f"{index:010d}", "iban": f"IR00{index:022d}",
+    }) for index, item in enumerate(accounts, 1))
+    cards = tuple(item.model_copy(update={
+        "card_number": f"{index:016d}", "cvv2": f"{100 + index:03d}",
+        "expiry_date": f"1408/{index:02d}",
+    }) for index, item in enumerate(cards, 1))
     recipients = [
         _registered_recipient(ALI, "علی رضایی", InternalDestination(account_id=SECOND_ACCOUNT), card_id=SECOND_CARD),
         _registered_recipient(ALI_ALT, "علی محمدی", ExternalDestination(reference="SYN-EXTERNAL-ALI-ALT")),

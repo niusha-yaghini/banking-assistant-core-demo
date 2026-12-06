@@ -99,7 +99,7 @@ def _state_change(previous, proposed, result, context, revision, historical):
             ))
             or (getattr(proposed.data, {
                 "recipient": "resolved_destination_reference_id", "source": "resolved_source_account_id",
-                "source_reference": ("resolved_account_id" if proposed.tool in {"balance", "transaction_inquiry"}
+                "source_reference": ("resolved_account_id" if proposed.tool in {"balance", "transaction_inquiry", "banking_details"}
                                      else "resolved_source_account_id"),
                 "loan_reference": "resolved_loan_id", "installment_reference": "resolved_installment_id",
             }.get(field, ""), None) is not None)

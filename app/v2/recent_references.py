@@ -150,7 +150,7 @@ def recent_references(state, bank, scope):
                 actual_kind = "card" if isinstance(target.record, Card) else "account"
                 add(actual_kind, target.identifier, target.label, "source", field, validated=validated)
 
-        if task.tool in {"balance", "transaction_inquiry"}:
+        if task.tool in {"balance", "transaction_inquiry", "banking_details"}:
             if task.status == TaskStatus.COMPLETED:
                 card = data.resolved_card_id is not None
                 funding(data.resolved_card_id if card else data.resolved_account_id,

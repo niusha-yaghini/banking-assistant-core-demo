@@ -37,11 +37,13 @@ from .trusted_selection import choice_is_current
 from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 from .transaction_history import TransactionInquiryResultData
+from .banking_details import BankingDetailsResultData
 from .tools import ToolResultStatus
 
 _COOKIE = "niusha_v2"
 _IN_FLIGHT = {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
-_PRIVATE_FIELDS = {"idempotency_key", "approval_reference", "reconciliation_id"}
+_PRIVATE_FIELDS = {"idempotency_key", "approval_reference", "reconciliation_id",
+                   "card_number", "cvv2", "expiry_date", "account_number", "iban"}
 _TRACE_PRIVATE_FIELDS = _PRIVATE_FIELDS | {"confirmation_id", "reply_to_confirmation_id"}
 _CONFIRMATION_CODE = compile_pattern(escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
 
@@ -163,17 +165,24 @@ class Playground:
         state = self.runtime.stores.load(scope)
         chat, history = self.runtime.stores.history(scope)
         inquiries = {}
+        details = {}
         for record in history:
             result = record.result
             if (result is not None and result.status == ToolResultStatus.COMPLETED
                     and isinstance(result.data, TransactionInquiryResultData)):
                 inquiries.setdefault(record.request_id, []).append(result.data.model_dump(mode="json"))
+            elif (result is not None and result.status == ToolResultStatus.COMPLETED
+                  and isinstance(result.data, BankingDetailsResultData)):
+                # Explicit synthetic-only UI projection. Never include these values in diagnostics or model context.
+                details.setdefault(record.request_id, []).append(result.data.model_dump(mode="json", exclude_none=True))
         return {
             "architecture": "V2", "session_id": scope.session_id,
             "state": _public(state.model_dump(mode="json")),
             "chat": [{**record.model_dump(mode="json"),
                       **({"transaction_inquiries": inquiries[record.request_id]}
-                         if record.role == "assistant" and record.request_id in inquiries else {})}
+                         if record.role == "assistant" and record.request_id in inquiries else {}),
+                      **({"banking_details": details[record.request_id]}
+                         if record.role == "assistant" and record.request_id in details else {})}
                      for record in chat],
             "latest_committed_request_id": chat[-1].request_id if chat else None,
             "actions": self.actions(session, state),

@@ -12,6 +12,7 @@ from .contracts import (
     ResponseOption, Text, TransferMethod,
 )
 from .transaction_history import TransactionInquiryFields
+from .banking_details import BankingDetailsFields
 
 
 TaskRevision = Annotated[int, Field(ge=1)]
@@ -119,8 +120,14 @@ class TransactionInquiryTaskData(TransactionInquiryFields):
     resolved_card_id: Identifier | None = None
 
 
+class BankingDetailsTaskData(BankingDetailsFields):
+    tool: Literal["banking_details"] = "banking_details"
+    resolved_account_id: Identifier | None = None
+    resolved_card_id: Identifier | None = None
+
+
 TaskData = Annotated[
-    BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData | TransactionInquiryTaskData,
+    BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData | TransactionInquiryTaskData | BankingDetailsTaskData,
     Field(discriminator="tool"),
 ]
 
@@ -155,6 +162,7 @@ EDITABLE_PARAMETERS = {
     "installment_payment": ("loan_reference", "installment_reference", "source_reference"),
     "loan_inquiry": ("query_type", "loan_reference", "installment_status", "installment_reference"),
     "transaction_inquiry": tuple(TransactionInquiryFields.model_fields),
+    "banking_details": tuple(BankingDetailsFields.model_fields),
 }
 
 
@@ -246,7 +254,7 @@ class TaskState(Contract):
     def check_binding(self):
         if self.data.tool != self.tool:
             raise ValueError("Task data must match the banking tool.")
-        if self.tool in {"loan_inquiry", "transaction_inquiry"} and (
+        if self.tool in {"loan_inquiry", "transaction_inquiry", "banking_details"} and (
             self.status in {TaskStatus.AWAITING_CONFIRMATION, TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
             or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))
         ):

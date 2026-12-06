@@ -186,3 +186,9 @@ button.primary:hover:not(:disabled) { background: #075d59; }
 .transaction-inquiry .kv-wrap { overflow-x: auto; }
 .transaction-inquiry table { width: 100%; }
 .transaction-pagination { display: flex; align-items: center; justify-content: center; gap: .75rem; margin-top: .5rem; }
+
+/* Owned resource details: synthetic data rendered only in the conversation UI. */
+.banking-resource-details { max-width: 100%; margin-top: .55rem; min-width: 0; }
+.banking-resource-details .kv-wrap { overflow-x: auto; }
+.banking-resource-details table { width: 100%; }
+.banking-resource-details td { text-align: left; font-variant-numeric: tabular-nums; user-select: text; overflow-wrap: anywhere; }

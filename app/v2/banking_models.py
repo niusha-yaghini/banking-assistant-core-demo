@@ -27,6 +27,9 @@ class Account(BankingRecord):
     reference_aliases: tuple[Text, ...] = ()
     balance_reference_aliases: tuple[Text, ...] = ()
     balance_rial: int = Field(ge=0)
+    # Synthetic display-only identifiers; never used as transfer credentials.
+    account_number: Text | None = Field(default=None, repr=False)
+    iban: Text | None = Field(default=None, repr=False)
     status: Literal["ACTIVE", "RESTRICTED"] = "ACTIVE"
 
     @property
@@ -40,6 +43,9 @@ class Card(BankingRecord):
     masked_reference: Text
     alias: Text
     reference_aliases: tuple[Text, ...] = ()
+    card_number: Text | None = Field(default=None, repr=False)
+    cvv2: Text | None = Field(default=None, repr=False)
+    expiry_date: Text | None = Field(default=None, repr=False)
     status: Literal["ACTIVE", "BLOCKED"] = "ACTIVE"
 
 

@@ -256,6 +256,10 @@ const studioViews = (() => {
           const rows = loanInquiryRows(inquiry);
           if (rows.childElementCount) card.append(detail("Loan inquiry records", rows));
         }
+        if (result.data?.kind === "banking_details") {
+          card.append(table(null, [["Source", result.data.source_label], ["Resource type", result.data.source_type],
+            ["Query", result.data.query_type], ["Identifiers", "Displayed only in the conversation UI"]]));
+        }
         if (result.data?.kind === "transaction_inquiry") {
           card.append(table(null, [["Query", result.data.query_type], ["Scope", result.data.scope_label ?? "—"],
             ["Period", result.data.period_label ?? "—"], ["Direction", result.data.direction],
@@ -474,6 +478,27 @@ const studioViews = (() => {
     return result;
   }
 
+  function bankingDetailsRows(result) {
+    const body = node("div", null, "banking-resource-details");
+    const labels = [["card_number", "شماره کارت"], ["cvv2", "CVV2"], ["expiry_date", "تاریخ انقضا"],
+      ["account_number", "شماره حساب"], ["iban", "شماره شبا"], ["balance_rial", "موجودی"]];
+    const rows = [];
+    for (const [field, label] of labels) {
+      const value = result[field];
+      if (value == null) continue;
+      if (field === "balance_rial") {
+        if (Number.isSafeInteger(value)) rows.push([label, value.toLocaleString("fa-IR") + " ریال"]);
+      } else if (typeof value === "string") {
+        rows.push([label, field === "card_number" ? value.replace(/(.{4})(?=.)/g, "$1 ") : value]);
+      }
+    }
+    if (!rows.length) return body;
+    const view = table(null, rows);
+    for (const cell of view.querySelectorAll("td")) cell.dir = "ltr";
+    body.append(view);
+    return body;
+  }
+
   function transactionInquiryRows(result, persian = false) {
     const body = node("div", null, "transaction-inquiry");
     const rows = Array.isArray(result.rows) ? result.rows : [];
@@ -559,5 +584,5 @@ const studioViews = (() => {
   }
 
   return { node, empty, detail, table, overview, calls, tasks, inputs, configuration, banking,
-    loanInquiryData, loanInquiryRows, transactionInquiryRows };
+    loanInquiryData, loanInquiryRows, transactionInquiryRows, bankingDetailsRows };
 })();

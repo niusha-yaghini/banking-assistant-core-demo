@@ -17,6 +17,7 @@ from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
 from .transaction_history import TransactionInquiryResultData
+from .banking_details import BankingDetailsResultData
 
 
 class InputProfile(StrEnum):
@@ -261,6 +262,9 @@ def project_history(history: tuple[ToolHistoryRecord, ...], state: SessionState)
             if balance.query_type in {"TOTAL", "LIST"}:
                 payload.update(query_type=balance.query_type, scope=balance.scope,
                                excluded_resource_count=balance.excluded_resource_count)
+        elif isinstance(data, BankingDetailsResultData):
+            # No card/account numbers, CVV2 or expiry reach even the full model history profile.
+            payload = data.model_dump(mode="json", include={"query_type", "source_label", "source_type"})
         elif isinstance(data, TransactionInquiryResultData):
             payload = data.model_dump(mode="json", exclude={"rows"}, exclude_none=True)
         elif inquiry:

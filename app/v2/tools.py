@@ -17,6 +17,7 @@ from .contracts import (
 from .intelligence import ToolDefinition
 from .state import ParameterName, PendingInput, TaskRevision, TaskState
 from .transaction_history import TransactionInquiryFields, TransactionInquiryResultData, TransactionQuery
+from .banking_details import BankingDetailsFields, BankingDetailsResultData
 
 if TYPE_CHECKING:
     from .workflows import VerifiedApproval, WorkflowResult
@@ -149,6 +150,10 @@ class TransactionInquiryInput(TransactionInquiryFields, BusinessTaskInput):
         ):
             raise ValueError("Declining an inquiry requires only its exact task ID and decline choice.")
         return self
+
+
+class BankingDetailsInput(BankingDetailsFields, BusinessTaskInput):
+    clarify: Literal["query_type", "source_type", "source_reference"] | None = Field(default=None, description=_CLARIFY)
 
 
 class BalanceInput(BalanceFields, BusinessTaskInput):
@@ -299,7 +304,7 @@ class ConversationResultData(Contract):
 
 ToolResultData = Annotated[
     BalanceResultData | LoanInquiryResultData | TransferResultData | InstallmentResultData | TaskActionResultData
-    | ConversationResultData | TransactionInquiryResultData,
+    | ConversationResultData | TransactionInquiryResultData | BankingDetailsResultData,
     Field(discriminator="kind"),
 ]
 InputT = TypeVar("InputT", bound=Contract)
@@ -411,6 +416,9 @@ def initial_registry() -> ToolRegistry:
         BaseTool("transaction_inquiry", "Read posted transactions: latest, lists, counts or totals. "
                  "Use date, direction and amount filters only as requested.",
                  TransactionInquiryInput, TransactionInquiryResultData, ToolMetadata("read", capability_label="گردش حساب و کارت")),
+        BaseTool("banking_details", "Read details of an owned account or card, including a requested identifier or expiry. "
+                 "Use for resource display requests, not transaction history or standalone balance inquiries.",
+                 BankingDetailsInput, BankingDetailsResultData, ToolMetadata("read", capability_label="مشاهده جزئیات حساب و کارت")),
         BaseTool("confirm_task", "Propose confirmation of the targeted task after explicit user approval of its "
                  "previously presented operation summary. The backend independently verifies authorization.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management", True)),

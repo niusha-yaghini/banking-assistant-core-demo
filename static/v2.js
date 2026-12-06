@@ -287,6 +287,11 @@ function renderState() {
       row.append(anchor);
       inquiryAnchors.set(record.message_id, anchor);
       renderLoanInquiryDetails(record.message_id);
+      if (Array.isArray(record.banking_details)) {
+        for (const result of record.banking_details) {
+          row.append(studioViews.bankingDetailsRows(result));
+        }
+      }
       if (Array.isArray(record.transaction_inquiries)) {
         for (const result of record.transaction_inquiries) {
           row.append(studioViews.transactionInquiryRows(result, true));
