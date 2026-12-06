@@ -32,7 +32,7 @@ from .workflows import BankingInput, PreparedSummary, VerifiedApproval, Workflow
 
 _COLLECTING = (TaskStatus.CREATED, TaskStatus.COLLECTING_INFORMATION, TaskStatus.VALIDATING)
 _EDITABLE = (*_COLLECTING, TaskStatus.AWAITING_CONFIRMATION)
-_RESTORED_PENDING = "RESTORED_VALUE_REQUIRES_CLARIFICATION"
+_HISTORICAL_PENDING = "HISTORICAL_VALUE_REQUIRES_CLARIFICATION"
 
 
 def _error(category: ErrorCategory, code: str, message: str) -> BankingError:
@@ -133,19 +133,20 @@ class _BankingWorkflow:
     def _merge_resume(self, task: TaskState, changes: dict) -> TaskState:
         return self._merge(task, changes)
 
-    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges, *, restored=None) -> WorkflowResult:
+    def amend(self, context: WorkflowContext, task: TaskState, changes: TaskChanges) -> WorkflowResult:
         try:
             self._check_task(context, task)
             self._require_editable(task)
             if changes.tool != task.tool:
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMENDMENT", "The amendment does not match this task.")
             values = changes.model_dump(exclude={"tool"}, exclude_none=True)
-            if not restored and not any(getattr(task.data, field) != value for field, value in values.items()):
+            if not any(getattr(task.data, field) != value for field, value in values.items()):
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "NO_MATERIAL_CHANGE", "Supply an editable value to change.")
             draft = self._merge(task, values)
-            pending = [PendingInput(field=field, reason=_RESTORED_PENDING, requires_explicit_replacement=True)
-                       for field, entry in (restored or {}).items() if entry.status == "UNRESOLVED"]
-            draft = draft.model_copy(update={"pending_inputs": [*draft.pending_inputs, *pending]})
+            # Re-evaluate the exact selected values under current banking rules.
+            # Unresolved historical amounts retain their original wording and
+            # therefore still produce normal ambiguity options. A field that was
+            # merely not reached by the old workflow needs no artificial hold.
             return self._advance(context, draft, task)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
@@ -201,9 +202,9 @@ class _BankingWorkflow:
             return result
         held_fields = {item.field for item in hold}
         pending = [item.model_copy(update={"requires_explicit_replacement": True}) if item.field in held_fields else item
-                   for item in result.result.required_inputs if item.reason != _RESTORED_PENDING]
-        # Keep fresh workflow options where available. Keep a separate hold for other restored candidates.
-        resolved_hold = [PendingInput(field=item.field, reason=_RESTORED_PENDING, requires_explicit_replacement=True)
+                   for item in result.result.required_inputs if item.reason != _HISTORICAL_PENDING]
+        # Keep fresh workflow options where available. Keep a separate hold for other historical candidates.
+        resolved_hold = [PendingInput(field=item.field, reason=_HISTORICAL_PENDING, requires_explicit_replacement=True)
                          for item in hold if not any(current.field == item.field for current in pending)]
         proposed = result.proposed_task
         derived = {key: None for field in held_fields for key in self.derived_by_field.get(field, ())}

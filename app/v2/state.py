@@ -15,6 +15,7 @@ from .destination_collection import synthetic_destination_type
 
 TaskRevision = Annotated[int, Field(ge=1)]
 SessionVersion = Annotated[int, Field(ge=0)]
+MODEL_STATE_CHANGE_LIMIT = 12
 
 
 class TaskStatus(StrEnum):
@@ -159,8 +160,8 @@ class TaskStateChange(Contract):
     changes: dict[ParameterName, StateFieldChange] = Field(default_factory=dict)
 
 
-class ParameterHistoryEntry(StateFieldChange):
-    """Temporary read-only compatibility view for existing restore consumers."""
+class HistoricalFieldValue(StateFieldChange):
+    """A transient selected field from the authoritative change log."""
 
     revision: TaskRevision
     request_id: Identifier
@@ -183,16 +184,26 @@ class TaskState(Contract):
     state_changes: list[TaskStateChange] = Field(default_factory=list)
     business_error: Identifier | None = None
 
-    @property
-    def parameter_history(self) -> dict[ParameterName, list[ParameterHistoryEntry]]:
-        """Derived only; no second stored or serialized history."""
-        history = {}
-        for entry in self.state_changes:
-            for field, change in entry.changes.items():
-                history.setdefault(field, []).append(ParameterHistoryEntry(
-                    **change.model_dump(), revision=entry.revision, request_id=entry.request_id,
-                ))
-        return history
+    def latest_field_changes(self) -> dict[ParameterName, StateFieldChange]:
+        """Latest accepted value/status/evidence for each field; not a stored history."""
+        return {field: change for entry in self.state_changes for field, change in entry.changes.items()}
+
+    def model_state_changes(self) -> list[TaskStateChange]:
+        """Bound the model-visible deltas, without truncating the authoritative log."""
+        return [entry for entry in self.state_changes if entry.changes][-MODEL_STATE_CHANGE_LIMIT:]
+
+    def historical_value(self, field: ParameterName, value: Text) -> HistoricalFieldValue | None:
+        """Match a model-selected exact value to a prior visible, accepted field change."""
+        if field not in EDITABLE_PARAMETERS[self.tool] or value is None or value == getattr(self.data, field):
+            return None
+        for entry in reversed(self.model_state_changes()):
+            change = entry.changes.get(field)
+            if change is not None and change.value == value:
+                if change.status not in {"VALIDATED", "UNRESOLVED"}:
+                    return None
+                return HistoricalFieldValue(**change.model_dump(), revision=entry.revision,
+                                            request_id=entry.request_id)
+        return None
 
     def effective_parameters(self) -> dict[str, Text | None]:
         """Fold the accepted deltas, including explicit null invalidations."""

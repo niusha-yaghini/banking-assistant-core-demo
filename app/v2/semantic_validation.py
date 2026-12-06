@@ -1,4 +1,4 @@
-﻿"""Optional current-turn evidence checks. Full intent and approval remain host responsibilities."""
+"""Optional current-turn evidence checks. Full intent and approval remain host responsibilities."""
 
 import re
 
@@ -14,7 +14,8 @@ def validate_current_turn_evidence(request, tool: str, arguments: Contract, task
     if tool == "confirm_task":
         return StructuredError(category=ErrorCategory.CONFIRMATION_FAILURE, code="SEMANTIC_APPROVAL_UNAVAILABLE",
                                message="شواهد مستقل برای تأیید این عملیات در دسترس نیست.")
-    if isinstance(arguments, UpdateTaskInput):
+    amendment = isinstance(arguments, UpdateTaskInput)
+    if amendment:
         arguments = arguments.new_changes(task)
         if arguments.tool == "balance":
             return None
@@ -26,6 +27,12 @@ def validate_current_turn_evidence(request, tool: str, arguments: Contract, task
         if value is not None:
             span = re.escape(literal_key(value))
             if re.search(rf"(?<![\w\u200c]){span}(?![\w\u200c])", message) is None:
+                if amendment and task is not None and (task.session_id, task.customer_id) == (
+                    request.context.session_id, request.context.customer_id
+                ):
+                    historical = task.historical_value(field, value)
+                    if historical and historical.evidence and historical.evidence.value == value:
+                        continue
                 return StructuredError(category=ErrorCategory.INVALID_ARGUMENTS, code="UNSUPPORTED_RAW_EVIDENCE",
                                        message="بخشی از اطلاعات پیشنهادی در پیام فعلی پیدا نشد.")
     return None

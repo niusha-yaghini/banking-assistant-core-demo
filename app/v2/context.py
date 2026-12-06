@@ -86,10 +86,15 @@ class ContextPendingInput(Contract):
     reason: Identifier
 
 
-class ContextParameterVersion(Contract):
-    value: Text
-    revision: TaskRevision
+class ContextFieldChange(Contract):
+    value: Text | None
     status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
+
+
+class ContextStateChange(Contract):
+    revision: TaskRevision
+    status: TaskStatus
+    changes: dict[Identifier, ContextFieldChange]
 
 
 class ContextTask(Contract):
@@ -100,7 +105,7 @@ class ContextTask(Contract):
     eligible_tools: list[Identifier]
     collected_fields: dict[Identifier, Text]
     pending_candidates: dict[Identifier, Text] = Field(default_factory=dict)
-    parameter_history: dict[Identifier, list[ContextParameterVersion]] = Field(default_factory=dict)
+    state_changes: list[ContextStateChange] = Field(default_factory=list)
     alternatives: dict[Identifier, TaskAlternatives] = Field(default_factory=dict)
     business_error: Identifier | None = None
     missing_fields: list[Identifier]
@@ -151,17 +156,15 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
     for task in eligible.values():
         fields = {name: getattr(task.data, name) for name in EDITABLE_PARAMETERS[task.tool]}
         pending = {item.field: item.reason for item in task.pending_inputs}
-        unresolved = set(pending) | {name for name, entries in task.parameter_history.items()
-                                     if entries and entries[-1].status != "VALIDATED"}
+        unresolved = set(pending) | {name for name, change in task.latest_field_changes().items()
+                                     if change.status != "VALIDATED"}
         candidates = {name: value for name, value in fields.items() if value is not None and name in unresolved}
         collected = {name: value for name, value in fields.items() if value is not None and name not in unresolved}
-        history = {}
-        for name, entries in task.parameter_history.items():
-            versions = [ContextParameterVersion(value=item.value, revision=item.revision, status=item.status)
-                        for item in entries[:-1] if item.value is not None
-                        and (item.value, item.status) != (entries[-1].value, entries[-1].status)]
-            if versions:
-                history[name] = versions[-3:]
+        changes = [ContextStateChange(
+            revision=entry.revision, status=entry.status,
+            changes={name: ContextFieldChange(value=change.value, status=change.status)
+                     for name, change in entry.changes.items()},
+        ) for entry in task.model_state_changes()]
         tools = ["update_task", "cancel_task"]
         if task.status != TaskStatus.AWAITING_CONFIRMATION:
             tools.insert(0, task.tool)
@@ -171,7 +174,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         tasks.append(ContextTask(
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
-            pending_candidates=candidates, parameter_history=history,
+            pending_candidates=candidates, state_changes=changes,
             alternatives=(alternatives or {}).get(task.task_id, {}), business_error=task.business_error,
             missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"
                             and (task.tool != "balance" or name != "query_type")
@@ -262,7 +265,7 @@ class AgentContext(Contract):
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
         for task in projection["state"]["tasks"]:
-            for field in ("pending_candidates", "parameter_history", "alternatives", "business_error"):
+            for field in ("pending_candidates", "state_changes", "alternatives", "business_error"):
                 if not task[field]:
                     del task[field]
         if not self.state.recent_references:

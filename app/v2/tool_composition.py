@@ -36,7 +36,7 @@ class _WorkflowTool(BaseTool[InputT, OutputT], Generic[InputT, OutputT]):
     ) -> WorkflowResult:
         invocation = WorkflowContext(request=context, call_id=call_id, new_task_id=new_task_id)
         try:
-            payload = arguments.model_dump() if isinstance(arguments, self.input_model) else arguments
+            payload = arguments.model_dump(exclude_unset=True) if isinstance(arguments, self.input_model) else arguments
             validated = self.validate_arguments(payload)
         except ValidationError:
             return _invalid(invocation, self.name, ErrorCategory.INVALID_ARGUMENTS,
@@ -89,12 +89,12 @@ class _TaskTool(_WorkflowTool[InputT, TaskActionResultData], Generic[InputT]):
         workflow = next(item for item in self.workflows if item.tool == task.tool)
         if self.action == "amend":
             try:
-                changes, restored = arguments.amendment(task)
+                changes = arguments.amendment(task)
             except ValueError:
                 return _invalid(context, self.name, ErrorCategory.INVALID_ARGUMENTS,
-                                "INVALID_AMENDMENT_PARAMETERS", "Invalid parameters or historical revision.")
+                                "INVALID_AMENDMENT_PARAMETERS", "Invalid amendment parameters.")
             result = (workflow.clarify_alternative(context, task, arguments.clarify) if arguments.clarify
-                      else workflow.amend(context, task, changes, restored=restored))
+                      else workflow.amend(context, task, changes))
         elif self.action == "cancel":
             result = workflow.cancel(context, task)
         else:

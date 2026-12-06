@@ -52,8 +52,9 @@ class TransferFields(Contract):
     )
     recipient: Text | None = Field(
         default=None,
-        description="Identifying recipient or destination. Preserve exact personal names, identifiers, and "
-        "card or account qualifiers that identify the destination.",
+        description="Identifying recipient or destination. Include the destination type qualifier with the name "
+        "when the request specifies a card or account; do not move that qualifier into transfer_method. "
+        "Preserve exact identifiers and model-visible historical reference values.",
     )
     transfer_method: TransferMethod | None = Field(
         default=None,
@@ -154,10 +155,8 @@ _TASK_CHANGE_MODELS = {
 class UpdateTaskInput(Contract):
     task_id: Identifier = Field(description="Exact targeted task ID from State for the requested correction.")
     changes: ParameterChanges | None = Field(
-        default=None, description="Object of explicitly changed established parameters only. Omit unchanged fields and do not include a tool discriminator. Not for structured field selections.",
-    )
-    restore: dict[ParameterName, TaskRevision] | None = Field(
-        default=None, description="Map editable parameters to explicitly selected historical revisions on this task.",
+        default=None, description="Object of explicitly changed fields, including exact prior values selected from the task state_changes. "
+        "Use the values themselves, not revision numbers. Omit unchanged fields and any tool discriminator. Not for structured field selections.",
     )
     clarify: ParameterName | None = Field(
         default=None, description="Offer current alternatives for this parameter when the intended choice is unclear.",
@@ -166,14 +165,12 @@ class UpdateTaskInput(Contract):
     @model_validator(mode="after")
     def require_change(self):
         changes = self.new_values()
-        if self.clarify and (changes or self.restore):
-            raise ValueError("Clarify a parameter separately from changing or restoring it.")
-        if not changes and not self.restore and not self.clarify:
-            raise ValueError("Provide at least one change or restoration.")
+        if self.clarify and changes:
+            raise ValueError("Clarify a parameter separately from changing it.")
+        if not changes and not self.clarify:
+            raise ValueError("Provide at least one change or clarification.")
         if any(value is None for value in changes.values()):
             raise ValueError("Supply non-null values for changed parameters.")
-        if changes.keys() & (self.restore or {}).keys():
-            raise ValueError("A parameter cannot be changed and restored together.")
         return self
 
     def new_values(self):
@@ -182,20 +179,17 @@ class UpdateTaskInput(Contract):
     def new_changes(self, task: TaskState):
         return _TASK_CHANGE_MODELS[task.tool].model_validate({"tool": task.tool, **self.new_values()})
 
+    def historical_values(self, task: TaskState):
+        """Internal provenance lookup; intelligence supplies values, not revision identifiers."""
+        return {field: entry for field, value in self.new_values().items()
+                if (entry := task.historical_value(field, value)) is not None}
+
     def amendment(self, task: TaskState):
         values = self.new_values()
-        fields = values.keys() | (self.restore or {}).keys() | ({self.clarify} if self.clarify else set())
+        fields = values.keys() | ({self.clarify} if self.clarify else set())
         if fields - set(EDITABLE_PARAMETERS[task.tool]):
             raise ValueError("Unsupported task parameter.")
-        restored = {}
-        for field, revision in (self.restore or {}).items():
-            entries = task.parameter_history.get(field, [])
-            entry = next((item for item in entries[:-1] if item.revision == revision), None)
-            if entry is None or entry.value is None or entry.status not in {"VALIDATED", "UNRESOLVED"}:
-                raise ValueError("Historical parameter is unavailable for restoration.")
-            restored[field] = entry
-        values.update({field: entry.value for field, entry in restored.items()})
-        return _TASK_CHANGE_MODELS[task.tool].model_validate({"tool": task.tool, **values}), restored
+        return self.new_changes(task)
 
 
 class TaskReferenceInput(Contract):
@@ -438,8 +432,9 @@ def initial_registry() -> ToolRegistry:
                  "debt, list or count paid or unpaid installments, or read an installment's amount and due date. "
                  "Use for requests for information and bound loan_inquiry field selections, never for a payment.",
                  LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read", capability_label="استعلام وام و اقساط")),
-        BaseTool("update_task", "Propose an explicit correction to an established value in the targeted task. Use the "
-                 "original banking tool to fill missing fields, resolve pending clarifications, or process any structured "
+        BaseTool("update_task", "Propose a correction to an established value, or return to an explicitly requested prior "
+                 "value from the targeted task state_changes, even if that prior value was unresolved. Put exact values "
+                 "in changes. Use the original banking tool for ordinary pending-field completion or a structured "
                  "field_selection. Never use update_task for a structured field_selection.",
                  UpdateTaskInput, TaskActionResultData, ToolMetadata("task_management")),
         BaseTool("confirm_task", "Propose confirmation of the targeted task after explicit user approval of its "

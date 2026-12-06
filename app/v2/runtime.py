@@ -106,7 +106,7 @@ class AgentRuntime:
             started = perf_counter()
             try:
                 chat, history = self.stores.history(context)
-                references = recent_references(state, history) if state is not None else ()
+                references = recent_references(state, self.bank, context) if state is not None else ()
                 alternatives = {
                     task.task_id: task_alternatives(self.bank, context, task)
                     for task in state.tasks if task.status in EDITABLE and task.status != Status.AWAITING_CONFIRMATION
@@ -280,7 +280,7 @@ class AgentRuntime:
                         method_unresolved = "transfer_method" in unresolved
                         limit_blocked = result.result.error is not None and result.result.error.code == "TRANSFER_LIMIT"
                         amendment_keeps_hold = (had_method_hold and call.name == "update_task"
-                                                and "transfer_method" not in (args.new_values() | (args.restore or {})))
+                                                and "transfer_method" not in args.new_values())
                         if (amendment_keeps_hold
                                 or task is not None and task.tool == "money_transfer" and method_unresolved
                                 and (had_method_hold or limit_blocked
@@ -313,7 +313,7 @@ class AgentRuntime:
                     if result is not None:
                         state = apply_transition(
                             state, task, result, context, message_id, self.clock(), new_task_id=new_id,
-                            restored=args.restore if call.name == "update_task" else None,
+                            historical=args.historical_values(task) if call.name == "update_task" else None,
                         )
                 except Exception:
                     result = None

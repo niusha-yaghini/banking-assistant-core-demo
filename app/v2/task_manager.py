@@ -40,7 +40,7 @@ def preflight(state, calls, registry):
             args = tool.validate_arguments(call.arguments)
         except ValidationError as failure:
             fields = ", ".join(".".join(str(part) for part in item["loc"] if isinstance(part, int)
-                                       or part in {"task_id", "changes", "restore"})
+                                       or part in {"task_id", "changes", "clarify"})
                                or "arguments" for item in failure.errors()[:3])
             yield call, None, None, error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_ARGUMENTS",
                                           f"اطلاعات ابزار نامعتبر است. ({fields})" if call.name == "update_task"
@@ -66,12 +66,12 @@ def preflight(state, calls, registry):
                 args.amendment(task)
             except ValueError:
                 issue = error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMENDMENT_PARAMETERS",
-                              "پارامتر یا نسخهٔ تاریخی برای این کار معتبر نیست.")
+                              "پارامتر انتخاب‌شده برای این کار معتبر نیست.")
         yield call, args, task, issue
 
 
-def _state_change(previous, proposed, result, context, revision, restored):
-    history = previous.parameter_history if previous else {}
+def _state_change(previous, proposed, result, context, revision, historical):
+    latest_fields = previous.latest_field_changes() if previous else {}
     changes = {}
     pending = {item.field: item.reason for item in proposed.pending_inputs}
     resolutions = {item.field: item for item in result.reference_resolutions}
@@ -83,10 +83,11 @@ def _state_change(previous, proposed, result, context, revision, restored):
     for field in EDITABLE_PARAMETERS[proposed.tool]:
         value = getattr(proposed.data, field)
         evidence = proposed.evidence.get(field)
-        entries = history.get(field, [])
-        latest = entries[-1] if entries else None
-        source_revision = next((item.revision for item in entries
-                                if item.revision == restored.get(field) and item.value == value), None)
+        latest = latest_fields.get(field)
+        origin = historical.get(field)
+        source_revision = (origin.revision if origin and origin.value == value and (
+            evidence is None or (evidence.source == "context" and evidence.origin_turn == origin.request_id)
+        ) else None)
         if value is None:
             if (not latest or latest.value is None) and (previous is None or getattr(previous.data, field) is None):
                 continue
@@ -109,7 +110,7 @@ def _state_change(previous, proposed, result, context, revision, restored):
             status = latest.status
         else:
             status = "UNRESOLVED"
-        if source_revision is None and latest and (latest.value, latest.status) == (value, status):
+        if source_revision is None and latest and (latest.value, latest.status, latest.evidence) == (value, status, evidence):
             continue
         changes[field] = StateFieldChange(
             value=value, status=status, evidence=evidence, restored_from_revision=source_revision,
@@ -119,7 +120,7 @@ def _state_change(previous, proposed, result, context, revision, restored):
     )]
 
 
-def apply_transition(state, previous, result, context, message_id, now, *, new_task_id=None, restored=None):
+def apply_transition(state, previous, result, context, message_id, now, *, new_task_id=None, historical=None):
     proposed = result.proposed_task
     if proposed is None:
         return state
@@ -163,7 +164,7 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
             raise ValueError("Inconsistent financial outcome.")
     elif proposed.execution is not None:
         raise ValueError("Unexpected execution outcome.")
-    if proposed == previous and not restored:
+    if proposed == previous and not historical:
         return state
     revision = expected + 1 if expected is not None else 1
     binding = None
@@ -173,7 +174,7 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
             task_id=proposed.task_id, task_revision=revision, assistant_message_id=message_id,
             prepared_operation=summary.operation, presented_at=now, expires_at=now + timedelta(minutes=10),
         )
-    changes = _state_change(previous, proposed, result, context, revision, restored or {})
+    changes = _state_change(previous, proposed, result, context, revision, historical or {})
     updated = with_task(proposed, revision=revision, confirmation=binding, state_changes=changes)
     focus = state.focus
     if focus and focus.task_id == updated.task_id:

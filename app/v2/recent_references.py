@@ -1,18 +1,17 @@
-"""Request-scoped references derived from committed successful banking results."""
+"""Bounded, request-scoped references projected from committed State, never from text intent rules."""
 
-import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from .amount_normalization import normalize_amount
-from .banking import TransferExecutionArguments, transfer_source_type
-from .persian_text import EvidenceSpan, reference_key
+from .banking import BankingError, transfer_source_type
+from .banking_models import Card
+from .destination_collection import contains_private_destination_number
 from .reference_resolution import (
     loan_references, matching_references, recipient_candidates, scoped_installment_candidates, source_candidates,
 )
-from .state import FieldEvidence
+from .state import FieldEvidence, TaskStatus
 from .tools import LoanInquiryInput
-from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
+from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
 
 
 HISTORY_LIMIT = 32
@@ -28,164 +27,238 @@ class RecentReference:
     role: str
     tool: str
     turn: str
+    group: str
+    task_status: str
+    value_status: str
     parent: str | None = None
 
     def model_view(self, index):
         item = {"type": self.kind, "value": self.model_value(index), "label": self.label,
-                "role": self.role, "tool": self.tool}
+                "role": self.role, "tool": self.tool, "group": self.group,
+                "task_status": self.task_status, "value_status": self.value_status}
         if self.parent:
             item["loan"] = self.parent
         return item
 
     def model_value(self, index):
+        # Do not expose private destination identifiers as reusable model-facing IDs.
         return f"ref_{index + 1}" if self.kind in {"beneficiary", "destination"} else self.value
 
 
-def _task_references(task, record):
-    data = task.data
-    def item(kind, value, role, label=None, parent=None):
-        if value:
-            safe_label = label if label and len(label) <= 80 and not re.search(r"\d", label) else None
-            if kind in {"beneficiary", "destination"}:
-                safe_label = safe_label if safe_label and not safe_label.startswith("SYN-") else "گیرندهٔ ثبت‌شده"
-            yield RecentReference(kind, value, safe_label or (value if kind not in {"beneficiary", "destination"}
-                                                               else "گیرندهٔ ثبت‌شده"),
-                                  role, task.tool, record.request_id, parent)
-
-    if task.tool == "balance":
-        value = getattr(record.result.data, "balance", None) or record.result.data
-        card = data.source_type == "card"
-        yield from item("card" if card else "account", data.resolved_card_id if card else data.resolved_account_id,
-                        "source", getattr(value, "source_label", None))
-    if task.tool in {"installment_payment", "loan_inquiry"}:
-        yield from item("loan", data.resolved_loan_id, "loan", data.loan_reference)
-        yield from item("installment", data.resolved_installment_id, "installment", data.installment_reference,
-                        data.resolved_loan_id)
-    operation = task.prepared_operation
-    if not operation:
-        return
-    args = operation.arguments
-    card = args.source_card_id
-    yield from item("card" if card else "account", card or args.source_account_id, "source",
-                    getattr(data, "source", None) or getattr(data, "source_reference", None))
-    if isinstance(args, TransferExecutionArguments):
-        yield from item("beneficiary", args.destination_id, "recipient", data.recipient)
-        yield from item("destination", args.destination_reference_id, "recipient", data.recipient)
-        yield from item("amount", data.amount, "amount")
-        yield from item("method", args.method, "transfer_method")
+_FIELDS = {
+    "source": {"account", "card"}, "source_reference": {"account", "card"},
+    "recipient": {"beneficiary", "destination"}, "loan_reference": {"loan"},
+    "installment_reference": {"installment"}, "amount": {"amount"}, "transfer_method": {"method"},
+}
 
 
-def recent_references(state, history):
-    tasks = {item.task_id: item for item in state.tasks if item.status == "COMPLETED"}
-    found = {}
-    for record in reversed(history[-HISTORY_LIMIT:]):
-        task = tasks.get(record.task_id)
-        if (task is None or record.session_id != state.session_id or record.result is None
-                or record.result.status != "COMPLETED" or record.call_status != "PROCESSED"):
+def _scoped_task(task, scope):
+    return (task.session_id, task.customer_id) == (scope.session_id, scope.customer_id)
+
+
+def _unique(raw, candidates, **options):
+    if raw is None:
+        return None
+    matches = matching_references(raw, candidates, **options)
+    if len(matches) != 1:
+        return None
+    candidate = next(iter(matches.values()))[0]
+    return candidate if candidate.selectable else None
+
+
+def recent_references(state, bank, scope):
+    """Derive a bounded reference view of completed/cancelled tasks from State.
+
+    This is not a second memory store. Bank reads are scoped, lazily cached for this
+    projection, and used only to establish current canonical identity/labels.
+    No terminal task ID, old prepared operation, authorization, or execution key is exposed.
+    """
+    if (state.session_id, state.customer_id) != (scope.session_id, scope.customer_id):
+        return ()
+    cache = {}
+
+    def candidates(kind, parent=None):
+        key = (kind, parent)
+        if key not in cache:
+            try:
+                if kind in {"account", "card", "funding"}:
+                    if ("funding", None) not in cache:
+                        cache[("funding", None)] = source_candidates(bank, scope, None, linked_cards=True)
+                    cache[key] = [item for item in cache[("funding", None)] if kind == "funding" or (
+                        isinstance(item.record, Card) == (kind == "card")
+                    )]
+                elif kind == "recipient":
+                    cache[key] = recipient_candidates(bank, scope)
+                elif kind == "loan":
+                    cache[key] = loan_references(bank.get_customer_loans(scope), read_only=True)
+                else:
+                    cache[key] = scoped_installment_candidates(bank, scope, parent, read_only=True) or []
+            except BankingError:
+                cache[key] = []
+        return cache[key]
+
+    found = []
+    group_number = 0
+    for task in reversed(state.tasks[-HISTORY_LIMIT:]):
+        if (task.status not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED}
+                or not _scoped_task(task, scope) or not task.state_changes):
             continue
-        for item in _task_references(task, record):
-            found.setdefault((item.kind, item.role, item.value, item.parent), item)
-            if len(found) == REFERENCE_LIMIT:
-                return tuple(found.values())
-    return tuple(found.values())
+        data = task.data
+        latest = task.latest_field_changes()
+        group_number += 1
+        group = f"history_{group_number}"
+        terminal_turn = task.state_changes[-1].request_id
+        items = []
+
+        def accepted(field):
+            change = latest.get(field)
+            if (change is None or change.value is None or change.value != getattr(data, field, None)
+                    or change.status not in {"VALIDATED", "UNRESOLVED"}):
+                return None
+            if change.status != "VALIDATED" and (change.evidence is None or change.evidence.value != change.value):
+                return None
+            return change
+
+        def add(kind, value, label, role, field, parent=None, *, validated=False):
+            if not value:
+                return
+            change = accepted(field)
+            if not validated and change is None:
+                return
+            # Labels come from scoped resources or accepted raw amount/method values.
+            if not label or contains_private_destination_number(label):
+                label = value if kind not in {"beneficiary", "destination"} else "گیرندهٔ ثبت‌شده"
+            if contains_private_destination_number(label):
+                return
+            status = "VALIDATED" if validated else change.status
+            items.append(RecentReference(kind, value, label, role, task.tool, terminal_turn,
+                                         group, str(task.status), status, parent))
+
+        def funding(raw, field, kind="funding", *, validated=False):
+            if not raw or (not validated and accepted(field) is None):
+                return
+            target = _unique(raw, candidates(kind), source_type=None if kind == "funding" else kind)
+            if target is not None:
+                actual_kind = "card" if isinstance(target.record, Card) else "account"
+                add(actual_kind, target.identifier, target.label, "source", field, validated=validated)
+
+        if task.tool == "balance":
+            if task.status == TaskStatus.COMPLETED:
+                card = data.source_type == "card"
+                funding(data.resolved_card_id if card else data.resolved_account_id,
+                        "source_reference", "card" if card else "account", validated=True)
+        elif task.tool in {"loan_inquiry", "installment_payment"}:
+            loan_raw = data.resolved_loan_id or (data.loan_reference if accepted("loan_reference") else None)
+            loan = _unique(loan_raw, candidates("loan"))
+            if loan is not None:
+                add("loan", loan.identifier, loan.label, "loan", "loan_reference",
+                    validated=data.resolved_loan_id == loan.identifier)
+                installment_raw = data.resolved_installment_id or (
+                    data.installment_reference if accepted("installment_reference") else None
+                )
+                installment = _unique(installment_raw, candidates("installment", loan.identifier))
+                if installment is not None:
+                    add("installment", installment.identifier, installment.label, "installment",
+                        "installment_reference", loan.identifier,
+                        validated=data.resolved_installment_id == installment.identifier)
+            if task.tool == "installment_payment":
+                # Preserve the selected card/account, not just its linked account balance.
+                funding(data.source_reference, "source_reference")
+        elif task.tool == "money_transfer":
+            add("amount", data.amount, data.amount, "amount", "amount")
+            method = accepted("transfer_method")
+            if method is not None and method.status == "VALIDATED":
+                add("method", data.transfer_method, data.transfer_method, "transfer_method", "transfer_method")
+            if data.destination_collection is None and (accepted("recipient") or data.resolved_destination_reference_id):
+                raw = data.resolved_destination_reference_id or data.recipient
+                target = _unique(raw, candidates("recipient"), qualified_recipient=True)
+                if target is not None:
+                    kind = "destination" if target.registered_destination is not None else "beneficiary"
+                    add(kind, target.identifier, target.label, "recipient", "recipient",
+                        validated=data.resolved_destination_reference_id == target.identifier)
+            funding(data.source, "source", transfer_source_type(data.transfer_method) if data.transfer_method else "funding")
+        # Keep each historical operation together where possible; do not silently mix groups.
+        if len(found) + len(items) > REFERENCE_LIMIT:
+            break
+        found.extend(items)
+        if len(found) == REFERENCE_LIMIT:
+            break
+    return tuple(found)
 
 
-_NOUNS = {"حساب": "account", "کارت": "card", "گیرنده": "beneficiary", "مقصد": "destination",
-          "وام": "loan", "قسط": "installment", "مبلغ": "amount", "روش": "method"}
-_FIELDS = {"source": {"account", "card"}, "source_reference": {"account", "card"},
-           "recipient": {"beneficiary", "destination"}, "loan_reference": {"loan"},
-           "installment_reference": {"installment"}, "amount": {"amount"}, "transfer_method": {"method"}}
-_NOUN_PATTERN = "|".join(_NOUNS)
-_POINTER = re.compile(
-    rf"(?<![\w\u200c])(?:(?P<role>از|به|با)[\s\u200c]+)?"
-    rf"(?:(?:همین|همون|همان)[\s\u200c]+(?P<current>{_NOUN_PATTERN})|"
-    rf"(?P<previous>{_NOUN_PATTERN})[\s\u200c]+قبلی)(?![\w\u200c])"
-)
-_LETTERS = str.maketrans("يك", "یک")
-_CONFLICT = re.compile(
-    r"(?<!\w)(?:نه|ولی|اما|اگر|اگه|نکن|نزن|نفرست|نده|نمی\s?خوا\w*|به جای|به جاش)(?!\w)"
-)
+def _read_only(args, task):
+    return isinstance(args, LoanInquiryInput) or getattr(args, "tool", None) == "loan_inquiry" or (
+        task is not None and task.tool == "loan_inquiry"
+    )
 
 
-def contextual_pointer(message, field):
-    kinds = _FIELDS.get(field, ())
-    return [(match, kind) for match in _POINTER.finditer(message.translate(_LETTERS))
-            if (kind := _NOUNS[match["current"] or match["previous"]]) in kinds]
+def _target_candidates(bank, scope, args, task, field, item):
+    """Resolve identity in the requested operation's current, compatible scope."""
+    if item.kind in {"account", "card"}:
+        expected = getattr(args, "source_type", None)
+        if expected is None and task is not None:
+            expected = getattr(task.data, "source_type", None)
+        if expected not in (None, item.kind):
+            return None, "context_reference_type_conflict"
+        if field == "source":
+            method = getattr(args, "transfer_method", None) or (
+                getattr(task.data, "transfer_method", None) if task is not None else None
+            )
+            if method and transfer_source_type(method) != item.kind:
+                return None, "context_reference_type_conflict"
+        return source_candidates(bank, scope, item.kind, linked_cards=True), None
+    if item.kind in {"beneficiary", "destination"}:
+        return recipient_candidates(bank, scope), None
+    if item.kind == "loan":
+        return loan_references(bank.get_customer_loans(scope), read_only=_read_only(args, task)), None
+    if item.kind == "installment":
+        parent = getattr(args, "loan_reference", None) or (
+            getattr(task.data, "loan_reference", None) if task is not None else None
+        )
+        read_only = _read_only(args, task)
+        if parent is None and not read_only:
+            return None, "context_loan_scope_required"
+        scoped = scoped_installment_candidates(bank, scope, parent, read_only=read_only)
+        if scoped is None:
+            return None, "context_loan_scope_required"
+        return [candidate for candidate in scoped if candidate.record.loan_id == item.parent], None
+    return None, None
 
 
 def ground_contextual_argument(request, args, task, field, proposed):
-    pointers = contextual_pointer(request.message, field)
-    if not pointers:
-        return None, None, None
+    """Validate the model's explicit value selection, not the wording of its user request.
+
+    Equal value selections have the same executable identity; choose the newest matching
+    provenance. Never infer a field, select a different value, or revive a terminal task.
+    """
     current = active_references.get()
     if current is None or current[0] != request.context:
-        return None, None, "context_reference_unavailable"
+        return None, None, None
     _, references, bank = current
-    if len(pointers) != 1 or _CONFLICT.search(reference_key(request.message)) or any(
-        mark in request.message for mark in '«»"'
-    ):
-        return None, None, "context_reference_conflict"
-    match, kind = pointers[0]
-    role = match["role"]
-    if ((field == "source" and role != "از") or (field == "source_reference" and role in {"به", "با"})
-            or (field == "recipient" and role in {"از", "با"})):
+    matches = [(index, item) for index, item in enumerate(references)
+               if proposed in {item.model_value(index), item.value}]
+    if not matches:
+        if isinstance(proposed, str) and proposed.startswith("ref_") and proposed[4:].isdigit():
+            return None, None, "context_reference_unavailable"
+        return None, None, None
+    compatible = [item for _, item in matches if item.kind in _FIELDS.get(field, ())]
+    if not compatible:
         return None, None, "context_reference_role_conflict"
-    if field == "transfer_method":
-        if task and any(item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs):
-            return None, None, "context_method_reaffirmation_required"
-        if any(transfer_method_span(request.message, method, awaiting=False, amendment=False)[0]
-               for method in METHOD_LABELS):
-            return None, None, "context_reference_conflict"
-    parent = getattr(args, "loan_reference", None) or (getattr(task.data, "loan_reference", None) if task else None)
-    if kind in {"account", "card"}:
-        source_type = getattr(args, "source_type", None)
-        method = getattr(args, "transfer_method", None) or (getattr(task.data, "transfer_method", None) if task else None)
-        if source_type not in (None, kind) or (field == "source" and method and transfer_source_type(method) != kind):
-            return None, None, "context_reference_type_conflict"
-        opposite = "کارت" if kind == "account" else "حساب"
-        if field == "source" and re.search(r"(?<!\w)از " + opposite + r"(?!\w)", reference_key(request.message)):
-            return None, None, "context_reference_type_conflict"
-        candidates = source_candidates(bank, request.context, kind, linked_cards=True)
-    elif kind in {"beneficiary", "destination"}:
-        candidates = recipient_candidates(bank, request.context)
-    elif kind == "loan":
-        candidates = loan_references(bank.get_customer_loans(request.context), read_only=isinstance(args, LoanInquiryInput))
-    elif kind == "installment":
-        candidates = scoped_installment_candidates(bank, request.context, parent,
-                                                   read_only=isinstance(args, LoanInquiryInput))
-        if parent is None or candidates is None:
-            return None, None, "context_loan_scope_required"
-    else:
-        candidates = None
-    compatible = [(index, item) for index, item in enumerate(references) if item.kind == kind]
-    if kind == "installment":
-        ids = {item.identifier for item in candidates}
-        compatible = [(index, item) for index, item in compatible if item.value in ids]
-    if len(compatible) != 1:
-        reason = "context_reference_ambiguous" if compatible else "context_reference_unavailable"
-        return None, None, reason
-    index, item = compatible[0]
-    if candidates is not None:
-        target = next((candidate for candidate in candidates if candidate.identifier == item.value and candidate.selectable), None)
+    if field == "transfer_method" and task and any(
+        item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
+    ):
+        return None, None, "context_method_reaffirmation_required"
+    item = compatible[0]
+    if item.kind not in {"amount", "method"}:
+        try:
+            candidates, reason = _target_candidates(bank, request.context, args, task, field, item)
+        except BankingError:
+            return None, None, "context_reference_unavailable"
+        if reason:
+            return None, None, reason
+        target = next((candidate for candidate in candidates or ()
+                       if candidate.identifier == item.value and candidate.selectable), None)
         if target is None:
             return None, None, "context_reference_ineligible"
-        current_text = reference_key(request.message)
-        if any(re.search(r"(?<!\w)" + re.escape(reference_key(candidate.label)) + r"(?!\w)", current_text)
-               for candidate in candidates if candidate.identifier != target.identifier):
-            return None, None, "context_reference_conflict"
-        matches = matching_references(proposed, candidates, source_type=kind if kind in {"account", "card"} else None,
-                                      qualified_recipient=field == "recipient")
-        equivalent = proposed == item.model_value(index) or set(matches) == {item.value}
-    elif kind == "amount":
-        if re.search(r"\d|ریال|تومان|تومن", reference_key(request.message)):
-            return None, None, "context_reference_conflict"
-        old, new = normalize_amount(item.value), normalize_amount(proposed)
-        equivalent = old.status == new.status == "RESOLVED" and old.amount_rial == new.amount_rial
-    else:
-        equivalent = proposed == item.value
-    if not equivalent:
-        return None, None, "context_reference_proposal_mismatch"
-    original = request.message[match.start():match.end()]
-    span = EvidenceSpan(match.start(), match.end(), original, "historical_context")
-    return FieldEvidence(value=item.value, original=original, request_id=request.context.request_id,
-                         source="context", origin_turn=item.turn), span, "matched"
+    return FieldEvidence(value=item.value, original=request.message, request_id=request.context.request_id,
+                         source="context", origin_turn=item.turn), None, "matched"

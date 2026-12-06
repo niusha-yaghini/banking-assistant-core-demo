@@ -317,7 +317,7 @@ const studioViews = (() => {
             ["Task", task.task_id], ["Revision", task.revision],
             ["Eligible tools", task.eligible_tools?.join(", ") || unavailable],
             ["Collected values", task.collected_fields ?? {}], ["Missing", task.missing_fields?.join(", ") || "None"],
-            ["Pending candidates", task.pending_candidates ?? {}], ["Parameter history", task.parameter_history ?? {}],
+            ["Pending candidates", task.pending_candidates ?? {}], ["State changes (model view)", task.state_changes ?? []],
             ["Alternatives", task.alternatives ?? {}], ["Business rejection", task.business_error ?? "—"],
             ["Unresolved", task.unresolved_fields?.join(", ") || "None"],
             ["Awaiting", task.pending_inputs?.map((item) => item.field + " · " + item.reason).join(", ")
@@ -328,8 +328,8 @@ const studioViews = (() => {
       else stateBody.append(empty("No projected tasks."));
       if (state.focus) stateBody.append(table(null, Object.entries(state.focus)));
       if (state.recent_references?.length) stateBody.append(detail("Recent references",
-        table(["Type", "Value", "Label", "Role", "Origin tool", "Loan scope", "Committed turn"], state.recent_references.map((item, index) =>
-          [item.type, item.value, item.label, item.role, item.tool, item.loan ?? "—", referenceOrigins[index] ?? "—"]))));
+        table(["Group", "Type", "Value", "Label", "Role", "Origin tool", "Task status", "Value status", "Loan scope", "Committed turn"], state.recent_references.map((item, index) =>
+          [item.group ?? "—", item.type, item.value, item.label, item.role, item.tool, item.task_status ?? "—", item.value_status ?? "—", item.loan ?? "—", referenceOrigins[index] ?? "—"]))));
       if (state.selected_interaction) {
         stateBody.append(node("h4", "Selected interaction"), table(null, Object.entries(state.selected_interaction)));
       }
