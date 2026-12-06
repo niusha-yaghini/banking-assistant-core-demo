@@ -16,7 +16,7 @@ from .contracts import (
 )
 from .intelligence import ToolDefinition
 from .state import ParameterName, PendingInput, TaskRevision, TaskState
-from .transaction_history import TransactionInquiryFields, TransactionInquiryResultData
+from .transaction_history import TransactionInquiryFields, TransactionInquiryResultData, TransactionQuery
 
 if TYPE_CHECKING:
     from .workflows import VerifiedApproval, WorkflowResult
@@ -132,8 +132,23 @@ class LoanInquiryInput(LoanInquiryFields, BusinessTaskInput):
 
 
 class TransactionInquiryInput(TransactionInquiryFields, BusinessTaskInput):
+    query_type: Literal[TransactionQuery, "DECLINE_INQUIRY"] | None = Field(
+        default=None, description="Explicit result shape. Use LIST_WITH_TOTAL for income/spending reports. "
+        "Omit when only a time filter is stated and transaction intent is unclear; this requests clarification. "
+        "For pending TRANSACTION_INTENT_CONFIRMATION use LIST on acceptance or DECLINE_INQUIRY on refusal, "
+        "with the exact task_id. DECLINE_INQUIRY is a response to that question, not a query type.",
+    )
     clarify: Literal["query_type", "source_type", "source_reference", "period", "days", "start_date", "end_date",
                      "date_calendar", "direction", "min_amount", "max_amount"] | None = Field(default=None, description=_CLARIFY)
+
+    @model_validator(mode="after")
+    def check_inquiry_decline(self):
+        if self.query_type == "DECLINE_INQUIRY" and (
+            self.task_id is None or self.clarify is not None
+            or self.parameter_values() != {"query_type": "DECLINE_INQUIRY"}
+        ):
+            raise ValueError("Declining an inquiry requires only its exact task ID and decline choice.")
+        return self
 
 
 class BalanceInput(BalanceFields, BusinessTaskInput):

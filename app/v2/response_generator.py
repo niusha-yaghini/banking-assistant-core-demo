@@ -10,7 +10,7 @@ from .reference_resolution import generic_source_type, recipient_name_and_qualif
 from .state import BalanceTaskData, TaskStatus, TransferTaskData
 from .tools import BalanceResultData, ConversationResultData, LoanInquiryResultData, ToolResultStatus
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
-from .transaction_history import TransactionInquiryResultData
+from .transaction_history import PERIOD_LABELS, TransactionInquiryResultData
 from .workflows import CONVERSATION_OPENINGS
 
 
@@ -42,8 +42,10 @@ _BANKING_ERRORS = {
 
 
 _TRANSACTION_QUESTIONS = {
+    "TRANSACTION_INTENT_CONFIRMATION": "منظورتان مشاهده فهرست تراکنش‌هاست؟",
     "LATEST_TRANSACTION_SCOPE": "آخرین تراکنش کدام کارت یا حساب را می‌خواهید؟",
     "TRANSACTION_SCOPE_REQUIRED": "تراکنش‌های کدام حساب یا کارت را می‌خواهید؟",
+    "TRANSACTION_REPORT_SCOPE": "حساب موردنظر را انتخاب کنید یا گزینهٔ در کل را بزنید.",
     "TRANSACTION_SCOPE_CONFLICT": "لطفاً حساب، کارت یا همه تراکنش‌ها را مشخص کنید.",
     "TRANSACTION_PERIOD_REQUIRED": "تراکنش‌های کدام بازه زمانی را می‌خواهید؟",
     "TRANSACTION_DAYS_REQUIRED": "تراکنش‌های چند روز اخیر را می‌خواهید؟",
@@ -363,6 +365,22 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                 task = workflow.proposed_task
                 if task and task.tool == "transaction_inquiry" and pending.reason in _TRANSACTION_QUESTIONS:
                     question = _TRANSACTION_QUESTIONS[pending.reason]
+                    if pending.reason == "TRANSACTION_INTENT_CONFIRMATION":
+                        period = PERIOD_LABELS.get(task.data.period)
+                        if task.data.period == "ROLLING_DAYS" and task.data.days is not None:
+                            period = f"{task.data.days} روز اخیر"
+                        if period:
+                            question = f"منظورتان مشاهده فهرست تراکنش‌های {period} است؟"
+                    if pending.reason in {"TRANSACTION_SCOPE_REQUIRED", "LATEST_TRANSACTION_SCOPE"}:
+                        kind = task.data.source_type or generic_source_type(task.data.source_reference)
+                        resource = "حساب" if kind == "account" else "کارت"
+                        question = (f"آخرین تراکنش کدام {resource} را می‌خواهید؟" if pending.reason == "LATEST_TRANSACTION_SCOPE" else
+                                    f"تراکنش‌های کدام {resource} را می‌خواهید؟")
+                    if pending.reason == "TRANSACTION_REPORT_SCOPE":
+                        direction = task.data.direction
+                        resource = "کارت" if task.data.source_type == "card" else "حساب"
+                        question = (f"واریزی‌های کدام {resource} را می‌خواهید؟" if direction == "CREDIT" else
+                                    f"برداشت‌های کدام {resource} را می‌خواهید؟")
                     if pending.reason == "TRANSACTION_DATE_REQUIRED":
                         question = "لطفاً تاریخ شروع را وارد کنید." if pending.field == "start_date" else "لطفاً تاریخ پایان را وارد کنید."
                 elif task and task.tool == "transaction_inquiry" and pending.field == "source_reference" and pending.reason in {"NO_MATCH", "AMBIGUOUS_REFERENCE", "INELIGIBLE_REFERENCE", "MISSING_REFERENCE"}:
@@ -422,7 +440,10 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             lines.append(_loan_inquiry_response(inquiry))
         elif result.status == ToolResultStatus.CANCELLED:
             rendered_outcomes.append("cancelled_task")
-            lines.append("کار لغو شد.")
+            if result.tool == "transaction_inquiry" and task and task.data.query_type is None:
+                lines.append("باشه، چه اطلاعاتی می‌خواهید؟")
+            else:
+                lines.append("کار لغو شد.")
         elif result.error is not None:
             rendered_outcomes.append(result.error.code)
             if any(item.field == "recipient" and item.status == "INELIGIBLE_REFERENCE"

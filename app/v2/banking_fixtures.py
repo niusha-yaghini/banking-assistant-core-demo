@@ -60,7 +60,7 @@ def _registered_recipient(identifier, name, settlement, *, card_id=None):
 
 
 def _transaction_seed(as_of):
-    """Paired postings keep opening and closing balances unchanged by the history seed."""
+    """Balanced postings with varied credit/debit amounts and zero net seeded movement per account."""
     end = tehran_today(as_of)
     year, month, day = persian_parts(end)
     earlier = shift_persian_month(year, month, -6)
@@ -70,19 +70,33 @@ def _transaction_seed(as_of):
     funding = ((MAIN_ACCOUNT, MAIN_CARD), (SALARY_ACCOUNT, SALARY_CARD), (SAVINGS_ACCOUNT, SAVINGS_CARD))
     credit_labels = ("واریز حقوق", "بازگشت وجه", "واریز وجه")
     debit_labels = ("خرید با کارت", "پرداخت قبض", "برداشت وجه")
+    # Carry part of each external credit into a later debit on the same account.
+    # This avoids identical income/spending reports for each calendar period,
+    # while preserving the original net movement over the complete seed.
+    last_external_pair = {
+        index: max(pair for pair in range(90) if pair % len(funding) == index and pair % 10 != 0)
+        for index in range(len(funding))
+    }
+    carried = [0] * len(funding)
     for pair in range(90):
         on_date = start + timedelta(days=span * pair // 90)
         account_id, card_id = funding[pair % len(funding)]
         amount = 100_000 + (pair * 83_791) % 4_900_000
         internal = pair % 10 == 0
         other_account = SALARY_ACCOUNT if account_id == SAVINGS_ACCOUNT else SAVINGS_ACCOUNT
-        for leg, sign in enumerate((1, -1)):
-            posting = Posting(kind="ACCOUNT", reference=account_id, delta_rial=sign * amount)
+        debit_amount = amount
+        if not internal:
+            index = pair % len(funding)
+            reserve = 0 if pair == last_external_pair[index] else amount // 3
+            debit_amount = amount + carried[index] - reserve
+            carried[index] = reserve
+        for leg, delta in enumerate((amount, -debit_amount)):
+            posting = Posting(kind="ACCOUNT", reference=account_id, delta_rial=delta)
             offset = Posting(kind="ACCOUNT" if internal else "EXTERNAL_SETTLEMENT",
                              reference=other_account if internal else "SYN-STATEMENT-CLEARING",
                              delta_rial=-posting.delta_rial)
             description = ("انتقال بین حساب‌ها" if internal else
-                           (credit_labels if sign > 0 else debit_labels)[(pair // len(funding)) % 3])
+                           (credit_labels if delta > 0 else debit_labels)[(pair // len(funding)) % 3])
             yield HistoricalTransaction(
                 transaction_id=f"SYN-STATEMENT-{pair * 2 + leg + 1:03}", customer_id=PRIMARY_CUSTOMER,
                 committed_at=datetime.combine(on_date, time(9 + 6 * leg, pair % 60), tzinfo=TEHRAN),

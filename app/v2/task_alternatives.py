@@ -13,7 +13,7 @@ from .reference_resolution import (
 )
 from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
 from .transfer_method_evidence import METHOD_LABELS
-from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQuery
+from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQuery, is_directional_report
 
 
 class TaskAlternatives(Contract):
@@ -119,22 +119,36 @@ def _funding_with_available_balance(bank, scope, task, candidates):
     return funded
 
 
+def transaction_scope_options(bank, scope, data, *, kind=None):
+    """Use the same scoped choices for workflow clarification and alternatives."""
+    directional = is_directional_report(data.query_type, data.direction)
+    if kind is None:
+        kind = data.source_type if data.source_type in {"card", "account"} else None
+    if kind is None:
+        kind = "account" if directional else "card" if data.query_type in {"LATEST", "LIST", "LIST_WITH_TOTAL"} else None
+    options = reference_options(source_candidates(bank, scope, kind, balance_lookup=True))
+    label = "آخرین تراکنش کلی" if data.query_type == "LATEST" else "در کل"
+    return [*options, ResponseOption(label=label, value=ALL_TRANSACTIONS)]
+
+
 def field_alternatives(bank, scope, task, field):
     data = task.data
     value = getattr(data, field)
+    if task.tool == "transaction_inquiry" and field == "query_type" and value is None:
+        intent_choice = next((pending for pending in task.pending_inputs
+                              if pending.field == field and any(
+                                  option.value == "DECLINE_INQUIRY" for option in pending.options
+                              )), None)
+        if intent_choice is not None:
+            return TaskAlternatives(current=value, options=intent_choice.options)
     group_funding = task.tool == "installment_payment" and field == "source_reference"
     candidates = None
     options = []
     if field in {"source", "source_reference"}:
         balance = task.tool == "balance"
         if task.tool == "transaction_inquiry":
-            latest = data.query_type == "LATEST" and data.source_type is None
-            kind = "card" if latest else data.source_type if data.source_type in {"card", "account"} else None
-            options = reference_options(source_candidates(bank, scope, kind, balance_lookup=True))
-            return TaskAlternatives(current=value, options=[
-                *[item for item in options if item.value != value],
-                *([ResponseOption(label="همه تراکنش‌ها", value=ALL_TRANSACTIONS)] if value != ALL_TRANSACTIONS else []),
-            ])
+            options = transaction_scope_options(bank, scope, data)
+            return TaskAlternatives(current=value, options=[item for item in options if item.value != value])
         if balance and data.query_type in {"TOTAL", "LIST"}:
             return TaskAlternatives(current=value, options=[])
         method = data.transfer_method if field == "source" else None

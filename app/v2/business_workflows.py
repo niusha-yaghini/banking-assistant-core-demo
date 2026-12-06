@@ -25,7 +25,9 @@ from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
     PendingInput, TaskState, TaskStatus, TransactionInquiryTaskData, TransferTaskData,
 )
-from .task_alternatives import RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options
+from .task_alternatives import (
+    RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options, transaction_scope_options,
+)
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
@@ -33,7 +35,7 @@ from .tools import (
 )
 from .transaction_dates import parse_date, tehran_today, transaction_bounds
 from .transaction_history import (
-    ALL_TRANSACTIONS, PERIOD_LABELS, TRANSACTION_ROW_LIMIT, TransactionInquiryResultData, transaction_row,
+    ALL_TRANSACTIONS, PERIOD_LABELS, TRANSACTION_ROW_LIMIT, TransactionInquiryResultData, is_directional_report, transaction_row,
 )
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
@@ -411,6 +413,23 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
         "source_reference": ("resolved_account_id", "resolved_card_id"),
     }
 
+    def resume(self, context, task, arguments):
+        # A refusal is an input action, not a persisted transaction query shape.
+        if arguments.query_type == "DECLINE_INQUIRY":
+            offered = (
+                task.data.query_type is None and arguments.task_id == task.task_id
+                and any(pending.field == "query_type" and any(
+                    option.value == "DECLINE_INQUIRY" for option in pending.options
+                ) for pending in task.pending_inputs)
+            )
+            if not offered:
+                return rejected(context, self.tool, StructuredError(
+                    category=ErrorCategory.INVALID_ARGUMENTS, code="TRANSACTION_INTENT_CHOICE_REQUIRED",
+                    message="لطفاً گزینهٔ مربوط به درخواست فعلی را انتخاب کنید.",
+                ))
+            return self.cancel(context, task)
+        return super().resume(context, task, arguments)
+
     def _merge(self, task, changes):
         scope = changes.get("source_type")
         if changes.get("source_reference") == ALL_TRANSACTIONS:
@@ -433,10 +452,29 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
 
     def _evaluate(self, context, draft, original):
         data = draft.data
-        query = data.query_type or "LIST"
+        # Missing query intent is not permission to read the ledger.
+        if data.query_type is None:
+            self._ask("query_type", "TRANSACTION_INTENT_CONFIRMATION", [
+                ResponseOption(label="بله", value="LIST"),
+                ResponseOption(label="خیر", value="DECLINE_INQUIRY"),
+            ])
+        directional = is_directional_report(data.query_type, data.direction)
+        query = "LIST_WITH_TOTAL" if directional else data.query_type
         source_type, reference = data.source_type, data.source_reference
         account_id = card_id = None
-        scope_label = "همه حساب‌ها و کارت‌ها"
+        scope_label = "همه حساب‌ها" if directional else "همه حساب‌ها و کارت‌ها"
+        generic_kind = generic_source_type(reference)
+        if directional and source_type != "all" and reference != ALL_TRANSACTIONS and (reference is None or generic_kind is not None):
+            kind = source_type or generic_kind or "account"
+            self._ask("source_reference", "TRANSACTION_REPORT_SCOPE",
+                      transaction_scope_options(self._bank, context.request, data, kind=kind))
+        if (not directional and query in {"LATEST", "LIST", "LIST_WITH_TOTAL"}
+                and source_type != "all" and reference != ALL_TRANSACTIONS
+                and (reference is None or generic_kind is not None)):
+            kind = source_type or generic_kind or "card"
+            reason = "LATEST_TRANSACTION_SCOPE" if query == "LATEST" else "TRANSACTION_SCOPE_REQUIRED"
+            self._ask("source_reference", reason,
+                      transaction_scope_options(self._bank, context.request, data, kind=kind))
         if reference == ALL_TRANSACTIONS or source_type == "all":
             source_type = "all"
             if reference not in (None, ALL_TRANSACTIONS):
@@ -453,11 +491,6 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
                 source_type = "card"
             else:
                 source_type = "account"
-        elif query == "LATEST":
-            kind = source_type or "card"
-            options = reference_options(source_candidates(self._bank, context.request, kind, balance_lookup=True))
-            self._ask("source_reference", "LATEST_TRANSACTION_SCOPE",
-                      [*options, ResponseOption(label="آخرین تراکنش کلی", value=ALL_TRANSACTIONS)])
 
         if account_id is None and source_type in {"card", "account"}:
             scope_label = "همه کارت‌ها" if source_type == "card" else "همه حساب‌ها"
@@ -527,7 +560,7 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
         elif data.period == "CUSTOM":
             period_label = f"از {data.start_date} تا {data.end_date}"
         draft = draft.model_copy(update={"status": TaskStatus.COMPLETED, "pending_inputs": [], "data": data.model_copy(update={
-            "resolved_account_id": account_id, "resolved_card_id": card_id,
+            "resolved_account_id": account_id, "resolved_card_id": card_id, "query_type": query,
         })})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=draft, original=original,
                        data=TransactionInquiryResultData(query_type=query, count=count, rows=rows,

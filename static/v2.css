@@ -179,6 +179,9 @@ button.primary:hover:not(:disabled) { background: #075d59; }
 }
 
 /* Transaction inquiry: bounded result pages, independent of Inspector. */
+.transaction-disclosure { max-width: 100%; margin-top: .65rem; }
+.transaction-disclosure > summary { color: #11665f; }
+.transaction-disclosure .transaction-inquiry { margin-top: 0; }
 .transaction-inquiry { margin-top: .65rem; max-width: 100%; min-width: 0; }
 .transaction-inquiry .kv-wrap { overflow-x: auto; }
 .transaction-inquiry table { width: 100%; }

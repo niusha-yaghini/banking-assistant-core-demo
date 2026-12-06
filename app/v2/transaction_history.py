@@ -23,9 +23,14 @@ PERIOD_LABELS = {
 }
 
 
+def is_directional_report(query_type, direction) -> bool:
+    """List and aggregate incoming/outgoing funds, not count/latest queries."""
+    return direction in {"CREDIT", "DEBIT"} and query_type in {None, "LIST", "TOTAL", "LIST_WITH_TOTAL"}
+
+
 class TransactionInquiryFields(Contract):
-    query_type: TransactionQuery | None = Field(default=None, description="Requested result shape. Use LIST_WITH_TOTAL for income or spending inquiries; TOTAL only when the user explicitly wants just the total.")
-    source_type: Literal["account", "card", "all"] | None = Field(default=None, description="Requested resource scope. Omit unspecified scope; use all for an explicit overall inquiry.")
+    query_type: TransactionQuery | None = Field(default=None, description="Requested result shape. Use LIST_WITH_TOTAL for income and spending reports, including questions about how much came in or went out.")
+    source_type: Literal["account", "card", "all"] | None = Field(default=None, description="Requested resource scope. For transaction lists, latest transactions and directional reports, generic or unspecified references require a specific resource or explicit overall choice. Never use all just because no resource was named.")
     source_reference: Text | None = Field(default=None, description="Owned specific account or card reference, or the selected ALL_TRANSACTIONS value. Omit for unspecified or generic references to accounts or cards.")
     period: TransactionPeriod | None = Field(default=None, description="Requested calendar or rolling period. Omit unspecified ranges; ALL_TIME is explicit.")
     days: int | None = Field(default=None, ge=1, le=3660, description="Number of local days for ROLLING_DAYS, including today.")

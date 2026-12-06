@@ -504,6 +504,12 @@ const studioViews = (() => {
       if (result.debit_rial != null && result.direction !== "CREDIT") body.append(node("p", (persian ? "مجموع برداشت‌ها: " : "Total debits: ") + format(-result.debit_rial)));
     };
     show();
+    if (persian && result.query_type !== "LATEST") {
+      const disclosure = detail("مشاهده لیست تراکنش‌ها (" + rows.length.toLocaleString("fa-IR") + ")", body);
+      disclosure.classList.add("transaction-disclosure");
+      disclosure.dir = "rtl";
+      return disclosure;
+    }
     return body;
   }
 
