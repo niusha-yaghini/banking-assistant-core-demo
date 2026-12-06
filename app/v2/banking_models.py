@@ -198,6 +198,8 @@ class TransferPolicy(BankingRecord):
 
 
 class SimulatorPolicy(BankingRecord):
+    # Temporarily relax destination formats in the synthetic simulator only.
+    strict_destination_validation: bool = False
     # Account numbering rule for this simulator bank only.
     destination_account_pattern: Text = r"90[0-9]{8}"
     card_to_card: TransferPolicy = TransferPolicy(limit_rial=100_000_000, fee_rial=10_000)

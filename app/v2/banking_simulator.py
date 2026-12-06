@@ -212,7 +212,10 @@ class BankingSimulator:
     def register_destination(self, context: RequestContext, *, recipient_id: str | None, name: str,
                              kind: DestinationType, identifier: str) -> RegisteredDestination:
         self._available()
-        normalized = validate_destination_identifier(kind, identifier, self._policy.destination_account_pattern)
+        normalized = validate_destination_identifier(
+            kind, identifier, self._policy.destination_account_pattern,
+            strict=self._policy.strict_destination_validation,
+        )
         if normalized is None:
             raise _error("INVALID_DESTINATION_DETAILS", "The synthetic destination format is invalid.")
         fingerprint = sha256(f"{context.customer_id}:{kind}:{normalized}".encode()).hexdigest()

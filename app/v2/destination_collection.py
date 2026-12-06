@@ -13,8 +13,12 @@ DESTINATION_NUMBER_LABELS = {kind: f"شماره {label}" for kind, label in DEST
 REGISTER_DESTINATION = "REGISTER_DESTINATION"
 DECLINE_DESTINATION = "DECLINE_DESTINATION"
 DESTINATION_INPUT = "DESTINATION_INPUT"
+CHANGE_DESTINATION_TYPE = "CHANGE_DESTINATION_TYPE"
+DESTINATION_LENGTH_HINTS = {
+    "card": "۱۶ رقم", "account": "۱۰ رقم در بانک آزمایشی", "iban": "۲۴ رقم پس از IR",
+}
 DESTINATION_CHOICES = {kind: f"REGISTER_{kind.upper()}" for kind in DESTINATION_LABELS}
-REGISTRATION_CHOICES = {REGISTER_DESTINATION, DECLINE_DESTINATION, DESTINATION_INPUT, *DESTINATION_CHOICES.values()}
+REGISTRATION_CHOICES = {REGISTER_DESTINATION, DECLINE_DESTINATION, DESTINATION_INPUT, CHANGE_DESTINATION_TYPE, *DESTINATION_CHOICES.values()}
 IDENTIFIER_REASONS = {"DESTINATION_IDENTIFIER_REQUIRED", "INVALID_DESTINATION_DETAILS", "DUPLICATE_DESTINATION"}
 
 
@@ -53,8 +57,17 @@ def masked_destination_identifier(value: str) -> str:
     return ("IR " if compact.startswith("IR") else "") + "••••" + suffix
 
 
-def validate_destination_identifier(kind: str, value: str, account_pattern: str) -> str | None:
+def validate_destination_identifier(kind: str, value: str, account_pattern: str, *, strict: bool = True) -> str | None:
     compact = compact_identifier(value)
+    if not strict:
+        # Sandbox only: keep the identifier numeric and canonical, but skip length,
+        # account prefix and checksum rules. Never bypass registration ownership.
+        if kind == "iban":
+            digits = compact.removeprefix("IR")
+            return "IR" + digits if re.fullmatch(r"[0-9]+", digits) else None
+        if kind in {"card", "account"}:
+            return compact if re.fullmatch(r"[0-9]+", compact) else None
+        return None
     if kind == "account":
         return compact if re.fullmatch(r"[0-9]+", compact) and re.fullmatch(account_pattern, compact) else None
     if kind == "iban":

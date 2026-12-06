@@ -1,6 +1,6 @@
 """Banking workflows propose task changes and delegate financial effects to BankingService."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from .amount_normalization import normalize_amount, scale_options
 from .banking import (
@@ -11,7 +11,7 @@ from .banking_models import Account, Card, InternalDestination
 from .banking_details import BankingDetailsResultData, CARD_QUERIES, DETAIL_FIELDS, default_details_scope
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .destination_collection import (
-    DECLINE_DESTINATION, DESTINATION_CHOICES, DESTINATION_INPUT, DESTINATION_LABELS, DESTINATION_NUMBER_LABELS,
+    CHANGE_DESTINATION_TYPE, DECLINE_DESTINATION, DESTINATION_CHOICES, DESTINATION_INPUT, DESTINATION_LABELS, DESTINATION_NUMBER_LABELS,
     REGISTER_DESTINATION, REGISTRATION_CHOICES, destination_submission, offers_registration_consent,
 )
 from .financial_diagnostics import active_confirmation
@@ -34,7 +34,7 @@ from .tools import (
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
     MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus, TransactionInquiryInput, BankingDetailsInput,
 )
-from .transaction_dates import parse_date, tehran_today, transaction_bounds
+from .transaction_dates import format_calendar_date, parse_date, tehran_today, transaction_bounds
 from .transaction_history import (
     ALL_TRANSACTIONS, PERIOD_LABELS, TRANSACTION_ROW_LIMIT, TransactionInquiryResultData, is_directional_report, transaction_row,
 )
@@ -560,20 +560,21 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
                       [ResponseOption(label=label, value=period) for period, label in PERIOD_LABELS.items()])
         if data.period == "ROLLING_DAYS" and data.days is None:
             self._ask("days", "TRANSACTION_DAYS_REQUIRED")
+        now = datetime.now(UTC)
         if data.period == "CUSTOM":
             for field in ("start_date", "end_date"):
                 value = getattr(data, field)
                 if value is None:
                     self._ask(field, "TRANSACTION_DATE_REQUIRED")
                 try:
-                    parse_date(value, data.date_calendar or "PERSIAN")
-                except ValueError:
+                    parse_date(value, data.date_calendar or "PERSIAN", today=tehran_today(now),
+                               end_of_month=field == "end_date")
+                except (ValueError, OverflowError):
                     self._ask(field, "INVALID_TRANSACTION_DATE")
-        now = datetime.now(UTC)
         try:
             start, end = transaction_bounds(data, now)
         except (ValueError, OverflowError):
-            self._ask("period", "INVALID_TRANSACTION_RANGE")
+            self._ask("end_date" if data.period == "CUSTOM" else "period", "INVALID_TRANSACTION_RANGE")
 
         bounds = {}
         for field in ("min_amount", "max_amount"):
@@ -619,7 +620,8 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
         if data.period == "ROLLING_DAYS":
             period_label = f"{data.days} روز اخیر"
         elif data.period == "CUSTOM":
-            period_label = f"از {data.start_date} تا {data.end_date}"
+            calendar = data.date_calendar or "PERSIAN"
+            period_label = f"از {format_calendar_date(start, calendar)} تا {format_calendar_date(end - timedelta(days=1), calendar)}"
         draft = draft.model_copy(update={"status": TaskStatus.COMPLETED, "pending_inputs": [], "data": data.model_copy(update={
             "resolved_account_id": account_id, "resolved_card_id": card_id, "query_type": query,
         })})
@@ -773,14 +775,25 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                     or arguments.parameter_values() != {"recipient": value}):
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
                              "Use the current destination registration interaction.")
-            types = self._registration_types(task.data.transfer_method)
+            types = (list(DESTINATION_LABELS) if collection.status == "CHANGE_TYPE"
+                     else self._registration_types(task.data.transfer_method))
             draft = self._merge(task, {})
             if collection.status == "CONSENT" and value == DECLINE_DESTINATION:
                 collection = collection.model_copy(update={"status": "DECLINED"})
             elif collection.status == "CONSENT" and value == REGISTER_DESTINATION and types:
                 collection = collection.model_copy(update={"status": "TYPE"})
-            elif collection.status == "TYPE" and value in [DESTINATION_CHOICES[kind] for kind in types]:
+            elif collection.status == "IDENTIFIER" and value == CHANGE_DESTINATION_TYPE:
+                collection = collection.model_copy(update={"status": "CHANGE_TYPE", "selected_type": None})
+            elif collection.status in {"TYPE", "CHANGE_TYPE"} and value in [DESTINATION_CHOICES[kind] for kind in types]:
                 kind = next(kind for kind in types if DESTINATION_CHOICES[kind] == value)
+                if kind not in self._registration_types(task.data.transfer_method):
+                    # A different destination type explicitly chosen by the user
+                    # invalidates incompatible transfer and funding parameters.
+                    draft = self._merge(task, {"transfer_method": None, "source": None})
+                    draft = draft.model_copy(update={"evidence": {
+                        field: item for field, item in draft.evidence.items()
+                        if field not in {"transfer_method", "source"}
+                    }})
                 collection = collection.model_copy(update={"status": "IDENTIFIER", "selected_type": kind})
             elif (collection.status == "IDENTIFIER" and value == DESTINATION_INPUT
                   and collection.selected_type in types and submitted is not None and submitted.identifier is not None):
@@ -843,7 +856,8 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                                  diagnostics=context.reference_resolutions)
 
     def _destination_pending(self, context, draft, original, collection, *, reason=None):
-        types = self._registration_types(draft.data.transfer_method)
+        types = (list(DESTINATION_LABELS) if collection.status == "CHANGE_TYPE"
+                 else self._registration_types(draft.data.transfer_method))
         options = []
         if not types:
             reason = "DESTINATION_REGISTRATION_UNAVAILABLE"
@@ -851,12 +865,13 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             reason = "DESTINATION_REGISTRATION_CONSENT"
             options = [ResponseOption(label="بله", value=REGISTER_DESTINATION),
                        ResponseOption(label="خیر", value=DECLINE_DESTINATION)]
-        elif collection.status == "TYPE":
+        elif collection.status in {"TYPE", "CHANGE_TYPE"}:
             reason = "DESTINATION_REGISTRATION_TYPE"
             options = [ResponseOption(label=DESTINATION_NUMBER_LABELS[kind], value=DESTINATION_CHOICES[kind])
                        for kind in types]
         elif collection.status == "IDENTIFIER":
             reason = reason or "DESTINATION_IDENTIFIER_REQUIRED"
+            options = [ResponseOption(label="تغییر نوع شماره مقصد", value=CHANGE_DESTINATION_TYPE)]
         else:
             reason = "DESTINATION_REGISTRATION_DECLINED"
         pending = PendingInput(field="recipient", reason=reason, options=options)

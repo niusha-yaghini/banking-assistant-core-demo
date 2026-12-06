@@ -58,21 +58,71 @@ def tehran_today(now: datetime) -> date:
     return now.astimezone(TEHRAN).date()
 
 
-def parse_date(value: str, calendar: str) -> date:
+def parse_date(value: str, calendar: str, *, today: date | None = None,
+               end_of_month: bool = False) -> date:
+    """Resolve typed numeric dates; missing years use the current civil year.
+
+    YYYY-MM-DD or MM-DD specify a day; YYYY-MM or MM specify a month.
+    Month precision resolves to the first or last day according to its bound.
+    LAST_YEAR- prefixes a yearless date; TODAY and MONTH_START are civil anchors.
+    """
     from .persian_text import fold_digits
 
-    fields = fold_digits(value.strip()).replace("/", "-").split("-")
-    if len(fields) != 3 or not all(item.isascii() and item.isdecimal() for item in fields):
+    if calendar not in {"PERSIAN", "GREGORIAN"}:
+        raise ValueError("Invalid calendar.")
+    value = fold_digits(value.strip()).replace("/", "-")
+    if value in {"TODAY", "MONTH_START"}:
+        if today is None:
+            raise ValueError("Missing civil date.")
+        if value == "TODAY":
+            return today
+        if calendar == "GREGORIAN":
+            return today.replace(day=1)
+        year, month, _ = persian_parts(today)
+        return persian_month_start(year, month)
+    previous_year = value.startswith("LAST_YEAR-")
+    if previous_year:
+        value = value.removeprefix("LAST_YEAR-")
+    fields = value.split("-")
+    if not all(item.isascii() and item.isdecimal() for item in fields):
         raise ValueError("Invalid calendar date.")
-    year, month, day = map(int, fields)
+    explicit_year = len(fields[0]) == 4
+    if explicit_year:
+        if previous_year or len(fields) not in (2, 3):
+            raise ValueError("Invalid calendar date.")
+        year = int(fields.pop(0))
+    else:
+        if today is None or len(fields) not in (1, 2):
+            raise ValueError("Missing calendar year.")
+        year = today.year if calendar == "GREGORIAN" else persian_parts(today)[0]
+        if previous_year:
+            year -= 1
+    if any(len(item) > 2 for item in fields):
+        raise ValueError("Invalid calendar date.")
+    month = int(fields[0])
+    if not 1 <= month <= 12:
+        raise ValueError("Invalid calendar month.")
     if calendar == "GREGORIAN":
-        return date(year, month, day)
-    if not 1 <= month <= 12 or not 1 <= day <= 31:
+        first = date(year, month, 1)
+        if len(fields) == 2:
+            return date(year, month, int(fields[1]))
+        if not end_of_month:
+            return first
+        next_year, next_month = shift_persian_month(year, month, 1)
+        return date(next_year, next_month, 1) - _DAY
+    first = persian_month_start(year, month)
+    next_month = persian_month_start(*shift_persian_month(year, month, 1))
+    if len(fields) == 1:
+        return next_month - _DAY if end_of_month else first
+    day = int(fields[1])
+    if not 1 <= day <= (next_month - first).days:
         raise ValueError("Invalid Persian date.")
-    converted = persian_month_start(year, month) + timedelta(days=day - 1)
-    if converted >= persian_month_start(*shift_persian_month(year, month, 1)):
-        raise ValueError("Invalid Persian date.")
-    return converted
+    return first + timedelta(days=day - 1)
+
+
+def format_calendar_date(day: date, calendar: str) -> str:
+    year, month, number = (day.year, day.month, day.day) if calendar == "GREGORIAN" else persian_parts(day)
+    return f"{year:04d}/{month:02d}/{number:02d}"
 
 
 def transaction_bounds(query, now: datetime) -> tuple[date | None, date | None]:
@@ -82,8 +132,8 @@ def transaction_bounds(query, now: datetime) -> tuple[date | None, date | None]:
     if period in (None, "ALL_TIME"):
         return None, None
     if period == "CUSTOM":
-        start = parse_date(query.start_date, query.date_calendar or "PERSIAN")
-        end = parse_date(query.end_date, query.date_calendar or "PERSIAN")
+        start = parse_date(query.start_date, query.date_calendar or "PERSIAN", today=today)
+        end = parse_date(query.end_date, query.date_calendar or "PERSIAN", today=today, end_of_month=True)
         if end < start or (not _HISTORICAL_ZONE and start < date(2023, 1, 1)):
             raise ValueError("Invalid or unsupported Tehran date range.")
         return start, end + _DAY

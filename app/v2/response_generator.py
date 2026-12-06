@@ -4,7 +4,7 @@ from .banking import ExecutionStatus, transfer_source_type
 from .banking_details import BankingDetailsResultData, DETAIL_LABELS, default_details_scope
 from .contracts import AgentResponse
 from .conditions import BALANCE_OPERATOR_LABELS
-from .destination_collection import DESTINATION_LABELS, DESTINATION_NUMBER_LABELS
+from .destination_collection import DESTINATION_LABELS, DESTINATION_LENGTH_HINTS, DESTINATION_NUMBER_LABELS
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type, recipient_name_and_qualifier
@@ -165,11 +165,12 @@ def _transfer_recipient_prompt(task, pending):
     if reason == "DESTINATION_REGISTRATION_DECLINED":
         return "مقصدی ثبت نشد. گیرندهٔ دیگری انتخاب کنید یا درخواست را لغو کنید."
     label = DESTINATION_NUMBER_LABELS.get(collection.selected_type, "شماره مقصد")
-    prompt = f"لطفاً {label} را وارد کنید."
+    hint = DESTINATION_LENGTH_HINTS.get(collection.selected_type)
+    prompt = f"لطفاً {label} را وارد کنید" + (f" ({hint})." if hint else ".")
     if reason == "INVALID_DESTINATION_DETAILS":
-        return f"{label} معتبر نیست. لطفاً دوباره وارد کنید."
+        return f"{label} معتبر نیست. {prompt}"
     if reason == "DUPLICATE_DESTINATION":
-        return "این شماره قبلاً ثبت شده است. لطفاً شماره دیگری وارد کنید."
+        return f"این شماره قبلاً ثبت شده است. {prompt}"
     return prompt
 
 
@@ -386,6 +387,10 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                                     f"برداشت‌های کدام {resource} را می‌خواهید؟")
                     if pending.reason == "TRANSACTION_DATE_REQUIRED":
                         question = "لطفاً تاریخ شروع را وارد کنید." if pending.field == "start_date" else "لطفاً تاریخ پایان را وارد کنید."
+                    elif pending.reason == "INVALID_TRANSACTION_DATE":
+                        question = "تاریخ شروع معتبر نیست. لطفاً دوباره وارد کنید." if pending.field == "start_date" else "تاریخ پایان معتبر نیست. لطفاً دوباره وارد کنید."
+                    elif pending.reason == "INVALID_TRANSACTION_RANGE" and pending.field == "end_date":
+                        question = "بازه زمانی معتبر نیست. لطفاً تاریخ پایان را اصلاح کنید."
                 elif task and task.tool == "transaction_inquiry" and pending.field == "source_reference" and pending.reason in {"NO_MATCH", "AMBIGUOUS_REFERENCE", "INELIGIBLE_REFERENCE", "MISSING_REFERENCE"}:
                     question = "لطفاً حساب یا کارت موردنظر را انتخاب کنید."
                 elif pending.reason == "EDIT_FIELD_SELECTION":

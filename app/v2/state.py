@@ -77,7 +77,7 @@ class DestinationCollection(Contract):
     recipient_name: Text
     registered_types: tuple[DestinationType, ...] = ()
     selected_type: DestinationType | None = None
-    status: Literal["CONSENT", "TYPE", "IDENTIFIER", "DECLINED"] = "CONSENT"
+    status: Literal["CONSENT", "TYPE", "CHANGE_TYPE", "IDENTIFIER", "DECLINED"] = "CONSENT"
 
 
 class TransferTaskData(Contract):
