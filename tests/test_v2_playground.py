@@ -116,15 +116,26 @@ def by_field(turn, field):
 @pytest.mark.parametrize(("message", "answer", "expected", "policy"), [
     ("آخرین تراکنشم رو بگو", UNSUPPORTED_REQUEST_ANSWER, UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported"),
     ("نرخ ارز چنده؟", f"  {UNSUPPORTED_REQUEST_ANSWER}\n", UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported"),
-    ("سلام", "سلام!", "سلام!", "safe_conversation"),
-    ("خداحافظ", "خداحافظ.", "خداحافظ.", "safe_conversation"),
+    ("سلام", "سلام!", "سلام!", "natural_conversation"),
+    ("خداحافظ", "خداحافظ.", "خداحافظ.", "natural_conversation"),
+    ("سلام چطوری", "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟",
+     "سلام! ممنون، خوبم. 😊 چطور می‌تونم کمکتون کنم؟", "natural_conversation"),
+    ("درود، وقت بخیر", "  درود! وقت شما بخیر.  ", "  درود! وقت شما بخیر.  ", "natural_conversation"),
+    ("به امید دیدار", "خدا نگهدار. روز خوبی داشته باشید!", "خدا نگهدار. روز خوبی داشته باشید!", "natural_conversation"),
+    ("خیلی ممنون از کمکتون", "خواهش می‌کنم! 🌷", "خواهش می‌کنم! 🌷", "natural_conversation"),
+    ("چه کارهایی می‌تونی انجام بدی؟", "می‌توانم در استعلام موجودی حساب و پرداخت قسط به شما کمک کنم.",
+     "می‌توانم در استعلام موجودی حساب و پرداخت قسط به شما کمک کنم.", "natural_conversation"),
     ("میخوام کارت به کارت کنم", "مبلغ را بفرمایید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("از طریق انتقال داخلی بفرست", "لطفاً مقصد را بگویید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("پایا بهتره یا ساتنا؟", "اطلاعات انتقال را وارد کنید.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
-    ("کارت به کارت نکن", "انتقال لغو شد.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
-    ("موجودی حسابم چقدره", "موجودی شما ۴۸ میلیون ریال است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+    ("کارت به کارت نکن", "انتقال لغو شد.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+    ("موجودی حسابم چقدره", "موجودی شما ۴۸ میلیون ریال است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+    ("سلام", "سلام! قسط وام شما پرداخت شده است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+    ("چطوری؟", "خوبم. بدهی وام شما صفر است.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+    ("سلام", "سلام! کارت مقصد متعلق به شماست.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
+    ("چه کارهایی می‌تونی انجام بدی؟", "می‌توانم نرخ ارز اعلام کنم.", "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
     ("آخرین تراکنشم", UNSUPPORTED_REQUEST_ANSWER + " انتقال هم انجام شد.",
-     "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unusable_answer_only"),
+     "متأسفانه نتوانستم درخواست شما را پردازش کنم.", "unverified_banking_answer"),
 ])
 def test_answer_only_response_policy_without_a_task(monkeypatch, message, answer, expected, policy):
     script = Script()
@@ -139,8 +150,10 @@ def test_answer_only_response_policy_without_a_task(monkeypatch, message, answer
         assert trace["intelligence_output"]["answer"] == answer
         assert inspection["transport"]["response"]["text"].encode() == script.raw[-1]
         assert applied["applied_policy"] == policy and applied["native_tool_call_count"] == 0
-        assert applied["model_text_disposition"] == ("suppressed" if policy == "unusable_answer_only" else "accepted")
-        assert applied["suppression_reason"] == ("unrecognized_answer_only" if policy == "unusable_answer_only" else None)
+        reason = {"unusable_answer_only": "unrecognized_answer_only",
+                  "unverified_banking_answer": "unverified_banking_answer"}.get(policy)
+        assert applied["model_text_disposition"] == ("suppressed" if reason else "accepted")
+        assert applied["suppression_reason"] == reason
         assert not trace["tool_records"] and turn["state"]["tasks"] == []
         assert not turn["response"]["confirmations"] and balance(client) == before
         assert trace["stages"]["inference_invocations"] == len(script.chats()) == 1
@@ -156,11 +169,16 @@ def test_unusable_answer_only_preserves_pending_task(monkeypatch):
         assert "مبلغ دقیق چقدر است؟" in reply["response"]["message"]
         assert "انتقال انجام شد." not in reply["response"]["message"]
         assert trace["stages"]["response_policy"]["applied_policy"] == "pending_task_clarification"
+        assert trace["stages"]["response_policy"]["suppression_reason"] == "unverified_banking_answer"
         assert reply["state"]["tasks"] == first["state"]["tasks"] and not trace["tool_records"]
         assert not reply["response"]["options"] and len(script.chats()) == 2
         unsupported = send(client, script, "نرخ ارز چقدره؟", UNSUPPORTED_REQUEST_ANSWER)
         assert unsupported["response"]["message"] == UNSUPPORTED_REQUEST_ANSWER
         assert unsupported["state"]["tasks"] == first["state"]["tasks"] and len(script.chats()) == 3
+        greeting = send(client, script, "سلام چطوری", "سلام! خوبم. 😊")
+        assert greeting["response"]["message"] == "سلام! خوبم. 😊"
+        assert greeting["state"]["tasks"] == first["state"]["tasks"]
+        assert greeting["state"]["focus"] == first["state"]["focus"] and len(script.chats()) == 4
 
 
 def test_answer_only_after_funding_selection_does_not_dispatch(monkeypatch):

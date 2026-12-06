@@ -63,7 +63,7 @@ def project_tool_catalog(definitions: tuple[ToolDefinition, ...], profile: Input
 
 
 _COLLECTION_FIELDS = {
-    "balance": ("source_type", "source_reference"),
+    "balance": ("query_type", "source_type", "source_reference"),
     "money_transfer": ("amount", "recipient", "transfer_method", "source"),
     "installment_payment": ("loan_reference", "installment_reference", "source_reference"),
     "loan_inquiry": ("query_type", "loan_reference", "installment_status", "installment_reference"),
@@ -154,6 +154,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
             missing_fields=[name for name, value in fields.items() if value is None and name != "source_type"
+                            and (task.tool != "balance" or name != "query_type")
                             and (task.tool != "loan_inquiry" or name in pending)],
             unresolved_fields=[name for name in pending if fields.get(name) is not None
                                or not pending[name].startswith("MISSING")],

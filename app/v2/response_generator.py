@@ -1,5 +1,7 @@
 ﻿"""Conservative deterministic response rendering."""
 
+import re
+
 from .banking import ExecutionStatus, transfer_source_type
 from .contracts import AgentResponse
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
@@ -17,7 +19,45 @@ QUESTIONS = {
     "installment_reference": "کدام قسط؟",
     "query_type": "می‌خواهید تعداد وام‌ها، بدهی باقی‌مانده یا وضعیت اقساط را بدانید؟",
 }
-_SAFE_CONVERSATION = {"سلام", "سلام!", "خوش آمدید.", "خداحافظ."}
+_CONVERSATION_BREAK = re.compile(r"[.!؟?!،,؛:\n😊🙂👋🙏🌷]+")
+_SOCIAL_CLAUSE = re.compile(
+    r"(?:سلام|درود)(?: بر شما| دوست عزیز| چطوری| چطورید| خوبی| خوبید| وقت بخیر)?|"
+    r"(?:صبح|ظهر|عصر|شب|وقت)(?: شما|تون)? بخیر|"
+    r"خدا ?حافظ|خدا ?نگهدار|به امید دیدار|تا بعد|"
+    r"(?:خیلی )?(?:ممنون|مرسی|سپاس|متشکرم|ممنونم|سپاسگزارم)(?: از (?:شما|کمکتون|کمک شما))?|"
+    r"(?:خیلی )?لطف (?:کردید|کردی|دارید)|"
+    r"چطور(?:ی|ید| هستی| هستید)|حالت(?:ون)? چطوره|خوب(?:ی|ید|م| هستم)|شما چطور|"
+    r"خواهش می ?کنم|خوش اومدید|خوش آمدید|(?:روز|شب|وقت)(?:تون| شما)? (?:خوش|به خیر)|"
+    r"روز خوبی داشته باش(?:ی|ید)"
+)
+_HELP_OFFER = re.compile(
+    r"(?:چطور|چگونه) می ?(?:تونم|توانم)(?: به شما)? کمک(?:تون)? کنم|"
+    r"(?:در چه زمینه ای|چه کمکی) می ?(?:تونم|توانم) (?:به شما )?(?:کمک کنم|انجام بدم)|"
+    r"(?:من )?نیوشا هستم|(?:من )?دستیار (?:هوشمند )?بانکی (?:هستم|شما هستم)"
+)
+_CAPABILITY_QUESTION = re.compile(
+    r"(?:چه کار(?:هایی| هایی| های)?|چه خدماتی) (?:می ?(?:تونی|تونید|توانی|توانید) "
+    r"(?:انجام بدی|انجام بدید|انجام بدهی|انجام دهید|ارائه بدی|ارائه دهید)|انجام می ?(?:دی|دید|دهید)|"
+    r"(?:داری|دارید))|(?:تو |شما )?(?:کیستی|کی هستی|کی هستید|چه کمکی می ?تونی بکنی)"
+)
+_CAPABILITY_ITEM = (
+    r"(?:استعلام|بررسی|اعلام) موجودی(?: حساب(?: یا کارت)?| کارت)?|"
+    r"(?:استعلام|بررسی|نمایش) (?:وام(?: ها)?|اقساط|بدهی وام(?: ها)?|وضعیت اقساط)|"
+    r"انتقال (?:وجه|پول)|پرداخت قسط|پرداخت اقساط"
+)
+_CAPABILITY_OFFER = re.compile(
+    rf"(?:من )?می ?(?:تونم|توانم) (?:در |برای )?(?:{_CAPABILITY_ITEM})"
+    rf"(?: و (?:{_CAPABILITY_ITEM}))* (?:کمک(?:تون)? کنم|به شما کمک کنم)|"
+    r"(?:من )?می ?(?:تونم|توانم) (?:موجودی (?:حساب|کارت) را (?:استعلام|بررسی|اعلام) کنم|"
+    r"(?:وضعیت اقساط|بدهی وام) را (?:بررسی|نمایش) (?:کنم|دهم))"
+)
+# This heuristic explains rejected claims. Acceptance always requires the positive clause policy.
+_BANKING_ASSERTION = re.compile(
+    r"(?:انجام|پرداخت|واریز|منتقل|لغو|تایید|تأیید|ثبت) (?:شد|شده|کردم)|"
+    r"شماره پیگیری|رسید|(?:ریال|تومان|تومن)|"
+    r"(?:موجودی|مانده|وام|قسط|حساب|کارت|گیرنده|بدهی|تراکنش|انتقال|مجوز|تایید|تأیید)"
+    r".*(?:است|هست|دارد|دارید|ندارید|ندارد|موفق|ناموفق|متعلق|مال|شماست)"
+)
 _PROCESSING_FAILURE = "متأسفانه نتوانستم درخواست شما را پردازش کنم."
 _BANKING_ERRORS = {
     "INSUFFICIENT_FUNDS": "موجودی برای پرداخت مبلغ و کارمزد کافی نیست.",
@@ -121,7 +161,29 @@ def _transfer_recipient_prompt(task, pending):
     return "گیرنده در فهرست گیرندگان ثبت‌شده شما پیدا نشد. " + prompt
 
 
-def _answer_only(answer, state, selection):
+def _conversation_clauses(text, *, limit):
+    if not text or len(text) > limit:
+        return ()
+    clauses = tuple(key for part in _CONVERSATION_BREAK.split(text) if (key := reference_key(part)))
+    return clauses if len(clauses) <= 6 else ()
+
+
+def _natural_conversation(user_request, answer):
+    request = _conversation_clauses(user_request, limit=160)
+    reply = _conversation_clauses(answer, limit=320)
+    if not request or not reply:
+        return False
+    capability_question = any(_CAPABILITY_QUESTION.fullmatch(part) for part in request)
+    if not all(_SOCIAL_CLAUSE.fullmatch(part) or _CAPABILITY_QUESTION.fullmatch(part) for part in request):
+        return False
+    return all(
+        _SOCIAL_CLAUSE.fullmatch(part) or _HELP_OFFER.fullmatch(part)
+        or (capability_question and _CAPABILITY_OFFER.fullmatch(part))
+        for part in reply
+    )
+
+
+def _answer_only(answer, state, selection, user_request):
     text = answer.strip() if answer else ""
     if state is not None and selection:
         field = selection["field"]
@@ -141,8 +203,10 @@ def _answer_only(answer, state, selection):
                         "trusted_selection_unprocessed", "native_call_missing_for_selection")
     if text == UNSUPPORTED_REQUEST_ANSWER:
         return UNSUPPORTED_REQUEST_ANSWER, "explicit_unsupported", None
-    if text in _SAFE_CONVERSATION:
-        return text, "safe_conversation", None
+    if _natural_conversation(user_request, answer):
+        return answer, "natural_conversation", None
+    unverified = bool(_BANKING_ASSERTION.search(reference_key(text[:320])))
+    reason = "unverified_banking_answer" if unverified else "unrecognized_answer_only" if text else "empty_answer_only"
     if state is not None and state.focus is not None:
         focus = state.focus
         task = next((task for task in state.tasks if (task.task_id, task.revision) ==
@@ -160,8 +224,8 @@ def _answer_only(answer, state, selection):
                 elif pending.reason == "TRANSFER_LIMIT":
                     question = "لطفاً مبلغ یا روش انتقال را اصلاح کنید."
             return (f"{_PROCESSING_FAILURE} اگر می‌خواهید کار قبلی را ادامه دهید، {question}",
-                    "pending_task_clarification", "unrecognized_answer_only")
-    return _PROCESSING_FAILURE, "unusable_answer_only", "unrecognized_answer_only"
+                    "pending_task_clarification", reason)
+    return _PROCESSING_FAILURE, "unverified_banking_answer" if unverified else "unusable_answer_only", reason
 
 
 _FA_DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
@@ -255,7 +319,7 @@ def render_reconciliation_response(request_id, message_id, task):
 
 
 def render_response(request_id, message_id, outcomes, errors, answer=None, *, state=None, selection=None,
-                    native_call_count=0, diagnostics=None):
+                    native_call_count=0, diagnostics=None, user_request=None):
     lines = []
     options = []
     rendered_outcomes = []
@@ -338,7 +402,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         policy = "backend_tool_response" if outcomes else "backend_validation_response" if errors else "no_tool_result"
         suppression = "native_calls_take_precedence" if native_call_count else "backend_result_takes_precedence"
     else:
-        message, policy, suppression = _answer_only(answer, state, selection)
+        message, policy, suppression = _answer_only(answer, state, selection, user_request)
     if diagnostics is not None:
         diagnostics.update(
             applied_policy=policy, native_tool_call_count=native_call_count, rendered_outcomes=rendered_outcomes,

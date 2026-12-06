@@ -29,6 +29,8 @@ LoanQuery = Literal[
 InstallmentStatus = Literal["PAID", "UNPAID"]
 TransferMethod = Literal["CARD_TO_CARD", "PAYA", "SATNA", "INTERNAL_TRANSFER"]
 SourceType = Literal["account", "card"]
+BalanceQuery = Literal["SINGLE", "TOTAL", "LIST"]
+BalanceScope = Literal["account", "card", "combined"]
 
 
 class Contract(BaseModel):

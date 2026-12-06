@@ -10,7 +10,8 @@ from pydantic import Field, model_validator
 
 from .banking import AuthorizedExecution, ExecutionOutcome, ExecutionStatus
 from .contracts import (
-    Contract, Identifier, InstallmentStatus, LoanQuery, RequestContext, SourceType, StructuredError, Text, TransferMethod,
+    BalanceQuery, BalanceScope, Contract, Identifier, InstallmentStatus, LoanQuery, RequestContext,
+    StructuredError, Text, TransferMethod,
 )
 from .intelligence import ToolDefinition
 from .state import PendingInput, TaskRevision, TaskState
@@ -26,8 +27,14 @@ _FUNDING_REFERENCE = (
 
 
 class BalanceFields(Contract):
-    source_type: SourceType | None = Field(
-        default=None, description="Account or card, when established by the request or the targeted task. Omit if unknown.",
+    query_type: BalanceQuery | None = Field(
+        default=None, description="SINGLE reads one account or card and is the default. TOTAL requests an aggregate. "
+        "LIST requests itemized balances. Use TOTAL or LIST for the requested scope, including an aggregate follow-up "
+        "on a pending balance task. Omit source_reference for TOTAL and LIST.",
+    )
+    source_type: BalanceScope | None = Field(
+        default=None, description="Account or card, when established by the request or the targeted task. Omit if unknown. "
+        "Use combined for explicit account-and-card TOTAL or LIST scope.",
     )
     source_reference: Text | None = Field(
         default=None,
@@ -159,10 +166,21 @@ class ToolResultStatus(StrEnum):
     RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED"
 
 
+class BalanceItem(Contract):
+    label: Text
+    balance_rial: int
+
+
 class BalanceResultData(Contract):
     kind: Literal["balance"] = "balance"
     source_label: Text
     balance_rial: int
+    query_type: BalanceQuery | None = None
+    scope: Literal["account", "card", "combined"] | None = None
+    resource_count: int | None = None
+    unique_account_count: int | None = None
+    excluded_resource_count: int | None = None
+    items: list[BalanceItem] = Field(default_factory=list)
 
 
 class LoanInquiryLoan(Contract):
@@ -330,7 +348,9 @@ def initial_registry() -> ToolRegistry:
     registry = ToolRegistry()
     tools = (
         BaseTool("balance", "Start or continue an inquiry for the current balance of an account or card, even with an "
-                 "unspecified source. Transaction retrieval and history are outside this tool.",
+                 "unspecified source. Use TOTAL for a total and LIST for itemized balances. For aggregates, source_type "
+                 "scopes the read to accounts or cards. Omit source_type for combined or unspecified scope. "
+                 "Transaction retrieval and history are outside this tool.",
                  BalanceInput, BalanceResultData, ToolMetadata("read")),
         BaseTool("money_transfer", "Start or continue an intended money transfer, even if all business fields are "
                  "missing. Use this tool to fill pending fields and answer clarifications. The proposal does not authorize execution.",

@@ -724,3 +724,10 @@ def test_card_qualifier_requires_explicit_card_compatibility():
     with pytest.raises(NeedInput) as failure:
         require_reference("recipient", "علی", candidates, qualified_recipient=True)
     assert failure.value.pending.reason == "AMBIGUOUS_REFERENCE"
+@pytest.mark.parametrize("answer", [None, "", " \n "])
+def test_empty_answer_only_uses_conservative_fallback(answer):
+    policy = {}
+    response = render_response("request", "message", [], [], answer, user_request="سلام", diagnostics=policy)
+    assert response.message == "متأسفانه نتوانستم درخواست شما را پردازش کنم."
+    assert policy["applied_policy"] == "unusable_answer_only"
+    assert policy["model_text_disposition"] == ("absent" if answer is None else "suppressed")

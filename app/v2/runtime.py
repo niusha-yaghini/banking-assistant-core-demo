@@ -295,6 +295,7 @@ class AgentRuntime:
             rendered = self.respond(
                 context.request_id, message_id, rendered_outcomes, issues, response.answer,
                 state=state, selection=selection, native_call_count=len(response.tool_calls), diagnostics=policy,
+                user_request=request.message,
             )
             trace.stages["response_policy"] = policy
         else:

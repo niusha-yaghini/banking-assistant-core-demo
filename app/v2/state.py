@@ -7,7 +7,8 @@ from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
 from .contracts import (
-    BankingTool, Contract, Identifier, InstallmentStatus, LoanQuery, ResponseOption, SourceType, Text, TransferMethod,
+    BalanceQuery, BalanceScope, BankingTool, Contract, Identifier, InstallmentStatus, LoanQuery, ResponseOption,
+    SourceType, Text, TransferMethod,
 )
 from .destination_collection import synthetic_destination_type
 
@@ -60,7 +61,8 @@ class ConfirmationState(Contract):
 
 class BalanceTaskData(Contract):
     tool: Literal["balance"] = "balance"
-    source_type: SourceType | None = None
+    query_type: BalanceQuery | None = None
+    source_type: BalanceScope | None = None
     source_reference: Text | None = None
     resolved_account_id: Identifier | None = None
 

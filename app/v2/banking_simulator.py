@@ -14,7 +14,7 @@ from .banking_models import (
     Account, Card, Installment, InternalDestination, Loan, Posting, Recipient, SimulatorPolicy, Transaction,
 )
 from .banking_store import BankingDataStore, BankingState, IdempotencyRecord
-from .contracts import Contract, ErrorCategory, RequestContext, StructuredError, TransferMethod
+from .contracts import BalanceScope, Contract, ErrorCategory, RequestContext, StructuredError, TransferMethod
 
 
 def _error(code: str, message: str, category: ErrorCategory = ErrorCategory.BUSINESS_ERROR) -> BankingError:
@@ -102,6 +102,17 @@ class BankingSimulator:
 
     def get_account_balance(self, context: RequestContext, account_id: str) -> int:
         return self._account(self._read(context), context, account_id).available_balance_rial
+
+    def get_balance_resources(self, context: RequestContext, scope: BalanceScope):
+        state = self._read(context)
+        owned = {item.account_id: item for item in state.accounts.values() if item.customer_id == context.customer_id}
+        active = {key: item for key, item in owned.items() if item.status == "ACTIVE"}
+        cards = tuple(item for item in state.cards.values() if scope != "account" and item.account_id in owned)
+        eligible_cards = tuple(item for item in cards if item.status == "ACTIVE" and item.account_id in active)
+        excluded = (len(owned) - len(active) if scope != "card" else 0) + len(cards) - len(eligible_cards)
+        linked = {item.account_id for item in eligible_cards}
+        accounts = tuple(item for key, item in active.items() if scope != "card" or key in linked)
+        return accounts, eligible_cards, excluded
 
     def get_card_balance(self, context: RequestContext, card_id: str) -> int:
         state = self._read(context)
