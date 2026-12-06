@@ -12,6 +12,7 @@ from .conditions import BalancePredicate
 
 if TYPE_CHECKING:
     from .banking_models import Account, Card, Installment, Loan, Recipient, RegisteredDestination
+    from .transaction_history import LedgerEvent
 
 
 def transfer_source_type(method: TransferMethod) -> SourceType:
@@ -132,6 +133,8 @@ class BankingError(Exception):
 class BankingService(Protocol):
     def get_customer_accounts(self, context: RequestContext) -> tuple[Account, ...]: ...
     def get_customer_cards(self, context: RequestContext) -> tuple[Card, ...]: ...
+
+    def get_customer_transactions(self, context: RequestContext) -> tuple[LedgerEvent, ...]: ...
     def get_balance_resources(
         self, context: RequestContext, scope: BalanceScope,
     ) -> tuple[tuple[Account, ...], tuple[Card, ...], int]: ...

@@ -28,6 +28,7 @@ from .state import FieldEvidence, TaskStatus
 from .recent_references import ground_contextual_argument
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
+    TransactionInquiryInput,
 )
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .task_alternatives import advertised_option, field_alternatives
@@ -61,6 +62,7 @@ INSTALLMENT_FIELDS = ("loan_reference", "installment_reference", "source_referen
 _CONTINUATION_TOOLS = {
     BalanceInput: "balance", MoneyTransferInput: "money_transfer", InstallmentPaymentInput: "installment_payment",
     LoanInquiryInput: "loan_inquiry",
+    TransactionInquiryInput: "transaction_inquiry",
 }
 _ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
 _EVIDENCE_CONFLICTS = {

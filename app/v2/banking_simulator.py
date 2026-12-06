@@ -1,6 +1,6 @@
 """Deterministic implementation of the internal synthetic BankingService."""
 
-from datetime import timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 from typing import TypeVar
 from uuid import uuid4
@@ -11,15 +11,16 @@ from .banking import (
     AuthorizedExecution, BankingError, ExecutionOutcome, ExecutionQuote, ExecutionStatus,
     InstallmentExecutionArguments, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type,
 )
-from .banking_fixtures import SEED_TIME, Scenario, TimeoutPhase, make_bank_seed
+from .banking_fixtures import Scenario, TimeoutPhase, make_bank_seed
 from .banking_models import (
-    Account, Card, ExternalDestination, Installment, InternalDestination, Loan, Posting, Recipient,
+    Account, Card, ExternalDestination, HistoricalTransaction, Installment, InternalDestination, Loan, Posting, Recipient,
     RegisteredDestination, SimulatorPolicy, Transaction,
 )
 from .banking_store import BankingDataStore, BankingState, IdempotencyRecord
 from .contracts import BalanceScope, Contract, DestinationType, ErrorCategory, RequestContext, StructuredError, TransferMethod
 from .destination_collection import masked_destination_identifier, validate_destination_identifier
 from .persian_text import reference_key
+from .transaction_history import LedgerEvent, LedgerMovement
 
 
 _ID_ALPHABET = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
@@ -150,6 +151,49 @@ class BankingSimulator:
             for destination in item.destinations()
         )}) for item in state.recipients.values() if item.customer_id == context.customer_id)
 
+    def get_customer_transactions(self, context: RequestContext) -> tuple[LedgerEvent, ...]:
+        state = self._read(context)
+        return self.transaction_events(state, context.customer_id)
+
+    @staticmethod
+    def transaction_events(state: BankingState, customer_id: str) -> tuple[LedgerEvent, ...]:
+        accounts = {item.account_id: item for item in state.accounts.values() if item.customer_id == customer_id}
+        events = []
+        for entry in state.transactions.values():
+            account_postings = [item for item in entry.postings if item.kind == "ACCOUNT"]
+            owned = [item for item in account_postings if item.reference in accounts]
+            if not owned:
+                continue
+            if isinstance(entry, HistoricalTransaction):
+                description = entry.description
+                card_ids = entry.card_ids
+            else:
+                args = entry.operation.arguments
+                description = "پرداخت قسط" if isinstance(args, InstallmentExecutionArguments) else "انتقال وجه"
+                card_ids = (args.source_card_id,) if args.source_card_id else ()
+                if isinstance(args, TransferExecutionArguments) and args.destination_reference_id:
+                    recipient = state.recipients.get(args.destination_id)
+                    target = next((item for item in recipient.destinations()
+                                   if item.reference_id == args.destination_reference_id
+                                   and item.binding() == args.destination_binding), None) if recipient else None
+                    if target and target.card_id:
+                        card_ids += (target.card_id,)
+            cards = {state.cards[key].account_id: state.cards[key] for key in card_ids if key in state.cards}
+            movements = []
+            for posting in owned:
+                card = cards.get(posting.reference)
+                movements.append(LedgerMovement(
+                    account_id=posting.reference, card_id=card.card_id if card else None,
+                    amount_rial=posting.delta_rial,
+                    source_label=f"{card.alias} · {card.masked_reference}" if card else accounts[posting.reference].alias,
+                ))
+            internal = (len(owned) == len(account_postings)
+                        and any(item.delta_rial > 0 for item in owned)
+                        and any(item.delta_rial < 0 for item in owned))
+            events.append(LedgerEvent(transaction_id=entry.transaction_id, committed_at=entry.committed_at,
+                                      description=description, movements=tuple(movements), internal=internal))
+        return tuple(sorted(events, key=lambda item: (item.committed_at, item.transaction_id), reverse=True))
+
     def register_destination(self, context: RequestContext, *, recipient_id: str | None, name: str,
                              kind: DestinationType, identifier: str) -> RegisteredDestination:
         self._available()
@@ -230,7 +274,7 @@ class BankingSimulator:
             if record is not None:
                 return record.outcome
         for receipt in state.transactions.values():
-            if receipt.customer_id == context.customer_id and (
+            if isinstance(receipt, Transaction) and receipt.customer_id == context.customer_id and (
                 transaction_id is not None and receipt.transaction_id == transaction_id
                 or idempotency_key is not None and receipt.idempotency_key == idempotency_key
                 or reconciliation_id is not None and receipt.reconciliation_id == reconciliation_id
@@ -370,7 +414,7 @@ class BankingSimulator:
                 owner == context.customer_id and item.operation.operation_id == operation.operation_id
                 for (owner, _), item in state.idempotency.items()
             ) or any(
-                receipt.customer_id == context.customer_id and (
+                isinstance(receipt, Transaction) and receipt.customer_id == context.customer_id and (
                     receipt.idempotency_key == authorization.idempotency_key
                     or receipt.operation.operation_id == operation.operation_id
                 ) for receipt in state.transactions.values()
@@ -415,7 +459,7 @@ class BankingSimulator:
                 postings += (Posting(kind="FEE_CLEARING", reference="SYN-FEE-CLEARING", delta_rial=quote.fee_rial),)
             receipt = Transaction(
                 transaction_id=f"SYN-TXN-{number:06}", customer_id=context.customer_id, operation=operation,
-                idempotency_key=authorization.idempotency_key, committed_at=SEED_TIME + timedelta(seconds=number),
+                idempotency_key=authorization.idempotency_key, committed_at=datetime.now(UTC),
                 postings=postings, reconciliation_id=f"SYN-RECON-{number:06}" if timed_out else None,
             )
             if receipt.transaction_id in state.transactions:

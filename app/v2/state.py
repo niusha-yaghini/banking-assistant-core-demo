@@ -11,6 +11,7 @@ from .contracts import (
     BalanceQuery, BalanceScope, BankingTool, Contract, DestinationType, Identifier, InstallmentStatus, LoanQuery,
     ResponseOption, Text, TransferMethod,
 )
+from .transaction_history import TransactionInquiryFields
 
 
 TaskRevision = Annotated[int, Field(ge=1)]
@@ -112,8 +113,15 @@ class LoanInquiryTaskData(Contract):
     resolved_installment_id: Identifier | None = None
 
 
+class TransactionInquiryTaskData(TransactionInquiryFields):
+    tool: Literal["transaction_inquiry"] = "transaction_inquiry"
+    resolved_account_id: Identifier | None = None
+    resolved_card_id: Identifier | None = None
+
+
 TaskData = Annotated[
-    BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData, Field(discriminator="tool"),
+    BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData | TransactionInquiryTaskData,
+    Field(discriminator="tool"),
 ]
 
 
@@ -139,17 +147,19 @@ class FieldEvidence(Contract):
 ParameterName = Literal[
     "query_type", "source_type", "source_reference", "amount", "recipient", "transfer_method", "source",
     "loan_reference", "installment_reference", "installment_status",
+    "period", "days", "start_date", "end_date", "date_calendar", "direction", "min_amount", "max_amount",
 ]
 EDITABLE_PARAMETERS = {
     "balance": ("query_type", "source_type", "source_reference"),
     "money_transfer": ("amount", "recipient", "transfer_method", "source"),
     "installment_payment": ("loan_reference", "installment_reference", "source_reference"),
     "loan_inquiry": ("query_type", "loan_reference", "installment_status", "installment_reference"),
+    "transaction_inquiry": tuple(TransactionInquiryFields.model_fields),
 }
 
 
 class StateFieldChange(Contract):
-    value: Text | None
+    value: Text | int | None
     status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
     evidence: FieldEvidence | None = None
     restored_from_revision: TaskRevision | None = None
@@ -236,11 +246,11 @@ class TaskState(Contract):
     def check_binding(self):
         if self.data.tool != self.tool:
             raise ValueError("Task data must match the banking tool.")
-        if self.tool == "loan_inquiry" and (
+        if self.tool in {"loan_inquiry", "transaction_inquiry"} and (
             self.status in {TaskStatus.AWAITING_CONFIRMATION, TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
             or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))
         ):
-            raise ValueError("Loan inquiries cannot enter a financial execution lifecycle.")
+            raise ValueError("Read-only inquiries cannot enter a financial execution lifecycle.")
         if isinstance(self.data, TransferTaskData) and self.data.destination_collection is not None:
             if (self.data.recipient is None or self.data.resolved_destination_id is not None
                     or self.data.resolved_destination_reference_id is not None

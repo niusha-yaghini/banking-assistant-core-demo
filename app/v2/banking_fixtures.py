@@ -1,14 +1,15 @@
 """Deterministic, exclusively synthetic banking fixtures."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 
 from .banking import InstallmentExecutionArguments, PreparedOperation
 from .banking_models import (
-    Account, Card, Customer, ExternalDestination, Installment, InternalDestination,
+    Account, Card, Customer, ExternalDestination, HistoricalTransaction, Installment, InternalDestination,
     Loan, Posting, Recipient, RegisteredDestination, Transaction,
 )
 from .banking_store import BankingState, IdempotencyRecord
+from .transaction_dates import TEHRAN, persian_month_start, persian_parts, shift_persian_month, tehran_today
 
 
 class Scenario(StrEnum):
@@ -58,7 +59,39 @@ def _registered_recipient(identifier, name, settlement, *, card_id=None):
     )
 
 
-def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
+def _transaction_seed(as_of):
+    """Paired postings keep opening and closing balances unchanged by the history seed."""
+    end = tehran_today(as_of)
+    year, month, day = persian_parts(end)
+    earlier = shift_persian_month(year, month, -6)
+    start = min(persian_month_start(*earlier) + timedelta(days=day - 1),
+                persian_month_start(*shift_persian_month(*earlier, 1)) - timedelta(days=1))
+    span = (end - start).days
+    funding = ((MAIN_ACCOUNT, MAIN_CARD), (SALARY_ACCOUNT, SALARY_CARD), (SAVINGS_ACCOUNT, SAVINGS_CARD))
+    credit_labels = ("واریز حقوق", "بازگشت وجه", "واریز وجه")
+    debit_labels = ("خرید با کارت", "پرداخت قبض", "برداشت وجه")
+    for pair in range(90):
+        on_date = start + timedelta(days=span * pair // 90)
+        account_id, card_id = funding[pair % len(funding)]
+        amount = 100_000 + (pair * 83_791) % 4_900_000
+        internal = pair % 10 == 0
+        other_account = SALARY_ACCOUNT if account_id == SAVINGS_ACCOUNT else SAVINGS_ACCOUNT
+        for leg, sign in enumerate((1, -1)):
+            posting = Posting(kind="ACCOUNT", reference=account_id, delta_rial=sign * amount)
+            offset = Posting(kind="ACCOUNT" if internal else "EXTERNAL_SETTLEMENT",
+                             reference=other_account if internal else "SYN-STATEMENT-CLEARING",
+                             delta_rial=-posting.delta_rial)
+            description = ("انتقال بین حساب‌ها" if internal else
+                           (credit_labels if sign > 0 else debit_labels)[(pair // len(funding)) % 3])
+            yield HistoricalTransaction(
+                transaction_id=f"SYN-STATEMENT-{pair * 2 + leg + 1:03}", customer_id=PRIMARY_CUSTOMER,
+                committed_at=datetime.combine(on_date, time(9 + 6 * leg, pair % 60), tzinfo=TEHRAN),
+                description=description, card_ids=(card_id,) if not internal and (leg or pair % 3 == 1) else (),
+                postings=(posting, offset),
+            )
+
+
+def make_bank_seed(scenario: Scenario = Scenario.NORMAL, *, as_of: datetime | None = None) -> BankingState:
     if not isinstance(scenario, Scenario):
         raise ValueError("Select a defined simulator scenario.")
     restricted = scenario == Scenario.RESTRICTED_ACCESS
@@ -132,7 +165,7 @@ def make_bank_seed(scenario: Scenario = Scenario.NORMAL) -> BankingState:
         recipients={item.recipient_id: item for item in recipients},
         loans={item.loan_id: item for item in loans},
         installments={item.installment_id: item for item in installments},
-        transactions={receipt.transaction_id: receipt},
+        transactions={item.transaction_id: item for item in (receipt, *_transaction_seed(as_of or datetime.now(UTC)))},
         idempotency={(receipt.customer_id, receipt.idempotency_key): IdempotencyRecord(
             operation=receipt.operation, outcome=receipt.outcome(),
         )},

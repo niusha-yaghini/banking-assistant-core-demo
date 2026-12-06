@@ -16,6 +16,7 @@ from .contracts import (
 )
 from .intelligence import ToolDefinition
 from .state import ParameterName, PendingInput, TaskRevision, TaskState
+from .transaction_history import TransactionInquiryFields, TransactionInquiryResultData
 
 if TYPE_CHECKING:
     from .workflows import VerifiedApproval, WorkflowResult
@@ -128,6 +129,11 @@ class LoanInquiryInput(LoanInquiryFields, BusinessTaskInput):
     clarify: Literal["query_type", "loan_reference", "installment_status", "installment_reference"] | None = Field(
         default=None, description=_CLARIFY,
     )
+
+
+class TransactionInquiryInput(TransactionInquiryFields, BusinessTaskInput):
+    clarify: Literal["query_type", "source_type", "source_reference", "period", "days", "start_date", "end_date",
+                     "date_calendar", "direction", "min_amount", "max_amount"] | None = Field(default=None, description=_CLARIFY)
 
 
 class BalanceInput(BalanceFields, BusinessTaskInput):
@@ -278,7 +284,7 @@ class ConversationResultData(Contract):
 
 ToolResultData = Annotated[
     BalanceResultData | LoanInquiryResultData | TransferResultData | InstallmentResultData | TaskActionResultData
-    | ConversationResultData,
+    | ConversationResultData | TransactionInquiryResultData,
     Field(discriminator="kind"),
 ]
 InputT = TypeVar("InputT", bound=Contract)
@@ -387,6 +393,9 @@ def initial_registry() -> ToolRegistry:
                  InstallmentPaymentInput, InstallmentResultData, ToolMetadata("financial_workflow", True, "پرداخت قسط")),
         BaseTool("loan_inquiry", "Read loan, debt, and installment information.",
                  LoanInquiryInput, LoanInquiryResultData, ToolMetadata("read", capability_label="استعلام وام و اقساط")),
+        BaseTool("transaction_inquiry", "Read posted transactions: latest, lists, counts or totals. "
+                 "Use date, direction and amount filters only as requested.",
+                 TransactionInquiryInput, TransactionInquiryResultData, ToolMetadata("read", capability_label="گردش حساب و کارت")),
         BaseTool("confirm_task", "Propose confirmation of the targeted task after explicit user approval of its "
                  "previously presented operation summary. The backend independently verifies authorization.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management", True)),

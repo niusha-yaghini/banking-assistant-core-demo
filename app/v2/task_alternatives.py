@@ -13,10 +13,11 @@ from .reference_resolution import (
 )
 from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
 from .transfer_method_evidence import METHOD_LABELS
+from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS
 
 
 class TaskAlternatives(Contract):
-    current: Text | None = None
+    current: Text | int | None = None
     options: list[ResponseOption]
 
 
@@ -37,6 +38,9 @@ _FIELD_LABELS = {
     "amount": "مبلغ انتقال", "recipient": "مقصد انتقال", "transfer_method": "نحوه انتقال",
     "source": "حساب مبدأ", "loan_reference": "وام", "installment_reference": "قسط",
     "source_reference": "حساب یا کارت مبدأ",
+    "query_type": "نوع استعلام", "source_type": "نوع حساب یا کارت", "period": "بازه زمانی",
+    "days": "تعداد روزها", "start_date": "تاریخ شروع", "end_date": "تاریخ پایان", "date_calendar": "تقویم",
+    "direction": "واریز یا برداشت", "min_amount": "حداقل مبلغ", "max_amount": "حداکثر مبلغ",
 }
 
 
@@ -123,6 +127,14 @@ def field_alternatives(bank, scope, task, field):
     options = []
     if field in {"source", "source_reference"}:
         balance = task.tool == "balance"
+        if task.tool == "transaction_inquiry":
+            latest = data.query_type == "LATEST" and data.source_type is None
+            kind = "card" if latest else data.source_type if data.source_type in {"card", "account"} else None
+            options = reference_options(source_candidates(bank, scope, kind, balance_lookup=True))
+            return TaskAlternatives(current=value, options=[
+                *[item for item in options if item.value != value],
+                *([ResponseOption(label="همه تراکنش‌ها", value=ALL_TRANSACTIONS)] if value != ALL_TRANSACTIONS else []),
+            ])
         if balance and data.query_type in {"TOTAL", "LIST"}:
             return TaskAlternatives(current=value, options=[])
         method = data.transfer_method if field == "source" else None
@@ -130,6 +142,8 @@ def field_alternatives(bank, scope, task, field):
             return TaskAlternatives(current=value, options=[])
         kind = transfer_source_type(method) if method else getattr(data, "source_type", None)
         candidates = source_candidates(bank, scope, kind, balance_lookup=balance, linked_cards=not balance)
+    elif field == "period" and task.tool == "transaction_inquiry":
+        options = [ResponseOption(label=label, value=period) for period, label in PERIOD_LABELS.items()]
     elif field == "loan_reference":
         if task.tool == "loan_inquiry":
             if data.query_type != "TOTAL_DEBT":

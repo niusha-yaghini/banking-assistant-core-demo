@@ -123,6 +123,24 @@ class Posting(BankingRecord):
     delta_rial: int
 
 
+class HistoricalTransaction(BankingRecord):
+    """A posted statement entry supplied by the synthetic banking seed."""
+
+    transaction_id: Identifier
+    customer_id: Identifier
+    committed_at: AwareDatetime
+    description: Text
+    card_ids: tuple[Identifier, ...] = ()
+    postings: tuple[Posting, ...] = Field(min_length=2)
+    status: Literal[ExecutionStatus.SUCCEEDED] = ExecutionStatus.SUCCEEDED
+
+    @model_validator(mode="after")
+    def check_postings(self):
+        if sum(item.delta_rial for item in self.postings) or any(not item.delta_rial for item in self.postings):
+            raise ValueError("Historical postings must balance and be nonzero.")
+        return self
+
+
 class Transaction(BankingRecord):
     transaction_id: Identifier
     customer_id: Identifier

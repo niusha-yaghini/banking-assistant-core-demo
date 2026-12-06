@@ -7,7 +7,9 @@ from threading import Lock
 from pydantic import Field, model_validator
 
 from .banking import BankingError, ExecutionOutcome, InstallmentExecutionArguments, PreparedOperation
-from .banking_models import Account, Card, Customer, Installment, InternalDestination, Loan, Recipient, Transaction
+from .banking_models import (
+    Account, Card, Customer, HistoricalTransaction, Installment, InternalDestination, Loan, Recipient, Transaction,
+)
 from .contracts import Contract, ErrorCategory, Identifier, StructuredError
 
 
@@ -23,7 +25,7 @@ class BankingState(Contract):
     recipients: dict[Identifier, Recipient]
     loans: dict[Identifier, Loan]
     installments: dict[Identifier, Installment]
-    transactions: dict[Identifier, Transaction] = Field(default_factory=dict)
+    transactions: dict[Identifier, Transaction | HistoricalTransaction] = Field(default_factory=dict)
     idempotency: dict[tuple[str, str], IdempotencyRecord] = Field(default_factory=dict)
     next_transaction_number: int = Field(default=1, gt=0)
 
@@ -63,7 +65,7 @@ class BankingState(Contract):
                 outstanding[item.loan_id] += item.amount_rial
                 continue
             receipt = self.transactions.get(item.payment_transaction_id)
-            if receipt is None or receipt.customer_id != self.loans[item.loan_id].customer_id:
+            if not isinstance(receipt, Transaction) or receipt.customer_id != self.loans[item.loan_id].customer_id:
                 raise ValueError("Paid installments must match their ledger transaction.")
             arguments = receipt.operation.arguments
             if not isinstance(arguments, InstallmentExecutionArguments) or (
@@ -73,6 +75,14 @@ class BankingState(Contract):
         if any(loan.remaining_debt_rial != outstanding[key] for key, loan in self.loans.items()):
             raise ValueError("Loan debt must equal the unpaid principal installments.")
         for transaction in self.transactions.values():
+            if isinstance(transaction, HistoricalTransaction):
+                account_ids = {posting.reference for posting in transaction.postings if posting.kind == "ACCOUNT"}
+                if (not account_ids <= self.accounts.keys()
+                        or not any(self.accounts[key].customer_id == transaction.customer_id for key in account_ids)
+                        or any(card_id not in self.cards or self.cards[card_id].account_id not in account_ids
+                               for card_id in transaction.card_ids)):
+                    raise ValueError("Historical postings must reference scoped banking resources.")
+                continue
             source = self.accounts.get(transaction.operation.arguments.source_account_id)
             if source is None or source.customer_id != transaction.customer_id:
                 raise ValueError("Ledger debits must belong to their transaction customer.")
@@ -82,7 +92,7 @@ class BankingState(Contract):
                 raise ValueError("Idempotency records must match their scope and operation.")
             if record.outcome.transaction_id is not None:
                 receipt = self.transactions.get(record.outcome.transaction_id)
-                if receipt is None or receipt.customer_id != owner or receipt.operation != record.operation:
+                if not isinstance(receipt, Transaction) or receipt.customer_id != owner or receipt.operation != record.operation:
                     raise ValueError("Idempotency receipts must match the recorded transaction.")
         return self
 

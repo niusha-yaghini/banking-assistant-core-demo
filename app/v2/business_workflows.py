@@ -1,5 +1,7 @@
 """Banking workflows propose task changes and delegate financial effects to BankingService."""
 
+from datetime import UTC, datetime
+
 from .amount_normalization import normalize_amount, scale_options
 from .banking import (
     AuthorizedExecution, BankingError, BankingService, ExecutionStatus, InstallmentExecutionArguments,
@@ -16,18 +18,22 @@ from .persian_text import eligible_reference_text
 from .reference_resolution import (
     NeedInput, ReferenceResolution, explicit_source_type, generic_source_type, installment_candidates, installment_label,
     inquiry_installment_references, loan_candidates, loan_references, matching_references, recipient_candidates,
-    recipient_name_and_qualifier, require_reference,
+    recipient_name_and_qualifier, reference_options, require_reference,
     source_candidates, transfer_source_candidates,
 )
 from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
-    PendingInput, TaskState, TaskStatus, TransferTaskData,
+    PendingInput, TaskState, TaskStatus, TransactionInquiryTaskData, TransferTaskData,
 )
 from .task_alternatives import RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
-    MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus,
+    MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus, TransactionInquiryInput,
+)
+from .transaction_dates import parse_date, tehran_today, transaction_bounds
+from .transaction_history import (
+    ALL_TRANSACTIONS, PERIOD_LABELS, TRANSACTION_ROW_LIMIT, TransactionInquiryResultData, transaction_row,
 )
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
@@ -69,7 +75,7 @@ def rejected(context: WorkflowContext, tool: str, error: StructuredError) -> Wor
 class _BankingWorkflow:
     tool: str
     input_model: type[BankingInput]
-    data_model: type[BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData]
+    data_model: type[BalanceTaskData | TransferTaskData | InstallmentTaskData | LoanInquiryTaskData | TransactionInquiryTaskData]
     derived_by_field: dict[str, tuple[str, ...]]
 
     def __init__(self, banking: BankingService) -> None:
@@ -394,6 +400,118 @@ class LoanInquiryWorkflow(_BankingWorkflow):
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
                        data=LoanInquiryResultData(query_type=query, loan_label=loan_label,
                                                   installment_status=data.installment_status, **payload))
+
+
+class TransactionInquiryWorkflow(_BankingWorkflow):
+    tool = "transaction_inquiry"
+    input_model = TransactionInquiryInput
+    data_model = TransactionInquiryTaskData
+    derived_by_field = {
+        "source_type": ("resolved_account_id", "resolved_card_id"),
+        "source_reference": ("resolved_account_id", "resolved_card_id"),
+    }
+
+    def _merge(self, task, changes):
+        scope = changes.get("source_type")
+        if scope is not None and scope != task.data.source_type and "source_reference" not in changes:
+            changes = {**changes, "source_reference": None}
+        return super()._merge(task, changes)
+
+    @staticmethod
+    def _ask(field, reason, options=None):
+        raise NeedInput(PendingInput(field=field, reason=reason, options=options or []),
+                        ToolResultStatus.NEEDS_CLARIFICATION)
+
+    def _evaluate(self, context, draft, original):
+        data = draft.data
+        query = data.query_type or "LIST"
+        source_type, reference = data.source_type, data.source_reference
+        account_id = card_id = None
+        if reference == ALL_TRANSACTIONS or source_type == "all":
+            source_type = "all"
+            if reference not in (None, ALL_TRANSACTIONS):
+                self._ask("source_reference", "TRANSACTION_SCOPE_CONFLICT")
+        elif reference is not None:
+            kind = source_type or explicit_source_type(reference)
+            resource = require_reference("source_reference", reference, source_candidates(
+                self._bank, context.request, kind, balance_lookup=True,
+            ), source_type=kind, compose_balance=True, selectable_only=True, diagnostics=context.reference_resolutions)
+            account_id = resource.account_id
+            if isinstance(resource, Card):
+                card_id = resource.card_id
+                source_type = "card"
+            else:
+                source_type = "account"
+        elif query == "LATEST" and source_type is None:
+            options = reference_options(source_candidates(self._bank, context.request, "card", balance_lookup=True))
+            self._ask("source_reference", "LATEST_TRANSACTION_SCOPE",
+                      [*options, ResponseOption(label="همه تراکنش‌ها", value=ALL_TRANSACTIONS)])
+
+        if data.period is None and (query in {"TOTAL", "LIST_WITH_TOTAL"} or data.direction in {"CREDIT", "DEBIT"}):
+            self._ask("period", "TRANSACTION_PERIOD_REQUIRED",
+                      [ResponseOption(label=label, value=period) for period, label in PERIOD_LABELS.items()])
+        if data.period == "ROLLING_DAYS" and data.days is None:
+            self._ask("days", "TRANSACTION_DAYS_REQUIRED")
+        if data.period == "CUSTOM":
+            for field in ("start_date", "end_date"):
+                value = getattr(data, field)
+                if value is None:
+                    self._ask(field, "TRANSACTION_DATE_REQUIRED")
+                try:
+                    parse_date(value, data.date_calendar or "PERSIAN")
+                except ValueError:
+                    self._ask(field, "INVALID_TRANSACTION_DATE")
+        now = datetime.now(UTC)
+        try:
+            start, end = transaction_bounds(data, now)
+        except (ValueError, OverflowError):
+            self._ask("period", "INVALID_TRANSACTION_RANGE")
+
+        bounds = {}
+        for field in ("min_amount", "max_amount"):
+            raw = getattr(data, field)
+            if raw is not None:
+                value = normalize_amount(raw).amount_rial
+                if value is None:
+                    self._ask(field, "INVALID_TRANSACTION_AMOUNT")
+                bounds[field] = value
+        if bounds.get("min_amount", 0) > bounds.get("max_amount", float("inf")):
+            self._ask("max_amount", "INVALID_TRANSACTION_AMOUNT_RANGE")
+
+        rows = []
+        count = credit = debit = 0
+        for event in self._bank.get_customer_transactions(context.request):
+            day = tehran_today(event.committed_at)
+            if event.committed_at > now or (start is not None and day < start) or (end is not None and day >= end):
+                continue
+            movements = [item for item in event.movements if
+                         (account_id is None or item.account_id == account_id)
+                         and (source_type != "card" or item.card_id is not None)
+                         and (card_id is None or item.card_id == card_id)]
+            if not movements:
+                continue
+            amount = sum(item.amount_rial for item in movements)
+            if (data.direction == "CREDIT" and amount <= 0 or data.direction == "DEBIT" and amount >= 0
+                    or abs(amount) < bounds.get("min_amount", 0)
+                    or ("max_amount" in bounds and abs(amount) > bounds["max_amount"])):
+                continue
+            count += 1
+            if not event.internal:
+                credit += max(amount, 0)
+                debit += max(-amount, 0)
+            if query in {"LATEST", "LIST", "LIST_WITH_TOTAL"} and len(rows) < TRANSACTION_ROW_LIMIT:
+                rows.append(transaction_row(event, movements))
+            if query == "LATEST":
+                break
+
+        totals = query in {"TOTAL", "LIST_WITH_TOTAL"}
+        draft = draft.model_copy(update={"status": TaskStatus.COMPLETED, "data": data.model_copy(update={
+            "resolved_account_id": account_id, "resolved_card_id": card_id,
+        })})
+        return _result(context, self.tool, ToolResultStatus.COMPLETED, task=draft, original=original,
+                       data=TransactionInquiryResultData(query_type=query, count=count, rows=rows,
+                                                         credit_rial=credit if totals else None,
+                                                         debit_rial=debit if totals else None))
 
 
 class _FinancialWorkflow(_BankingWorkflow):

@@ -87,7 +87,7 @@ class ContextPendingInput(Contract):
 
 
 class ContextFieldChange(Contract):
-    value: Text | None
+    value: Text | int | None
     status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
 
 
@@ -102,8 +102,8 @@ class ContextTask(Contract):
     revision: TaskRevision
     status: TaskStatus
     eligible_tools: list[Identifier]
-    collected_fields: dict[Identifier, Text]
-    pending_candidates: dict[Identifier, Text] = Field(default_factory=dict)
+    collected_fields: dict[Identifier, Text | int]
+    pending_candidates: dict[Identifier, Text | int] = Field(default_factory=dict)
     state_changes: list[ContextStateChange] = Field(default_factory=list)
     alternatives: dict[Identifier, TaskAlternatives] = Field(default_factory=dict)
     business_error: Identifier | None = None

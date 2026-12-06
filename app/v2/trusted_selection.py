@@ -9,6 +9,7 @@ from .reference_resolution import (
     scoped_installment_candidates, source_candidates, transfer_source_candidates,
 )
 from .state import TaskStatus
+from .transaction_history import ALL_TRANSACTIONS
 
 
 def choice_is_current(choice, task):
@@ -31,6 +32,10 @@ def choice_is_current(choice, task):
 def selection_equivalence(bank, context, task, arguments, field, selected, proposed):
     if field == "clarify" or (field == "recipient" and selected in REGISTRATION_CHOICES):
         return ("exact", "equivalent") if selected == proposed else (None, "different_field")
+    if task.tool == "transaction_inquiry" and (
+        field in {"period", "direction", "date_calendar", "query_type"} or (field == "source_reference" and selected == ALL_TRANSACTIONS)
+    ):
+        return ("exact", "equivalent") if selected == proposed else (None, "different_" + field)
     return argument_equivalence(bank, context, task, arguments, field, selected, proposed, selected_id=True)
 
 
@@ -62,13 +67,16 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
             if established_type and proposed_type and established_type != proposed_type:
                 return None, "source_type_conflict"
             scope = established_type or proposed_type
+        if task.tool == "transaction_inquiry":
+            scope = task.data.source_type if task.data.source_type in {"card", "account"} else None
         if transfer_method is not None:
             scope = transfer_source_type(transfer_method)
             if any(explicit_source_type(value) not in (None, scope) for value in (established, proposed)):
                 return None, "source_type_conflict"
             candidates = transfer_source_candidates(bank, context, transfer_method)
         else:
-            candidates = source_candidates(bank, context, scope, balance_lookup=balance_lookup)
+            candidates = source_candidates(bank, context, scope,
+                                           balance_lookup=balance_lookup or task.tool == "transaction_inquiry")
     elif field == "loan_reference":
         candidates = (loan_references(bank.get_customer_loans(context), read_only=True)
                       if task.tool == "loan_inquiry" else loan_candidates(bank, context))
