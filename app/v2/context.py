@@ -107,6 +107,7 @@ class ContextTask(Contract):
     state_changes: list[ContextStateChange] = Field(default_factory=list)
     alternatives: dict[Identifier, TaskAlternatives] = Field(default_factory=dict)
     business_error: Identifier | None = None
+    condition: dict[Identifier, JsonValue] = Field(default_factory=dict)
     pending_inputs: list[ContextPendingInput] = Field(default_factory=list)
 
 
@@ -173,6 +174,10 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             collected_fields=collected,
             pending_candidates=candidates, state_changes=changes,
             alternatives=(alternatives or {}).get(task.task_id, {}), business_error=task.business_error,
+            condition=({
+                "source": task.condition.source_label, "operator": task.condition.predicate.operator,
+                "threshold_rial": task.condition.predicate.threshold_rial, "met": task.condition.met,
+            } if task.condition else {}),
             pending_inputs=[ContextPendingInput(field=name, reason=reason) for name, reason in pending.items()],
         ))
     focus = state.focus
@@ -267,7 +272,7 @@ class AgentContext(Contract):
                 if not alternatives:
                     del task["alternatives"][name]
             for field in ("collected_fields", "pending_candidates", "pending_inputs", "state_changes", "alternatives",
-                          "business_error"):
+                          "business_error", "condition"):
                 if not task[field]:
                     del task[field]
         for field in ("focus", "recent_references", "unresolved_operations"):

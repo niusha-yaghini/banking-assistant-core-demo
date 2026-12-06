@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
 
 from .banking import ExecutionOutcome, ExecutionStatus, PreparedOperation
+from .conditions import BalanceConditionEvaluation
 from .contracts import (
     BalanceQuery, BalanceScope, BankingTool, Contract, Identifier, InstallmentStatus, LoanQuery, ResponseOption,
     SourceType, Text, TransferMethod,
@@ -158,6 +159,7 @@ class TaskStateChange(Contract):
     request_id: Identifier
     status: TaskStatus
     changes: dict[ParameterName, StateFieldChange] = Field(default_factory=dict)
+    condition_evaluation: BalanceConditionEvaluation | None = None
 
 
 class HistoricalFieldValue(StateFieldChange):
@@ -183,6 +185,7 @@ class TaskState(Contract):
     evidence: dict[Identifier, FieldEvidence] = Field(default_factory=dict)
     state_changes: list[TaskStateChange] = Field(default_factory=list)
     business_error: Identifier | None = None
+    condition: BalanceConditionEvaluation | None = None
 
     def latest_field_changes(self) -> dict[ParameterName, StateFieldChange]:
         """Latest accepted value/status/evidence for each field; not a stored history."""
@@ -248,6 +251,12 @@ class TaskState(Contract):
         binding = self.confirmation
         if self.prepared_operation is not None and self.prepared_operation.arguments.tool != self.tool:
             raise ValueError("The prepared operation must match the task capability.")
+        if self.condition is not None and self.tool != "money_transfer":
+            raise ValueError("A balance condition can only bind a transfer task.")
+        if self.prepared_operation is not None and self.prepared_operation.condition != (
+            self.condition.predicate if self.condition is not None else None
+        ):
+            raise ValueError("The prepared operation must match the task condition.")
         if binding is not None:
             if (binding.task_id, binding.task_revision, binding.session_id, binding.customer_id,
                 binding.prepared_operation.arguments.tool) != (

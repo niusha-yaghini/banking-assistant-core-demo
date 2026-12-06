@@ -320,7 +320,7 @@ The exact transaction boundary between state, history and financial ledger requi
 | Invalid call beside valid independent call | Record error for invalid call, preserve valid independent outcome |
 | Dependent or conditional calls | Execute only if the supported workflow explicitly represents and enforces the dependency; otherwise clarify/decline |
 
-The order of `tool_calls` is not a general executable plan. For example «اگر موجودی بیشتر از پنج میلیون بود، یک میلیون برای علی بفرست» must never become an unconditional transfer just because the model emits balance and transfer calls. The six initial tool schemas do not express arbitrary dependencies. Initial support for conditional cross-tool plans is therefore deferred unless an explicit safe workflow is added. Parallel dispatch is future work; sequential tool processing within a turn does not prevent independent sessions from progressing concurrently.
+V2 supports one balance predicate on a new transfer. The typed condition refers to an earlier native balance call by its one-based position and can compare only `balance_rial` from a verified single account or card to an unambiguous positive monetary threshold. An unmet predicate skips the transfer and preserves the verified read. A true predicate is bound to the task and prepared operation. The runtime refreshes its authorized source before execution, and the simulator rechecks it inside the same transaction as the write. A batch that combines a balance read and a financial workflow without a supported predicate is rejected for financial preparation while the read may finish. Aggregate balances, chained conditions, and arbitrary expressions are outside this contract.
 
 ## 7. Validation and confirmation protocol
 

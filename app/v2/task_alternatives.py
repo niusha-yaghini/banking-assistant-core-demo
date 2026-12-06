@@ -11,7 +11,7 @@ from .reference_resolution import (
     loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
     scoped_installment_candidates, source_candidates,
 )
-from .state import EDITABLE_PARAMETERS
+from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
 from .transfer_method_evidence import METHOD_LABELS
 
 
@@ -21,6 +21,37 @@ class TaskAlternatives(Contract):
 
 
 active_alternatives = ContextVar("v2_task_alternatives", default=None)
+
+RECOVERABLE_FIELDS = {
+    "TRANSFER_LIMIT": ("amount", "transfer_method"),
+    "INSUFFICIENT_FUNDS": ("amount", "source", "source_reference"),
+    "INVALID_DESTINATION": ("recipient", "transfer_method"),
+    "UNSUPPORTED_METHOD": ("transfer_method", "recipient"),
+    "ACCOUNT_RESTRICTED": ("source", "source_reference"),
+    "CARD_BLOCKED": ("source", "source_reference"),
+    "INCOMPATIBLE_FUNDING_SOURCE": ("source", "source_reference", "transfer_method"),
+    "INSTALLMENT_ALREADY_PAID": ("installment_reference", "loan_reference"),
+    "RESOURCE_UNAVAILABLE": ("recipient", "source", "loan_reference", "installment_reference", "source_reference"),
+}
+_FIELD_LABELS = {
+    "amount": "مبلغ انتقال", "recipient": "مقصد انتقال", "transfer_method": "نحوه انتقال",
+    "source": "حساب مبدأ", "loan_reference": "وام", "installment_reference": "قسط",
+    "source_reference": "حساب یا کارت مبدأ",
+}
+
+
+def field_choice_options(task, fields, *, correction=False):
+    labels = _FIELD_LABELS
+    if isinstance(task.data, TransferTaskData) and task.data.transfer_method == "CARD_TO_CARD":
+        labels = labels | {"recipient": "کارت مقصد", "source": "کارت مبدأ"}
+    if correction:
+        labels = labels | {"amount": "مبلغ", "transfer_method": "روش انتقال"}
+    return [ResponseOption(label=labels[name], value=name) for name in fields if name in EDITABLE_PARAMETERS[task.tool]]
+
+
+def correction_input(task, code):
+    options = field_choice_options(task, RECOVERABLE_FIELDS.get(code, ()), correction=True)
+    return PendingInput(field="clarify", reason="BUSINESS_CORRECTION", options=options) if options else None
 
 
 def task_alternatives(bank, scope, task):
@@ -127,7 +158,8 @@ def field_alternatives(bank, scope, task, field):
         selected = next(iter(matches.values()))[0] if len(matches) == 1 else None
         destinations = ([selected.registered_destination] if selected and selected.registered_destination else
                         list(selected.record.destinations()) if selected else [])
-        amount = normalize_amount(data.amount).amount_rial if data.amount else None
+        correcting_method = field in RECOVERABLE_FIELDS.get(task.business_error, ())
+        amount = normalize_amount(data.amount).amount_rial if data.amount and not correcting_method else None
         for method, label in METHOD_LABELS.items():
             if destinations and not any(
                 item.active and transfer_destination_compatible(
@@ -141,6 +173,8 @@ def field_alternatives(bank, scope, task, field):
                 except BankingError:
                     continue
             options.append(ResponseOption(label=label, value=method))
+        if correcting_method:
+            return TaskAlternatives(current=value, options=options)
     else:
         enum = {
             "query_type": BalanceQuery if task.tool == "balance" else LoanQuery,

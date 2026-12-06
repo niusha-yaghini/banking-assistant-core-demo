@@ -2,6 +2,7 @@
 
 from .banking import ExecutionStatus, transfer_source_type
 from .contracts import AgentResponse
+from .conditions import BALANCE_OPERATOR_LABELS
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type, recipient_name_and_qualifier
@@ -19,6 +20,7 @@ QUESTIONS = {
 }
 _PROCESSING_FAILURE = "متأسفانه نتوانستم درخواست شما را پردازش کنم."
 _BANKING_ERRORS = {
+    "CONDITION_CHANGED": "شرط موجودی هنگام اجرا دیگر برقرار نبود؛ انتقال انجام نشد.",
     "INVALID_BALANCE_QUERY": "نوع استعلام موجودی با حساب یا کارت مشخص‌شده سازگار نیست.",
     "INSUFFICIENT_FUNDS": "موجودی برای پرداخت مبلغ و کارمزد کافی نیست.",
     "INCOMPATIBLE_FUNDING_SOURCE": "نوع مبدأ با روش انتقال سازگار نیست.",
@@ -301,12 +303,22 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             lines.append(f"{prefix}از {summary.source_label} به {summary.destination_label}، مبلغ "
                          f"{args.amount_rial:,} ریال، روش {method}، کارمزد {fee:,} ریال، "
                          f"برداشت کل {args.amount_rial + fee:,} ریال. تأیید می‌کنید؟")
+            condition = getattr(workflow.proposed_task, "condition", None)
+            if condition:
+                predicate = condition.predicate
+                lines.append(f"شرط انتقال: موجودی {condition.source_label} "
+                             f"{BALANCE_OPERATOR_LABELS[predicate.operator]} {predicate.threshold_rial:,} ریال باشد.")
         elif result.required_inputs:
             rendered_outcomes.extend(pending.reason for pending in result.required_inputs)
             for pending in result.required_inputs:
                 task = workflow.proposed_task
                 if pending.reason == "EDIT_FIELD_SELECTION":
                     question = "کدام گزینه را می‌خواهید تغییر دهید؟"
+                elif pending.reason == "BUSINESS_CORRECTION":
+                    notice = _banking_error(result.error) if result.error else None
+                    question = " ".join(filter(None, (notice, "کدام گزینه را می‌خواهید تغییر دهید؟")))
+                elif pending.reason == "REPLACEMENT_VALUE":
+                    question = "مبلغ جدید چقدر است؟"
                 elif pending.reason == "ALTERNATIVE_SELECTION":
                     question = "کدام گزینه را می‌خواهید؟"
                 elif pending.reason == "NO_ELIGIBLE_ALTERNATIVE":

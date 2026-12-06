@@ -28,6 +28,7 @@ class ChatRecord(Contract):
 class ToolCallStatus(StrEnum):
     PROPOSED = "PROPOSED"
     REJECTED = "REJECTED"
+    SKIPPED = "SKIPPED"
     PROCESSED = "PROCESSED"
 
 

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 from pydantic import ConfigDict, Field, model_validator
 
 from .contracts import BalanceScope, Contract, Identifier, RequestContext, SourceType, StructuredError, TransferMethod
+from .conditions import BalancePredicate
 
 if TYPE_CHECKING:
     from .banking_models import Account, Card, Installment, Loan, Recipient
@@ -66,6 +67,13 @@ class PreparedOperation(Contract):
     operation_id: Identifier
     arguments: ExecutionArguments
     fee_rial: int = Field(ge=0)
+    condition: BalancePredicate | None = None
+
+    @model_validator(mode="after")
+    def check_condition_scope(self):
+        if self.condition is not None and not isinstance(self.arguments, TransferExecutionArguments):
+            raise ValueError("A balance condition can only bind a transfer.")
+        return self
 
 
 class ExecutionStatus(StrEnum):

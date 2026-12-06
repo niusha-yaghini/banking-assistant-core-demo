@@ -337,6 +337,15 @@ class BankingSimulator:
                              ErrorCategory.STATE_CONFLICT)
             try:
                 if isinstance(args, TransferExecutionArguments):
+                    if operation.condition is not None:
+                        predicate = operation.condition
+                        source_id = predicate.source_id
+                        if predicate.source_type == "card":
+                            source_id = self._card(state, context, source_id).account_id
+                        balance = self._account(state, context, source_id).available_balance_rial
+                        if not predicate.matches(balance):
+                            raise _error("CONDITION_CHANGED", "The transfer balance condition is no longer met.",
+                                         ErrorCategory.BUSINESS_ERROR)
                     quote, credit = self._transfer_quote(state, context, args, check_funds=True)
                 else:
                     quote = self._installment_quote(state, context, args)

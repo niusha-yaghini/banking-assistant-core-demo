@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, model_validator
 
 from .banking import AuthorizedExecution, ExecutionOutcome, ExecutionStatus
+from .conditions import BalanceConditionInput
 from .contracts import (
     BalanceQuery, BalanceScope, Contract, Identifier, InstallmentStatus, LoanQuery, RequestContext,
     StructuredError, Text, TransferMethod,
@@ -108,7 +109,7 @@ class BusinessTaskInput(Contract):
     clarify: ParameterName | None = Field(default=None, description=_CLARIFY)
 
     def parameter_values(self):
-        return self.model_dump(exclude={"task_id", "clarify"}, exclude_none=True)
+        return self.model_dump(exclude={"task_id", "clarify", "condition"}, exclude_none=True)
 
     @model_validator(mode="after")
     def check_clarification(self):
@@ -131,9 +132,16 @@ class BalanceInput(BalanceFields, BusinessTaskInput):
 
 
 class MoneyTransferInput(TransferFields, BusinessTaskInput):
+    condition: BalanceConditionInput | None = Field(default=None, description="Required when a new transfer depends on a balance check.")
     clarify: Literal["amount", "recipient", "transfer_method", "source", "editable_fields"] | None = Field(
         default=None, description=_CLARIFY + " Use editable_fields for a structured Edit action.",
     )
+
+    @model_validator(mode="after")
+    def new_condition_only(self):
+        if self.condition is not None and (self.task_id is not None or self.clarify is not None):
+            raise ValueError("A condition must accompany a new transfer.")
+        return self
 
 
 class InstallmentPaymentInput(InstallmentFields, BusinessTaskInput):

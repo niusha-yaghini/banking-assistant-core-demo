@@ -20,7 +20,7 @@ from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, InstallmentTaskData, LoanInquiryTaskData, PendingInput, TaskState,
     TaskStatus, TransferTaskData,
 )
-from .task_alternatives import field_alternatives
+from .task_alternatives import RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
@@ -32,11 +32,6 @@ from .workflows import BankingInput, PreparedSummary, VerifiedApproval, Workflow
 
 _COLLECTING = (TaskStatus.CREATED, TaskStatus.COLLECTING_INFORMATION, TaskStatus.VALIDATING)
 _EDITABLE = (*_COLLECTING, TaskStatus.AWAITING_CONFIRMATION)
-_EDIT_LABELS = {
-    "amount": "مبلغ انتقال", "recipient": "مقصد انتقال", "transfer_method": "نحوه انتقال",
-    "source": "حساب مبدأ", "loan_reference": "وام", "installment_reference": "قسط",
-    "source_reference": "حساب یا کارت مبدأ",
-}
 _HISTORICAL_PENDING = "HISTORICAL_VALUE_REQUIRES_CLARIFICATION"
 
 
@@ -90,6 +85,8 @@ class _BankingWorkflow:
     def _changes(self, arguments: BankingInput) -> dict:
         if not isinstance(arguments, self.input_model):
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_TOOL_INPUT", "The arguments do not match this workflow.")
+        if isinstance(arguments, MoneyTransferInput) and arguments.condition is not None:
+            raise _error(ErrorCategory.INVALID_ARGUMENTS, "UNVERIFIED_CONDITION", "The runtime must bind the condition.")
         return arguments.parameter_values()
 
     def start(self, context: WorkflowContext, arguments: BankingInput) -> WorkflowResult:
@@ -152,11 +149,10 @@ class _BankingWorkflow:
         if field == EDIT_FIELD_MENU:
             if task.status != TaskStatus.AWAITING_CONFIRMATION:
                 raise _error(ErrorCategory.STATE_CONFLICT, "INVALID_TASK_STATUS", "No summary is available to edit.")
-            labels = _EDIT_LABELS
-            if isinstance(task.data, TransferTaskData) and task.data.transfer_method == "CARD_TO_CARD":
-                labels = labels | {"recipient": "کارت مقصد", "source": "کارت مبدأ"}
-            options = [ResponseOption(label=labels[name], value=name) for name in EDITABLE_PARAMETERS[task.tool]]
+            options = field_choice_options(task, EDITABLE_PARAMETERS[task.tool])
             field, reason = "clarify", "EDIT_FIELD_SELECTION"
+        elif field == "amount" and field in RECOVERABLE_FIELDS.get(task.business_error, ()):
+            options, reason = [], "REPLACEMENT_VALUE"
         else:
             options = field_alternatives(self._bank, context.request, task, field).options
             reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
@@ -167,6 +163,15 @@ class _BankingWorkflow:
             "prepared_operation": None, "confirmation": None,
         })
         return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=draft, original=task)
+
+    def _business_rejection(self, context, draft, original, error):
+        pending = correction_input(draft, error.code)
+        draft = draft.model_copy(update={
+            "status": TaskStatus.COLLECTING_INFORMATION, "business_error": error.code,
+            "pending_inputs": [pending] if pending else [],
+        })
+        status = ToolResultStatus.NEEDS_CLARIFICATION if pending else ToolResultStatus.REJECTED
+        return _result(context, self.tool, status, task=draft, original=original, error=error)
 
     def _advance(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         try:
@@ -180,9 +185,7 @@ class _BankingWorkflow:
             status = (ToolResultStatus.FAILED if error.error.category == ErrorCategory.FINANCIAL_EXECUTION_ERROR
                       else ToolResultStatus.REJECTED)
             if status == ToolResultStatus.REJECTED and error.error.category == ErrorCategory.BUSINESS_ERROR:
-                draft = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
-                                                 "business_error": error.error.code})
-                result = _result(context, self.tool, status, task=draft, original=original, error=error.error)
+                result = self._business_rejection(context, draft, original, error.error)
             else:
                 return rejected(context, self.tool, error.error)
         hold = [item for item in draft.pending_inputs if item.requires_explicit_replacement]
@@ -568,19 +571,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             except BankingError as error:
                 if error.error.code != "TRANSFER_LIMIT":
                     raise
-                pending = [PendingInput(field="amount", reason="TRANSFER_LIMIT")]
-                try:
-                    options = field_alternatives(self._bank, context.request, draft, "transfer_method").options
-                except BankingError:
-                    options = []
-                if options:
-                    pending.append(PendingInput(field="transfer_method", reason="ALTERNATIVE_SELECTION", options=options))
-                collecting = draft.model_copy(update={
-                    "status": TaskStatus.COLLECTING_INFORMATION, "business_error": error.error.code,
-                    "pending_inputs": pending,
-                })
-                return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting,
-                               original=original, error=error.error)
+                return self._business_rejection(context, draft, original, error.error)
         if data.destination_collection is not None:
             return self._destination_pending(context, draft, original, amount.amount_rial, data.destination_collection)
         candidates = recipient_candidates(self._bank, context.request)
@@ -680,17 +671,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         except BankingError as failure:
             if failure.error.code != "INSUFFICIENT_FUNDS":
                 raise
-            draft = draft.model_copy(update={"business_error": failure.error.code})
-            try:
-                options = field_alternatives(self._bank, context.request, draft, "source").options
-            except BankingError:
-                options = []
-            pending = PendingInput(field="source", reason="INSUFFICIENT_FUNDS", options=options)
-            collecting = draft.model_copy(update={
-                "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [pending],
-            })
-            return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting,
-                           original=original, error=failure.error)
+            return self._business_rejection(context, draft, original, failure.error)
         draft = draft.model_copy(update={"data": data.model_copy(update={
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_source_account_id": source.account_id,

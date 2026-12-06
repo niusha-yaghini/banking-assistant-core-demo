@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from .amount_normalization import normalize_amount
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
+from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .destination_collection import contains_private_destination_number
@@ -18,21 +20,14 @@ from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest,
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
 from .recent_references import active_references, recent_references
-from .state import EDITABLE_PARAMETERS, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
+from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
-from .task_alternatives import active_alternatives, task_alternatives
+from .task_alternatives import RECOVERABLE_FIELDS, active_alternatives, correction_input, task_alternatives
 from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
-from .tools import TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
+from .tools import BalanceResultData, TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
 from .workflows import VerifiedApproval, WorkflowResult
-
-
-_RECOVERABLE_REJECTIONS = {
-    "INSUFFICIENT_FUNDS", "TRANSFER_LIMIT", "INVALID_DESTINATION", "UNSUPPORTED_METHOD",
-    "ACCOUNT_RESTRICTED", "CARD_BLOCKED", "INCOMPATIBLE_FUNDING_SOURCE", "INSTALLMENT_ALREADY_PAID",
-    "RESOURCE_UNAVAILABLE",
-}
 
 
 class ApprovalVerifier(Protocol):
@@ -181,9 +176,23 @@ class AgentRuntime:
                     "انتخاب شما پردازش نشد. لطفاً از گزینه‌های همین خلاصه استفاده کنید.",
                 )
         structural = list(preflight(state, response.tool_calls, self.registry))
+        has_balance = any(call.name == "balance" for call in response.tool_calls)
         batch = []
         staged_by_index = {}
         for index, (call, args, task, issue) in enumerate(structural):
+            condition = getattr(args, "condition", None)
+            if issue is None and condition is not None:
+                target = condition.call_index - 1
+                if (target >= index or structural[target][0].name != "balance" or structural[target][3] is not None
+                        or self.registry.get("balance").metadata.effect != "read"):
+                    issue = error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_CONDITION_DEPENDENCY",
+                                  "شرط انتقال باید به یک استعلام موجودی معتبر و قبلی در همین درخواست ارجاع دهد.")
+                elif normalize_amount(condition.threshold).amount_rial is None:
+                    issue = error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_CONDITION_THRESHOLD",
+                                  "مبلغ آستانهٔ شرط را دقیق مشخص کنید.")
+            elif issue is None and has_balance and call.name in {"money_transfer", "installment_payment"}:
+                issue = error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_REQUIRED",
+                              "برای انجام عملیات همراه استعلام موجودی، شرط پشتیبانی‌شده را مشخص کنید یا جداگانه درخواست دهید.")
             if issue is None and self.registry.get(call.name).metadata.effect != "stateless":
                 try:
                     staged = self.stage_arguments(request, args, task) if self.stage_arguments else None
@@ -219,6 +228,13 @@ class AgentRuntime:
         for index in order:
             call, args, task, issue = batch[index]
             result = None
+            evaluation = None
+            if issue is None and call.name == "money_transfer":
+                evaluation, issue = self._evaluate_transfer_condition(args, task, batch, outcomes, context)
+                if evaluation is not None or issue is not None:
+                    trace.stages["preflight"][index]["condition"] = (
+                        self._condition_diagnostic(evaluation) if evaluation is not None else {"status": "unresolved"}
+                    )
             if call.name == "confirm_task":
                 diagnostic = FinancialDiagnostics()
                 trace.stages.setdefault("confirmation_diagnostics", {})[call.call_id] = diagnostic.data
@@ -252,9 +268,21 @@ class AgentRuntime:
                     diagnostic = trace.stages["preflight"][index]
                     diagnostic["effective_arguments"] = args.model_dump(mode="json", exclude_none=True)
                     result = tool.invoke(
-                        args, context, call_id=call.call_id, task=task, new_task_id=new_id,
+                        args.model_copy(update={"condition": None}) if getattr(args, "condition", None) else args,
+                        context, call_id=call.call_id, task=task, new_task_id=new_id,
                     )
                     self._check_result(call, result)
+                    if evaluation is not None and result.proposed_task is not None:
+                        proposed = result.proposed_task
+                        summary = result.prepared_summary
+                        operation = None
+                        if summary is not None:
+                            operation = summary.operation.model_copy(update={"condition": evaluation.predicate})
+                            summary = summary.model_copy(update={"operation": operation})
+                        result = result.model_copy(update={
+                            "proposed_task": with_task(proposed, condition=evaluation, prepared_operation=operation),
+                            "prepared_summary": summary,
+                        })
                     if stateless and (
                         result.proposed_task is not None or result.expected_task_revision is not None
                         or result.prepared_summary is not None or result.result.task_id is not None
@@ -331,7 +359,8 @@ class AgentRuntime:
                 task_id=result.result.task_id if result else (task.task_id if task else None),
                 proposed_call=call, validated_arguments=structural[index][1].model_dump(mode="json")
                 if structural[index][1] is not None else None,
-                call_status=ToolCallStatus.PROCESSED if result else ToolCallStatus.REJECTED,
+                call_status=(ToolCallStatus.PROCESSED if result else ToolCallStatus.SKIPPED
+                             if issue and issue.code == "CONDITION_NOT_MET" else ToolCallStatus.REJECTED),
                 result=result.result if result else None, error=issue or (result.result.error if result else None),
                 recorded_at=self.clock(),
             )
@@ -357,6 +386,11 @@ class AgentRuntime:
         else:
             rendered = self.respond(context.request_id, message_id, rendered_outcomes,
                                     issues, response.answer if not batch else None)
+        recovered = {record.task_id: record.error.code for record in trace.tool_records
+                     if record.proposed_call.name == "confirm_task" and record.error}
+        for task in state.tasks:
+            if task.business_error in RECOVERABLE_FIELDS and recovered.get(task.task_id) == task.business_error:
+                self._offer_corrections(rendered, task)
         confirmation_reminders = {
             record.task_id for record in trace.tool_records
             if record.proposed_call.name == "confirm_task" and record.error is not None
@@ -445,6 +479,64 @@ class AgentRuntime:
             raise ValueError("Tool result correlation mismatch.")
 
     @staticmethod
+    def _condition_diagnostic(evaluation):
+        return {**evaluation.model_dump(mode="json"), "status": "met" if evaluation.met else "not_met"}
+
+    @staticmethod
+    def _unmet_condition(evaluation):
+        predicate = evaluation.predicate
+        relation = BALANCE_OPERATOR_LABELS[predicate.operator]
+        return error(
+            ErrorCategory.BUSINESS_ERROR, "CONDITION_NOT_MET",
+            f"موجودی {evaluation.source_label}: {evaluation.observed_rial:,} ریال. "
+            f"شرط {relation} {predicate.threshold_rial:,} ریال برقرار نیست؛ انتقال انجام نشد.",
+        )
+
+    def _read_condition(self, context, evaluation):
+        predicate = evaluation.predicate
+        read = self.bank.get_card_balance if predicate.source_type == "card" else self.bank.get_account_balance
+        return evaluation.model_copy(update={
+            "observed_rial": read(context, predicate.source_id), "evaluated_request_id": context.request_id,
+        })
+
+    def _evaluate_transfer_condition(self, args, task, batch, outcomes, context):
+        if args.condition is None:
+            if task is None or task.condition is None:
+                return None, None
+            if args.clarify is not None:
+                return task.condition, None
+            try:
+                evaluation = self._read_condition(context, task.condition)
+            except BankingError:
+                return None, error(ErrorCategory.CONFIRMATION_FAILURE, "CONDITION_UNAVAILABLE",
+                                   "موجودی لازم برای بررسی شرط انتقال در دسترس نیست.")
+        else:
+            target = args.condition.call_index - 1
+            dependency = outcomes.get(target)
+            if (dependency is None or dependency.result.status != ToolResultStatus.COMPLETED
+                    or not isinstance(dependency.result.data, BalanceResultData)
+                    or dependency.result.error is not None
+                    or dependency.proposed_task is None or not isinstance(dependency.proposed_task.data, BalanceTaskData)
+                    or dependency.result.data.query_type not in (None, "SINGLE")):
+                return None, error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_UNRESOLVED",
+                                   "شرط انتقال به نتیجهٔ معتبر موجودی یک حساب یا کارت نیاز دارد.")
+            data = dependency.proposed_task.data
+            source_id = data.resolved_card_id if data.source_type == "card" else data.resolved_account_id
+            if source_id is None or data.source_type not in {"account", "card"}:
+                return None, error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_UNRESOLVED",
+                                   "منبع موجودی برای بررسی شرط مشخص نیست.")
+            evaluation = BalanceConditionEvaluation(
+                predicate=BalancePredicate(
+                    source_type=data.source_type, source_id=source_id, operator=args.condition.operator,
+                    threshold_rial=normalize_amount(args.condition.threshold).amount_rial,
+                ),
+                source_label=dependency.result.data.source_label, source_request_id=context.request_id,
+                source_call_id=batch[target][0].call_id, evaluated_request_id=context.request_id,
+                observed_rial=dependency.result.data.balance_rial,
+            )
+        return evaluation, None if evaluation.met else self._unmet_condition(evaluation)
+
+    @staticmethod
     def _contains_private_destination_output(response, state):
         for call in response.tool_calls:
             if call.name != "money_transfer":
@@ -512,6 +604,24 @@ class AgentRuntime:
             return None, state, state, issue
         trace.stages["approval"] = "verified"
         diagnostic.complete()
+        evaluation = task.condition
+        if evaluation is not None:
+            diagnostic.begin("balance_condition_revalidation")
+            try:
+                evaluation = self._read_condition(context, evaluation)
+                diagnostic.data["condition"] = self._condition_diagnostic(evaluation)
+                condition_issue = None if evaluation.met else self._unmet_condition(evaluation)
+            except BankingError:
+                diagnostic.data["condition"] = {"status": "unavailable"}
+                condition_issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONDITION_UNAVAILABLE",
+                                        "موجودی لازم برای بررسی شرط انتقال در دسترس نیست.")
+            if condition_issue is not None:
+                diagnostic.fail(condition_issue.code)
+                editable = with_task(task, revision=task.revision + 1, status=Status.COLLECTING_INFORMATION,
+                                     confirmation=None, prepared_operation=None, condition=evaluation)
+                updated = replace_task(state, editable, state.focus, request_id=context.request_id)
+                return None, state, updated, condition_issue
+            diagnostic.complete()
         operation = presentation.prepared_operation
         diagnostic.begin("prepared_operation_revalidation")
         try:
@@ -522,7 +632,7 @@ class AgentRuntime:
             diagnostic.fail("bank_rejected")
             if failure.error.code in {"PREPARED_TERMS_CHANGED", "INSTALLMENT_AMOUNT_CHANGED"}:
                 return self._invalidate_terms(task, state, request_id=context.request_id)
-            if failure.error.code in _RECOVERABLE_REJECTIONS:
+            if failure.error.code in RECOVERABLE_FIELDS:
                 editable = self._editable_after_rejection(task, failure.error.code)
                 return None, state, replace_task(state, editable, state.focus, request_id=context.request_id), failure.error
             return None, state, state, failure.error.model_copy(update={
@@ -546,7 +656,7 @@ class AgentRuntime:
         revision = task.revision + 1
         consumed = presentation.model_copy(update={"consumed_at": now, "task_revision": revision})
         executing = with_task(task, revision=revision, status=Status.EXECUTING, execution=pending,
-                              confirmation=consumed, pending_inputs=[])
+                              confirmation=consumed, pending_inputs=[], condition=evaluation)
         focus = state.focus if state.focus and state.focus.task_id != task.task_id else None
         checkpoint = replace_task(state, executing, focus, request_id=context.request_id).model_copy(
             update={"version": state.version + 1})
@@ -591,8 +701,10 @@ class AgentRuntime:
             diagnostic.begin("agent_state_transition_validation")
             if result.expected_task_revision != task.revision or proposed.revision != task.revision:
                 raise ValueError("Invalid execution proposal revision.")
-            result = result.model_copy(update={"expected_task_revision": revision,
-                                               "proposed_task": with_task(proposed, revision=revision)})
+            result = result.model_copy(update={
+                "expected_task_revision": revision,
+                "proposed_task": with_task(proposed, revision=revision, condition=executing.condition),
+            })
             updated = apply_transition(checkpoint, executing, result, context, presentation.assistant_message_id, now)
             diagnostic.complete()
             if (proposed.execution.status == ExecutionStatus.FAILED and proposed.execution.error
@@ -705,14 +817,23 @@ class AgentRuntime:
     @staticmethod
     def _recoverable_execution_error(outcome):
         if (outcome.status == ExecutionStatus.FAILED and outcome.transaction_id is None and outcome.error
-                and outcome.error.code in _RECOVERABLE_REJECTIONS):
+                and outcome.error.code in RECOVERABLE_FIELDS):
             return outcome.error.code
         return None
 
     @staticmethod
     def _editable_after_rejection(task, code):
+        pending = correction_input(task, code)
         return with_task(task, revision=task.revision + 1, status=Status.COLLECTING_INFORMATION,
-                         prepared_operation=None, confirmation=None, execution=None, business_error=code)
+                         prepared_operation=None, confirmation=None, execution=None, business_error=code,
+                         pending_inputs=[pending] if pending else [])
+
+    @staticmethod
+    def _offer_corrections(response, task):
+        pending = next((item for item in task.pending_inputs if item.reason == "BUSINESS_CORRECTION"), None)
+        if pending and pending.options:
+            response.options.extend(option.model_copy(update={"task_id": task.task_id}) for option in pending.options)
+            response.input_type = "choice_or_text"
 
     @staticmethod
     def _invalidate_terms(task, state, *, request_id, result=None):
@@ -797,6 +918,8 @@ class AgentRuntime:
                 if status in (Status.COMPLETED, Status.FAILED):
                     message_id = uuid4().hex
                     rendered = render_reconciliation_response(context.request_id, message_id, updated)
+                    if code:
+                        self._offer_corrections(rendered, published_task)
                     messages = (ChatRecord(
                         message_id=message_id, session_id=context.session_id,
                         request_id=context.request_id, role="assistant", origin="runtime",

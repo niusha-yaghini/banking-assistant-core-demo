@@ -573,9 +573,13 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
         session = session_for(active, request)
         with session.lock:
             check_session(session)
-            outcome = active.runtime.reconcile(session.scope(), payload.task_id)
+            scope = session.scope()
+            outcome = active.runtime.reconcile(scope, payload.task_id)
             if outcome is None:
                 raise HTTPException(409, detail="OUTCOME_UNAVAILABLE")
+            answer = active.runtime.stores.response(scope)
+            if answer is not None:
+                active.add_presentations(session, answer, active.runtime.stores.load(scope))
             return {"outcome": _public(outcome.model_dump(mode="json")), **active.snapshot(session)}
 
     app.include_router(router)

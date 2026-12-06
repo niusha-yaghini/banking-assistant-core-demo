@@ -77,7 +77,7 @@ def _state_change(previous, proposed, result, context, revision, historical):
             if (not latest or latest.value is None) and (previous is None or getattr(previous.data, field) is None):
                 continue
             status = "INVALIDATED"
-        elif pending.get(field) in invalid_reasons or (
+        elif (field == "amount" and proposed.business_error == "TRANSFER_LIMIT") or pending.get(field) in invalid_reasons or (
             field in resolutions and resolutions[field].status in invalid_reasons
         ):
             status = "INVALID"
@@ -113,6 +113,7 @@ def _state_change(previous, proposed, result, context, revision, historical):
         )
     return [*(previous.state_changes if previous else []), TaskStateChange(
         revision=revision, request_id=context.request_id, status=proposed.status, changes=changes,
+        condition_evaluation=proposed.condition if previous is None or previous.condition != proposed.condition else None,
     )]
 
 
@@ -197,6 +198,7 @@ def replace_task(state, task, focus=None, *, request_id=None):
             raise ValueError("Invalid direct task lifecycle change.")
         task = with_task(task, state_changes=[*previous.state_changes, TaskStateChange(
             revision=task.revision, request_id=request_id, status=task.status,
+            condition_evaluation=task.condition if task.condition != previous.condition else None,
         )])
     task.validate_committed_changes()
     tasks = [item for item in state.tasks if item.task_id != task.task_id] + [task]
