@@ -465,18 +465,41 @@ const studioViews = (() => {
 
   function loanInquiryRows(result, persian = false) {
     const body = node("div");
+    if (persian) body.dir = "rtl";
+    const number = (value) => value.toLocaleString(persian ? "fa-IR" : "en-US");
     const money = (value) => persian && Number.isSafeInteger(value)
-      ? value.toLocaleString("fa-IR") + " ریال" : amount(value);
+      ? number(value) + " ریال" : amount(value);
+    const date = (value) => persian
+      ? "\u2066" + value.replace(/[0-9]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[digit]) + "\u2069" : value;
+    const statuses = { PAID: "پرداخت‌شده", UNPAID: "پرداخت‌نشده" };
+    const installments = (rows, showLoan) => {
+      const headings = persian ? ["مبلغ قسط", "سررسید میلادی", "وضعیت"] : ["Amount", "Due date", "Status"];
+      if (showLoan) headings.unshift(persian ? "وام" : "Loan");
+      return table(headings, rows.map((item) => [
+        ...(showLoan ? [item.loan_label] : []),
+        money(item.amount_rial), date(item.due_date), persian ? statuses[item.status] : item.status,
+      ]));
+    };
     if (result.loans?.length && result.query_type.startsWith("LIST_")) {
-      body.append(table(persian ? ["وام", "بدهی باقی‌مانده"] : ["Loan", "Outstanding debt"],
-        result.loans.map((item) => [item.label, money(item.remaining_debt_rial)])));
+      for (const loan of result.loans) {
+        const content = node("div");
+        const summary = [[persian ? "بدهی باقی‌مانده" : "Outstanding debt", money(loan.remaining_debt_rial)]];
+        if (Array.isArray(loan.installments)) {
+          const paid = loan.installments.filter((item) => item.status === "PAID").length;
+          summary.push([persian ? "تعداد کل اقساط" : "Total installments", number(loan.installments.length)],
+            [persian ? "پرداخت‌شده" : "Paid", number(paid)],
+            [persian ? "پرداخت‌نشده" : "Unpaid", number(loan.installments.length - paid)]);
+        }
+        content.append(table(null, summary));
+        if (loan.installments?.length) content.append(installments(loan.installments, false));
+        else if (Array.isArray(loan.installments)) {
+          content.append(empty(persian ? "قسطی برای این وام ثبت نشده است." : "No installments recorded."));
+        }
+        body.append(detail(loan.label, content));
+      }
     }
     if (result.installments?.length) {
-      const statuses = { PAID: "پرداخت‌شده", UNPAID: "پرداخت‌نشده" };
-      body.append(table(persian ? ["وام", "مبلغ قسط", "سررسید میلادی", "وضعیت"] : ["Loan", "Amount", "Due date", "Status"],
-        result.installments.map((item) => [
-          item.loan_label, money(item.amount_rial), item.due_date, persian ? statuses[item.status] : item.status,
-        ])));
+      body.append(installments(result.installments, true));
     }
     return body;
   }

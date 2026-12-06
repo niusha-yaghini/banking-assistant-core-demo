@@ -23,7 +23,7 @@ from .state import (
 from .task_alternatives import field_alternatives
 from .tools import (
     BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
-    LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData,
+    LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
     MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
 )
 from .transfer_method_evidence import METHOD_LABELS
@@ -361,8 +361,17 @@ class LoanInquiryWorkflow(_BankingWorkflow):
         labels = {item.loan_id: item.alias for item in loans}
         if query in ("LIST_LOANS", "COUNT_LOANS", "LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS"):
             outstanding = query in ("LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS")
-            rows = [LoanInquiryLoan(label=item.alias, remaining_debt_rial=item.remaining_debt_rial)
-                    for item in loans if not outstanding or item.remaining_debt_rial > 0]
+            listed = [item for item in loans if not outstanding or item.remaining_debt_rial > 0]
+            grouped = {item.loan_id: [] for item in listed} if query.startswith("LIST_") else {}
+            for installment in installments:
+                if installment.loan_id in grouped:
+                    grouped[installment.loan_id].append(LoanInstallmentRow(
+                        amount_rial=installment.amount_rial, due_date=installment.due_date, status=installment.status,
+                    ))
+            rows = [LoanInquiryLoan(
+                label=item.alias, remaining_debt_rial=item.remaining_debt_rial,
+                loan_id=item.loan_id if item.loan_id in grouped else None, installments=grouped.get(item.loan_id),
+            ) for item in listed]
             payload = {"loans": rows, "count": len(rows)}
         elif query in ("LOAN_DEBT", "TOTAL_DEBT"):
             payload = {"debt_rial": sum(item.remaining_debt_rial for item in loans)}

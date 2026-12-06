@@ -244,16 +244,21 @@ class BalanceResultData(Contract):
     items: list[BalanceItem] = Field(default_factory=list)
 
 
-class LoanInquiryLoan(Contract):
-    label: Text
-    remaining_debt_rial: int = Field(ge=0)
-
-
-class LoanInquiryInstallment(Contract):
-    loan_label: Text
+class LoanInstallmentRow(Contract):
     amount_rial: int = Field(gt=0)
     due_date: date
     status: InstallmentStatus
+
+
+class LoanInquiryLoan(Contract):
+    label: Text
+    remaining_debt_rial: int = Field(ge=0)
+    loan_id: Identifier | None = None
+    installments: list[LoanInstallmentRow] | None = None
+
+
+class LoanInquiryInstallment(LoanInstallmentRow):
+    loan_label: Text
 
 
 class LoanInquiryResultData(Contract):
