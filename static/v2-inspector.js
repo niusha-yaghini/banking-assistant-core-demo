@@ -198,7 +198,8 @@ const studioViews = (() => {
           ["Field", "Original span", "Offsets", "Comparison", "Operations or rejection"],
           evidenceSpans.map(([field, match]) => [
             field, match.original ?? "—", match.start == null ? "—" : `${match.start}–${match.end}`,
-            match.match_category ?? "—", match.comparison_operations?.join(", ") || match.reason || "—",
+            match.match_category ?? "—", [match.comparison_operations?.join(", "), match.reason,
+              match.origin_turn ? "Committed turn " + match.origin_turn : null].filter(Boolean).join(" · ") || "—",
           ]),
         )));
         for (const [field, match] of Object.entries(preflight.field_evidence ?? {})) {
@@ -287,7 +288,7 @@ const studioViews = (() => {
     return result;
   }
 
-  function inputs(context) {
+  function inputs(context, referenceOrigins = []) {
     if (!context) return empty("No model inputs recorded for this attempt.");
     const result = node("div");
     const user = node("p", context.user_request);
@@ -317,6 +318,9 @@ const studioViews = (() => {
       }
       else stateBody.append(empty("No projected tasks."));
       if (state.focus) stateBody.append(table(null, Object.entries(state.focus)));
+      if (state.recent_references?.length) stateBody.append(detail("Recent references",
+        table(["Type", "Value", "Label", "Role", "Origin tool", "Loan scope", "Committed turn"], state.recent_references.map((item, index) =>
+          [item.type, item.value, item.label, item.role, item.tool, item.loan ?? "—", referenceOrigins[index] ?? "—"]))));
       if (state.selected_interaction) {
         stateBody.append(node("h4", "Selected interaction"), table(null, Object.entries(state.selected_interaction)));
       }

@@ -12,13 +12,14 @@ from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
 from .destination_collection import synthetic_destination_span, synthetic_destination_type
-from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key
+from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key, reference_key
 from .reference_resolution import (
     loan_references, matching_references, recipient_name_and_qualifier, scoped_installment_candidates, source_candidates,
 )
 from .runtime import StagedArguments
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
+from .recent_references import contextual_pointer, ground_contextual_argument
 from .tools import (
     BalanceInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput, TransferChanges,
     UpdateTaskInput,
@@ -159,6 +160,21 @@ def scoped_banking_span(request, value, source_type, *, bank, persian, balance_l
 
 
 def _argument_evidence(request, args, task, field, *, source_span=None):
+    literal = _literal_argument_evidence(request, args, task, field, source_span=source_span)
+    value = getattr(args, field, None)
+    if value is None or bound(request) is not None or type(args) not in _CONTINUATION_TOOLS:
+        return literal
+    if literal[0] is not None:
+        if field not in {"source", "recipient"} or not contextual_pointer(request.message, field):
+            return literal
+        prefix = reference_key(request.message[:literal[1].start]).split()
+        if prefix and prefix[-1] == ("از" if field == "source" else "به"):
+            return literal
+    contextual = ground_contextual_argument(request, args, task, field, value)
+    return contextual if contextual[2] is not None else literal
+
+
+def _literal_argument_evidence(request, args, task, field, *, source_span=None):
     value = getattr(args, field, None)
     if value is None:
         return None, None, "missing"
@@ -274,12 +290,15 @@ def _observation(evidence, span, reason):
               "match_category": span.category, "source": evidence.source}
     if span.comparison_operations:
         result["comparison_operations"] = list(span.comparison_operations)
+    if evidence.origin_turn:
+        result["origin_turn"] = evidence.origin_turn
     return result
 
 
 def _accepts_semantic_balance_reference(arguments, field, lexical_reason):
     return (
         isinstance(arguments, BalanceInput) and field == "source_reference"
+        and not (lexical_reason or "").startswith("context_")
         and lexical_reason not in {"incompatible_source_qualifier", "conflicting_scoped_alias"}
     )
 
@@ -363,6 +382,8 @@ def _stage_established(request, arguments, task, bank, *, selected=None):
                 policy[field] = {"classification": "unresolved", "proposed_value": proposed, "reason": reason}
                 if not selected:
                     policy[field]["prior_evidence_reason"] = reason
+            continue
+        if selected is None and contextual_pointer(request.message, field):
             continue
         if field == "transfer_method" and selected is None:
             # Ordinary method staging still owns conflicts and reaffirmation.
@@ -450,6 +471,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     arguments = effective
     grounded, missing, unresolved = [], [], []
     observations = {}
+    contextual_updates = {}
     for field in (*_RAW_FIELDS, "transfer_method"):
         if field not in type(arguments).model_fields:
             continue
@@ -480,7 +502,18 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
                     unresolved.append(field)
             else:
                 grounded.append(field)
-                policy[field].update(classification="newly_grounded", effective_value=value)
+                classification = "historical_context" if evidence.source == "context" else "newly_grounded"
+                policy[field].update(classification=classification, effective_value=evidence.value)
+                if evidence.source == "context":
+                    contextual_updates[field] = evidence.value
+    contextual_issue = next((observations[field]["reason"] for field in unresolved
+                             if str(observations[field]["reason"]).startswith("context_")), None)
+    if contextual_issue:
+        return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
+                               error=StructuredError(category=ErrorCategory.INVALID_ARGUMENTS,
+                                   code="CONTEXT_REFERENCE_UNRESOLVED",
+                                   message="مرجع قبلی مشخص یا قابل استفاده نیست. لطفاً مرجع موردنظر را دقیق مشخص کنید."),
+                               argument_policy=policy)
     unavailable = next((field for field in unresolved if field in {"loan_reference", "installment_reference"}
                         and observations[field]["reason"] == "unknown_scoped_reference"), None)
     if unavailable:
@@ -493,7 +526,8 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         # A dropped scope or reference would turn a specific read into a broader one.
         return StagedArguments(arguments, tuple(grounded), tuple(missing), tuple(unresolved), observations,
                                error=_evidence_error(), argument_policy=policy)
-    effective = arguments.model_copy(update=dict.fromkeys(unresolved)) if unresolved else arguments
+    updates = dict.fromkeys(unresolved) | contextual_updates
+    effective = arguments.model_copy(update=updates) if updates else arguments
     return StagedArguments(effective, tuple(grounded), tuple(missing), tuple(unresolved), observations,
                            argument_policy=policy)
 

@@ -65,6 +65,7 @@ class BalanceTaskData(Contract):
     source_type: BalanceScope | None = None
     source_reference: Text | None = None
     resolved_account_id: Identifier | None = None
+    resolved_card_id: Identifier | None = None
 
 
 class DestinationCollection(Contract):
@@ -112,6 +113,8 @@ class LoanInquiryTaskData(Contract):
     loan_reference: Text | None = None
     installment_status: InstallmentStatus | None = None
     installment_reference: Text | None = None
+    resolved_loan_id: Identifier | None = None
+    resolved_installment_id: Identifier | None = None
 
 
 TaskData = Annotated[
@@ -123,7 +126,8 @@ class FieldEvidence(Contract):
     value: Text
     original: Text
     request_id: Identifier
-    source: Literal["span", "choice"]
+    source: Literal["span", "choice", "context"]
+    origin_turn: Identifier | None = None
 
 
 class TaskState(Contract):

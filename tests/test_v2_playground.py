@@ -540,6 +540,107 @@ def test_unbounded_suffix_or_foreign_loan_cannot_be_grounded(monkeypatch, wordin
         assert len(script.chats()) == 1
 
 
+def test_compact_context_grounds_same_savings_account_across_tasks(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, input_profile="compact") as client:
+        boot(client)
+        bank = client.get("/api/v2/banking").json()
+        read = send(client, script, "میخوام موجودی حساب پس اندازم رو بگی", [
+            native("balance", source_type="account", source_reference="حساب پس انداز"),
+        ])
+        origin = read["response"]["request_id"]
+        proposal = send(client, script, "از همین حساب میتونی 500 تومن بزنی برای علی", [
+            native("money_transfer", source="حساب پس انداز", amount="500 تومن", recipient="علی"),
+        ])
+        retained, transfer = proposal["state"]["tasks"]
+        assert retained == read["state"]["tasks"][0] and retained["status"] == "COMPLETED"
+        assert transfer["data"]["source"] == SAVINGS_ACCOUNT and transfer["data"]["recipient"] == "علی"
+        evidence = transfer["evidence"]["source"]
+        assert (evidence["source"], evidence["original"], evidence["origin_turn"]) == ("context", "از همین حساب", origin)
+        trace = client.get("/api/v2/trace").json()["trace"]
+        logical = trace["stages"]["logical_context"]
+        assert logical["state"]["tasks"] == [] and "tools_history" not in logical
+        refs, = logical["state"]["recent_references"]
+        assert refs["value"] == SAVINGS_ACCOUNT and "task_id" not in refs
+        assert trace["stages"]["inference_invocations"] == 1
+        option = next(item for item in proposal["actions"] if item["text"] == "۵۰۰ هزار تومان")
+        continued = send(client, script, option["text"], [
+            native("money_transfer", task_id=transfer["task_id"], amount=option["text"]),
+        ], option["action"])
+        updated = next(item for item in continued["state"]["tasks"] if item["task_id"] == transfer["task_id"])
+        assert updated["data"]["source"] == SAVINGS_ACCOUNT and updated["evidence"]["source"] == evidence
+        assert updated["pending_inputs"][0]["field"] == "transfer_method"
+        assert client.get("/api/v2/banking").json() == bank and len(script.chats()) == 3
+
+
+def test_contextual_source_ambiguity_rejects_even_when_model_picks_a_known_account(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        for label in ("حساب اصلی", "حساب پس انداز"):
+            send(client, script, "موجودی " + label, [native("balance", source_type="account", source_reference=label)])
+        rejected = send(client, script, "از همین حساب به علی بزن", [
+            native("money_transfer", source=MAIN_ACCOUNT, recipient="علی"),
+        ])
+        assert len(rejected["state"]["tasks"]) == 2
+        assert rejected["response"]["error"]["code"] == "CONTEXT_REFERENCE_UNRESOLVED"
+        trace = client.get("/api/v2/trace").json()["trace"]
+        assert trace["stages"]["preflight"][0]["field_evidence"]["source"]["reason"] == "context_reference_ambiguous"
+
+
+def test_contextual_card_and_loan_stay_scoped_to_session(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script, input_profile="compact") as client:
+        boot(client)
+        send(client, script, "موجودی کارت اصلی", [
+            native("balance", source_type="card", source_reference="کارت اصلی"),
+        ])
+        card = send(client, script, "موجودی همون کارت چقدره", [
+            native("balance", source_type="card", source_reference=MAIN_CARD),
+        ])
+        assert card["response"]["message"].startswith("موجودی کارت اصلی")
+        send(client, script, "بدهی وام ازدواج چقدره", [
+            native("loan_inquiry", query_type="LOAN_DEBT", loan_reference="وام ازدواج"),
+        ])
+        payment = send(client, script, "قسط همین وام رو پرداخت کن", [
+            native("installment_payment", loan_reference=MARRIAGE_LOAN),
+        ])
+        assert payment["state"]["tasks"][-1]["pending_inputs"][0]["field"] == "installment_reference"
+        assert payment["response"]["confirmations"] == []
+        assert client.post("/api/v2/reset").status_code == 200
+        denied = send(client, script, "قسط همین وام رو پرداخت کن", [
+            native("installment_payment", loan_reference=MARRIAGE_LOAN),
+        ])
+        assert denied["state"]["tasks"] == []
+        assert denied["response"]["error"]["code"] == "CONTEXT_REFERENCE_UNRESOLVED"
+        assert len(script.chats()) == 5
+
+
+def test_contextual_amount_method_and_beneficiary_do_not_reuse_approval(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        _, _, prepared = prepare(client, script)
+        approval = by_field(prepared, "confirm")
+        completed = send(client, script, approval["text"], [
+            native("confirm_task", task_id=approval["task_id"]),
+        ], approval["action"])
+        assert completed["state"]["tasks"][0]["status"] == "COMPLETED"
+        before = client.get("/api/v2/banking").json()
+        next_turn = send(client, script, "با همون روش همون مبلغ رو به همون گیرنده بزن", [
+            native("money_transfer", amount="۲۰۰۰۰۰ ریال", transfer_method="INTERNAL_TRANSFER", recipient="علی"),
+        ])
+        original, new_task = next_turn["state"]["tasks"]
+        assert original == completed["state"]["tasks"][0]
+        assert new_task["task_id"] != original["task_id"]
+        assert new_task["data"]["recipient"] == ALI and new_task["data"]["transfer_method"] == "INTERNAL_TRANSFER"
+        for field in ("amount", "transfer_method", "recipient"):
+            assert new_task["evidence"][field]["source"] == "context"
+        assert new_task["pending_inputs"][0]["field"] == "source"
+        assert next_turn["response"]["confirmations"] == []
+        assert client.get("/api/v2/banking").json() == before and len(script.chats()) == 4
+
+
 def prepare(client, script):
     first = send(client, script, "۲۰ هزار تومان به علی از حساب اصلی انتقال بده", [
         native("money_transfer", amount="20 هزار تومان", recipient="علی", source="حساب اصلی"),

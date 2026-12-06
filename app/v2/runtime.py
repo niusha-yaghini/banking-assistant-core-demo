@@ -17,6 +17,7 @@ from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
+from .recent_references import active_references, recent_references
 from .state import ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
@@ -96,16 +97,24 @@ class AgentRuntime:
             trace.stages["agent_request"] = request.model_dump(mode="json")
             started = perf_counter()
             try:
-                return self._turn(request, state, presentation, trace)
+                chat, history = self.stores.history(context)
+                references = recent_references(state, history) if state is not None else ()
+                token = active_references.set((context, references, self.bank))
+                try:
+                    return self._turn(request, state, presentation, trace, chat, history)
+                finally:
+                    active_references.reset(token)
             finally:
                 trace.stages["runtime_duration_ms"] = (perf_counter() - started) * 1000
                 self.stores.record(context, trace)
 
-    def _turn(self, request, state, presentation, trace):
+    def _turn(self, request, state, presentation, trace, chat, history):
         context = request.context
-        chat, history = self.stores.history(context)
         model_context, llm_request = self._context(request, state, chat, history)
         trace.stages["logical_context"] = model_context
+        active = active_references.get()
+        if active is not None and active[0] == context and active[1]:
+            trace.stages["recent_reference_origins"] = [item.turn for item in active[1]]
         trace.stages["input_profile"] = self.input_profile.value
         trace.stages["llm_request"] = llm_request.model_dump(mode="json")
         trace.stages["prompt_version"] = PROMPT_VERSION
@@ -340,11 +349,16 @@ class AgentRuntime:
         return rendered
 
     def _context(self, request, state, chat, history):
+        projection_state = project_state(
+            state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
+        )
+        active = active_references.get()
+        if active is not None and active[0] == request.context:
+            projection_state.recent_references = [item.model_view(index) for index, item in enumerate(active[1])]
         logical = AgentContext(
             user_request=request.message,
             chat_history=project_chat(chat),
-            state=project_state(state, self.interaction_context() if self.interaction_context is not None else None,
-                                self.clock()),
+            state=projection_state,
             tools_catalog=project_tool_catalog(self.registry.definitions(), self.input_profile),
             tools_history=project_history(history, state) if self.input_profile.transmits_history else [],
         )

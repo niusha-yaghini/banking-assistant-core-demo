@@ -125,6 +125,7 @@ class ContextState(Contract):
     focus: ContextFocus | None = None
     selected_interaction: SelectedInteraction | None = None
     unresolved_operations: list[ContextUnresolvedOperation] = Field(default_factory=list)
+    recent_references: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ContextToolOutcome(Contract):
@@ -242,6 +243,8 @@ class AgentContext(Contract):
         interaction = self.state.selected_interaction
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
+        if not self.state.recent_references:
+            del projection["state"]["recent_references"]
         if interaction is None:
             del projection["state"]["selected_interaction"]
         else:

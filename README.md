@@ -643,6 +643,14 @@ The backend reads one customer-scoped snapshot of recorded debt and installment 
 
 For manual acceptance in a fresh synthetic V2 session, ask `بگو چند تا وام پرداخت نشده دارم`, then `چقدر بدهی وام دارم؟`, `چند تا قسط پرداخت کردم؟`, and `قسط بعدی وام ازدواجم چقدره؟`. The current seed has two loans with debt totaling 5,700,000,000 rials, one paid installment, and four unpaid installments. Check one inference per message in the Inspector, and compare the loan and installment records before and after the read. To verify updated data, perform an independently authorized synthetic installment payment and repeat the inquiry.
 
+### V2.7.6.0.6-E contextual banking references
+
+V2 projects up to 12 distinct references from the latest 32 committed tool records. Only completed tasks with a verified successful tool result contribute. The projection is inside State in every input profile. It carries roles and installment loan scope without reopening completed tasks. Beneficiaries and destinations use turn-local handles. The Inspector retains committed-turn provenance separately.
+
+The model must propose a compatible argument when the current message explicitly refers to a past entity or value. The backend checks the original expression, the session-scoped antecedent, current ownership and eligibility, and proposed identity before staging the canonical value. Multiple plausible references require the user to specify the intended entity. Transfer funding references require an explicit source cue such as `از همین حساب`. Past details cannot satisfy a current method reaffirmation or replace independent financial approval.
+
+For manual acceptance, read the savings account balance in a fresh synthetic session, then type `از همین حساب میتونی 500 تومن بزنی برای علی`. In compact mode, inspect **Recent references** and the source span in **Evidence spans**. Choose **۵۰۰ هزار تومان** and check that the existing transfer keeps the savings account and asks for the remaining method. Stop before approving. If an incomplete generation occurs, inspect the provider completion evidence separately.
+
 ### V2.7.6.0.6-D aggregate balances and failed attempts
 
 `balance` supports `SINGLE` (default), `TOTAL`, and `LIST`. For aggregates omit `source_reference`. Use `account`, `card`, or `combined` scope. An omitted scope inherits a pending task's scope, or defaults to combined for a new request. A model-proposed aggregate continuation retains the task ID while replacing the pending single-resource question.

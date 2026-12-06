@@ -364,7 +364,7 @@ function renderReadiness(readiness) {
 function renderPrimary(trace, transport) {
   summaries("overview", studioViews.overview(trace));
   summaries("calls", studioViews.calls(trace));
-  summaries("inputs", studioViews.inputs(trace?.stages.logical_context));
+  summaries("inputs", studioViews.inputs(trace?.stages.logical_context, trace?.stages.recent_reference_origins));
   summaries("configuration", studioViews.configuration(configuration, trace, transport?.request));
   const prompt = trace?.stages.llm_request?.messages?.find((message) => message.role === "system");
   const promptView = node("div");

@@ -269,6 +269,7 @@ class BalanceWorkflow(_BankingWorkflow):
             raise
         data = data.model_copy(update={
             "resolved_account_id": source.account_id, "source_type": "card" if isinstance(source, Card) else "account",
+            "resolved_card_id": source.card_id if isinstance(source, Card) else None,
         })
         completed = draft.model_copy(update={"data": data, "status": TaskStatus.COMPLETED})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
@@ -310,11 +311,14 @@ class LoanInquiryWorkflow(_BankingWorkflow):
                          "The supplied filter does not apply to this inquiry.")
         loans, installments = self._bank.get_customer_loan_records(context.request)
         loan_label = None
+        resolved_loan_id = None
+        resolved_installment_id = None
         if data.loan_reference is not None or query == "LOAN_DEBT":
             loan = require_reference("loan_reference", data.loan_reference, loan_references(loans, read_only=True),
                                      diagnostics=context.reference_resolutions)
             loans = (loan,)
             loan_label = loan.alias
+            resolved_loan_id = loan.loan_id
         labels = {item.loan_id: item.alias for item in loans}
         if query in ("LIST_LOANS", "COUNT_LOANS", "LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS"):
             outstanding = query in ("LIST_OUTSTANDING_LOANS", "COUNT_OUTSTANDING_LOANS")
@@ -338,8 +342,13 @@ class LoanInquiryWorkflow(_BankingWorkflow):
                 LoanInquiryInstallment(loan_label=labels[item.loan_id], amount_rial=item.amount_rial,
                                        due_date=item.due_date, status=item.status) for item in scoped
             ]
+            if query in {"INSTALLMENT_DETAILS", "NEXT_UNPAID_INSTALLMENT"} and scoped:
+                resolved_installment_id = scoped[0].installment_id
+                resolved_loan_id = scoped[0].loan_id
             payload = {"installments": rows, "count": len(scoped)}
-        completed = draft.model_copy(update={"status": TaskStatus.COMPLETED})
+        data = data.model_copy(update={"resolved_loan_id": resolved_loan_id,
+                                       "resolved_installment_id": resolved_installment_id})
+        completed = draft.model_copy(update={"data": data, "status": TaskStatus.COMPLETED})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
                        data=LoanInquiryResultData(query_type=query, loan_label=loan_label,
                                                   installment_status=data.installment_status, **payload))
