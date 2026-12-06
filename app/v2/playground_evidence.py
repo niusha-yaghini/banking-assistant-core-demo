@@ -344,7 +344,10 @@ def _stage_established(request, arguments, task, bank, *, selected=None):
             continue
         previous = getattr(task.data, field, None) if task else None
         if field == "source_type":
-            if previous is not None and proposed != previous:
+            aggregate_continuation = isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"} and (
+                task is not None and any(item.field == "source_reference" for item in task.pending_inputs)
+            )
+            if previous is not None and proposed != previous and not aggregate_continuation:
                 policy[field] = {"classification": "conflicting", "proposed_value": proposed,
                                  "reason": "source_type_conflict"}
                 issue = _evidence_error()
@@ -435,6 +438,12 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         return StagedArguments(arguments, (), (), (), {"transfer_method": observation})
     if type(arguments) not in _CONTINUATION_TOOLS:
         return None
+    if (isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"}
+            and arguments.source_reference is not None):
+        return StagedArguments(arguments, (), (), (), error=StructuredError(
+            category=ErrorCategory.INVALID_ARGUMENTS, code="INVALID_BALANCE_QUERY",
+            message="برای موجودی کل یا فهرست موجودی‌ها، یک حساب یا کارت را به‌تنهایی مشخص نکنید.",
+        ))
     effective, policy, issue = _stage_established(request, arguments, task, bank)
     if issue is not None:
         return StagedArguments(arguments, (), (), (), error=issue, argument_policy=policy)

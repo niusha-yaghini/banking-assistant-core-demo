@@ -125,6 +125,8 @@ class AgentRuntime:
             raw = (self.provider.generate(llm_request) if generate_with_capture is None
                    else generate_with_capture(llm_request, capture))
         except ProviderError as failure:
+            if failure.diagnostics is not None:
+                trace.stages["provider_failure"] = failure.diagnostics
             return self._attempt_failure(trace, context, failure.error.category,
                                          failure.error.code, failure.error.message)
         except Exception:

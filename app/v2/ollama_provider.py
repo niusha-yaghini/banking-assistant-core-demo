@@ -254,7 +254,19 @@ class OllamaProvider:
         counts = (payload.get("prompt_eval_count"), payload.get("eval_count"))
         if (payload.get("done") is not True or reason not in (None, "stop", "tool_calls")
                 or (reason is None and type(counts[1]) is int and counts[1] >= budget)):
-            raise _failure("OLLAMA_INCOMPLETE_GENERATION", "پاسخ مدل کامل نشده است.", invalid_output=True)
+            message = payload.get("message")
+            done = payload.get("done")
+            failure = _failure("OLLAMA_INCOMPLETE_GENERATION",
+                               "پاسخ مدل کامل نشد. لطفاً درخواست خود را دوباره ارسال کنید.", invalid_output=True)
+            failure.diagnostics = {
+                "done": done if type(done) is bool else None,
+                "done_reason": reason if reason in (None, "stop", "tool_calls", "length", "load", "unload") else "other",
+                "output_token_budget": budget,
+                "generated_tokens": counts[1] if type(counts[1]) is int and counts[1] >= 0 else None,
+                **{f"has_{key}": bool(message.get(key)) if isinstance(message, dict) else None
+                   for key in ("thinking", "content", "tool_calls")},
+            }
+            raise failure
         message = payload.get("message")
         if (not isinstance(message, dict) or message.get("role") != "assistant"
                 or not isinstance(message.get("content", ""), str)):

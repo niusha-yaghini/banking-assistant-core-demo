@@ -214,6 +214,9 @@ def project_history(history: tuple[ToolHistoryRecord, ...], state: SessionState)
             issue = execution.error
         elif balance:
             payload = {"source": balance.source_label, "balance_rial": balance.balance_rial}
+            if balance.query_type in {"TOTAL", "LIST"}:
+                payload.update(query_type=balance.query_type, scope=balance.scope,
+                               excluded_resource_count=balance.excluded_resource_count)
         elif inquiry:
             payload = inquiry.model_dump(mode="json", include={
                 "query_type", "loan_label", "installment_status", "count", "debt_rial",

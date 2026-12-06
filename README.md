@@ -303,7 +303,7 @@ The registry contains seven tool declarations.
 
 | Tool | Model inputs |
 | --- | --- |
-| `balance` | Optional `task_id`, `source_type`, `source_reference` |
+| `balance` | Optional `task_id`, `query_type`, `source_type`, `source_reference` |
 | `money_transfer` | Optional `task_id`, raw `amount`, `recipient`, `transfer_method`, `source` |
 | `installment_payment` | Optional `task_id`, `loan_reference`, `installment_reference`, `source_reference` |
 | `loan_inquiry` | Optional `task_id`, `query_type`, `loan_reference`, `installment_status`, `installment_reference` |
@@ -642,6 +642,16 @@ For manual acceptance in a fresh synthetic `/v2` session, enter `۵۰۰ هزار
 The backend reads one customer-scoped snapshot of recorded debt and installment statuses. Next unpaid means the earliest due unpaid installment, including older unpaid installments, ordered by due date and then stable record ID. The tool does not classify arrears or convert calendar dates. Verified results use rials and Gregorian dates, with structured details in the Inspector and in the conversation when its attempt trace is available. The read creates no confirmation, transaction, or reconciliation.
 
 For manual acceptance in a fresh synthetic V2 session, ask `بگو چند تا وام پرداخت نشده دارم`, then `چقدر بدهی وام دارم؟`, `چند تا قسط پرداخت کردم؟`, and `قسط بعدی وام ازدواجم چقدره؟`. The current seed has two loans with debt totaling 5,700,000,000 rials, one paid installment, and four unpaid installments. Check one inference per message in the Inspector, and compare the loan and installment records before and after the read. To verify updated data, perform an independently authorized synthetic installment payment and repeat the inquiry.
+
+### V2.7.6.0.6-D aggregate balances and failed attempts
+
+`balance` supports `SINGLE` (default), `TOTAL`, and `LIST`. For aggregates omit `source_reference`. Use `account`, `card`, or `combined` scope. An omitted scope inherits a pending task's scope, or defaults to combined for a new request. A model-proposed aggregate continuation retains the task ID while replacing the pending single-resource question.
+
+Aggregates read one owner-scoped snapshot. Active accounts and active cards linked to active accounts contribute, and each underlying account is counted once. Itemized rows group linked resources under the same balance. The reply reports excluded resources when a total is partial.
+
+Ollama completion rejection records available done status, finish reason, output budget, generated tokens, and field-presence flags. A failed turn is shown in the current tab without entering committed chat or model history. A refresh clears that tab-local display. The raw attempt remains subject to existing trace retention and capture policy.
+
+Manually try `موجودی کل حسابام چقدره` and `موجودی همه حسابامو جدا جدا بگو` in a fresh synthetic V2 session. Check the total, row count, and one inference in the Inspector. If an incomplete response occurs, check that both the submitted message and the Persian error appear and that switching modes sends no request.
 
 ### V2.7.6.0.6-B Persian reference grounding
 

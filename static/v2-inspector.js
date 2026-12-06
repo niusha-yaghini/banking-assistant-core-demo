@@ -79,6 +79,13 @@ const studioViews = (() => {
     }
     const result = node("div");
     result.append(node("span", status, "badge"), metrics);
+    const failure = trace.stages.provider_failure;
+    if (failure) result.append(detail("Provider completion evidence", table(null, [
+      ["Done", failure.done ?? unavailable], ["Done reason", failure.done_reason ?? unavailable],
+      ["Output token budget", failure.output_token_budget ?? unavailable], ["Generated tokens", failure.generated_tokens ?? unavailable],
+      ["Thinking present", failure.has_thinking ?? unavailable], ["Content present", failure.has_content ?? unavailable],
+      ["Native tool calls present", failure.has_tool_calls ?? unavailable],
+    ]), true));
     const policy = trace.stages.response_policy;
     if (policy) {
       result.append(detail("Response policy", table(null, [
@@ -227,7 +234,16 @@ const studioViews = (() => {
         const inquiry = loanInquiryData(result.data);
         const execution = result.data?.execution;
         const summary = trace.stages["workflow_" + index]?.prepared_summary;
-        if (balance) card.append(table(null, [["Source", balance.source_label], ["Balance", amount(balance.balance_rial)]]));
+        if (balance) {
+          const aggregate = balance.query_type === "TOTAL" || balance.query_type === "LIST";
+          const rows = [["Source", balance.source_label], [aggregate ? "Verified total" : "Balance", amount(balance.balance_rial)]];
+          if (aggregate) rows.push(["Query", balance.query_type], ["Scope", balance.scope],
+            ["Eligible resources", balance.resource_count], ["Unique accounts", balance.unique_account_count],
+            ["Excluded resources", balance.excluded_resource_count]);
+          card.append(table(null, rows));
+          if (balance.items?.length) card.append(table(["Resource labels", "Balance"], balance.items.map((item) =>
+            [item.label, amount(item.balance_rial)])));
+        }
         if (inquiry) {
           card.append(table(null, [["Query", inquiry.query_type], ["Loan", inquiry.loan_label ?? "All loans"],
             ["Status filter", inquiry.installment_status ?? "—"], ["Count", inquiry.count ?? "—"],

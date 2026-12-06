@@ -415,7 +415,7 @@ These are not exposed as LLM tools. Signatures, typed response/error contracts a
 
 | Workflow | Normal read/preparation path | Completion |
 |---|---|---|
-| Balance | Resolve account/card → check authorization → read balance | Verified read result; no transaction confirmation normally needed |
+| Balance | Resolve one account/card or read one authorized aggregate snapshot → deduplicate by underlying account | Verified single, total, or itemized read with no confirmation |
 | Transfer | Collect amount, recipient, method and required source → normalize/resolve → validate route and limits → calculate fees/check funds → prepare summary | After separate valid confirmation, revalidate and execute idempotent transfer |
 | Installment | Resolve loan and installment → resolve source → read balance/validate payable status → prepare amount and summary | After separate valid confirmation, revalidate and execute payment; update ledger and debt |
 | Loan inquiry | Resolve the query and its applicable references → read an owner-scoped snapshot of loans and installments → aggregate or select verified records | Complete as a read without a prepared operation, confirmation, grant, ledger write, or reconciliation |

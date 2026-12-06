@@ -11,9 +11,10 @@ UNSUPPORTED_REQUEST_ANSWER = "در حال حاضر این درخواست پشت�
 
 
 class ProviderError(Exception):
-    def __init__(self, error: StructuredError):
+    def __init__(self, error: StructuredError, diagnostics: dict[str, str | int | bool | None] | None = None):
         super().__init__(error.message)
         self.error = error
+        self.diagnostics = diagnostics
 
 
 TransportCapture = Callable[[Literal["request", "response"], bytes | None], None]

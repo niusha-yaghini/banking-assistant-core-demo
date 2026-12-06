@@ -21,7 +21,7 @@ from .state import (
     TaskStatus, TransferTaskData,
 )
 from .tools import (
-    BalanceInput, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
+    BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData,
     MoneyTransferInput, TaskChanges, ToolResult, ToolResultData, ToolResultStatus,
 )
@@ -205,9 +205,56 @@ class BalanceWorkflow(_BankingWorkflow):
     data_model = BalanceTaskData
     derived_by_field = {"source_reference": ("resolved_account_id",), "source_type": ("resolved_account_id",)}
 
+    def resume(self, context, task, arguments):
+        if (isinstance(arguments, BalanceInput) and arguments.query_type in {"TOTAL", "LIST"}
+                and any(item.field == "source_reference" for item in task.pending_inputs)):
+            try:
+                self._check_task(context, task)
+                self._require_editable(task, resume=True)
+                if arguments.task_id != task.task_id:
+                    raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
+                return self._advance(context, self._merge(task, self._changes(arguments)), task)
+            except BankingError as failure:
+                return rejected(context, self.tool, failure.error)
+        return super().resume(context, task, arguments)
+
+    def _merge(self, task, changes):
+        if changes.get("query_type") in {"TOTAL", "LIST"}:
+            changes = {"source_reference": None, **changes}
+        return super()._merge(task, changes)
+
+    def _aggregate(self, context, draft, original):
+        data = draft.data
+        scope = data.source_type or "combined"
+        accounts, cards, excluded = self._bank.get_balance_resources(context.request, scope)
+        linked = {}
+        for card in cards:
+            linked.setdefault(card.account_id, []).append(card.alias)
+        rows = []
+        if data.query_type == "LIST":
+            for account in accounts:
+                labels = linked.get(account.account_id, [])
+                if scope != "card":
+                    labels = [account.alias, *labels]
+                rows.append(BalanceItem(label=" / ".join(labels), balance_rial=account.balance_rial))
+        resource_count = (len(accounts) if scope != "card" else 0) + len(cards)
+        label = {"account": "حساب", "card": "کارت", "combined": "حساب و کارت"}[scope]
+        completed = draft.model_copy(update={"status": TaskStatus.COMPLETED})
+        return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
+                       data=BalanceResultData(source_label=label, balance_rial=sum(item.balance_rial for item in accounts),
+                                              query_type=data.query_type, scope=scope, resource_count=resource_count,
+                                              unique_account_count=len(accounts), excluded_resource_count=excluded,
+                                              items=rows))
+
     def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         data = draft.data
         assert isinstance(data, BalanceTaskData)
+        aggregate = data.query_type in {"TOTAL", "LIST"}
+        if (aggregate and data.source_reference is not None) or (not aggregate and data.source_type == "combined"):
+            raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_BALANCE_QUERY",
+                         "The requested balance query and resource fields are incompatible.")
+        if aggregate:
+            return self._aggregate(context, draft, original)
         source = self._source(context, "source_reference", data.source_reference, data.source_type)
         try:
             if isinstance(source, Card):
@@ -225,7 +272,7 @@ class BalanceWorkflow(_BankingWorkflow):
         })
         completed = draft.model_copy(update={"data": data, "status": TaskStatus.COMPLETED})
         return _result(context, self.tool, ToolResultStatus.COMPLETED, task=completed, original=original,
-                       data=BalanceResultData(source_label=source.alias, balance_rial=balance))
+                       data=BalanceResultData(source_label=source.alias, balance_rial=balance, query_type=data.query_type))
 
 
 class LoanInquiryWorkflow(_BankingWorkflow):

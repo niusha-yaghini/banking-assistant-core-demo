@@ -398,11 +398,16 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
         if path == "messages":
             payload = route.request.post_data_json
             assert payload["message"] == "سلام"
-            route.fulfill(json={**session, "response": {"error": {"message": "Provider unavailable."}}})
+            route.fulfill(json={**session, "response": {"assistant_message_id": None, "error": {
+                "code": "OLLAMA_INCOMPLETE_GENERATION",
+                "message": "پاسخ مدل کامل نشد. لطفاً درخواست خود را دوباره ارسال کنید.",
+            }}})
         elif path.startswith("trace?request_id="):
             failed_id = path.split("=", 1)[1]
-            route.fulfill(json={"trace": {"request_id": failed_id, "stages": {},
-                "error": {"code": "PROVIDER_FAILURE", "message": "Provider unavailable."}, "tool_records": []},
+            route.fulfill(json={"trace": {"request_id": failed_id, "stages": {"provider_failure": {
+                "done": False, "done_reason": None, "output_token_budget": 512, "generated_tokens": 13,
+                "has_thinking": True, "has_content": False, "has_tool_calls": False,
+            }}, "error": {"code": "OLLAMA_INCOMPLETE_GENERATION", "message": "پاسخ مدل کامل نشد."}, "tool_records": []},
                 "transport": {"response": {"status": "provider_body_unavailable", "text": None}}})
         else:
             route.fulfill(json=payloads[path])
@@ -447,7 +452,11 @@ def test_v2_studio_renders_correlated_tool_cards_and_exact_transport(browser_pag
     expect(page.get_by_text("User Request", exact=True)).to_be_visible()
     assert requests == prior_requests
     page.get_by_role("button", name="ارسال", exact=True).click()
-    expect(page.locator("#v2-status")).to_contain_text("Provider unavailable.")
+    expect(page.locator("#v2-status")).to_contain_text("پاسخ مدل کامل نشد.")
+    expect(page.locator("#v2-log [data-role=user]")).to_have_text("سلام")
+    expect(page.locator("#v2-log [data-role=assistant]")).to_contain_text("پاسخ مدل کامل نشد.")
+    expect(page.get_by_text("Provider completion evidence")).to_be_visible()
+    assert requests.count("messages") == 1
     expect(page.locator("[data-call-id]")).to_have_count(0)
     expect(page.get_by_text("LLM Output — After Inference", exact=True).locator("..").locator("pre")).to_have_text(
         "No body was available for this attempt."

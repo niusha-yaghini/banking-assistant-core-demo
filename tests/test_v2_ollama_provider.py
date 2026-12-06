@@ -127,6 +127,14 @@ def test_no_retry_and_transport_capture_on_failure(payload, code):
         with pytest.raises(ProviderError) as failure:
             provider.generate_with_capture(inference(), captured.__setitem__)
     assert failure.value.error.code == code
+    if code == "OLLAMA_INCOMPLETE_GENERATION":
+        diagnostics = failure.value.diagnostics
+        assert diagnostics["done"] is payload["done"]
+        assert diagnostics["done_reason"] == payload["done_reason"]
+        assert diagnostics["output_token_budget"] == json.loads(requests[1].content)["options"]["num_predict"]
+        assert diagnostics["generated_tokens"] == payload.get("eval_count")
+        assert diagnostics["has_thinking"] is bool(payload["message"].get("thinking"))
+        assert diagnostics["has_tool_calls"] is bool(payload["message"].get("tool_calls"))
     assert len(requests) == 2 and captured["request"] == requests[1].content
     if isinstance(payload, bytes):
         assert captured["response"] == payload

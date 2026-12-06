@@ -353,6 +353,38 @@ def assert_model_projection(client, request, interaction=None):
     assert wire["trace"]["stages"]["inference_invocations"] == 1
 
 
+def test_balance_pending_source_can_become_total_after_incomplete_attempt(monkeypatch):
+    script = Script()
+    with client_for(monkeypatch, script) as client:
+        boot(client)
+        before = client.get("/api/v2/banking").json()
+        pending = send(client, script, "موجودی حسابم چقدره", [
+            native("balance", query_type="SINGLE", source_type="account"),
+        ])
+        task, = pending["state"]["tasks"]
+        message = "کلشو بهم بگو مجموع همش"
+        truncated = json.dumps({"done": False, "eval_count": 13, "message": {
+            "role": "assistant", "tool_calls": [native("money_transfer")],
+        }}).encode()
+        failed = send(client, script, message, truncated)
+        assert failed["response"]["error"]["code"] == "OLLAMA_INCOMPLETE_GENERATION"
+        assert failed["response"]["assistant_message_id"] is None
+        assert failed["chat"] == pending["chat"] and failed["state"] == pending["state"]
+        observed = client.get("/api/v2/trace").json()["trace"]
+        assert observed["stages"]["provider_failure"]["done"] is False
+        assert observed["stages"]["provider_failure"]["generated_tokens"] == 13
+        assert observed["stages"]["inference_invocations"] == 1 and not observed["tool_records"]
+        result = send(client, script, "همه رو با هم حساب کن", [
+            native("balance", query_type="TOTAL", task_id=task["task_id"]),
+        ])
+        completed, = result["state"]["tasks"]
+        assert completed["task_id"] == task["task_id"] and completed["status"] == "COMPLETED"
+        assert "۱٬۱۷۰٬۰۰۰٬۰۰۰ ریال" in result["response"]["message"]
+        assert result["response"]["confirmations"] == [] and len(script.chats()) == 3
+        assert all(message not in item["content"] for item in json.loads(script.chats()[-1].content)["messages"])
+        assert client.get("/api/v2/banking").json() == before
+
+
 def test_loan_inquiry_uses_one_inference_and_completes_a_bound_clarification(monkeypatch):
     script = Script()
     with client_for(monkeypatch, script) as client:

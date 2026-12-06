@@ -218,6 +218,60 @@ def test_balance_resolution_and_actual_read(reference):
     assert store.snapshot() == before
 
 
+@pytest.mark.parametrize(("scope", "total", "resources", "unique"), [
+    ("account", 1_170_000_000, 3, 3),
+    ("card", 370_000_000, 3, 2),
+    ("combined", 1_170_000_000, 6, 3),
+])
+def test_aggregate_balances_deduplicate_cards_and_preserve_accounts_without_cards(scope, total, resources, unique):
+    seed = make_bank_seed()
+    del seed.cards["SYN-CARD-SAVINGS"]
+    seed.cards["SYN-CARD-MAIN-ALT"] = seed.cards[MAIN_CARD].model_copy(update={
+        "card_id": "SYN-CARD-MAIN-ALT", "alias": "کارت دوم",
+    })
+    store = BankingDataStore(seed)
+    registry = build_tool_registry(BankingSimulator(store))
+    before = store.snapshot()
+    for query in ("TOTAL", "LIST"):
+        done = invoke(registry, "balance", {"query_type": query, "source_type": scope}, new_task_id="AGGREGATE")
+        result = done.result.data
+        assert (result.balance_rial, result.resource_count, result.unique_account_count) == (total, resources, unique)
+        assert result.excluded_resource_count == 0 and done.result.confirmation is None
+        assert len(result.items) == (unique if query == "LIST" else 0)
+        if query == "LIST":
+            assert sum(item.balance_rial for item in result.items) == total
+    assert store.snapshot() == before
+
+
+def test_aggregate_reports_unavailable_resources_and_rejects_conflicting_fields():
+    _, _, registry = bank_and_tools(Scenario.RESTRICTED_ACCESS)
+    result = invoke(registry, "balance", {"query_type": "TOTAL", "source_type": "card"}, new_task_id="AGGREGATE")
+    assert result.result.data.resource_count == 1 and result.result.data.excluded_resource_count == 2
+    assert "در دسترس نیست" in render_response("request", "message", [result], []).message
+    foreign = invoke(registry, "balance", {"query_type": "TOTAL"}, new_task_id="SECOND",
+                     scope=request(customer=SECOND_CUSTOMER))
+    assert foreign.result.data.balance_rial == 80_000_000
+    seed = make_bank_seed()
+    seed.cards.clear()
+    empty = invoke(build_tool_registry(BankingSimulator(BankingDataStore(seed))), "balance",
+                   {"query_type": "LIST", "source_type": "card"}, new_task_id="EMPTY")
+    assert empty.result.data.balance_rial == 0 and not empty.result.data.items
+    for arguments in ({"query_type": "LIST", "source_reference": "حساب اصلی"},
+                      {"query_type": "SINGLE", "source_type": "combined"}):
+        rejected = invoke(registry, "balance", arguments, new_task_id="REJECTED")
+        assert rejected.result.error.code == "INVALID_BALANCE_QUERY"
+
+
+def test_balance_amendment_replaces_pending_resource_with_aggregate_scope():
+    _, _, registry = bank_and_tools()
+    pending = invoke(registry, "balance", {"source_reference": "حساب ناشناس"}, new_task_id="AMEND")
+    amended = invoke(registry, "update_task", {"task_id": "AMEND", "changes": {
+        "tool": "balance", "query_type": "LIST", "source_type": "combined",
+    }}, task=pending.proposed_task, number=2)
+    assert amended.result.data.balance.balance_rial == 1_170_000_000
+    assert amended.proposed_task.data.source_reference is None and not amended.result.confirmation
+
+
 @pytest.mark.parametrize(("method", "eligible", "opposite", "question"), [
     ("CARD_TO_CARD", {SALARY_CARD}, "حساب حقوق", "از کدام کارت انتقال دهم؟"),
     ("PAYA", {MAIN_ACCOUNT, SALARY_ACCOUNT}, "کارت حقوق", "از کدام حساب انتقال دهم؟"),
@@ -372,6 +426,9 @@ def test_confirmation_requires_both_matching_trusted_inputs():
     complete = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=2, task=task, scope=scope, **authorized)
     assert complete.result.tool == "confirm_task" and complete.proposed_task.status == TaskStatus.COMPLETED
     assert bank.get_account_balance(request(), MAIN_ACCOUNT) == 249_800_000
+    updated = invoke(registry, "balance", {"query_type": "TOTAL", "source_type": "account"},
+                     number=3, new_task_id="UPDATED-TOTAL")
+    assert updated.result.data.balance_rial == 1_169_800_000
     replay = invoke(registry, "confirm_task", {"task_id": task.task_id}, number=2, task=task, scope=scope, **authorized)
     assert replay.result.data.execution == complete.result.data.execution
     assert len(store.snapshot().transactions) == len(before.transactions) + 1

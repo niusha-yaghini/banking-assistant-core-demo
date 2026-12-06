@@ -177,9 +177,9 @@ class BalanceResultData(Contract):
     balance_rial: int
     query_type: BalanceQuery | None = None
     scope: Literal["account", "card", "combined"] | None = None
-    resource_count: int | None = None
-    unique_account_count: int | None = None
-    excluded_resource_count: int | None = None
+    resource_count: int | None = Field(default=None, ge=0)
+    unique_account_count: int | None = Field(default=None, ge=0)
+    excluded_resource_count: int | None = Field(default=None, ge=0)
     items: list[BalanceItem] = Field(default_factory=list)
 
 

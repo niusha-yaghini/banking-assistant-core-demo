@@ -12,6 +12,7 @@ const feedback = byId("v2-feedback");
 const modeButton = byId("v2-mode");
 const panelButtons = [...document.querySelectorAll("[data-panel]")];
 const failedMessages = new Set();
+const failedAttempts = new Map();
 const loanInquiryResults = new Map();
 const inquiryAnchors = new Map();
 const sections = new Map();
@@ -237,6 +238,23 @@ function renderState() {
   const tasks = new Map(session.state.tasks.map((task) => [task.task_id, task]));
   inquiryAnchors.clear();
   log.replaceChildren();
+  const committedRequests = new Set(session.chat.map((record) => record.request_id));
+  for (const requestId of committedRequests) failedAttempts.delete(requestId);
+  const committedIds = new Set(session.chat.map((record) => record.message_id));
+  const appendFailures = (anchor) => {
+    for (const attempt of failedAttempts.values()) {
+      const after = committedIds.has(attempt.after) ? attempt.after : null;
+      if (after !== anchor) continue;
+      const user = node("article", null, "message");
+      user.dataset.role = "user";
+      user.append(node("p", visibleText(attempt.message), "message-text"));
+      const assistant = node("article", null, "message message-error");
+      assistant.dataset.role = "assistant";
+      assistant.append(node("p", attempt.error, "message-text"));
+      log.append(user, assistant);
+    }
+  };
+  appendFailures(null);
   for (const record of session.chat) {
     const row = document.createElement("article");
     row.className = "message"; row.dataset.role = record.role;
@@ -287,8 +305,9 @@ function renderState() {
       row.append(group);
     }
     log.append(row);
+    appendFailures(record.message_id);
   }
-  if (!session.chat.length) renderWelcome();
+  if (!session.chat.length && !failedAttempts.size) renderWelcome();
   const unresolved = session.state.tasks.filter((task) => ["EXECUTING", "RECONCILIATION_REQUIRED"].includes(task.status));
   for (const [index, task] of unresolved.entries()) {
     const button = document.createElement("button");
@@ -528,6 +547,7 @@ async function submit(message, action) {
   if (!message.trim() || !ready) return;
   return perform(async () => {
     const request = { request_id: crypto.randomUUID(), message, ...(action ? { action } : {}) };
+    const after = session.chat.at(-1)?.message_id ?? null;
     for (const key of ["request", "response"]) raw(key);
     for (const key of ["context", "intelligence", "validation", "tools", "stored_tools", "before", "after", "confirmation", "final", "metadata"]) data(key, null);
     renderPrimary(null);
@@ -536,6 +556,9 @@ async function submit(message, action) {
       session = await post("messages", request);
     } catch (error) {
       const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
+      failedAttempts.set(request.request_id, { after, message,
+        error: error.publicMessage ?? "درخواست پردازش نشد. لطفاً وضعیت را بررسی کنید." });
+      renderState();
       if (inspection.status === "rejected") {
         throw Object.assign(new Error(error.message + " · Inspector: " + inspection.reason.message),
           { publicMessage: error.publicMessage });
@@ -543,8 +566,9 @@ async function submit(message, action) {
       throw error;
     }
     if (!action) input.value = "";
-    if (session.response.error && session.response.assistant_message_id) {
-      failedMessages.add(session.response.assistant_message_id);
+    if (session.response.error) {
+      if (session.response.assistant_message_id) failedMessages.add(session.response.assistant_message_id);
+      else failedAttempts.set(request.request_id, { after, message, error: session.response.error.message });
     }
     renderState();
     const [inspection] = await Promise.allSettled([renderInspection(request.request_id), refreshBank()]);
@@ -559,6 +583,7 @@ reset.addEventListener("click", () => perform(async () => {
   setSession(await post("reset"));
   input.value = "";
   failedMessages.clear();
+  failedAttempts.clear();
   loanInquiryResults.clear();
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);

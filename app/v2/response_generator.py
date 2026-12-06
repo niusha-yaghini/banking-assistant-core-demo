@@ -60,6 +60,7 @@ _BANKING_ASSERTION = re.compile(
 )
 _PROCESSING_FAILURE = "متأسفانه نتوانستم درخواست شما را پردازش کنم."
 _BANKING_ERRORS = {
+    "INVALID_BALANCE_QUERY": "نوع استعلام موجودی با حساب یا کارت مشخص‌شده سازگار نیست.",
     "INSUFFICIENT_FUNDS": "موجودی برای پرداخت مبلغ و کارمزد کافی نیست.",
     "INCOMPATIBLE_FUNDING_SOURCE": "نوع مبدأ با روش انتقال سازگار نیست.",
     "RESOURCE_UNAVAILABLE": "حساب، کارت یا مقصد موردنظر در دسترس نیست.",
@@ -231,6 +232,25 @@ def _answer_only(answer, state, selection, user_request):
 _FA_DIGITS = str.maketrans("0123456789,", "۰۱۲۳۴۵۶۷۸۹٬")
 
 
+def _balance_response(data):
+    if data.query_type not in {"TOTAL", "LIST"}:
+        return f"موجودی {data.source_label}: {data.balance_rial:,} ریال."
+    rial = lambda amount: f"{amount:,}".translate(_FA_DIGITS) + " ریال"
+    total = f"مجموع موجودی: {rial(data.balance_rial)}."
+    if data.query_type == "TOTAL":
+        count = str(data.resource_count).translate(_FA_DIGITS)
+        label = data.source_label
+        total = f"مجموع موجودی {count} {label} قابل‌استعلام شما: {rial(data.balance_rial)}."
+    lines = [f"{item.label}: {rial(item.balance_rial)}" for item in data.items]
+    lines.append(total)
+    if data.excluded_resource_count:
+        excluded = str(data.excluded_resource_count).translate(_FA_DIGITS)
+        lines.append(f"{excluded} منبع در دسترس نیست و در این مجموع لحاظ نشده است.")
+    if data.scope != "account" and data.resource_count != data.unique_account_count:
+        lines.append("موجودی هر حساب مشترک بین کارت‌ها فقط یک‌بار محاسبه شده است.")
+    return "\n".join(lines)
+
+
 def _loan_inquiry_response(data):
     def number(value):
         return f"{value:,}".translate(_FA_DIGITS)
@@ -374,7 +394,7 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
             lines.append("نتیجه عملیات هنوز مشخص نیست و باید بررسی شود.")
         elif balance is not None:
             rendered_outcomes.append("verified_balance")
-            lines.append(f"موجودی {balance.source_label}: {balance.balance_rial:,} ریال.")
+            lines.append(_balance_response(balance))
         elif inquiry is not None:
             rendered_outcomes.append("verified_loan_inquiry")
             lines.append(_loan_inquiry_response(inquiry))
