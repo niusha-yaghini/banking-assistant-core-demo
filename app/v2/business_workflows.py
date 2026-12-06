@@ -17,12 +17,12 @@ from .reference_resolution import (
     source_candidates, transfer_source_candidates,
 )
 from .state import (
-    BalanceTaskData, DestinationCollection, InstallmentTaskData, LoanInquiryTaskData, PendingInput, TaskState,
+    EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, InstallmentTaskData, LoanInquiryTaskData, PendingInput, TaskState,
     TaskStatus, TransferTaskData,
 )
 from .task_alternatives import field_alternatives
 from .tools import (
-    BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
+    EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
     LoanInquiryInput, LoanInquiryInstallment, LoanInquiryLoan, LoanInquiryResultData, LoanInstallmentRow,
     MoneyTransferInput, ToolResult, ToolResultData, ToolResultStatus,
 )
@@ -32,6 +32,11 @@ from .workflows import BankingInput, PreparedSummary, VerifiedApproval, Workflow
 
 _COLLECTING = (TaskStatus.CREATED, TaskStatus.COLLECTING_INFORMATION, TaskStatus.VALIDATING)
 _EDITABLE = (*_COLLECTING, TaskStatus.AWAITING_CONFIRMATION)
+_EDIT_LABELS = {
+    "amount": "مبلغ انتقال", "recipient": "مقصد انتقال", "transfer_method": "نحوه انتقال",
+    "source": "حساب مبدأ", "loan_reference": "وام", "installment_reference": "قسط",
+    "source_reference": "حساب یا کارت مبدأ",
+}
 _HISTORICAL_PENDING = "HISTORICAL_VALUE_REQUIRES_CLARIFICATION"
 
 
@@ -144,10 +149,19 @@ class _BankingWorkflow:
             return rejected(context, self.tool, error.error)
 
     def _clarify_alternative(self, context, task, field):
-        options = field_alternatives(self._bank, context.request, task, field).options
-        reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
+        if field == EDIT_FIELD_MENU:
+            if task.status != TaskStatus.AWAITING_CONFIRMATION:
+                raise _error(ErrorCategory.STATE_CONFLICT, "INVALID_TASK_STATUS", "No summary is available to edit.")
+            labels = _EDIT_LABELS
+            if isinstance(task.data, TransferTaskData) and task.data.transfer_method == "CARD_TO_CARD":
+                labels = labels | {"recipient": "کارت مقصد", "source": "کارت مبدأ"}
+            options = [ResponseOption(label=labels[name], value=name) for name in EDITABLE_PARAMETERS[task.tool]]
+            field, reason = "clarify", "EDIT_FIELD_SELECTION"
+        else:
+            options = field_alternatives(self._bank, context.request, task, field).options
+            reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
         pending = [PendingInput(field=field, reason=reason, options=options)]
-        pending.extend(item for item in task.pending_inputs if item.field != field)
+        pending.extend(item for item in task.pending_inputs if item.field not in {field, "clarify"})
         draft = task.model_copy(update={
             "pending_inputs": pending, "status": TaskStatus.COLLECTING_INFORMATION,
             "prepared_operation": None, "confirmation": None,
@@ -480,7 +494,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         draft = super()._merge(task, changes)
         return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": collection})})
 
-    def _transfer_source(self, context, method, reference, *, diagnostics=True):
+    def _transfer_source(self, context, method, reference):
         scope = transfer_source_type(method)
         candidates = transfer_source_candidates(self._bank, context.request, method)
         incompatible = False
@@ -504,7 +518,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 pending = need.pending.model_copy(update={"reason": "INCOMPATIBLE_FUNDING_SOURCE"})
                 raise NeedInput(pending, ToolResultStatus.NEEDS_CLARIFICATION) from None
         return require_reference("source", reference, candidates, source_type=scope, selectable_only=True,
-                                 diagnostics=context.reference_resolutions if diagnostics else None)
+                                 diagnostics=context.reference_resolutions)
 
     def _destination_pending(self, context, draft, original, amount_rial, collection):
         if collection.status == "DETAILS_REQUIRED":
@@ -554,18 +568,16 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             except BankingError as error:
                 if error.error.code != "TRANSFER_LIMIT":
                     raise
-                if data.source is not None and (original is None or
-                                                data.transfer_method != original.data.transfer_method or
-                                                data.source != original.data.source):
-                    try:
-                        self._transfer_source(context, data.transfer_method, data.source, diagnostics=False)
-                    except NeedInput as need:
-                        if need.pending.reason != "AMBIGUOUS_REFERENCE":
-                            data = data.model_copy(update={"source": None, "resolved_source_account_id": None})
-                data = data.model_copy(update={"amount_rial": amount.amount_rial})
+                pending = [PendingInput(field="amount", reason="TRANSFER_LIMIT")]
+                try:
+                    options = field_alternatives(self._bank, context.request, draft, "transfer_method").options
+                except BankingError:
+                    options = []
+                if options:
+                    pending.append(PendingInput(field="transfer_method", reason="ALTERNATIVE_SELECTION", options=options))
                 collecting = draft.model_copy(update={
-                    "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
-                    "pending_inputs": [PendingInput(field="amount", reason="TRANSFER_LIMIT")],
+                    "status": TaskStatus.COLLECTING_INFORMATION, "business_error": error.error.code,
+                    "pending_inputs": pending,
                 })
                 return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting,
                                original=original, error=error.error)
@@ -653,7 +665,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             source = self._transfer_source(context, data.transfer_method, data.source)
         except NeedInput as need:
             if need.pending.reason in {"INCOMPATIBLE_FUNDING_SOURCE", "INELIGIBLE_REFERENCE", "NO_MATCH"}:
-                data = data.model_copy(update={"source": None, "resolved_source_account_id": None})
+                data = data.model_copy(update={"resolved_source_account_id": None})
             collecting = draft.model_copy(update={
                 "data": data, "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [need.pending],
             })
@@ -663,7 +675,22 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             destination_id=recipient.recipient_id, destination_reference_id=selected.reference_id,
             destination_binding=selected.binding(), amount_rial=amount.amount_rial, method=data.transfer_method,
         )
-        quote = self._bank.validate_transfer(context.request, args)
+        try:
+            quote = self._bank.validate_transfer(context.request, args)
+        except BankingError as failure:
+            if failure.error.code != "INSUFFICIENT_FUNDS":
+                raise
+            draft = draft.model_copy(update={"business_error": failure.error.code})
+            try:
+                options = field_alternatives(self._bank, context.request, draft, "source").options
+            except BankingError:
+                options = []
+            pending = PendingInput(field="source", reason="INSUFFICIENT_FUNDS", options=options)
+            collecting = draft.model_copy(update={
+                "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [pending],
+            })
+            return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting,
+                           original=original, error=failure.error)
         draft = draft.model_copy(update={"data": data.model_copy(update={
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_source_account_id": source.account_id,

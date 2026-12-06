@@ -61,16 +61,16 @@ def _funding_with_available_balance(bank, scope, task, candidates):
         destination = eligible[0]
     if amount is None:
         return candidates
-    balances = {item.account_id: item.available_balance_rial for item in bank.get_customer_accounts(scope)}
+    balances = ({item.account_id: item.available_balance_rial for item in bank.get_customer_accounts(scope)}
+                if destination is None else {})
     funded = []
     for candidate in candidates:
         if not candidate.selectable:
             continue
         resource = candidate.record
-        fee = 0
         if destination is not None:
             try:
-                fee = bank.calculate_transfer_fee(scope, TransferExecutionArguments(
+                bank.validate_transfer(scope, TransferExecutionArguments(
                     source_account_id=resource.account_id,
                     source_card_id=resource.card_id if isinstance(resource, Card) else None,
                     destination_id=recipient.record.recipient_id, destination_reference_id=destination.reference_id,
@@ -78,7 +78,8 @@ def _funding_with_available_balance(bank, scope, task, candidates):
                 ))
             except BankingError:
                 continue
-        if balances.get(resource.account_id, 0) >= amount + fee:
+            funded.append(candidate)
+        elif balances.get(resource.account_id, 0) >= amount:
             funded.append(candidate)
     return funded
 

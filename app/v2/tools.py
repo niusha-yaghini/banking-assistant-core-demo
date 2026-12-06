@@ -100,6 +100,7 @@ class LoanInquiryFields(Contract):
 
 
 _CLARIFY = "Field whose alternatives should be offered. Send only with task_id."
+EDIT_FIELD_MENU = "editable_fields"
 
 
 class BusinessTaskInput(Contract):
@@ -112,7 +113,8 @@ class BusinessTaskInput(Contract):
     @model_validator(mode="after")
     def check_clarification(self):
         if self.clarify is not None and (
-            self.task_id is None or self.clarify not in type(self).model_fields or self.parameter_values()
+            self.task_id is None or self.parameter_values()
+            or (self.clarify != EDIT_FIELD_MENU and self.clarify not in type(self).model_fields)
         ):
             raise ValueError("Clarification requires an existing task and one applicable field without parameter values.")
         return self
@@ -129,12 +131,14 @@ class BalanceInput(BalanceFields, BusinessTaskInput):
 
 
 class MoneyTransferInput(TransferFields, BusinessTaskInput):
-    clarify: Literal["amount", "recipient", "transfer_method", "source"] | None = Field(default=None, description=_CLARIFY)
+    clarify: Literal["amount", "recipient", "transfer_method", "source", "editable_fields"] | None = Field(
+        default=None, description=_CLARIFY + " Use editable_fields for a structured Edit action.",
+    )
 
 
 class InstallmentPaymentInput(InstallmentFields, BusinessTaskInput):
-    clarify: Literal["loan_reference", "installment_reference", "source_reference"] | None = Field(
-        default=None, description=_CLARIFY,
+    clarify: Literal["loan_reference", "installment_reference", "source_reference", "editable_fields"] | None = Field(
+        default=None, description=_CLARIFY + " Use editable_fields for a structured Edit action.",
     )
 
 

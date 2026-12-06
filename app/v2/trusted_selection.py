@@ -24,6 +24,8 @@ def choice_is_current(choice, task):
 
 
 def selection_equivalence(bank, context, task, arguments, field, selected, proposed):
+    if field == "clarify":
+        return ("exact", "equivalent") if selected == proposed else (None, "different_field")
     return argument_equivalence(bank, context, task, arguments, field, selected, proposed, selected_id=True)
 
 

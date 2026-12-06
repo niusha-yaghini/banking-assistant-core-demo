@@ -214,8 +214,9 @@ function confirmationControl(actions, task) {
   }
   const confirm = actions.find((item) => item.field === "confirm");
   card.append(node("p", confirm ? "عملیات را تأیید، ویرایش یا لغو کنید." : "مهلت تأیید پایان یافته است."));
-  for (const [field, label] of [["confirm", "تأیید عملیات"], ["cancel", "لغو عملیات"]]) {
+  for (const [field, label] of [["confirm", "تأیید عملیات"], ["cancel", "لغو عملیات"], ["edit", "ویرایش عملیات"]]) {
     const choice = actions.find((item) => item.field === field);
+    if (field === "edit" && (!choice || financialChoicePending())) continue;
     const button = node("button", label, field === "confirm" ? "primary" : undefined);
     button.type = "button";
     if (choice) {
@@ -225,18 +226,6 @@ function confirmationControl(actions, task) {
       button.disabled = true;
     }
     card.append(button);
-  }
-  const edits = actions.filter((item) => item.field === "edit");
-  if (edits.length && !financialChoicePending()) {
-    const choices = node("div", null, "actions option-buttons");
-    for (const choice of edits) {
-      const button = node("button", choice.text);
-      button.type = "button";
-      button.dataset.turnAction = "true";
-      button.addEventListener("click", () => submit(choice.text, choice.action));
-      choices.append(button);
-    }
-    card.append(detail("ویرایش عملیات", choices));
   }
   return card;
 }

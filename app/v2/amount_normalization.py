@@ -19,18 +19,15 @@ class AmountEvidence:
 
 def normalize_amount(raw: str) -> AmountEvidence:
     amount = interpret_amount(raw)
+    if amount.status == "MISSING_UNIT":
+        if amount.scale is None:
+            return AmountEvidence(raw, "AMBIGUOUS_SCALE", amount.digit, "toman", None, None)
+        amount = interpret_amount(raw, previous=amount, qualifier="تومان")
     return AmountEvidence(raw, amount.status, amount.digit, amount.unit, amount.scale, amount.amount_rial)
 
 
 def scale_options(amount: AmountEvidence) -> list[ResponseOption]:
-    # A positive unscaled amount without a currency may use the same
-    # clarification choices as an ambiguous toman amount. Neither choice
-    # is accepted until the user explicitly selects or supplies an amount.
-    if amount.digit is None or amount.digit <= 0:
-        return []
-    if not (amount.status == "AMBIGUOUS_SCALE" or (
-        amount.status == "MISSING_UNIT" and amount.scale is None
-    )):
+    if amount.status != "AMBIGUOUS_SCALE" or amount.digit is None or amount.digit <= 0:
         return []
     number = str(amount.digit).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
     return [ResponseOption(label=f"{number} {scale} تومان", value=f"{number} {scale} تومان")
@@ -43,6 +40,4 @@ def resolves_pending_amount(previous: str, current: str) -> bool:
         return False
     if old.status == "AMBIGUOUS_SCALE":
         return old.digit == new.digit and old.unit == new.unit and new.scale in (1000, 1000000)
-    if old.status == "MISSING_UNIT":
-        return old.digit == new.digit and (old.scale is None or old.scale == new.scale)
     return old.status == "MISSING_NUMBER" and old.unit == new.unit

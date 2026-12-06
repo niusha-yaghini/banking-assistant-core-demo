@@ -29,9 +29,8 @@ from .playground_evidence import (
     stage_playground_arguments, validate_playground_preparation,
 )
 from .runtime import build_runtime
-from .response_generator import QUESTIONS
 from .trusted_selection import choice_is_current
-from .state import EDITABLE_PARAMETERS, TaskStatus, TransferTaskData
+from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 
 _COOKIE = "niusha_v2"
@@ -213,7 +212,6 @@ class Playground:
             return bool(
                 binding and task.status == TaskStatus.AWAITING_CONFIRMATION and binding.consumed_at is None
                 and binding.presented_at <= now and (item.field != "confirm" or now < binding.expires_at)
-                and (item.field != "edit" or item.edit_field in EDITABLE_PARAMETERS[task.tool])
                 and task.prepared_operation == binding.prepared_operation
                 and (binding.session_id, binding.customer_id) == (state.session_id, state.customer_id)
                 and binding.assistant_message_id == item.message_id and binding.confirmation_id == item.value
@@ -224,7 +222,6 @@ class Playground:
     def actions(self, session, state):
         return [{"action": item.token, "task_id": item.task_id, "task_revision": item.revision,
                  "assistant_message_id": item.message_id, "field": item.field, "text": item.label,
-                 **({"edit_field": item.edit_field} if item.edit_field else {}),
                  **({"display_message_id": item.display_message_id} if item.display_message_id else {})}
                 for item in session.presentations.values() if self.is_current(item, state)]
 
@@ -239,14 +236,11 @@ class Playground:
             if binding is None or binding.confirmation_id != reference.confirmation_id:
                 continue
             if binding.assistant_message_id == answer.assistant_message_id:
-                actions = [("confirm", "تأیید عملیات", None), ("cancel", "لغو عملیات", None)]
-                actions.extend(("edit", QUESTIONS[field], field) for field in EDITABLE_PARAMETERS[task.tool])
-                for field, label, edit_field in actions:
+                for field, label in (("confirm", "تأیید عملیات"), ("cancel", "لغو عملیات"), ("edit", "ویرایش عملیات")):
                     token = token_urlsafe(24)
                     session.presentations[token] = Interaction(
                         token, task.task_id, task.revision, binding.assistant_message_id, field, label,
                         binding.confirmation_id, fingerprint(binding.prepared_operation),
-                        edit_field=edit_field,
                     )
             else:
                 for token, item in session.presentations.items():

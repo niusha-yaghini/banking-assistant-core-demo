@@ -24,9 +24,9 @@ from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
 from .recent_references import ground_contextual_argument
 from .tools import (
-    BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
+    EDIT_FIELD_MENU, BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
 )
-from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED, transfer_method_span
+from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .task_alternatives import advertised_option, field_alternatives
 from .trusted_selection import argument_equivalence, choice_is_current, selection_equivalence
 
@@ -42,7 +42,6 @@ class Interaction:
     value: str
     fingerprint: str | None = None
     display_message_id: str | None = None
-    edit_field: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,8 +62,7 @@ _CONTINUATION_TOOLS = {
 _ARGUMENT_FIELDS = (*_RAW_FIELDS, "transfer_method", "source_type")
 _EVIDENCE_CONFLICTS = {
     "recipient_qualifier_required", "source_qualifier_required", "incompatible_source_qualifier",
-    "conflicting_scoped_alias", "conflicting_method_evidence", "unsafe_method_context",
-    "method_comparison_limit", "no_exact_destination_span", "protected_or_unsupported_reference",
+    "conflicting_scoped_alias", "no_exact_destination_span", "protected_or_unsupported_reference",
 }
 
 
@@ -100,7 +98,7 @@ def projected_interaction() -> SelectedInteraction | None:
     if selection.field == "cancel":
         return SelectedInteraction(task_id=selection.task_id, interaction_type="cancellation")
     if selection.field == "edit":
-        return SelectedInteraction(task_id=selection.task_id, interaction_type="edit_field", field=selection.edit_field)
+        return SelectedInteraction(task_id=selection.task_id, interaction_type="edit_field", field=EDIT_FIELD_MENU)
     return SelectedInteraction(task_id=selection.task_id, interaction_type="field_selection",
                                field=selection.field, selected_value=selection.value)
 
@@ -218,6 +216,10 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
         if unit in UNITS:
             spellings.extend(f"{stem} {alias}" for alias, currency in UNITS.items()
                              if alias != unit and currency == UNITS[unit])
+            if UNITS[unit] == "toman":
+                spellings.append(stem)
+        else:
+            spellings.extend(f"{value} {alias}" for alias in UNITS)
         spans = {match.start: match for spelling in spellings if
                  (match := _source_span(request.message, spelling)) is not None
                  and whole_amount_mention(fold_digits(match.original), fold_digits(request.message))}
@@ -227,9 +229,10 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
                                  request_id=request.context.request_id, source="span"), span, "matched"
         return None, None, "ambiguous_amount_evidence" if spans else "no_literal_span"
     if field == "transfer_method":
-        span, reason = transfer_method_span(request.message, value)
+        # A registered rail label supplies provenance only. The model selects the enum.
+        span = _source_span(request.message, METHOD_LABELS[value])
         if span is None:
-            return None, None, reason
+            return None, None, "no_literal_span"
     elif field == "recipient" and synthetic_destination_type(value) is not None:
         offsets = synthetic_destination_span(request.message, value)
         if offsets is None:
@@ -255,9 +258,7 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
                                        read_only=isinstance(args, LoanInquiryInput), loan_reference=loan_reference)
         source_type = None
         if field == "source" and isinstance(args, MoneyTransferInput):
-            method = task.data.transfer_method if task else None
-            if args.transfer_method is not None and _argument_evidence(request, args, task, "transfer_method")[0]:
-                method = args.transfer_method
+            method = args.transfer_method or (task.data.transfer_method if task else None)
             source_type = transfer_source_type(method) if method else None
             if span and any(conflicting_source_type(request.message, span.start, value, scope) for scope in (
                 (source_type,) if source_type else ("card", "account")
@@ -532,7 +533,7 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
         if chosen.field in {"confirm", "cancel", "edit"}:
             binding = task.confirmation if eligible else None
             matches = (
-                isinstance(arguments, BusinessTaskInput) and tool == task.tool and arguments.clarify == chosen.edit_field
+                isinstance(arguments, BusinessTaskInput) and tool == task.tool and arguments.clarify == EDIT_FIELD_MENU
                 if chosen.field == "edit" and eligible else tool == f"{chosen.field}_task"
             )
             eligible = (
