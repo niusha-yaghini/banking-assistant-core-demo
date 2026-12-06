@@ -43,6 +43,10 @@ def test_intelligence_supports_answer_only_tool_only_and_mixed():
     assert LLMResponse(tool_calls=calls).answer is None
     mixed = LLMResponse(answer="لطفاً صبر کنید", tool_calls=calls)
     assert [call.call_id for call in mixed.tool_calls] == ["CALL_1", "CALL_2"]
+    assert mixed.answer == "لطفاً صبر کنید"
+    assert set(mixed.model_dump()) == {"request_id", "answer", "tool_calls", "metadata"}
+    with pytest.raises(ValidationError):
+        LLMResponse()
     with pytest.raises(ValidationError):
         LLMResponse(answer=" ")
     with pytest.raises(ValidationError):

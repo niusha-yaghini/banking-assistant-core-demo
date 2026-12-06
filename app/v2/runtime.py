@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
-from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog
+from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .destination_collection import contains_private_destination_number
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
@@ -110,7 +110,7 @@ class AgentRuntime:
 
     def _turn(self, request, state, presentation, trace, chat, history):
         context = request.context
-        model_context, llm_request = self._context(request, state, chat, history)
+        model_context, llm_request = self._context(request, state, chat, history, presentation=presentation)
         trace.stages["logical_context"] = model_context
         active = active_references.get()
         if active is not None and active[0] == context and active[1]:
@@ -299,10 +299,12 @@ class AgentRuntime:
         if self.respond is render_response:
             policy = {}
             selection = model_context["state"].get("selected_interaction")
-            if selection and selection["field"] == "confirm" and (
+            if selection and selection["interaction_type"] == "confirmation" and (
                 presentation is None or presentation.task_id != selection["task_id"]
             ):
                 selection = None
+            if selection is None and (target := model_context["state"].get("confirmation_target")):
+                selection = {"task_id": target, "interaction_type": "confirmation"}
             rendered = self.respond(
                 context.request_id, message_id, rendered_outcomes, issues, response.answer,
                 state=state, selection=selection, native_call_count=len(response.tool_calls), diagnostics=policy,
@@ -348,15 +350,20 @@ class AgentRuntime:
         trace.response = rendered
         return rendered
 
-    def _context(self, request, state, chat, history):
+    def _context(self, request, state, chat, history, *, presentation=None):
         projection_state = project_state(
             state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
         )
+        if (projection_state.selected_interaction is None and presentation is not None
+                and request.context.reply_to_confirmation_id == presentation.confirmation_id
+                and any(task.task_id == presentation.task_id and task.status == Status.AWAITING_CONFIRMATION
+                        and task.confirmation == presentation for task in state.tasks)):
+            projection_state.confirmation_target = presentation.task_id
         active = active_references.get()
         if active is not None and active[0] == request.context:
             projection_state.recent_references = [item.model_view(index) for index, item in enumerate(active[1])]
         logical = AgentContext(
-            user_request=request.message,
+            user_request=project_user_text(request.message),
             chat_history=project_chat(chat),
             state=projection_state,
             tools_catalog=project_tool_catalog(self.registry.definitions(), self.input_profile),

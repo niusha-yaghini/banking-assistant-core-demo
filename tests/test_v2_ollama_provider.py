@@ -71,7 +71,7 @@ def test_registry_schema_and_native_defaults():
     assert definitions["confirm_task"]["required"] == ["task_id"]
     update = definitions["update_task"]
     assert update["additionalProperties"] is False and set(update["required"]) == {"task_id", "changes"}
-    assert len(update["properties"]["changes"]["oneOf"]) == 3
+    assert len(update["properties"]["changes"]["oneOf"]) == 4
     assert update["properties"]["changes"]["discriminator"]["propertyName"] == "tool"
     assert "only established fields" in update["properties"]["changes"]["description"]
     assert all(item["additionalProperties"] is False for item in update["$defs"].values())
@@ -93,7 +93,9 @@ def test_registry_schema_and_native_defaults():
     ("متن همراه", [native(id="provider-call"), native("cancel_task", {"task_id": "task-1"})]),
 ])
 def test_preserves_answer_call_order_and_id_sources(answer, calls):
-    provider, _ = mock_provider(wire(*calls, content=answer, total_duration=5_000_000, eval_count=21))
+    payload = wire(*calls, content=answer, total_duration=5_000_000, eval_count=21)
+    payload["message"]["thinking"] = "private reasoning"
+    provider, _ = mock_provider(payload)
     with provider:
         provider.discover_capabilities()
         response = provider.generate(inference())
@@ -116,6 +118,8 @@ def test_preserves_answer_call_order_and_id_sources(answer, calls):
       "message": {"role": "assistant", "thinking": "truncated reasoning", "content": ""}},
      "OLLAMA_INCOMPLETE_GENERATION"),
     (b'{"message":', "INVALID_OLLAMA_RESPONSE"),
+    ({**wire(), "message": {"role": "assistant", "thinking": "private reasoning", "content": ""}},
+     "INVALID_OLLAMA_RESPONSE"),
     (httpx.ReadTimeout, "OLLAMA_TIMEOUT"),
     (httpx.ConnectError, "OLLAMA_CONNECTION_FAILED"),
 ])
@@ -286,7 +290,7 @@ def test_runtime_order_trace_and_financial_gate():
         assert [item["role"] for item in messages] == ["system", "user", "assistant", "user", "user"]
         assert messages[0]["content"] == SYSTEM_PROMPT
         assert messages[0]["content"].endswith(UNSUPPORTED_REQUEST_ANSWER)
-        assert trace.stages["prompt_version"] == PROMPT_VERSION == "v2.7.6.0"
+        assert trace.stages["prompt_version"] == PROMPT_VERSION == "v2.8.0-A"
         assert "exact selected_value" in messages[0]["content"]
         assert "no empty strings, placeholders, or invented values" in messages[0]["content"]
         assert len(calls) == 3

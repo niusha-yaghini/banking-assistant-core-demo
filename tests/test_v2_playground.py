@@ -216,6 +216,17 @@ def test_answer_only_after_confirmation_does_not_consume_approval(monkeypatch):
         assert trace["stages"]["response_policy"]["applied_policy"] == "trusted_selection_unprocessed"
         assert "financial_attempt" not in trace["stages"] and not trace["tool_records"]
         assert balance(client) == before and len(script.chats()) == 3
+        assert_model_projection(client, script.chats()[-1], {
+            "task_id": selection["task_id"], "task_tool": "money_transfer", "interaction_type": "confirmation",
+        })
+        exported = client.get("/api/v2/diagnostic-export", params={"request_id": reply["response"]["request_id"]}).json()
+        assert exported["attempt"]["interaction_type"] == "confirmation"
+        assert exported["attempt"]["selected_interaction"]["task_tool"] == "money_transfer"
+        completed = send(client, script, selection["text"], [
+            native("confirm_task", task_id=selection["task_id"]),
+        ], selection["action"])
+        assert completed["state"]["tasks"][0]["status"] == "COMPLETED"
+        assert balance(client) == before - 200_000 and len(script.chats()) == 4
 
 
 def test_structural_and_semantic_rejections_keep_backend_response_policy(monkeypatch):
@@ -777,7 +788,7 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
         assert pending["evidence"]["transfer_method"]["source"] == "choice"
         assert_model_projection(client, script.chats()[-1], {
             "task_id": method["task_id"], "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
-            "tool": "money_transfer", "pending_reason": "MISSING_METHOD",
+            "task_tool": "money_transfer", "interaction_type": "field_selection",
         })
         assert "selected_interaction" not in prepared["state"]
         stale = client.post("/api/v2/messages", json={"request_id": str(uuid4()), "message": method["text"],
@@ -799,8 +810,11 @@ def test_explicit_confirmation_uses_one_inference_and_cross_turn_evidence(monkey
                        request_id=request_id)
         assert success["state"]["tasks"][0]["status"] == "COMPLETED"
         assert_model_projection(client, script.chats()[-1], {
-            "task_id": action["task_id"], "field": "confirm", "tool": "money_transfer",
-        })
+            "task_id": action["task_id"], "task_tool": "money_transfer", "interaction_type": "confirmation",
+        } if clicked else None)
+        wire = client.get("/api/v2/trace").json()["trace"]["stages"]["logical_context"]
+        assert wire["state"].get("confirmation_target") == (None if clicked else action["task_id"])
+        assert action["text"] not in script.chats()[-1].content.decode()
         assert balance(client) == before - 200_000 and len(script.chats()) == 4
         replay = client.post("/api/v2/messages", json={"request_id": request_id, "message": action["text"],
                              **({"action": action["action"]} if clicked else {})})
@@ -1371,7 +1385,7 @@ def test_selected_method_keeps_continuation_and_correction_distinct(monkeypatch)
         assert len(script.chats()) == 3
         assert_model_projection(client, script.chats()[-1], {
             "task_id": task_id, "field": "transfer_method", "selected_value": "INTERNAL_TRANSFER",
-            "tool": "money_transfer", "pending_reason": "MISSING_METHOD",
+            "task_tool": "money_transfer", "interaction_type": "field_selection",
         })
 
 
@@ -1656,6 +1670,10 @@ def test_choice_funding_equivalence_prepares_canonical_card_but_does_not_authori
         task, = prepared["state"]["tasks"]
         assert task["data"]["source"] == task["evidence"]["source"]["value"] == SALARY_CARD
         assert task["evidence"]["source"]["source"] == "choice"
+        assert_model_projection(client, script.chats()[-1], {
+            "task_id": choice["task_id"], "task_tool": "money_transfer", "interaction_type": "field_selection",
+            "field": "source", "selected_value": SALARY_CARD,
+        })
         assert task["prepared_operation"]["arguments"]["source_card_id"] == SALARY_CARD
         assert prepared["response"]["confirmations"]
         denied = send(client, script, "تأیید؟", [native("confirm_task", task_id=choice["task_id"])])
@@ -1788,6 +1806,10 @@ def test_amount_choice_requires_unambiguous_equal_rials(monkeypatch):
         ], choice["action"])
         task, = accepted["state"]["tasks"]
         assert task["data"]["amount"] == task["evidence"]["amount"]["value"] == choice["text"]
+        assert_model_projection(client, script.chats()[-1], {
+            "task_id": choice["task_id"], "task_tool": "money_transfer", "interaction_type": "field_selection",
+            "field": "amount", "selected_value": choice["text"],
+        })
         policy = client.get("/api/v2/trace").json()["trace"]["stages"]["preflight"][0]["field_evidence"]["amount"]
         assert policy["equivalence_method"] == "equal_normalized_rial" and len(script.chats()) == 4
 

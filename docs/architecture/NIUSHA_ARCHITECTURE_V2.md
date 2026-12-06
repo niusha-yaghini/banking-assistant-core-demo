@@ -114,6 +114,7 @@ LLMRequest
   model, messages[], tools[], generation_config
 
 LLMResponse
+  request_id: technical correlation
   answer: string
   tool_calls: list[ToolCall]
   metadata: provider/model, usage, latency, finish status
@@ -129,6 +130,12 @@ AgentResponse
 Identity and access scope come from authenticated server-side session context, never from LLM arguments. `call_id`, `task_id`, `request_id`, `transaction_id` and confirmation identifiers are different concepts. Runtime owns authoritative identifiers; model can only reference legitimate task IDs from context.
 
 The two functional intelligence outputs are **Answer** and **Tool Calls (0..N)**. They can coexist. Metadata is not a semantic instruction. Empty text plus valid tool calls is a normal result. Empty text and no calls, malformed calls, or an incompatible provider response require safe error handling. V1's `kind/tool/slots/task_id/response` semantic proposal is not the V2 wire contract. V1's four `PlannerOutput` groups (`understanding`, `entities`, `state_update`, `decision`) may remain useful in legacy or internal diagnostics; V2 does not ask the LLM to generate them and need not fabricate equivalent data merely for UI compatibility.
+
+V2.8.0 Phase A makes the Intelligence responsibility boundary mandatory. Intelligence interprets natural language, context, roles, references, intent, and dialogue acts. It selects tools, extracts arguments, and produces natural replies. Deterministic backend workflows handle schema and evidence validation, authoritative entity resolution, normalization, lifecycle, business rules, financial authorization and execution, and reconciliation. Do not use natural-language phrase matching to infer semantic actions in the backend. Canonical labels, registered aliases, monetary units, localized templates, and test fixtures are domain data. Legacy language-dependent checks remain migration work.
+
+Operation-specific semantics belong in the selected tool schema. Add no top-level semantic classifications. An answer-only or mixed response can be structurally valid while its text is suppressed by the publication policy. Each accepted message or structured interaction uses one inference. A confirmation proposal still requires independent authorization bound to the exact presentation. Future Intelligence implementations can use the same deterministic workflows.
+
+Validated UI choices project `task_id`, `task_tool`, and `interaction_type`, with `field` and `selected_value` for field selections only. A typed reply can carry a bound target without becoming a structured UI event. Presentation secrets remain server-side.
 
 ## 4. Tool framework
 

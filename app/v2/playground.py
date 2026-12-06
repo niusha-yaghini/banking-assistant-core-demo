@@ -335,7 +335,9 @@ class Playground:
                     # Never mutate the server-issued presentation or its action token.
                     item = replace(candidate, label=payload.message)
         context = session.scope(request_id, item)
-        marker = current_interaction.set(BoundInteraction(session.session_id, request_id, item) if item else None)
+        marker = current_interaction.set(
+            BoundInteraction(session.session_id, request_id, item, structured=payload.action is not None) if item else None
+        )
         try:
             answer = self.runtime.process(AgentRequest(context=context, message=payload.message), context)
         finally:

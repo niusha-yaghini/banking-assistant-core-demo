@@ -72,12 +72,15 @@ CONFIRMATION_PHRASE_PREFIX = "تأیید عملیات "
 _PRESENTATION_REPLY = re.compile(re.escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
 
 
+def project_user_text(text: str) -> str:
+    return _PRESENTATION_REPLY.sub("تأیید عملیات [کد حذف شد]", text)
+
+
 def project_chat(chat: tuple[ChatRecord, ...]) -> list[LLMMessage]:
     return [
         LLMMessage(
             role=item.role,
-            content="تأیید عملیات [کد حذف شد]"
-            if item.role == "user" and _PRESENTATION_REPLY.fullmatch(item.content) else item.content,
+            content=project_user_text(item.content) if item.role == "user" else item.content,
         )
         for item in chat[-6:]
     ]
@@ -103,10 +106,10 @@ class ContextTask(Contract):
 
 class SelectedInteraction(Contract):
     task_id: Identifier
-    field: Identifier
+    interaction_type: Literal["field_selection", "confirmation"]
+    field: Identifier | None = None
     selected_value: Text | None = None
-    tool: BankingTool | None = None
-    pending_reason: Identifier | None = None
+    task_tool: BankingTool | None = None
 
 
 class ContextFocus(Contract):
@@ -124,6 +127,7 @@ class ContextState(Contract):
     tasks: list[ContextTask] = Field(default_factory=list)
     focus: ContextFocus | None = None
     selected_interaction: SelectedInteraction | None = None
+    confirmation_target: Identifier | None = None
     unresolved_operations: list[ContextUnresolvedOperation] = Field(default_factory=list)
     recent_references: list[dict[str, str]] = Field(default_factory=list)
 
@@ -172,8 +176,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         if task is None:
             interaction = None
         else:
-            reason = next((item.reason for item in task.pending_inputs if item.field == interaction.field), None)
-            interaction = interaction.model_copy(update={"tool": task.tool, "pending_reason": reason})
+            interaction = interaction.model_copy(update={"task_tool": task.tool})
     return ContextState(tasks=tasks, focus=focus, selected_interaction=interaction, unresolved_operations=[
         ContextUnresolvedOperation(tool=task.tool, status=task.status,
                                    execution_status=task.execution.status if task.execution else None)
@@ -245,11 +248,13 @@ class AgentContext(Contract):
         projection = self.model_dump(mode="json", exclude=excluded)
         if not self.state.recent_references:
             del projection["state"]["recent_references"]
+        if self.state.confirmation_target is None:
+            del projection["state"]["confirmation_target"]
         if interaction is None:
             del projection["state"]["selected_interaction"]
         else:
             projected = projection["state"]["selected_interaction"]
-            for field in ("selected_value", "tool", "pending_reason"):
+            for field in ("field", "selected_value", "task_tool"):
                 if projected[field] is None:
                     del projected[field]
         for outcome in projection.get("tools_history", ()):

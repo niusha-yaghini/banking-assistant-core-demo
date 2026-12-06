@@ -11,6 +11,16 @@ Niusha is an agentic banking assistant under incremental development. The local 
 - Preserve existing behavior unless the task explicitly changes it. Make agreed data contract changes explicit.
 - Keep the frontend an inspection interface and the backend the source of truth.
 
+## Mandatory V2 Intelligence Boundary
+
+Intelligence owns natural-language understanding, intent and dialogue acts, roles, contextual reference interpretation, tool selection, argument extraction, and natural replies. Do not implement these responsibilities in the backend with phrase lists, keywords, regex classifiers, or scenario exceptions. Canonical banking labels, registered aliases, monetary units, localized templates, and test fixtures are legitimate domain data. Legacy language-dependent mechanisms are migration work. Do not extend or relocate them.
+
+Intelligence has exactly two semantic output components, `answer` and `tool_calls`. Answer-only, tool-call-only, and mixed responses are valid. An empty or whitespace-only answer with no calls is invalid. Correlation and inference metadata are technical information. Keep operation-specific semantics in the selected tool schema and add no top-level semantic classifications.
+
+Every banking tool delegates to a deterministic workflow. The backend checks structure, normalizes evidence, resolves authoritative identities, manages tasks, enforces business rules, authorizes independently, executes, and reconciles. A model confirmation proposal alone grants no authority. Keep Intelligence replaceable without changing banking workflows. Use exactly one inference per accepted message or structured interaction.
+
+Accepting Intelligence output and publishing response text are separate decisions. Phase A retains backend precedence and suppression of accompanying model text on tool turns. Safe user-facing mixed-response composition is deferred.
+
 ## Current Architecture
 
 - The FastAPI request handler validates and routes requests, assembles API responses, and serves the frontend.

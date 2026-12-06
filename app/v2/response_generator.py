@@ -187,10 +187,10 @@ def _natural_conversation(user_request, answer):
 def _answer_only(answer, state, selection, user_request):
     text = answer.strip() if answer else ""
     if state is not None and selection:
-        field = selection["field"]
+        field = selection.get("field")
         task = next((task for task in state.tasks if task.task_id == selection["task_id"]), None)
         if task is not None:
-            if field == "confirm" and task.status == TaskStatus.AWAITING_CONFIRMATION:
+            if selection["interaction_type"] == "confirmation" and task.status == TaskStatus.AWAITING_CONFIRMATION:
                 return ("انتخاب شما پردازش نشد. برای ادامه از گزینهٔ همین خلاصه استفاده کنید.",
                         "trusted_selection_unprocessed", "native_call_missing_for_selection")
             if task.status == TaskStatus.COLLECTING_INFORMATION and any(

@@ -324,6 +324,7 @@ const studioViews = (() => {
       if (state.selected_interaction) {
         stateBody.append(node("h4", "Selected interaction"), table(null, Object.entries(state.selected_interaction)));
       }
+      if (state.confirmation_target) stateBody.append(table(null, [["Typed reply target", state.confirmation_target]]));
       if (state.unresolved_operations?.length) stateBody.append(node("h4", "Unresolved operations"),
         table(["Tool", "Task status", "Execution status"], state.unresolved_operations.map((item) =>
           [item.tool, item.status, item.execution_status ?? unavailable])));

@@ -45,6 +45,7 @@ class BoundInteraction:
     session_id: str
     request_id: str
     presentation: Interaction
+    structured: bool = True
 
 
 current_interaction: ContextVar[BoundInteraction | None] = ContextVar("v2_interaction", default=None)
@@ -81,11 +82,13 @@ def verifies_approval(request, binding):
 
 def projected_interaction() -> SelectedInteraction | None:
     item = current_interaction.get()
-    if item is None:
+    if item is None or not item.structured:
         return None
     selection = item.presentation
-    return SelectedInteraction(task_id=selection.task_id, field=selection.field,
-                               selected_value=selection.value if selection.field != "confirm" else None)
+    if selection.field == "confirm":
+        return SelectedInteraction(task_id=selection.task_id, interaction_type="confirmation")
+    return SelectedInteraction(task_id=selection.task_id, interaction_type="field_selection",
+                               field=selection.field, selected_value=selection.value)
 
 
 def _source_span(message, value, *, reference=False, possessive=False):
