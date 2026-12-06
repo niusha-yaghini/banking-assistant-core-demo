@@ -239,8 +239,9 @@ function renderState() {
   data("current", session.state);
   const actions = new Map();
   for (const action of session.actions) {
-    if (!actions.has(action.assistant_message_id)) actions.set(action.assistant_message_id, []);
-    actions.get(action.assistant_message_id).push(action);
+    const messageId = action.display_message_id ?? action.assistant_message_id;
+    if (!actions.has(messageId)) actions.set(messageId, []);
+    actions.get(messageId).push(action);
   }
   const tasks = new Map(session.state.tasks.map((task) => [task.task_id, task]));
   inquiryAnchors.clear();

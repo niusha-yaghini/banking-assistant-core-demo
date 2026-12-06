@@ -38,6 +38,7 @@ class Interaction:
     label: str
     value: str
     fingerprint: str | None = None
+    display_message_id: str | None = None
 
 
 @dataclass(frozen=True)

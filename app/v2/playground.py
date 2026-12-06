@@ -40,38 +40,6 @@ _TRACE_PRIVATE_FIELDS = _PRIVATE_FIELDS | {"confirmation_id", "reply_to_confirma
 _CONFIRMATION_CODE = compile_pattern(escape(CONFIRMATION_PHRASE_PREFIX) + "[a-p]{32}")
 
 
-# Deliberately bounded, whole-message approval policy for the synthetic Playground.
-# No substring matching, no model-only approval, no conditional or quoted approvals.
-_TYPED_APPROVALS = frozenset({
-    "تایید میکنم", "تایید می کنم", "تایید", "تایید عملیات",
-    "بله", "آره", "اره", "بلی", "حتما", "باشه", "اوکی",
-    "انجام بده", "انجامش بده", "بله انجام بده", "بله انجامش بده",
-    "آره انجام بده", "اره انجام بده", "باشه انجام بده", "اوکی انجام بده",
-    "بزن", "آره بزن", "اره بزن", "بله بزن", "انتقال بده",
-    "اوکی انتقال بده", "بله انتقال بده", "باشه انتقال بده",
-    "پرداخت کن", "بله پرداخت کن", "باشه پرداخت کن",
-    "بله تایید میکنم", "بله تایید می کنم", "بله تایید",
-    "موافقم", "بله موافقم", "تاییدش میکنم", "تاییدش می کنم",
-    "آره اوکیه", "اره اوکیه", "آره اوکی", "اره اوکی", "اوکیه",
-    "بله اوکیه", "بله اوکی", "باشه اوکیه", "آره تایید میکنم",
-    "اره تایید میکنم", "آره تایید می کنم", "اره تایید می کنم",
-    "انجامش بده لطفا", "لطفا انجام بده", "لطفا انجامش بده",
-    "تایید میکنم انجام بده", "تایید می کنم انجام بده",
-    "بله بفرست", "آره بفرست", "اره بفرست", "بفرست",
-    "آره انتقال بده", "اره انتقال بده", "آره پرداخت کن", "اره پرداخت کن",
-})
-
-
-def _is_typed_approval(message):
-    normalized = message.translate(str.maketrans({
-        "ي": "ی", "ى": "ی", "ك": "ک", "أ": "ا", "‌": " ", "،": " ", ",": " ",
-    }))
-    normalized = " ".join(normalized.split())
-    # Only sentence-ending full stops and exclamation marks are allowed.
-    # A question mark, quotation or any extra text must not match.
-    return normalized.rstrip(".!！").rstrip() in _TYPED_APPROVALS
-
-
 class MessageSubmission(Contract):
     request_id: UUID = Field(strict=False)
     message: Text = Field(max_length=4000)
@@ -250,7 +218,8 @@ class Playground:
 
     def actions(self, session, state):
         return [{"action": item.token, "task_id": item.task_id, "task_revision": item.revision,
-                 "assistant_message_id": item.message_id, "field": item.field, "text": item.label}
+                 "assistant_message_id": item.message_id, "field": item.field, "text": item.label,
+                 **({"display_message_id": item.display_message_id} if item.display_message_id else {})}
                 for item in session.presentations.values() if self.is_current(item, state)]
 
     def add_presentations(self, session, answer, state):
@@ -261,13 +230,19 @@ class Playground:
         for reference in answer.confirmations:
             task = tasks[reference.task_id]
             binding = task.confirmation
-            if binding and binding.assistant_message_id == answer.assistant_message_id:
+            if binding is None or binding.confirmation_id != reference.confirmation_id:
+                continue
+            if binding.assistant_message_id == answer.assistant_message_id:
                 token = token_urlsafe(24)
                 public_code = binding.confirmation_id.translate(str.maketrans("0123456789", "ghijklmnop"))
                 phrase = CONFIRMATION_PHRASE_PREFIX + public_code
                 session.presentations[token] = Interaction(token, task.task_id, task.revision,
                                                            binding.assistant_message_id, "confirm", phrase,
                                                            binding.confirmation_id, fingerprint(binding.prepared_operation))
+            else:
+                for token, item in session.presentations.items():
+                    if item.field == "confirm" and item.task_id == task.task_id and item.value == binding.confirmation_id:
+                        session.presentations[token] = replace(item, display_message_id=answer.assistant_message_id)
         for option in answer.options:
             task = tasks.get(option.task_id)
             if task is None:
@@ -305,35 +280,9 @@ class Playground:
             item = next((value for value in session.presentations.values()
                          if value.field == "confirm" and value.label == payload.message), None)
             if (item is not None and not self.is_current(item, state)) or (
-                item is None and payload.message.startswith(CONFIRMATION_PHRASE_PREFIX)
+                item is None and _CONFIRMATION_CODE.fullmatch(payload.message)
             ):
                 raise HTTPException(409, detail="STALE_INTERACTION")
-            if item is None and _is_typed_approval(payload.message):
-                # A typed affirmation binds only to a unique, current confirmation
-                # that was the last assistant message actually published to chat.
-                candidates = [value for value in session.presentations.values()
-                              if value.field == "confirm" and self.is_current(value, state)]
-                chat, history = self.runtime.stores.history(session.scope())
-                candidate = candidates[0] if len(candidates) == 1 else None
-                # A rejected confirmation may leave a reminder as the last chat
-                # message. Only a recorded confirmation rejection for this same
-                # task and request can extend the original presentation context.
-                last = chat[-1] if chat and chat[-1].role == "assistant" else None
-                reminder = bool(candidate and last and last.content in {
-                    "برای تأیید از گزینه یا عبارت دقیق کنار همین خلاصه استفاده کنید.",
-                    "تأیید معتبر برای همین خلاصه لازم است.",
-                } and any(
-                    record.request_id == last.request_id
-                    and record.task_id == candidate.task_id
-                    and record.proposed_call.name == "confirm_task"
-                    and record.error is not None
-                    and record.error.code == "CONFIRMATION_REQUIRED"
-                    for record in history
-                ))
-                if candidate and last and (last.message_id == candidate.message_id or reminder):
-                    # Request-local evidence: retain every original binding field.
-                    # Never mutate the server-issued presentation or its action token.
-                    item = replace(candidate, label=payload.message)
         context = session.scope(request_id, item)
         marker = current_interaction.set(
             BoundInteraction(session.session_id, request_id, item, structured=payload.action is not None) if item else None

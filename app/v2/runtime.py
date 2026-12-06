@@ -217,7 +217,7 @@ class AgentRuntime:
                     diagnostic.fail("presentation_unbound")
                     trace.stages["approval"] = "presentation_unbound"
                     issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
-                                  "برای تأیید از گزینه یا عبارت دقیق کنار همین خلاصه استفاده کنید.")
+                                  "درخواست تأیید دریافت شد. برای ادامه، از گزینه یا کد معتبر همان خلاصه استفاده کنید.")
             elif issue is None:
                 tool = self.registry.get(call.name)
                 stateless = tool.metadata.effect == "stateless"
@@ -314,17 +314,33 @@ class AgentRuntime:
                 selection = None
             if selection is None and (target := model_context["state"].get("confirmation_target")):
                 selection = {"task_id": target, "interaction_type": "confirmation"}
+            task_tools = {tool.name for tool in self.registry.tools() if tool.metadata.effect != "stateless"}
             rendered = self.respond(
                 context.request_id, message_id, rendered_outcomes, issues, response.answer,
                 state=state, selection=selection, native_call_count=len(response.tool_calls), diagnostics=policy,
+                has_task_operation=any(call.name in task_tools for call in response.tool_calls),
             )
             trace.stages["response_policy"] = policy
         else:
             rendered = self.respond(context.request_id, message_id, rendered_outcomes,
                                     issues, response.answer if not batch else None)
+        confirmation_reminders = {
+            record.task_id for record in trace.tool_records
+            if record.proposed_call.name == "confirm_task" and record.error is not None
+            and record.error.code == "CONFIRMATION_REQUIRED"
+        }
+        now = self.clock()
         rendered.confirmations = [
             PresentedConfirmation(task_id=task.task_id, confirmation_id=task.confirmation.confirmation_id)
-            for task in state.tasks if task.confirmation and task.confirmation.assistant_message_id == message_id
+            for task in state.tasks if task.confirmation and (
+                task.confirmation.assistant_message_id == message_id or (
+                    task.task_id in confirmation_reminders
+                    and task.status == Status.AWAITING_CONFIRMATION
+                    and task.prepared_operation == task.confirmation.prepared_operation
+                    and task.confirmation.consumed_at is None
+                    and task.confirmation.presented_at <= now < task.confirmation.expires_at
+                )
+            )
         ]
         messages = (
             ChatRecord(message_id=uuid4().hex, session_id=context.session_id, request_id=context.request_id,

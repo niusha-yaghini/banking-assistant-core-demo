@@ -137,6 +137,8 @@ Operation-specific semantics belong in the selected tool schema. Add no top-leve
 
 Validated UI choices project `task_id`, `task_tool`, and `interaction_type`, with `field` and `selected_value` for field selections only. A typed reply can carry a bound target without becoming a structured UI event. Presentation secrets remain server-side.
 
+Intelligence interprets free-text confirmation, cancellation, and amendment. The V2 playground binds financial approval only through a current confirmation action or its exact server-issued code. A confirmation proposal without that binding can display the existing valid action again. The display location changes independently of the original summary, task revision, operation fingerprint, and expiration.
+
 ## 4. Tool framework
 
 ### 4.1 BaseTool and ToolRegistry
