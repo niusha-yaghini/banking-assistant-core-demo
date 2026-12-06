@@ -120,7 +120,7 @@ class FieldEvidence(Contract):
     value: Text
     original: Text
     request_id: Identifier
-    source: Literal["span", "choice", "context", "alternative", "relationship", "registration"]
+    source: Literal["span", "choice", "context", "alternative", "relationship", "registration", "destination_policy"]
     origin_turn: Identifier | None = None
     origin_call_id: Identifier | None = None
     origin_reference: Identifier | None = None
@@ -130,6 +130,8 @@ class FieldEvidence(Contract):
     def check_relationship_provenance(self):
         if self.source == "relationship" and not (self.origin_turn and self.origin_reference and self.relationship):
             raise ValueError("Relationship evidence requires a verified origin and relationship.")
+        if self.source == "destination_policy" and not self.origin_reference:
+            raise ValueError("A policy-derived method requires a registered destination reference.")
         return self
 
 

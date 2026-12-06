@@ -18,7 +18,7 @@ from .banking_models import (
 )
 from .banking_store import BankingDataStore, BankingState, IdempotencyRecord
 from .contracts import BalanceScope, Contract, DestinationType, ErrorCategory, RequestContext, StructuredError, TransferMethod
-from .destination_collection import validate_destination_identifier
+from .destination_collection import masked_destination_identifier, validate_destination_identifier
 from .persian_text import reference_key
 
 
@@ -161,7 +161,7 @@ class BankingSimulator:
         destination = RegisteredDestination(
             reference_id="SYN-DEST-X" + uuid4().hex.translate(_ID_ALPHABET),
             destination_type=kind, settlement=settlement,
-            masked_reference=("IR " if kind == "iban" else "") + "•••• " + normalized[-4:],
+            masked_reference=masked_destination_identifier(normalized),
         )
         with self._store.transaction() as state:
             self._check_customer(state, context)

@@ -13,7 +13,7 @@ from .banking import BankingError, InstallmentExecutionArguments, TransferExecut
 from .banking_models import Card
 from .context import SelectedInteraction
 from .contracts import ErrorCategory, StructuredError
-from .destination_collection import synthetic_destination_span, synthetic_destination_type
+from .destination_collection import offers_registration_consent, synthetic_destination_span, synthetic_destination_type
 from .persian_text import EvidenceSpan, conflicting_source_type, eligible_reference_text, fold_digits, literal_key, reference_key
 from .reference_resolution import (
     loan_references, matching_references, recipient_name_and_qualifier, scoped_installment_candidates, source_candidates,
@@ -315,11 +315,14 @@ def _prepared_is_grounded(task, *, require_confirmation=True):
     if any(field not in task.evidence or task.evidence[field].value != getattr(data, field) for field in fields):
         return False
     if isinstance(args, TransferExecutionArguments):
+        method_evidence = task.evidence["transfer_method"]
         return (data.destination_collection is None
                 and args.amount_rial == normalize_amount(data.amount).amount_rial == data.amount_rial
                 and args.destination_id == data.resolved_destination_id
                 and args.destination_reference_id is not None
                 and args.destination_reference_id == data.resolved_destination_reference_id
+                and (method_evidence.source != "destination_policy"
+                     or method_evidence.origin_reference == args.destination_reference_id)
                 and args.source_account_id == data.resolved_source_account_id and args.method == data.transfer_method)
     return (isinstance(args, InstallmentExecutionArguments) and args.loan_id == data.resolved_loan_id
             and args.installment_id == data.resolved_installment_id and args.source_account_id == data.resolved_source_account_id)
@@ -425,6 +428,10 @@ def _stage_established(request, arguments, task, bank, *, selected):
                                  "effective_value": proposed}
             continue
         prior = _prior_evidence(task, field)
+        if (field == "transfer_method" and prior is not None
+                and prior.source == "destination_policy" and proposed == prior.value):
+            updates[field] = None
+            continue
         if prior is None:
             if selected or previous is not None:
                 reason = ("pending_field" if any(p.field == field for p in task.pending_inputs)
@@ -494,6 +501,8 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     if not isinstance(arguments, BusinessTaskInput):
         return None
     values = arguments.parameter_values()
+    if isinstance(arguments, MoneyTransferInput) and offers_registration_consent(task, arguments.recipient):
+        return StagedArguments(arguments, (), (), ())
     grounded, unresolved, observations, policy, canonical = [], [], {}, {}, {}
     for field, value in values.items():
         if field not in (*_RAW_FIELDS, "transfer_method"):
@@ -510,6 +519,11 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
                 or (advertised and not advertised_option(request.context, task, field, value, refresh=True))):
             return StagedArguments(arguments, tuple(grounded), (), (field,), observations,
                                    error=_parameter_question(field), argument_policy=policy)
+        if (field == "transfer_method" and evidence is None and prior is not None
+                and prior.source == "destination_policy" and value == prior.value):
+            canonical[field] = None
+            policy[field] = {"classification": "backend_derived", "proposed_value": value, "effective_value": None}
+            continue
         if evidence is not None:
             grounded.append(field)
             canonical[field] = evidence.value
@@ -579,6 +593,11 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     if proposed.status == TaskStatus.CANCELLED:
         return evidence
     chosen = bound(request)
+    derived_method = proposed.evidence.get("transfer_method")
+    if derived_method is not None and derived_method.source == "destination_policy":
+        evidence["transfer_method"] = derived_method
+    elif "transfer_method" in evidence and evidence["transfer_method"].source == "destination_policy":
+        evidence.pop("transfer_method")
     registered = proposed.evidence.get("recipient")
     if (registered is not None and registered.source == "registration"
             and registered.request_id == request.context.request_id and registered.value == getattr(data, "recipient", None)):

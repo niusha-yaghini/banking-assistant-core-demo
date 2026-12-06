@@ -15,7 +15,7 @@ from .banking_models import Card
 from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate, PendingBalanceCondition
 from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
-from .destination_collection import REGISTRATION_CHOICES, contains_private_destination_number
+from .destination_collection import REGISTRATION_CHOICES, contains_private_destination_number, offers_registration_consent
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, LLMToolCall, ProviderError
 from .memory_stores import MemoryStores
@@ -162,7 +162,7 @@ class AgentRuntime:
             trace.raw_response_body = None
             trace.stages["transport_response"] = "withheld_sensitive_destination"
             return self._attempt_failure(trace, context, ErrorCategory.INVALID_INTELLIGENCE_OUTPUT,
-                                         "SENSITIVE_DESTINATION_OUTPUT", "برای مقصد فقط شناسهٔ آزمایشی وارد کنید.")
+                                         "SENSITIVE_DESTINATION_OUTPUT", "لطفاً شماره مقصد را فقط وقتی از شما خواسته شد وارد کنید.")
         trace.intelligence_output = response
         if (len(response.tool_calls) != 1 or (response.answer and response.answer.strip())) and any(
             call.name == "conversation" and call.arguments.get("type") == ConversationType.UNSUPPORTED_LANGUAGE
@@ -201,8 +201,10 @@ class AgentRuntime:
         staged_by_index = {}
         for index, (call, args, task, issue) in enumerate(structural):
             if (issue is None and call.name == "money_transfer" and args.recipient in REGISTRATION_CHOICES
-                    and (not selected or selected.get("field") != "recipient"
-                         or selected.get("selected_value") != args.recipient)):
+                    and not (selected and selected.get("field") == "recipient"
+                             and selected.get("selected_value") == args.recipient)
+                    and not (selected is None and len(structural) == 1
+                             and offers_registration_consent(task, args.recipient))):
                 issue = error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
                               "از گزینهٔ فعلی ثبت مقصد استفاده کنید.")
             condition = getattr(args, "condition", None)
@@ -412,7 +414,7 @@ class AgentRuntime:
                 if isinstance(actual, dict) and actual.get("status") == ExecutionStatus.SUCCEEDED:
                     return self._attempt_failure(trace, context, ErrorCategory.STATE_CONFLICT,
                                                  "BANK_SUCCEEDED_STATE_UNCOMMITTED",
-                                                 "عملیات در شبیه‌ساز انجام شد، اما وضعیت گفتگو نیاز به بررسی دارد.")
+                                                 "رسید عملیات ثبت شد، اما نمایش جزئیات نیاز به بررسی دارد.")
                 return self._attempt_failure(trace, context, ErrorCategory.UNKNOWN_FINANCIAL_OUTCOME,
                                              "RECONCILIATION_REQUIRED",
                                              "نتیجه مالی باید بررسی شود؛ عملیات را دوباره ارسال نکنید.")

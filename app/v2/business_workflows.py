@@ -8,8 +8,8 @@ from .banking import (
 from .banking_models import Account, Card, InternalDestination
 from .contracts import ErrorCategory, ResponseOption, StructuredError
 from .destination_collection import (
-    DECLINE_DESTINATION, DESTINATION_CHOICES, DESTINATION_INPUT, DESTINATION_LABELS, REGISTER_DESTINATION,
-    REGISTRATION_CHOICES, destination_submission,
+    DECLINE_DESTINATION, DESTINATION_CHOICES, DESTINATION_INPUT, DESTINATION_LABELS, DESTINATION_NUMBER_LABELS,
+    REGISTER_DESTINATION, REGISTRATION_CHOICES, destination_submission, offers_registration_consent,
 )
 from .financial_diagnostics import active_confirmation
 from .persian_text import eligible_reference_text
@@ -490,12 +490,20 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         reference = changes.get("recipient")
         if collection is not None and reference is not None and reference != task.data.recipient:
             collection = None
+        method_evidence = task.evidence.get("transfer_method")
+        policy_method = method_evidence is not None and method_evidence.source == "destination_policy"
+        if policy_method and reference is not None and reference != task.data.recipient and "transfer_method" not in changes:
+            changes = {**changes, "transfer_method": None}
         previous_method, next_method = task.data.transfer_method, changes.get("transfer_method")
         if (previous_method and next_method
                 and transfer_source_type(previous_method) != transfer_source_type(next_method)
                 and "source" not in changes):
             changes = {**changes, "source": None}
         draft = super()._merge(task, changes)
+        if policy_method and "transfer_method" in changes:
+            draft = draft.model_copy(update={
+                "evidence": {field: item for field, item in draft.evidence.items() if field != "transfer_method"},
+            })
         if (collection is not None and collection.selected_type is not None
                 and collection.selected_type not in self._registration_types(draft.data.transfer_method)):
             collection = collection.model_copy(update={"status": "CONSENT", "selected_type": None})
@@ -518,16 +526,19 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             self._changes(arguments)
             submitted = destination_submission.get()
             collection = task.data.destination_collection
-            if (submitted is None or submitted.scope != context.request or submitted.task_id != task.task_id
-                    or submitted.revision != task.revision or submitted.value != arguments.recipient
-                    or arguments.task_id != task.task_id or collection is None or task.pending_condition is not None
+            value = arguments.recipient
+            bound_submission = (submitted is not None and submitted.scope == context.request
+                                and submitted.task_id == task.task_id and submitted.revision == task.revision
+                                and submitted.value == value)
+            consent = submitted is None and offers_registration_consent(task, value)
+            if (not (bound_submission or consent) or arguments.task_id != task.task_id
+                    or collection is None or task.pending_condition is not None
                     or task.status != TaskStatus.COLLECTING_INFORMATION or arguments.clarify is not None
-                    or arguments.parameter_values() != {"recipient": submitted.value}):
+                    or arguments.parameter_values() != {"recipient": value}):
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
                              "Use the current destination registration interaction.")
             types = self._registration_types(task.data.transfer_method)
             draft = self._merge(task, {})
-            value = submitted.value
             if collection.status == "CONSENT" and value == DECLINE_DESTINATION:
                 collection = collection.model_copy(update={"status": "DECLINED"})
             elif collection.status == "CONSENT" and value == REGISTER_DESTINATION and types:
@@ -536,7 +547,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 kind = next(kind for kind in types if DESTINATION_CHOICES[kind] == value)
                 collection = collection.model_copy(update={"status": "IDENTIFIER", "selected_type": kind})
             elif (collection.status == "IDENTIFIER" and value == DESTINATION_INPUT
-                  and collection.selected_type in types and submitted.identifier is not None):
+                  and collection.selected_type in types and submitted is not None and submitted.identifier is not None):
                 if collection.recipient_id is None and (
                     (evidence := task.evidence.get("recipient")) is None or evidence.value != task.data.recipient
                 ):
@@ -602,11 +613,12 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             reason = "DESTINATION_REGISTRATION_UNAVAILABLE"
         elif collection.status == "CONSENT":
             reason = "DESTINATION_REGISTRATION_CONSENT"
-            options = [ResponseOption(label="ثبت مقصد آزمایشی", value=REGISTER_DESTINATION),
-                       ResponseOption(label="ثبت نمی‌کنم", value=DECLINE_DESTINATION)]
+            options = [ResponseOption(label="بله", value=REGISTER_DESTINATION),
+                       ResponseOption(label="خیر", value=DECLINE_DESTINATION)]
         elif collection.status == "TYPE":
             reason = "DESTINATION_REGISTRATION_TYPE"
-            options = [ResponseOption(label=DESTINATION_LABELS[kind], value=DESTINATION_CHOICES[kind]) for kind in types]
+            options = [ResponseOption(label=DESTINATION_NUMBER_LABELS[kind], value=DESTINATION_CHOICES[kind])
+                       for kind in types]
         elif collection.status == "IDENTIFIER":
             reason = reason or "DESTINATION_IDENTIFIER_REQUIRED"
         else:
@@ -643,6 +655,15 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             context.reference_resolutions[-1] = context.reference_resolutions[-1].model_copy(update={"status": reason})
         return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
 
+    def _check_method_limit(self, context, draft, original, amount_rial):
+        try:
+            self._bank.validate_transfer_amount(context.request, draft.data.transfer_method, amount_rial)
+        except BankingError as failure:
+            if failure.error.code != "TRANSFER_LIMIT":
+                raise
+            return self._business_rejection(context, draft, original, failure.error)
+        return None
+
     def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         data = draft.data
         assert isinstance(data, TransferTaskData)
@@ -654,13 +675,20 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                             ToolResultStatus.NEEDS_CLARIFICATION)
         if amount.amount_rial is None:
             raise _error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_AMOUNT", "Supply a supported positive numeric amount.")
-        if data.transfer_method is not None:
-            try:
-                self._bank.validate_transfer_amount(context.request, data.transfer_method, amount.amount_rial)
-            except BankingError as error:
-                if error.error.code != "TRANSFER_LIMIT":
-                    raise
-                return self._business_rejection(context, draft, original, error.error)
+        method_evidence = draft.evidence.get("transfer_method")
+        if method_evidence is not None and method_evidence.source == "destination_policy":
+            # Recompute against the current destination inventory before using a derived method.
+            data = data.model_copy(update={
+                "transfer_method": None, "resolved_destination_reference_id": None, "resolved_source_account_id": None,
+            })
+            draft = draft.model_copy(update={
+                "data": data,
+                "evidence": {field: item for field, item in draft.evidence.items() if field != "transfer_method"},
+            })
+        elif data.transfer_method is not None:
+            rejected_amount = self._check_method_limit(context, draft, original, amount.amount_rial)
+            if rejected_amount is not None:
+                return rejected_amount
         if data.destination_collection is not None:
             return self._destination_pending(context, draft, original, data.destination_collection)
         candidates = recipient_candidates(self._bank, context.request)
@@ -669,10 +697,13 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         destination_matches = any(item.registered_destination for item, _ in matches.values())
         scope = candidates if destination_matches else beneficiaries
 
-        def compatible(item):
-            return data.transfer_method is None or transfer_destination_compatible(
-                data.transfer_method, item.destination_type, internal=isinstance(item.settlement, InternalDestination),
+        def permits(method, item):
+            return transfer_destination_compatible(
+                method, item.destination_type, internal=isinstance(item.settlement, InternalDestination),
             )
+
+        def compatible(item):
+            return data.transfer_method is None or permits(data.transfer_method, item)
         try:
             recipient = require_reference("recipient", data.recipient, scope,
                                           diagnostics=context.reference_resolutions, qualified_recipient=True)
@@ -743,16 +774,39 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 selected = destinations[0]
                 if not selected.active:
                     return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
+        if data.transfer_method is None:
+            destinations = [selected] if selected is not None else [item for item in recipient.destinations() if item.active]
+            if not destinations:
+                return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
+            if len(destinations) == 1:
+                selected = destinations[0]
+            options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()
+                       if any(permits(method, item) for item in destinations)]
+            if len(options) == 1 and selected is None:
+                return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", alternatives)
         data = data.model_copy(update={
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_destination_reference_id": selected.reference_id if selected else None,
         })
         draft = draft.model_copy(update={"data": data})
         if data.transfer_method is None:
-            options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()]
-            collecting = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
-                "pending_inputs": [PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options)]})
-            return _result(context, self.tool, ToolResultStatus.NEEDS_INPUT, task=collecting, original=original)
+            if selected is None or len(options) != 1 or any(
+                item.field == "transfer_method" and item.requires_explicit_replacement for item in draft.pending_inputs
+            ):
+                collecting = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
+                    "pending_inputs": [PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options)]})
+                return _result(context, self.tool, ToolResultStatus.NEEDS_INPUT, task=collecting, original=original)
+            method = options[0].value
+            if (method_evidence is None or method_evidence.source != "destination_policy"
+                    or (method_evidence.value, method_evidence.origin_reference) != (method, selected.reference_id)):
+                method_evidence = FieldEvidence(value=method, original=selected.reference_id,
+                                                request_id=context.request.request_id, source="destination_policy",
+                                                origin_reference=selected.reference_id)
+            data = data.model_copy(update={"transfer_method": method})
+            draft = draft.model_copy(update={"data": data, "evidence": {**draft.evidence, "transfer_method": method_evidence}})
+            rejected_amount = self._check_method_limit(context, draft, original, amount.amount_rial)
+            if rejected_amount is not None:
+                return rejected_amount
         try:
             source = self._transfer_source(context, data.transfer_method, data.source)
         except NeedInput as need:

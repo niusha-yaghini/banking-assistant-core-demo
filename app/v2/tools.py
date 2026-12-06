@@ -56,7 +56,8 @@ class TransferFields(Contract):
         description="Identifying recipient or destination. Include the destination type qualifier with the name "
         "when the request specifies a card or account; do not move that qualifier into transfer_method. "
         "Preserve exact canonical destination IDs and historical references. For a bound registration interaction, "
-        "use only the selected recipient value with task_id.",
+        "use only the selected recipient value with task_id. During DESTINATION_REGISTRATION_CONSENT, use "
+        "REGISTER_DESTINATION or DECLINE_DESTINATION with task_id for clear consent or refusal.",
     )
     transfer_method: TransferMethod | None = Field(
         default=None,

@@ -3,7 +3,7 @@
 from .banking import ExecutionStatus, transfer_source_type
 from .contracts import AgentResponse
 from .conditions import BALANCE_OPERATOR_LABELS
-from .destination_collection import DESTINATION_LABELS
+from .destination_collection import DESTINATION_LABELS, DESTINATION_NUMBER_LABELS
 from .intelligence import UNSUPPORTED_REQUEST_ANSWER
 from .persian_text import eligible_reference_text, reference_key
 from .reference_resolution import generic_source_type, recipient_name_and_qualifier
@@ -36,6 +36,7 @@ _BANKING_ERRORS = {
     "AMENDMENT_REQUIRED": "لطفاً مشخص کنید کدام‌یک از اطلاعات ثبت‌شده را می‌خواهید تغییر دهید.",
     "INSTALLMENT_ALREADY_PAID": "این قسط قبلاً پرداخت شده است.",
     "SERVICE_UNAVAILABLE": "سرویس بانکی در حال حاضر در دسترس نیست.",
+    "REGISTRATION_SELECTION_REQUIRED": "لطفاً به پرسش ثبت شماره پاسخ دهید.",
 }
 
 
@@ -113,24 +114,21 @@ def _transfer_recipient_prompt(task, pending):
         return QUESTIONS["recipient"]
     if reason == "DESTINATION_REGISTRATION_CONSENT":
         if collection.recipient_id is None:
-            return f"«{collection.recipient_name}» ثبت نشده است. می‌خواهید برای او یک مقصد آزمایشی ثبت کنید؟"
+            return f"«{collection.recipient_name}» در فهرست گیرندگان شما نیست. شماره مقصد را ثبت کنیم؟"
         types = "، ".join(DESTINATION_LABELS[kind] for kind in collection.registered_types) or "بدون نوع مشخص"
-        return f"انواع مقصد ثبت‌شده برای «{collection.recipient_name}»: {types}. می‌خواهید مقصد آزمایشی سازگار اضافه کنید؟"
+        return f"برای «{collection.recipient_name}» این موارد ثبت شده: {types}. شماره دیگری برای این انتقال ثبت کنیم؟"
     if reason == "DESTINATION_REGISTRATION_TYPE":
-        return "نوع مقصد آزمایشی را انتخاب کنید."
+        return "چه شماره‌ای می‌خواهید ثبت کنید؟"
     if reason == "DESTINATION_REGISTRATION_UNAVAILABLE":
         return "این روش به مقصد داخلی نیاز دارد. مقصد ثبت‌شده‌ای را انتخاب کنید یا روش انتقال را تغییر دهید."
     if reason == "DESTINATION_REGISTRATION_DECLINED":
         return "مقصدی ثبت نشد. گیرندهٔ دیگری انتخاب کنید یا درخواست را لغو کنید."
-    prompt = {
-        "card": "شمارهٔ کارت ۱۶ رقمی آزمایشی را وارد کنید.",
-        "account": "شمارهٔ حساب آزمایشی مطابق قالب بانک شبیه‌ساز را وارد کنید.",
-        "iban": "شمارهٔ شبای آزمایشی با IR و ۲۴ رقم را وارد کنید.",
-    }.get(collection.selected_type, "شناسهٔ مقصد آزمایشی را وارد کنید.")
+    label = DESTINATION_NUMBER_LABELS.get(collection.selected_type, "شماره مقصد")
+    prompt = f"لطفاً {label} را وارد کنید."
     if reason == "INVALID_DESTINATION_DETAILS":
-        return "شناسهٔ مقصد معتبر یا با نوع مقصد سازگار نیست. " + prompt
+        return f"{label} معتبر نیست. لطفاً دوباره وارد کنید."
     if reason == "DUPLICATE_DESTINATION":
-        return "این شناسه قبلاً ثبت شده است. " + prompt
+        return "این شماره قبلاً ثبت شده است. لطفاً شماره دیگری وارد کنید."
     return prompt
 
 
@@ -248,14 +246,14 @@ def _verified_receipt(task, execution):
     if (task is None or task.status != TaskStatus.COMPLETED or task.execution != execution
             or operation is None or operation.operation_id != execution.operation_id):
         # The successful outcome is still authoritative; omit uncorrelated details.
-        return f"عملیات در شبیه‌ساز انجام شد. شماره پیگیری: {execution.transaction_id}"
+        return f"رسید عملیات ثبت شد. شماره پیگیری: {execution.transaction_id}"
     args = operation.arguments
     fee = operation.fee_rial
     if args.tool == "money_transfer":
-        heading = "انتقال وجه در شبیه‌ساز با موفقیت انجام شد."
+        heading = "رسید انتقال وجه"
         method = METHOD_LABELS.get(args.method, "انتقال وجه")
     else:
-        heading = "پرداخت قسط در شبیه‌ساز با موفقیت انجام شد."
+        heading = "رسید پرداخت قسط"
         method = "پرداخت قسط"
     return "\n".join((
         heading,
@@ -292,9 +290,9 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
     options = []
     rendered_outcomes = []
     distinguish_tasks = sum(bool(item.prepared_summary or item.result.required_inputs) for item in outcomes) > 1
-    for workflow in outcomes:
+    for index, workflow in enumerate(outcomes, 1):
         result = workflow.result
-        prefix = f"کار {result.task_id} · " if distinguish_tasks and result.task_id else ""
+        prefix = f"درخواست {index} · " if distinguish_tasks and result.task_id else ""
         data = result.data
         if isinstance(data, ConversationResultData) and result.status == ToolResultStatus.COMPLETED:
             text = CONVERSATION_OPENINGS.get(data.type) if has_task_operation else data.text
@@ -304,6 +302,10 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
         balance = data if isinstance(data, BalanceResultData) else getattr(data, "balance", None)
         inquiry = data if isinstance(data, LoanInquiryResultData) else getattr(data, "loan_inquiry", None)
         execution = getattr(data, "execution", None)
+        task = workflow.proposed_task
+        registration = task.evidence.get("recipient") if task else None
+        if registration and registration.source == "registration" and registration.request_id == request_id:
+            lines.append(f"{prefix}شماره {registration.original} به فهرست مقصدهای شما اضافه شد.")
         summary = workflow.prepared_summary
         if summary is not None:
             rendered_outcomes.append("prepared_summary")

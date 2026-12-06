@@ -20,7 +20,7 @@ from .banking_store import BankingDataStore
 from .context import CONFIRMATION_PHRASE_PREFIX, InputProfile, project_tool_catalog
 from .destination_collection import (
     DESTINATION_INPUT, IDENTIFIER_REASONS, REGISTRATION_CHOICES, DestinationSubmission,
-    contains_private_destination_number, destination_submission, is_identifier_entry,
+    contains_private_destination_number, destination_submission, is_identifier_entry, masked_destination_identifier,
 )
 from .diagnostic_export import ExportPrivacy, export_attempt
 from .persian_text import load_persian_text
@@ -291,14 +291,15 @@ class Playground:
                 raise HTTPException(409, detail="DESTINATION_TASK_AMBIGUOUS")
             task = destination_tasks[0]
             raw_identifier = payload.message
-            label = "شناسهٔ مقصد آزمایشی وارد شد."
+            label = f"شماره مقصد: {masked_destination_identifier(raw_identifier)}"
             item = Interaction(token_urlsafe(24), task.task_id, task.revision, request_id,
                                "recipient", label, DESTINATION_INPUT)
             payload = payload.model_copy(update={"message": label})
         else:
             item = None
-        if ((sensitive is not None and sensitive(payload.message))
-                or contains_private_destination_number(payload.message, require_label=not destination_tasks)):
+        if raw_identifier is None and ((sensitive is not None and sensitive(payload.message))
+                                       or contains_private_destination_number(payload.message,
+                                                                              require_label=not destination_tasks)):
             raise HTTPException(422, detail="SENSITIVE_INPUT")
         if (any(task.status in _IN_FLIGHT for task in state.tasks)
                 and (item is None or item.field not in {"confirm", "cancel"})):

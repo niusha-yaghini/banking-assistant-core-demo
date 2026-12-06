@@ -141,8 +141,8 @@ const messages = {
 const publicErrors = {
   STALE_INTERACTION: "این گزینه دیگر معتبر نیست. از گزینه‌های فعلی استفاده کنید.",
   FINANCIAL_CHOICE_REQUIRED: "برای ادامه از گزینه‌های عملیات یا بررسی نتیجه استفاده کنید.",
-  SENSITIVE_INPUT: "فقط اطلاعات آزمایشی و غیرمحرمانه وارد کنید.",
-  DESTINATION_TASK_AMBIGUOUS: "چند انتقال منتظر شناسهٔ مقصد هستند. ابتدا یکی از درخواست‌ها را لغو کنید.",
+  SENSITIVE_INPUT: "لطفاً اطلاعات محرمانه وارد نکنید.",
+  DESTINATION_TASK_AMBIGUOUS: "برای چند انتقال شماره مقصد لازم است. ابتدا یکی از درخواست‌ها را لغو کنید.",
   V2_NOT_READY: "مدل برای دریافت پیام آماده نیست. آمادگی مدل را بررسی کنید.",
   V2_SESSION_UNAVAILABLE: "نشست در دسترس نیست. صفحه را دوباره بار کنید.",
   RECONCILIATION_REQUIRED: "پیش از شروع گفت‌وگوی جدید، نتیجهٔ عملیات نامشخص را بررسی کنید.",
@@ -235,7 +235,7 @@ function confirmationControl(actions, task) {
 function renderWelcome() {
   const welcome = node("div", null, "conversation-empty");
   welcome.append(node("h3", "چطور می‌توانم کمک کنم؟"),
-    node("p", "موجودی حساب، پرداخت قسط یا انتقال وجه را با اطلاعات آزمایشی درخواست کنید."));
+    node("p", "برای موجودی حساب، پرداخت قسط یا انتقال وجه چه کمکی از دستم برمی‌آید؟"));
   log.append(welcome);
 }
 
@@ -343,7 +343,7 @@ function renderState() {
       await refreshBank();
       const outcome = session.outcome;
       const confirmedResult = {
-        SUCCEEDED: "نتیجهٔ ثبت‌شده: عملیات در شبیه‌ساز انجام شد."
+        SUCCEEDED: "رسید عملیات ثبت شد."
           + (outcome.transaction_id ? " شماره پیگیری: " + outcome.transaction_id : ""),
         FAILED: "نتیجهٔ ثبت‌شده: عملیات انجام نشد.",
         PENDING: "نتیجهٔ عملیات هنوز مشخص نیست.",
@@ -609,10 +609,15 @@ async function perform(operation, loading = "Loading…", conversationLoading = 
 
 async function submit(message, action) {
   if (!message.trim() || !ready || (!action && financialChoicePending())) return;
+  const identifierText = message.trim().replace(/[ \t-]/g, "").toUpperCase();
   const identifierEntry = !action && session.state.tasks.some((task) =>
     task.status === "COLLECTING_INFORMATION" && task.data.destination_collection?.status === "IDENTIFIER"
-  ) && /^(?:IR)?[\p{Nd} \t-]+$/iu.test(message.trim().replace(/^[ \t-]+/, ""));
-  const failureMessage = identifierEntry ? "شناسهٔ مقصد آزمایشی وارد شد." : message;
+  ) && /^(?:IR)?[0-9۰-۹٠-٩]+$/.test(identifierText);
+  const iban = identifierText.startsWith("IR");
+  const digits = iban ? identifierText.slice(2) : identifierText;
+  const failureMessage = identifierEntry
+    ? "شماره مقصد: " + (iban ? "IR " : "") + "••••" + (digits.length > 4 ? " " + digits.slice(-4) : "")
+    : message;
   return perform(async () => {
     // Plain HTTP on an internal IP can use getRandomValues but not randomUUID.
     const bytes = crypto.getRandomValues(new Uint8Array(16));

@@ -9,12 +9,21 @@ from .persian_text import fold_digits
 
 
 DESTINATION_LABELS = {"card": "کارت", "account": "حساب", "iban": "شبا"}
+DESTINATION_NUMBER_LABELS = {kind: f"شماره {label}" for kind, label in DESTINATION_LABELS.items()}
 REGISTER_DESTINATION = "REGISTER_DESTINATION"
 DECLINE_DESTINATION = "DECLINE_DESTINATION"
 DESTINATION_INPUT = "DESTINATION_INPUT"
 DESTINATION_CHOICES = {kind: f"REGISTER_{kind.upper()}" for kind in DESTINATION_LABELS}
 REGISTRATION_CHOICES = {REGISTER_DESTINATION, DECLINE_DESTINATION, DESTINATION_INPUT, *DESTINATION_CHOICES.values()}
 IDENTIFIER_REASONS = {"DESTINATION_IDENTIFIER_REQUIRED", "INVALID_DESTINATION_DETAILS", "DUPLICATE_DESTINATION"}
+
+
+def offers_registration_consent(task, value):
+    return value in {REGISTER_DESTINATION, DECLINE_DESTINATION} and task is not None and any(
+        pending.field == "recipient" and pending.reason == "DESTINATION_REGISTRATION_CONSENT"
+        and any(option.value == value for option in pending.options)
+        for pending in task.pending_inputs
+    )
 
 
 @dataclass(frozen=True)
@@ -35,6 +44,13 @@ def compact_identifier(value: str) -> str:
 
 def is_identifier_entry(value: str) -> bool:
     return re.fullmatch(r"(?:IR)?[0-9]+", compact_identifier(value)) is not None
+
+
+def masked_destination_identifier(value: str) -> str:
+    compact = compact_identifier(value)
+    digits = compact.removeprefix("IR")
+    suffix = " " + digits[-4:] if len(digits) > 4 else ""
+    return ("IR " if compact.startswith("IR") else "") + "••••" + suffix
 
 
 def validate_destination_identifier(kind: str, value: str, account_pattern: str) -> str | None:
