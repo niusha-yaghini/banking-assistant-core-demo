@@ -1,0 +1,19 @@
+"""Public health contract; does not advertise unavailable capabilities."""
+
+from typing import Literal
+
+from .. import ASSISTANT_VERSION, MILESTONE, SCHEMA_VERSION
+from ..contracts import Contract
+from ..runtime.foundation import FoundationStatus
+
+
+class FoundationHealth(Contract):
+    assistant_version: Literal["v3"] = ASSISTANT_VERSION
+    milestone: Literal["M01"] = MILESTONE
+    schema_version: Literal[1] = SCHEMA_VERSION
+    status: FoundationStatus
+    ready: bool
+    environment: Literal["MOCK"] | None = None
+    agent_available: Literal[False] = False
+    persistence_available: Literal[False] = False
+    banking_available: Literal[False] = False

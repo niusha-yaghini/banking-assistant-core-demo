@@ -21,6 +21,7 @@ from .v2.ollama_provider import DEFAULT_NUM_CTX as V2_DEFAULT_NUM_CTX
 from .v2.persian_text import PersianTextUnavailable
 from .v2.playground import LanAccess as V2LanAccess, Playground as V2Playground, install_routes as install_v2_routes
 from .v2.output_privacy import has_sensitive_text
+from .v3.bootstrap import attach_foundation as attach_v3_foundation, build_foundation as build_v3_foundation
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
@@ -70,6 +71,8 @@ def create_app(*, local_development: bool = True,
         except ValueError:
             v2_configuration_error = "invalid_input_profile"
 
+    v3 = build_v3_foundation(environment, local_development=local_development)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal v2, v2_configuration_error
@@ -84,7 +87,8 @@ def create_app(*, local_development: bool = True,
                     v2_configuration_error = "persian_text_unavailable"
                     v2_provider.close()
                     v2_provider = None
-            yield
+            async with v3.lifespan():
+                yield
         finally:
             v2 = None
             if v2_provider is not None:
@@ -93,6 +97,7 @@ def create_app(*, local_development: bool = True,
     app = FastAPI(title="Niusha Banking Assistant", lifespan=lifespan)
     install_v2_routes(app, lambda: v2, STATIC, local_development=local_development, sensitive=has_sensitive_text,
                       configuration_error=lambda: v2_configuration_error, lan_access=v2_lan_access)
+    attach_v3_foundation(app, v3, local_development=local_development)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_submission(request: Request, error: RequestValidationError) -> JSONResponse:
