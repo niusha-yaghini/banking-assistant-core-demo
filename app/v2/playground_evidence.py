@@ -657,6 +657,11 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
         evidence["transfer_method"] = derived_method
     elif "transfer_method" in evidence and evidence["transfer_method"].source == "destination_policy":
         evidence.pop("transfer_method")
+    linked_source = proposed.evidence.get("source")
+    if (linked_source is not None and linked_source.source == "relationship"
+            and linked_source.request_id == request.context.request_id
+            and linked_source.value == getattr(data, "source", None)):
+        evidence["source"] = linked_source
     registered = proposed.evidence.get("recipient")
     if (registered is not None and registered.source == "registration"
             and registered.request_id == request.context.request_id and registered.value == getattr(data, "recipient", None)):

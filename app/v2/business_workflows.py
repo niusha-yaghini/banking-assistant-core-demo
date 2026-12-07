@@ -137,9 +137,12 @@ class _BankingWorkflow:
                 getattr(task.data, field) != value for field, value in changes.items()
             ):
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "NO_MATERIAL_CHANGE", "Supply a changed parameter.")
-            return self._advance(context, self._merge(task, changes), task)
+            return self._advance(context, self._merge_for_resume(context, task, changes), task)
         except BankingError as error:
             return rejected(context, self.tool, error.error)
+
+    def _merge_for_resume(self, context, task, changes):
+        return self._merge(task, changes)
 
     def _merge(self, task: TaskState, changes: dict) -> TaskState:
         changed = {field: value for field, value in changes.items() if getattr(task.data, field) != value}
@@ -721,6 +724,34 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         amount_rial = normalize_amount(raw).amount_rial if raw is not None else None
         draft = draft.model_copy(update={"data": draft.data.model_copy(update={"amount_rial": amount_rial})})
         return super()._advance(context, draft, original)
+
+    def _merge_for_resume(self, context, task, changes):
+        previous, following = task.data.transfer_method, changes.get("transfer_method")
+        old = task.evidence.get("source")
+        if (previous and following and transfer_source_type(previous) != transfer_source_type(following)
+                and "source" not in changes and task.data.resolved_source_account_id
+                and old is not None and old.value == task.data.source
+                and not any(item.field == "source" for item in task.pending_inputs)
+                and task.condition is None and task.pending_condition is None):
+            # Keep the verified funding identity, not a card/account label guess.
+            previous_scope = transfer_source_type(previous)
+            matches = matching_references(task.data.source,
+                transfer_source_candidates(self._bank, context.request, previous), source_type=previous_scope)
+            if len(matches) == 1:
+                origin = next(iter(matches.values()))[0]
+                account_id = task.data.resolved_source_account_id
+                targets = [item for item in transfer_source_candidates(self._bank, context.request, following)
+                           if item.selectable and item.record.account_id == account_id]
+                if origin.selectable and origin.record.account_id == account_id and len(targets) == 1:
+                    target = targets[0]
+                    draft = self._merge(task, {**changes, "source": target.identifier})
+                    evidence = FieldEvidence(value=target.identifier, original=old.original,
+                        request_id=context.request.request_id, source="relationship",
+                        origin_turn=old.request_id, origin_reference=origin.identifier,
+                        relationship="linked_account" if previous_scope == "card" else "linked_card")
+                    return draft.model_copy(update={"evidence": {**draft.evidence, "source": evidence},
+                        "data": draft.data.model_copy(update={"resolved_source_account_id": account_id})})
+        return self._merge(task, changes)
 
     def _merge(self, task, changes):
         collection = task.data.destination_collection
