@@ -17,7 +17,7 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
     router = APIRouter(tags=["V3 Foundation"])
 
     def require_local(request: Request) -> None:
-        if not local_development or not allow_local(request):
+        if not local_development or not allow_local(request, runtime.settings):
             raise HTTPException(status_code=404, detail="Not Found", headers=_NO_STORE)
 
     @router.get("/v3", include_in_schema=False)

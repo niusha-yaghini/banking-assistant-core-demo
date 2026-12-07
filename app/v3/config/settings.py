@@ -1,8 +1,14 @@
 """V3-only environment parsing. No provider, storage or bank connection here."""
 
+from ipaddress import IPv4Address, IPv4Network, ip_address
 from typing import Annotated, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+_PRIVATE_LAN_RANGES = tuple(IPv4Network(value) for value in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"
+))
 
 
 class V3Settings(BaseModel):
@@ -10,6 +16,9 @@ class V3Settings(BaseModel):
 
     enabled: bool = False
     environment: Literal["MOCK"] = "MOCK"
+    allow_lan: bool = False
+    allowed_networks: tuple[IPv4Network, ...] = ()
+    allowed_hosts: tuple[str, ...] = ()
     # Approved starting values, not benchmark results. Used by later milestones.
     model: Annotated[str, Field(min_length=1, max_length=200)] = "qwen3.8:27b"
     num_ctx: int = Field(default=16384, ge=1024, le=1048576)
@@ -26,8 +35,59 @@ class V3Settings(BaseModel):
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
     observability_level: Literal["MINIMAL", "STANDARD", "DEBUG"] = "DEBUG"
 
+    @field_validator("allow_lan", mode="before")
+    @classmethod
+    def parse_lan_flag(cls, value):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
+            return value.strip().lower() == "true"
+        raise ValueError("Invalid V3 LAN enable flag")
+
+    @field_validator("allowed_hosts", mode="before")
+    @classmethod
+    def parse_csv(cls, value):
+        if isinstance(value, str):
+            return tuple(part.strip() for part in value.split(",")) if value.strip() else ()
+        return value
+
+    @field_validator("allowed_networks", mode="before")
+    @classmethod
+    def validate_networks(cls, value):
+        if isinstance(value, str):
+            value = tuple(part.strip() for part in value.split(",")) if value.strip() else ()
+        if not isinstance(value, (tuple, list)):
+            raise ValueError("LAN networks must be a list of explicit CIDRs")
+        networks = []
+        for part in value:
+            if not isinstance(part, (str, IPv4Network)):
+                raise ValueError("Invalid LAN network")
+            text = str(part)
+            if "/" not in text or not text.rsplit("/", 1)[1].isascii() or not text.rsplit("/", 1)[1].isdecimal():
+                raise ValueError("LAN networks require explicit CIDR prefixes")
+            network = IPv4Network(text, strict=True)
+            if not any(network.subnet_of(private) for private in _PRIVATE_LAN_RANGES):
+                raise ValueError("LAN networks must be RFC1918 private IPv4 networks")
+            networks.append(network)
+        return tuple(networks)
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def validate_hosts(cls, values):
+        for host in values:
+            if host == "localhost":
+                continue
+            address = ip_address(host)
+            if host != str(address) or not (address.is_loopback or (
+                    isinstance(address, IPv4Address) and any(address in network for network in _PRIVATE_LAN_RANGES))):
+                raise ValueError("LAN hosts must be explicit private IPv4 or loopback addresses")
+        return values
+
     @model_validator(mode="after")
     def validate_budget(self):
+        if self.allow_lan and (not self.allowed_networks or not any(
+                host != "localhost" and not ip_address(host).is_loopback for host in self.allowed_hosts)):
+            raise ValueError("LAN access requires explicit private networks and server IP addresses")
         if not self.model.strip():
             raise ValueError("Model name must not be blank")
         if self.max_output_tokens >= self.num_ctx:

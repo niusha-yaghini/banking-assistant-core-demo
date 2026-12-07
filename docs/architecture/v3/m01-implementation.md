@@ -23,8 +23,8 @@ not an older V2 snapshot. The approved M00 design documents remain unchanged.
   owner/chat/permission/expiry guard, no model-controlled rebinding. Actual
   authentication and authorized repository lookups are not implemented yet;
   never deserialize this context from untrusted client or model payloads.
-- `app/v3/security/local_access.py`: direct loopback development access only;
-  rejects non-local peer/server/Host, forwarded headers, inconsistent origins
+- `app/v3/security/local_access.py`: direct loopback by default; explicit private IPv4 LAN opt-in in the M01 LAN fix;
+  rejects unauthorized peer/server/Host, forwarded headers, inconsistent origins
   and cross-site/same-site requests. This is not bank/customer authentication.
 - `app/v3/config/settings.py`: independent `NIUSHA_V3_*` opt-in and validated
   settings. M01 only accepts MOCK environment. Initial full catalog baseline
@@ -66,14 +66,13 @@ Launch the same application as before:
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Use a direct local browser, not a proxy or LAN address. V2 LAN opt-in does not
-apply to V3. `/` still redirects to `/v2`. `/v3` displays the development shell
+Use a direct local browser by default. For authorized private LAN development,
+see the LAN amendment below. V2 LAN opt-in does not apply to V3. `/` still redirects to `/v2`. `/v3` displays the development shell
 and `/api/v3/health` gives `foundation_ready` with HTTP 200 after lifespan starts.
 The response contains `agent_available=false`, `persistence_available=false`,
 `banking_available=false`. When disabled, invalidly configured or not started,
 health returns HTTP 503 with the corresponding safe status; the local shell
-remains accessible to explain readiness. Nonlocal and non-development ingress
-returns 404. `/docs` includes the V3 health contract. Static CSS/JS are harmless
+remains accessible to explain readiness. Unauthorized and non-development ingress returns 404. `/docs` includes the V3 health contract. Static CSS/JS are harmless
 assets under the existing static mount, not protected user data.
 
 ## Verification performed in the development container
@@ -128,3 +127,58 @@ git commit -m "feat(v3): establish application foundation and core contracts"
 M02 (persistent storage and conversation foundation) starts only after M01
 acceptance. PostgreSQL/Redis configuration and migrations are deliberately not
 included here. No Git operation has been performed on the owner's repository.
+
+
+## M01 amendment — direct private LAN access
+
+Owner requested access from the company LAN after observing HTTP 404 on
+`http://192.168.250.56:8000/v3` while running Uvicorn with `--host 0.0.0.0`.
+The original loopback policy intentionally denied this request. This amendment
+adds explicit, independent V3 opt-in; it does not change V2, app/main.py,
+financial authority, or the M01 feature scope.
+
+Example (verify the actual subnet using ipconfig or the authorized V2 network
+configuration; /24 is an example, not a verified company network mask):
+
+```dotenv
+NIUSHA_V3_ENABLED=true
+NIUSHA_V3_ENVIRONMENT=MOCK
+NIUSHA_V3_ALLOW_LAN=true
+NIUSHA_V3_ALLOWED_NETWORKS=192.168.250.0/24
+NIUSHA_V3_ALLOWED_HOSTS=192.168.250.56,localhost,127.0.0.1
+```
+
+Restart with:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-proxy-headers
+```
+
+Both `/v3` and `/api/v3/health` use the same validated policy. LAN mode requires
+V3 enabled, MOCK, local development, explicit RFC1918 IPv4 client CIDRs and
+explicit private server IP allowlist (loopback aliases optional). Multiple CIDRs
+and hosts may be comma-separated. Public networks, wildcards, missing lists,
+invalid CIDRs and forwarded/cross-origin requests fail closed. Native IPv6 LAN
+and DNS hostnames other than localhost are deliberately out of scope; mapped
+IPv4 peers are normalized. Loopback remains available under the original policy;
+LAN opt-in also supports loopback access on a wildcard bind when the requested
+loopback host is allowlisted. Invalid configuration can still be diagnosed via
+loopback-only binding. Do not trust proxy headers or expose this development
+server to the internet. This is a network restriction, not user authentication;
+any permitted peer can see the synthetic M01 shell. Before exposing persistent
+customer-specific data or banking operations, implement authenticated,
+conversation-scoped access and appropriate transport security. Do not use real
+bank or customer data. Restrict Windows/network firewall to authorized subnets
+under company IT policy; do not disable the firewall.
+
+Verification of this amendment: 114 V3 tests passed (63 existing + 51 new LAN
+cases); 20 selected V2 playground regressions and 4 V2 contract tests passed.
+Real Uvicorn on 0.0.0.0: private interface and loopback returned 200 for page,
+health and assets; disallowed Origin, forwarded header and spoofed localhost
+Host returned 404 on the private interface. The actual Windows/company LAN and
+browser visual behavior were not tested in this container. Full V2 banking
+suite was not run (Hazm unavailable). No dependency or V2 source changes.
+
+Owner acceptance: apply amendment ZIP after M01, set V3 LAN configuration,
+restart, open the V3 page and health from an authorized workstation, verify V2
+still works and run tests/v3. Commit after acceptance. M02 remains out of scope.

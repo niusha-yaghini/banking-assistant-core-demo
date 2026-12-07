@@ -1,12 +1,14 @@
-"""Direct-loopback-only access for the synthetic M01 Playground.
+"""Direct development access: loopback by default, explicit private LAN opt-in.
 
-This is a development boundary, not customer authentication. No LAN or proxy
-access is enabled for V3. V2 retains its separate existing access policy.
+This is not customer authentication. Never use this boundary for real banking
+or private customer data. Uvicorn must run with --no-proxy-headers.
 """
 
-from ipaddress import ip_address
+from ipaddress import IPv4Address, ip_address
 
 from fastapi import Request
+
+from ..config.settings import V3Settings
 
 
 def _loopback(host: str | None) -> bool:
@@ -16,7 +18,7 @@ def _loopback(host: str | None) -> bool:
         return False
 
 
-def allow_local(request: Request) -> bool:
+def allow_local(request: Request, settings: V3Settings | None = None) -> bool:
     server = request.scope.get("server")
     hosts = request.headers.getlist("host")
     origins = request.headers.getlist("origin")
@@ -28,9 +30,27 @@ def allow_local(request: Request) -> bool:
     try:
         url = request.url
         port = url.port
-        return (_loopback(request.client.host) and _loopback(server[0])
-                and _loopback(url.hostname) and url.netloc == hosts[0]
-                and url.username is None and (port is None or 1 <= port <= 65535)
-                and (not origins or origins[0] == f"{url.scheme}://{url.netloc}"))
+        if (url.scheme not in {"http", "https"} or url.netloc != hosts[0]
+                or url.username is not None or not (port is None or 1 <= port <= 65535)
+                or (origins and origins[0] != f"{url.scheme}://{url.netloc}")):
+            return False
+        peer = ip_address(request.client.host)
+        if _loopback(str(peer)) and _loopback(server[0]) and _loopback(url.hostname):
+            return True
+        if settings is None or not settings.enabled or not settings.allow_lan or settings.environment != "MOCK":
+            return False
+        # When Uvicorn binds to 0.0.0.0, ASGI normally reports the actual
+        # destination socket IP. Also accept an explicitly wildcard bind.
+        if url.hostname not in settings.allowed_hosts:
+            return False
+        if server[0] not in {"0.0.0.0", "::", url.hostname} and not (
+                _loopback(server[0]) and _loopback(url.hostname)):
+            return False
+        if peer.is_loopback:
+            return True
+        if _loopback(url.hostname):
+            return False
+        peer = getattr(peer, "ipv4_mapped", None) or peer
+        return isinstance(peer, IPv4Address) and any(peer in network for network in settings.allowed_networks)
     except (TypeError, ValueError):
         return False
