@@ -114,7 +114,7 @@ class BusinessTaskInput(Contract):
     clarify: ParameterName | None = Field(default=None, description=_CLARIFY)
 
     def parameter_values(self):
-        return self.model_dump(exclude={"task_id", "clarify", "condition"}, exclude_none=True)
+        return self.model_dump(exclude={"task_id", "clarify", "condition", "balance_relation"}, exclude_none=True)
 
     @model_validator(mode="after")
     def check_clarification(self):
@@ -160,20 +160,36 @@ class BalanceInput(BalanceFields, BusinessTaskInput):
     clarify: Literal["query_type", "source_type", "source_reference"] | None = Field(default=None, description=_CLARIFY)
 
 
-class MoneyTransferInput(TransferFields, BusinessTaskInput):
-    condition: BalanceConditionInput | None = Field(default=None, description="Required when a new transfer depends on a balance check.")
+class FinancialTaskInput(BusinessTaskInput):
+    balance_relation: Literal["INDEPENDENT"] | None = Field(
+        default=None,
+        description="When the same response also includes a balance inquiry, set INDEPENDENT only if the user "
+        "requests this financial operation regardless of the inquiry result. Omit for a conditional, unclear, "
+        "or unsupported dependency, and for standalone requests. This is batch metadata, not a funding "
+        "selection, approval, or removal of any existing task condition.",
+    )
+
+
+class MoneyTransferInput(TransferFields, FinancialTaskInput):
+    condition: BalanceConditionInput | None = Field(
+        default=None, description="Required for a new transfer conditional on a balance result. "
+        "Do not combine with balance_relation=INDEPENDENT. An unconditional transfer with a separate "
+        "balance inquiry uses balance_relation=INDEPENDENT instead.",
+    )
     clarify: Literal["amount", "recipient", "transfer_method", "source", "editable_fields"] | None = Field(
         default=None, description=_CLARIFY + " Use editable_fields for a structured Edit action.",
     )
 
     @model_validator(mode="after")
     def new_condition_only(self):
+        if self.condition is not None and self.balance_relation is not None:
+            raise ValueError("An independent operation cannot declare a balance predicate.")
         if self.condition is not None and (self.task_id is not None or self.clarify is not None):
             raise ValueError("A condition must accompany a new transfer.")
         return self
 
 
-class InstallmentPaymentInput(InstallmentFields, BusinessTaskInput):
+class InstallmentPaymentInput(InstallmentFields, FinancialTaskInput):
     clarify: Literal["loan_reference", "installment_reference", "source_reference", "editable_fields"] | None = Field(
         default=None, description=_CLARIFY + " Use editable_fields for a structured Edit action.",
     )

@@ -231,9 +231,14 @@ class AgentRuntime:
                 elif normalize_amount(condition.threshold).amount_rial is None:
                     issue = error(ErrorCategory.INVALID_ARGUMENTS, "INVALID_CONDITION_THRESHOLD",
                                   "مبلغ آستانهٔ شرط را دقیق مشخص کنید.")
-            elif issue is None and has_balance and call.name in {"money_transfer", "installment_payment"}:
+            elif (issue is None and has_balance
+                  and self.registry.get(call.name).metadata.effect == "financial_workflow"
+                  and getattr(args, "balance_relation", None) != "INDEPENDENT"):
+                # Ordering alone is not a predicate. Require an explicit independent
+                # relation or a validated predicate rather than treating omission as
+                # permission to discard a potentially conditional request.
                 issue = error(ErrorCategory.INVALID_ARGUMENTS, "CONDITION_REQUIRED",
-                              "برای انجام عملیات همراه استعلام موجودی، شرط پشتیبانی‌شده را مشخص کنید یا جداگانه درخواست دهید.")
+                              "مشخص کنید عملیات مالی مستقل از نتیجهٔ استعلام موجودی است یا به شرطی وابسته است.")
             if issue is None and self.registry.get(call.name).metadata.effect != "stateless":
                 try:
                     staged = self.stage_arguments(request, args, task) if self.stage_arguments else None
