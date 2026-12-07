@@ -5,12 +5,14 @@ from threading import Lock
 
 from .contracts import AgentResponse, RequestContext
 from .state import SessionState, TaskStatus
+from .state_events import MemoryStateEvents, TaskRevisionEvent, publication_event, snapshot_only
 from .storage import ChatRecord, SessionRecord, ToolHistoryRecord, TraceRecord
 
 
 @dataclass
 class _Session:
     state: SessionState
+    events: MemoryStateEvents = field(default_factory=MemoryStateEvents)
     chat: list[ChatRecord] = field(default_factory=list)
     tools: list[ToolHistoryRecord] = field(default_factory=list)
     responses: dict[str, AgentResponse] = field(default_factory=dict)
@@ -62,9 +64,16 @@ class MemoryStores:
     def load(self, context: RequestContext) -> SessionState | None:
         with self._lock:
             try:
-                return self._owned(context).state.model_copy(deep=True)
+                entry = self._owned(context)
+                return entry.events.hydrate(entry.state)
             except PermissionError:
                 return None
+
+    def state_events(self, context: RequestContext, *, after_version: int = 0,
+                     limit: int = 100):
+        """Owner-scoped, detached publication history; no mutable log is exposed."""
+        with self._lock:
+            return self._owned(context).events.list(after_version=after_version, limit=limit)
 
     def begin(self, context: RequestContext) -> bool:
         with self._lock:
@@ -91,7 +100,9 @@ class MemoryStores:
             if ((state.session_id, state.customer_id) != (context.session_id, context.customer_id)
                     or state.version != expected_version + 1):
                 raise ValueError("Invalid session publication.")
-            previous = {item.task_id: item for item in entry.state.tasks}
+            before = entry.events.hydrate(entry.state)
+            previous = {item.task_id: item for item in before.tasks}
+            changes: list[TaskRevisionEvent] = []
             for task in state.tasks:
                 old = previous.pop(task.task_id, None)
                 expected = 1 if old is None else old.revision + (old != task)
@@ -103,6 +114,7 @@ class MemoryStores:
                     if (task.state_changes[:-1] != prefix
                             or task.state_changes[-1].request_id != context.request_id):
                         raise ValueError("Task changes must append exactly one scoped revision.")
+                    changes.append(TaskRevisionEvent(task_id=task.task_id, change=task.state_changes[-1]))
                 if old is not None and old != task:
                     if (task.tool, task.origin_request_id) != (old.tool, old.origin_request_id):
                         raise ValueError("Immutable task identity changed.")
@@ -129,7 +141,11 @@ class MemoryStores:
             chat_records = [item.model_copy(deep=True) for item in chat]
             tool_records = [item.model_copy(deep=True) for item in tools]
             stored_response = response.model_copy(deep=True) if response is not None else None
-            entry.state = state
+            event = publication_event(context, before, state, changes)
+            snapshot = snapshot_only(state)
+            # Both records are published under the same lock, only after validation.
+            entry.events.append(event)
+            entry.state = snapshot
             entry.chat.extend(chat_records)
             entry.tools.extend(tool_records)
             if stored_response is not None:

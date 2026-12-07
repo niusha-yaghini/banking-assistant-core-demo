@@ -8,6 +8,7 @@ from pydantic import AwareDatetime, Field, JsonValue, model_validator
 from .contracts import AgentResponse, Contract, Identifier, RequestContext, StructuredError, Text
 from .intelligence import LLMResponse, LLMToolCall
 from .state import SessionState, SessionVersion
+from .state_events import StatePublicationEvent
 from .tools import ToolResult, ToolResultData
 
 
@@ -103,3 +104,13 @@ class TraceStore(Protocol):
     def get(self, context: RequestContext) -> TraceRecord | None: ...
 
     def record(self, context: RequestContext, trace: TraceRecord) -> None: ...
+
+
+class StateEventStore(Protocol):
+    def state_events(self, context: RequestContext, *, after_version: int = 0,
+                     limit: int = 100) -> tuple[StatePublicationEvent, ...]:
+        """Read detached, owner-scoped events in ascending publication order.
+
+        Writes belong to the same atomic publication as the current snapshot.
+        """
+        ...
