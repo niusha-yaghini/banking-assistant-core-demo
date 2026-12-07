@@ -20,9 +20,9 @@ from .financial_diagnostics import FinancialDiagnostics, active_confirmation
 from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, LLMToolCall, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
-from .recent_references import ResourceOrigin, active_references, ground_related_source, recent_references
+from .recent_references import HISTORY_LIMIT, ResourceOrigin, active_references, ground_related_source, recent_references
 from .reference_resolution import recipient_candidates, reference_options, source_candidates
-from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
+from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, FieldEvidence, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from .task_alternatives import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
@@ -54,6 +54,8 @@ class StagedArguments:
     observations: dict[str, dict[str, str | int]] = field(default_factory=dict)
     error: StructuredError | None = None
     argument_policy: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Trusted evidence for values canonicalized during preflight, scoped to this call.
+    canonical_evidence: dict[str, FieldEvidence] = field(default_factory=dict)
 
 
 class AgentRuntime:
@@ -102,7 +104,8 @@ class AgentRuntime:
             started = perf_counter()
             try:
                 chat, history = self.stores.history(context)
-                references = recent_references(state, self.bank, context) if state is not None else ()
+                facts = self.stores.conversation_facts(context, limit=HISTORY_LIMIT) if state is not None else ()
+                references = recent_references(facts, self.bank, context)
                 choices = pending_choice_index(state) if state is not None else {}
                 token = active_references.set((context, references, self.bank))
                 choices_token = active_pending_choices.set((context, choices, self.bank))
@@ -122,6 +125,11 @@ class AgentRuntime:
         active = active_references.get()
         if active is not None and active[0] == context and active[1]:
             trace.stages["recent_reference_origins"] = [item.turn for item in active[1]]
+            trace.stages["conversation_fact_origins"] = [
+                {"origin_turn": item.origin_turn, "origin_revision": item.origin_revision,
+                 "observed_revision": item.observed_revision}
+                for item in active[1]
+            ]
         trace.stages["input_profile"] = self.input_profile.value
         trace.stages["llm_request"] = llm_request.model_dump(mode="json")
         trace.stages["prompt_version"] = PROMPT_VERSION
@@ -462,6 +470,19 @@ class AgentRuntime:
             diagnostic["invocation_stage"] = "evidence_recording"
             proposed = result.proposed_task
             evidence = self.record_evidence(request, args, task, proposed)
+            # Preflight already checked the model-visible reference, its scope
+            # and current eligibility before canonicalizing it. Preserve that
+            # proof when recording the accepted value; do not make hidden IDs
+            # admissible as raw model proposals to reconstruct the proof.
+            if stage is not None and stage.error is None:
+                for name, proof in stage.canonical_evidence.items():
+                    if (name in EDITABLE_PARAMETERS[proposed.tool]
+                            and name in stage.grounded
+                            and proof.request_id == context.request_id
+                            and proof.value == getattr(args, name, None)
+                            and proof.value == getattr(proposed.data, name, None)
+                            and name not in proposed.inactive_parameters):
+                        evidence[name] = proof
             result = result.model_copy(update={
                 "proposed_task": with_task(proposed, evidence=evidence),
             })

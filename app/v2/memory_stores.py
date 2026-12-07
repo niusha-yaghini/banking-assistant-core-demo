@@ -75,6 +75,12 @@ class MemoryStores:
         with self._lock:
             return self._owned(context).events.list(after_version=after_version, limit=limit)
 
+    def conversation_facts(self, context: RequestContext, *, before_version: int | None = None,
+                           limit: int = 32):
+        """Read historical facts through the owner-scoped event index."""
+        with self._lock:
+            return self._owned(context).events.fact_groups(before_version=before_version, limit=limit)
+
     def begin(self, context: RequestContext) -> bool:
         with self._lock:
             entry = self._owned(context)

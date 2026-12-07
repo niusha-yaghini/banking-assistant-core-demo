@@ -7,6 +7,7 @@ from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from .contracts import AgentResponse, Contract, Identifier, RequestContext, StructuredError, Text
 from .intelligence import LLMResponse, LLMToolCall
+from .conversation_facts import ConversationFactGroup
 from .state import SessionState, SessionVersion
 from .state_events import StatePublicationEvent
 from .tools import ToolResult, ToolResultData
@@ -112,5 +113,16 @@ class StateEventStore(Protocol):
         """Read detached, owner-scoped events in ascending publication order.
 
         Writes belong to the same atomic publication as the current snapshot.
+        """
+        ...
+
+
+class ConversationFactStore(Protocol):
+    def conversation_facts(self, context: RequestContext, *, before_version: int | None = None,
+                           limit: int = 32) -> tuple[ConversationFactGroup, ...]:
+        """Read owner-scoped, detached groups, newest first.
+
+        Facts are observed at committed publications, not appended by Intelligence.
+        The cursor excludes the supplied publication version and newer groups.
         """
         ...

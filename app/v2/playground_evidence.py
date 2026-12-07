@@ -581,6 +581,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     if isinstance(arguments, MoneyTransferInput) and offers_registration_consent(task, arguments.recipient):
         return StagedArguments(arguments, (), (), ())
     grounded, unresolved, observations, policy, canonical = [], [], {}, {}, {}
+    canonical_evidence = {}
     dependent = changed_reference_dependencies(task, values) if task else set()
     for field, value in values.items():
         if field not in (*_RAW_FIELDS, "transfer_method"):
@@ -615,6 +616,8 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         if evidence is not None:
             grounded.append(field)
             canonical[field] = evidence.value
+            if evidence.source == "context" and evidence.value != value:
+                canonical_evidence[field] = evidence
             classification = "historical_context" if evidence.source == "context" else "newly_grounded"
         elif advertised or (prior is not None and prior.value == value):
             grounded.append(field)
@@ -630,7 +633,8 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
                          "effective_value": canonical.get(field, value), "reason": reason}
     if canonical:
         arguments = arguments.model_copy(update=canonical)
-    return StagedArguments(arguments, tuple(grounded), (), tuple(unresolved), observations, argument_policy=policy)
+    return StagedArguments(arguments, tuple(grounded), (), tuple(unresolved), observations,
+                           argument_policy=policy, canonical_evidence=canonical_evidence)
 
 
 def _parameter_question(field):

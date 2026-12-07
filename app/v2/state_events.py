@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pydantic import AwareDatetime, Field, model_validator
 
 from .contracts import Contract, Identifier, RequestContext
+from .conversation_facts import ConversationFact, ConversationFactGroup, publication_facts
 from .state import SessionState, SessionVersion, TaskFocus, TaskStateChange
 
 
@@ -25,6 +26,7 @@ class StatePublicationEvent(Contract):
     version: SessionVersion
     recorded_at: AwareDatetime
     task_changes: list[TaskRevisionEvent] = Field(default_factory=list)
+    conversation_facts: list[ConversationFact] = Field(default_factory=list)
     focus_before: TaskFocus | None = None
     focus_after: TaskFocus | None = None
 
@@ -36,6 +38,12 @@ class StatePublicationEvent(Contract):
             raise ValueError("A publication may contain only one revision per task.")
         if any(item.change.request_id != self.request_id for item in self.task_changes):
             raise ValueError("Task revision must belong to this publication request.")
+        revisions = {item.task_id: item.change for item in self.task_changes}
+        if any(fact.task_id not in revisions or (
+            fact.task_revision, fact.task_status
+        ) != (revisions[fact.task_id].revision, revisions[fact.task_id].status)
+                for fact in self.conversation_facts):
+            raise ValueError("Fact observation must belong to this publication's task revisions.")
         return self
 
 
@@ -45,7 +53,9 @@ def publication_event(context: RequestContext, before: SessionState, after: Sess
         session_id=context.session_id, customer_id=context.customer_id,
         request_id=context.request_id, previous_version=before.version,
         version=after.version, recorded_at=datetime.now(timezone.utc),
-        task_changes=changes, focus_before=before.focus, focus_after=after.focus,
+        task_changes=changes,
+        conversation_facts=publication_facts(before, after, (item.task_id for item in changes)),
+        focus_before=before.focus, focus_after=after.focus,
     ).model_copy(deep=True)
 
 
@@ -62,6 +72,9 @@ class MemoryStateEvents:
     def __init__(self):
         self._events: list[StatePublicationEvent] = []
         self._task_changes: dict[str, list[TaskStateChange]] = {}
+        # Index event offsets, not a second copy of the fact values. Ordered by
+        # publication, so revisiting an older task cannot reorder history.
+        self._fact_turns: dict[str, list[int]] = {}
 
     def append(self, event: StatePublicationEvent) -> None:
         previous_version = self._events[-1].version if self._events else 0
@@ -79,6 +92,38 @@ class MemoryStateEvents:
         self._events.append(stored)
         for item in stored.task_changes:
             self._task_changes.setdefault(item.task_id, []).append(item.change)
+        if stored.conversation_facts:
+            # A request can have multiple publications (e.g. execution checkpoints).
+            # Group them without exposing competing snapshots of the same field.
+            offsets = self._fact_turns.pop(stored.request_id, [])
+            offsets.append(len(self._events) - 1)
+            self._fact_turns[stored.request_id] = offsets
+
+    def fact_groups(self, *, before_version: int | None = None, limit: int = 32) -> tuple[ConversationFactGroup, ...]:
+        """Newest observation groups first, with optional backward pagination.
+
+        Only event offsets are indexed. Returned values are detached, and a
+        turn's facts are never split into multiple model-visible groups.
+        """
+        if not 1 <= limit <= 1000 or (before_version is not None and before_version < 1):
+            raise ValueError("Invalid fact history page.")
+        groups = []
+        for request_id in reversed(self._fact_turns):
+            offsets = self._fact_turns[request_id]
+            latest = self._events[offsets[-1]]
+            if before_version is not None and latest.version >= before_version:
+                continue
+            facts = {}
+            for offset in offsets:
+                for fact in self._events[offset].conversation_facts:
+                    facts[(fact.task_id, fact.field)] = fact
+            groups.append(ConversationFactGroup(
+                session_id=latest.session_id, customer_id=latest.customer_id,
+                request_id=request_id, version=latest.version, facts=list(facts.values()),
+            ).model_copy(deep=True))
+            if len(groups) == limit:
+                break
+        return tuple(groups)
 
     def hydrate(self, snapshot: SessionState) -> SessionState:
         """Compatibility projection for existing runtime/history consumers."""
