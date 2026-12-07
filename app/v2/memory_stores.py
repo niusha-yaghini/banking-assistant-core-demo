@@ -81,6 +81,11 @@ class MemoryStores:
         with self._lock:
             return self._owned(context).events.fact_groups(before_version=before_version, limit=limit)
 
+    def conversation_fact_window(self, context: RequestContext, *, limit: int = 32):
+        """Read both memory windows under the same owner-scoped lock."""
+        with self._lock:
+            return self._owned(context).events.fact_window(limit=limit)
+
     def begin(self, context: RequestContext) -> bool:
         with self._lock:
             entry = self._owned(context)

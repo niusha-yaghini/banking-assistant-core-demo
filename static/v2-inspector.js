@@ -347,7 +347,8 @@ const studioViews = (() => {
       }
       else stateBody.append(empty("No projected tasks."));
       if (state.focus) stateBody.append(table(null, Object.entries(state.focus)));
-      if (state.recent_references?.length) stateBody.append(detail("Recent references",
+      if (state.history_coverage && Object.keys(state.history_coverage).length) stateBody.append(detail("History coverage", table(null, Object.entries(state.history_coverage)), true));
+      if (state.recent_references?.length) stateBody.append(detail("Conversation facts — selected reference groups",
         table(["Group", "Type", "Value", "Label", "Role", "Origin tool", "Task status", "Value status", "Loan scope", "Committed turn"], state.recent_references.map((item, index) =>
           [item.group ?? "—", item.type, item.value, item.label, item.role, item.tool, item.task_status ?? "—", item.value_status ?? "—", item.loan ?? "—", referenceOrigins[index] ?? "—"]))));
       if (state.selected_interaction) {

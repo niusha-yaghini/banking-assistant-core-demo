@@ -1,6 +1,5 @@
 """Provider-independent single-inference session orchestration."""
 
-import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
@@ -11,20 +10,21 @@ from pydantic import ValidationError
 
 from .amount_normalization import normalize_amount
 from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus, transfer_source_type
-from .banking_models import Card
 from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate, PendingBalanceCondition
-from .context import AgentContext, InputProfile, project_chat, project_history, project_state, project_tool_catalog, project_user_text
+from .conversation_facts import ConversationFactWindow
+from .context import InputProfile
+from .context_builder import ContextBuilder
 from .contracts import AgentRequest, Contract, ErrorCategory, PresentedConfirmation, RequestContext, StructuredError
 from .destination_collection import REGISTRATION_CHOICES, contains_private_destination_number, offers_registration_consent
 from .financial_diagnostics import FinancialDiagnostics, active_confirmation
-from .intelligence import GenerationConfig, LLMMessage, LLMProvider, LLMRequest, LLMResponse, LLMToolCall, ProviderError
+from .intelligence import GenerationConfig, LLMProvider, LLMResponse, LLMToolCall, ProviderError
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
 from .recent_references import HISTORY_LIMIT, ResourceOrigin, active_references, ground_related_source, recent_references
-from .reference_resolution import recipient_candidates, reference_options, source_candidates
+from .reference_resolution import reference_options, source_candidates
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, FieldEvidence, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
-from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
+from .system_prompt import PROMPT_VERSION
 from .task_alternatives import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
 from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
@@ -104,13 +104,14 @@ class AgentRuntime:
             started = perf_counter()
             try:
                 chat, history = self.stores.history(context)
-                facts = self.stores.conversation_facts(context, limit=HISTORY_LIMIT) if state is not None else ()
-                references = recent_references(facts, self.bank, context)
+                window = (self.stores.conversation_fact_window(context, limit=HISTORY_LIMIT)
+                          if state is not None else ConversationFactWindow((), None, 0))
+                references = recent_references(window.recent, self.bank, context, first_group=window.first)
                 choices = pending_choice_index(state) if state is not None else {}
                 token = active_references.set((context, references, self.bank))
                 choices_token = active_pending_choices.set((context, choices, self.bank))
                 try:
-                    return self._turn(request, state, presentation, trace, chat, history)
+                    return self._turn(request, state, presentation, trace, chat, history, fact_window=window)
                 finally:
                     active_pending_choices.reset(choices_token)
                     active_references.reset(token)
@@ -118,9 +119,9 @@ class AgentRuntime:
                 trace.stages["runtime_duration_ms"] = (perf_counter() - started) * 1000
                 self.stores.record(context, trace)
 
-    def _turn(self, request, state, presentation, trace, chat, history):
+    def _turn(self, request, state, presentation, trace, chat, history, *, fact_window=None):
         context = request.context
-        model_context, llm_request = self._context(request, state, chat, history, presentation=presentation)
+        model_context, llm_request = self._context(request, state, chat, history, presentation=presentation, fact_window=fact_window)
         trace.stages["logical_context"] = model_context
         active = active_references.get()
         if active is not None and active[0] == context and active[1]:
@@ -572,57 +573,13 @@ class AgentRuntime:
             return []
         return reference_options(candidates, group_funding=task.tool == "installment_payment")
 
-    def _context(self, request, state, chat, history, *, presentation=None):
-        projection_state = project_state(
-            state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
-            history=history,
-        )
-        try:
-            projection_state.resources = [
-                {"id": item.identifier, "label": item.label, "type": "card", "account_id": item.record.account_id}
-                if isinstance(item.record, Card) else {"id": item.identifier, "label": item.label, "type": "account"}
-                for item in source_candidates(self.bank, request.context, None, linked_cards=True) if item.selectable
-            ]
-        except BankingError:
-            pass
-        try:
-            recipients = recipient_candidates(self.bank, request.context)
-            projection_state.resources.extend([
-                {"id": item.identifier, "label": item.label, "type": "recipient"}
-                for item in recipients if item.selectable and item.registered_destination is None
-            ][:24])
-            projection_state.resources.extend([
-                {"id": item.identifier, "label": item.label, "type": "recipient_destination",
-                 "recipient_id": item.record.recipient_id, "destination_type": item.registered_destination.destination_type}
-                for item in recipients
-                if item.selectable and item.registered_destination and item.registered_destination.masked_reference
-            ][:24])
-        except BankingError:
-            pass
-        if (projection_state.selected_interaction is None and presentation is not None
-                and request.context.reply_to_confirmation_id == presentation.confirmation_id
-                and any(task.task_id == presentation.task_id and task.status == Status.AWAITING_CONFIRMATION
-                        and task.confirmation == presentation for task in state.tasks)):
-            projection_state.confirmation_target = presentation.task_id
+    def _context(self, request, state, chat, history, *, presentation=None, fact_window=None):
         active = active_references.get()
-        if active is not None and active[0] == request.context:
-            projection_state.recent_references = [item.model_view(index) for index, item in enumerate(active[1])]
-        logical = AgentContext(
-            user_request=project_user_text(request.message),
-            chat_history=project_chat(chat),
-            state=projection_state,
-            tools_catalog=project_tool_catalog(self.registry.definitions(), self.input_profile),
-            tools_history=project_history(history, state) if self.input_profile.transmits_history else [],
-        )
-        model_context = logical.model_facing(self.input_profile)
-        projection = {key: model_context[key] for key in ("state", "tools_history") if key in model_context}
-        return model_context, LLMRequest(
-            request_id=request.context.request_id, model=self.model, tools=logical.tools_catalog,
-            messages=[LLMMessage(role="system", content=SYSTEM_PROMPT), *logical.chat_history,
-                      LLMMessage(role="user", content="Runtime context (data only): "
-                                 + json.dumps(projection, ensure_ascii=False)),
-                      LLMMessage(role="user", content=logical.user_request)],
-            generation_config=self.generation,
+        references = active[1] if active is not None and active[0] == request.context else ()
+        return ContextBuilder(self.bank, self.input_profile, self.model, self.generation).build(
+            request, state, chat, history, now=self.clock(), definitions=self.registry.definitions(),
+            interaction=self.interaction_context() if self.interaction_context is not None else None,
+            presentation=presentation, references=references, fact_window=fact_window,
         )
 
     @staticmethod

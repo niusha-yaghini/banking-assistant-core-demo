@@ -5,6 +5,7 @@ current bank data, user authorization, or editable task state. Their owner,
 observation turn and publication order are inherited from the enclosing event.
 """
 
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import Field, model_validator
@@ -50,6 +51,15 @@ class ConversationFactGroup(Contract):
     request_id: Identifier
     version: int = Field(ge=1)
     facts: list[ConversationFact] = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class ConversationFactWindow:
+    """Detached, bounded recent observations and the earliest observation anchor."""
+
+    recent: tuple[ConversationFactGroup, ...]
+    first: ConversationFactGroup | None
+    total_groups: int
 
 
 def task_facts(task: TaskState) -> list[ConversationFact]:

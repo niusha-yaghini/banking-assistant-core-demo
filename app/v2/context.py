@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 from datetime import datetime
 from enum import StrEnum
+from itertools import groupby, islice
 from typing import Literal
 
 from pydantic import Field, JsonValue
@@ -81,14 +82,27 @@ def project_user_text(text: str) -> str:
     return _PRESENTATION_REPLY.sub("تأیید عملیات [کد حذف شد]", text)
 
 
-def project_chat(chat: tuple[ChatRecord, ...]) -> list[LLMMessage]:
-    return [
-        LLMMessage(
-            role=item.role,
-            content=project_user_text(item.content) if item.role == "user" else item.content,
-        )
-        for item in chat[-6:]
-    ]
+# Bound optional history independently of authoritative task state, schemas and
+# current user input. Character budgets are deterministic, not tokenizer estimates.
+CHAT_TURN_LIMIT = 3
+CHAT_CHAR_BUDGET = 2400
+FULL_CHAT_CHAR_BUDGET = 6000
+
+
+def project_chat(chat: tuple[ChatRecord, ...], profile: InputProfile = InputProfile.COMPACT) -> list[LLMMessage]:
+    budget = FULL_CHAT_CHAR_BUDGET if profile is InputProfile.FULL else CHAT_CHAR_BUDGET
+    groups = groupby(reversed(chat), key=lambda item: item.request_id)
+    selected = []
+    for _, records in islice(groups, CHAT_TURN_LIMIT):
+        group = tuple(reversed(tuple(records)))
+        messages = [LLMMessage(role=item.role, content=project_user_text(item.content)
+                               if item.role == "user" else item.content) for item in group]
+        cost = sum(len(item.content) for item in messages)
+        if cost > budget:
+            break
+        budget -= cost
+        selected.append(messages)
+    return [message for group in reversed(selected) for message in group]
 
 
 class ContextPendingInput(Contract):
@@ -161,6 +175,7 @@ class ContextState(Contract):
     unresolved_operations: list[ContextUnresolvedOperation] = Field(default_factory=list)
     recent_references: list[dict[str, str]] = Field(default_factory=list)
     recent_transaction_query: dict[Identifier, JsonValue] = Field(default_factory=dict)
+    history_coverage: dict[Identifier, JsonValue] = Field(default_factory=dict)
 
 
 class ContextToolOutcome(Contract):
@@ -326,7 +341,7 @@ class AgentContext(Contract):
                           "business_error", "condition"):
                 if not task[field]:
                     del task[field]
-        for field in ("focus", "recent_references", "unresolved_operations", "resources", "recent_transaction_query"):
+        for field in ("focus", "recent_references", "unresolved_operations", "resources", "recent_transaction_query", "history_coverage"):
             if not projection["state"][field]:
                 del projection["state"][field]
         if self.state.confirmation_target is None:

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pydantic import AwareDatetime, Field, model_validator
 
 from .contracts import Contract, Identifier, RequestContext
-from .conversation_facts import ConversationFact, ConversationFactGroup, publication_facts
+from .conversation_facts import ConversationFact, ConversationFactGroup, ConversationFactWindow, publication_facts
 from .state import SessionState, SessionVersion, TaskFocus, TaskStateChange
 
 
@@ -99,31 +99,40 @@ class MemoryStateEvents:
             offsets.append(len(self._events) - 1)
             self._fact_turns[stored.request_id] = offsets
 
-    def fact_groups(self, *, before_version: int | None = None, limit: int = 32) -> tuple[ConversationFactGroup, ...]:
-        """Newest observation groups first, with optional backward pagination.
+    def _fact_group(self, request_id: str) -> ConversationFactGroup:
+        offsets = self._fact_turns[request_id]
+        latest = self._events[offsets[-1]]
+        facts = {}
+        for offset in offsets:
+            for fact in self._events[offset].conversation_facts:
+                facts[(fact.task_id, fact.field)] = fact
+        return ConversationFactGroup(
+            session_id=latest.session_id, customer_id=latest.customer_id,
+            request_id=request_id, version=latest.version, facts=list(facts.values()),
+        ).model_copy(deep=True)
 
-        Only event offsets are indexed. Returned values are detached, and a
-        turn's facts are never split into multiple model-visible groups.
-        """
+    def fact_groups(self, *, before_version: int | None = None, limit: int = 32) -> tuple[ConversationFactGroup, ...]:
+        """Newest observation groups first, with optional backward pagination."""
         if not 1 <= limit <= 1000 or (before_version is not None and before_version < 1):
             raise ValueError("Invalid fact history page.")
         groups = []
         for request_id in reversed(self._fact_turns):
             offsets = self._fact_turns[request_id]
-            latest = self._events[offsets[-1]]
-            if before_version is not None and latest.version >= before_version:
+            if before_version is not None and self._events[offsets[-1]].version >= before_version:
                 continue
-            facts = {}
-            for offset in offsets:
-                for fact in self._events[offset].conversation_facts:
-                    facts[(fact.task_id, fact.field)] = fact
-            groups.append(ConversationFactGroup(
-                session_id=latest.session_id, customer_id=latest.customer_id,
-                request_id=request_id, version=latest.version, facts=list(facts.values()),
-            ).model_copy(deep=True))
+            groups.append(self._fact_group(request_id))
             if len(groups) == limit:
                 break
         return tuple(groups)
+
+    def fact_window(self, *, limit: int = 32) -> ConversationFactWindow:
+        """Retrieve recent groups and the first recorded observation without scanning the log."""
+        recent = self.fact_groups(limit=limit)
+        first_id = next(iter(self._fact_turns), None)
+        first = next((group for group in recent if group.request_id == first_id), None)
+        if first is None and first_id is not None:
+            first = self._fact_group(first_id)
+        return ConversationFactWindow(recent, first, len(self._fact_turns))
 
     def hydrate(self, snapshot: SessionState) -> SessionState:
         """Compatibility projection for existing runtime/history consumers."""

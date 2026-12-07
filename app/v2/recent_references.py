@@ -1,5 +1,6 @@
 """Bounded, request-scoped references projected from committed conversation facts."""
 
+import json
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -16,6 +17,8 @@ from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
 
 HISTORY_LIMIT = 32
 REFERENCE_LIMIT = 12
+REFERENCE_CHAR_BUDGET = 3200
+FIRST_OBSERVATION_LIMIT = 4
 active_references = ContextVar("active_recent_references", default=None)
 
 
@@ -77,7 +80,7 @@ def _unique(raw, candidates, **options):
     return candidate if candidate.selectable else None
 
 
-def recent_references(fact_groups, bank, scope):
+def recent_references(fact_groups, bank, scope, *, first_group=None):
     """Project a bounded window of owner-scoped, previously committed facts.
 
     Resolve exact IDs against current bank data only to obtain safe labels and
@@ -108,11 +111,9 @@ def recent_references(fact_groups, bank, scope):
                 cache[key] = []
         return cache[key]
 
-    found = []
-    group_number = 0
-    for group in fact_groups:
+    def project_group(group, group_name):
         if (group.session_id, group.customer_id) != (scope.session_id, scope.customer_id):
-            continue
+            return ()
         items = []
         for fact in group.facts:
             kind = fact.kind
@@ -140,28 +141,49 @@ def recent_references(fact_groups, bank, scope):
                 label = ("گیرندهٔ ثبت‌شده" if kind in {"beneficiary", "destination"}
                          else fact.value)
             if contains_private_destination_number(label) or contains_private_destination_number(fact.value):
-                continue
+                return ()
             role = {"source_reference": "source", "loan_reference": "loan",
                     "installment_reference": "installment"}.get(fact.field, fact.field)
             items.append(RecentReference(
                 kind=kind, value=fact.value, label=label, role=role, tool=fact.tool,
-                turn=group.request_id, group=f"history_{group_number + 1}",
+                turn=group.request_id, group=group_name,
                 task_status=str(fact.task_status), value_status=status,
                 parent=fact.parent, linked_resource=linked,
                 origin_turn=fact.origin_turn, origin_revision=fact.origin_revision,
                 observed_revision=fact.task_revision,
             ))
-        if not items:
-            continue
-        # A partial group could create a false unique reference. Do not split it,
-        # or silently skip to an older topic when the current group exceeds budget.
-        if len(found) + len(items) > REFERENCE_LIMIT:
+        return tuple(items)
+
+    def fits(items):
+        if len(items) > REFERENCE_LIMIT:
+            return False
+        payload = [item.model_view(index) for index, item in enumerate(items)]
+        return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":"))) <= REFERENCE_CHAR_BUDGET
+
+    groups = []
+    found = ()
+    for group in fact_groups:
+        items = project_group(group, f"history_{len(groups) + 1}")
+        # Never split an observation or jump past an unprojectable recent topic.
+        if not items or not fits(found + items):
             break
-        found.extend(items)
-        group_number += 1
-        if len(found) == REFERENCE_LIMIT:
-            break
-    return tuple(found)
+        groups.append(items)
+        found += items
+
+    # Keep a small, explicitly labeled earliest observation when the window has
+    # a gap. Do not sacrifice the latest group or split any observation to do so.
+    # Its label is not a claim that all intervening groups are visible.
+    if (groups and first_group is not None
+            and all(item.turn != first_group.request_id for item in found)):
+        anchor = project_group(first_group, "first_observation")
+        if anchor and len(anchor) <= FIRST_OBSERVATION_LIMIT:
+            retained = list(groups)
+            while len(retained) > 1 and not fits(tuple(item for g in retained for item in g) + anchor):
+                retained.pop()
+            prefix = tuple(item for group in retained for item in group)
+            if fits(prefix + anchor):
+                found = prefix + anchor
+    return found
 
 
 def _read_only(args, task):
