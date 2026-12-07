@@ -48,7 +48,7 @@ _FIELD_LABELS = {
 
 def field_choice_options(task, fields, *, correction=False):
     labels = _FIELD_LABELS
-    if isinstance(task.data, TransferTaskData) and task.data.transfer_method == "CARD_TO_CARD":
+    if isinstance(task.data, TransferTaskData) and task.active_data().transfer_method == "CARD_TO_CARD":
         labels = labels | {"recipient": "کارت مقصد", "source": "کارت مبدأ"}
     if correction:
         labels = labels | {"amount": "مبلغ", "transfer_method": "روش انتقال"}
@@ -99,13 +99,13 @@ def pending_choice_index(state):
     if task is None or pending is None or pending.field not in EDITABLE_PARAMETERS[task.tool] or not options:
         return {}
     return {task.task_id: {pending.field: TaskAlternatives(
-        current=getattr(task.data, pending.field), options=options)}}
+        current=getattr(task.active_data(), pending.field), options=options)}}
 
 
 def _funding_with_available_balance(bank, scope, task, candidates):
     if task.business_error != "INSUFFICIENT_FUNDS":
         return candidates
-    data = task.data
+    data = task.active_data()
     destination = None
     if task.tool == "installment_payment":
         installments = scoped_installment_candidates(bank, scope, data.loan_reference, read_only=False)
@@ -164,7 +164,7 @@ def transaction_scope_options(bank, scope, data, *, kind=None):
 
 
 def field_alternatives(bank, scope, task, field):
-    data = task.data
+    data = task.active_data()
     value = getattr(data, field)
     if task.tool == "transaction_inquiry" and field == "query_type" and value is None:
         intent_choice = next((pending for pending in task.pending_inputs

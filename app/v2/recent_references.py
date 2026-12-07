@@ -217,12 +217,12 @@ def _target_candidates(bank, scope, args, task, field, item):
     if item.kind in {"account", "card"}:
         expected = getattr(args, "source_type", None)
         if expected is None and task is not None:
-            expected = getattr(task.data, "source_type", None)
+            expected = getattr(task.active_data(), "source_type", None)
         if expected not in (None, item.kind):
             return None, "context_reference_type_conflict"
         if field == "source":
             method = getattr(args, "transfer_method", None) or (
-                getattr(task.data, "transfer_method", None) if task is not None else None
+                getattr(task.active_data(), "transfer_method", None) if task is not None else None
             )
             if method and transfer_source_type(method) != item.kind:
                 return None, "context_reference_type_conflict"
@@ -233,7 +233,7 @@ def _target_candidates(bank, scope, args, task, field, item):
         return loan_references(bank.get_customer_loans(scope), read_only=_read_only(args, task)), None
     if item.kind == "installment":
         parent = getattr(args, "loan_reference", None) or (
-            getattr(task.data, "loan_reference", None) if task is not None else None
+            getattr(task.active_data(), "loan_reference", None) if task is not None else None
         )
         read_only = _read_only(args, task)
         if parent is None and not read_only:

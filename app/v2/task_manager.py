@@ -74,7 +74,9 @@ def _state_change(previous, proposed, result, context, revision, historical):
         source_revision = (origin.revision if origin and origin.value == value and (
             evidence is None or (evidence.source == "context" and evidence.origin_turn == origin.request_id)
         ) else None)
-        if value is None:
+        if field in proposed.inactive_parameters:
+            status = "INACTIVE"
+        elif value is None:
             if (not latest or latest.value is None) and (previous is None or getattr(previous.data, field) is None):
                 continue
             status = "INVALIDATED"
@@ -202,6 +204,7 @@ def replace_task(state, task, focus=None, *, request_id=None):
         previous = next((item for item in state.tasks if item.task_id == task.task_id), None)
         if (previous is None or task.revision != previous.revision + 1
                 or task.state_changes != previous.state_changes
+                or task.inactive_parameters != previous.inactive_parameters
                 or any(getattr(task.data, field) != getattr(previous.data, field)
                        for field in EDITABLE_PARAMETERS[task.tool])):
             raise ValueError("Invalid direct task lifecycle change.")

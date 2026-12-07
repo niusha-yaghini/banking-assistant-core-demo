@@ -90,7 +90,7 @@ def _banking_error(error):
 
 
 def _transfer_source_prompt(task, pending):
-    method = task.data.transfer_method
+    method = task.active_data().transfer_method
     question = ("از کدام کارت انتقال دهم؟" if transfer_source_type(method) == "card"
                 else "از کدام حساب انتقال دهم؟") if method else QUESTIONS["source"]
     notice = {
@@ -105,7 +105,7 @@ def _transfer_source_prompt(task, pending):
 
 
 def _balance_source_prompt(task, pending):
-    data = task.data
+    data = task.active_data()
     source_type = data.source_type or generic_source_type(data.source_reference)
     noun = {"account": "حساب", "card": "کارت"}.get(source_type)
     if pending.reason == "AMBIGUOUS_REFERENCE":
@@ -387,13 +387,13 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                         if period:
                             question = f"منظورتان مشاهده فهرست تراکنش‌های {period} است؟"
                     if pending.reason in {"TRANSACTION_SCOPE_REQUIRED", "LATEST_TRANSACTION_SCOPE"}:
-                        kind = task.data.source_type or generic_source_type(task.data.source_reference)
+                        kind = task.active_data().source_type or generic_source_type(task.active_data().source_reference)
                         resource = "حساب" if kind == "account" else "کارت"
                         question = (f"آخرین تراکنش کدام {resource} را می‌خواهید؟" if pending.reason == "LATEST_TRANSACTION_SCOPE" else
                                     f"تراکنش‌های کدام {resource} را می‌خواهید؟")
                     if pending.reason == "TRANSACTION_REPORT_SCOPE":
                         direction = task.data.direction
-                        resource = "کارت" if task.data.source_type == "card" else "حساب"
+                        resource = "کارت" if task.active_data().source_type == "card" else "حساب"
                         question = (f"واریزی‌های کدام {resource} را می‌خواهید؟" if direction == "CREDIT" else
                                     f"برداشت‌های کدام {resource} را می‌خواهید؟")
                     if pending.reason == "TRANSACTION_DATE_REQUIRED":
@@ -422,8 +422,8 @@ def render_response(request_id, message_id, outcomes, errors, answer=None, *, st
                     if pending.field == "query_type" and task and isinstance(task.data, BalanceTaskData):
                         question = "موجودی یک منبع، مجموع موجودی یا فهرست موجودی‌ها را می‌خواهید؟"
                 elif task and task.tool == "banking_details" and pending.field == "source_reference":
-                    kind = task.data.source_type or generic_source_type(task.data.source_reference)
-                    if kind is None and task.data.source_reference is None:
+                    kind = task.active_data().source_type or generic_source_type(task.active_data().source_reference)
+                    if kind is None and task.active_data().source_reference is None:
                         kind = default_details_scope(task.data.query_type)
                     noun = {"account": "حساب", "card": "کارت"}.get(kind, "حساب یا کارت")
                     question = f"اطلاعات کدام {noun} را می‌خواهید؟"

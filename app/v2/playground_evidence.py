@@ -25,6 +25,7 @@ from .runtime import StagedArguments
 from .response_generator import QUESTIONS
 from .semantic_validation import _RAW_FIELDS
 from .state import FieldEvidence, TaskStatus
+from .state_revision import changed_reference_dependencies
 from .recent_references import ground_contextual_argument
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
@@ -240,7 +241,9 @@ def _argument_evidence(request, args, task, field, *, source_span=None):
     if task is not None and _CONTINUATION_TOOLS.get(type(args)) == task.tool and (
         task.session_id, task.customer_id
     ) == (request.context.session_id, request.context.customer_id):
-        entry = task.historical_value(field, value)
+        entry = (None if field in changed_reference_dependencies(task, args.parameter_values())
+                 or task.inactive_parameters.get(field) == "DEPENDENCY_CHANGED"
+                 else task.historical_value(field, value))
         if entry is not None and entry.evidence is not None and entry.evidence.value == value:
             if field == "transfer_method" and any(
                 item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
@@ -356,7 +359,8 @@ def _drops_recipient_qualifier(message, value, span):
 
 
 def _prepared_is_grounded(task, *, require_confirmation=True):
-    if task is None or task.prepared_operation is None or (require_confirmation and task.confirmation is None):
+    if (task is None or task.prepared_operation is None or task.inactive_parameters
+            or (require_confirmation and task.confirmation is None)):
         return False
     data = task.data
     args = task.prepared_operation.arguments
@@ -447,7 +451,8 @@ def _evidence_error():
 
 
 def _prior_evidence(task, field):
-    if task is None or any(item.field == field for item in task.pending_inputs):
+    if (task is None or field in task.inactive_parameters
+            or any(item.field == field for item in task.pending_inputs)):
         return None
     evidence = task.evidence.get(field)
     return evidence if evidence is not None and getattr(task.data, field, None) == evidence.value else None
@@ -462,6 +467,7 @@ def _stage_established(request, arguments, task, bank, *, selected):
     policy = {}
     updates = {}
     issue = None
+    dependent = changed_reference_dependencies(task, arguments.parameter_values()) if task else set()
     fields = (*_ARGUMENT_FIELDS, "query_type", "period", "direction", "date_calendar", "days", "start_date", "end_date", "min_amount", "max_amount") if isinstance(arguments, TransactionInquiryInput) else (*_ARGUMENT_FIELDS, "query_type") if isinstance(arguments, BankingDetailsInput) else _ARGUMENT_FIELDS
     for field in fields:
         if field == selected or field not in type(arguments).model_fields:
@@ -471,6 +477,12 @@ def _stage_established(request, arguments, task, bank, *, selected):
             policy[field] = {"classification": "missing"}
             continue
         previous = getattr(task.data, field, None) if task else None
+        if field in dependent:
+            # A bound selection authorizes its own field, not a stale child
+            # reference repeated by the model from the old scope.
+            updates[field] = None
+            policy[field] = {"classification": "dependency_reselection", "effective_value": None}
+            continue
         if isinstance(arguments, (TransactionInquiryInput, BankingDetailsInput)) and field != selected:
             if proposed != previous:
                 policy[field] = {"classification": "conflicting", "proposed_value": proposed, "reason": "unexpected_selection_parameter"}
@@ -503,10 +515,10 @@ def _stage_established(request, arguments, task, bank, *, selected):
                           else "no_matching_prior_evidence")
                 policy[field] = {"classification": "unresolved", "proposed_value": proposed, "reason": reason}
             continue
-        if field == "source" and task.data.transfer_method is not None:
+        if field == "source" and task.active_data().transfer_method is not None:
             span = _source_span(request.message, proposed, reference=True, possessive=True)
             identity = task.data.funding_identity
-            scope = identity.resource_type if identity is not None and identity.reference == prior.value else transfer_source_type(task.data.transfer_method)
+            scope = identity.resource_type if identity is not None and identity.reference == prior.value else transfer_source_type(task.active_data().transfer_method)
             if span and conflicting_source_type(request.message, span.start, proposed, scope):
                 policy[field] = {"classification": "conflicting", "proposed_value": proposed,
                                  "reason": "incompatible_source_qualifier"}
@@ -569,6 +581,7 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
     if isinstance(arguments, MoneyTransferInput) and offers_registration_consent(task, arguments.recipient):
         return StagedArguments(arguments, (), (), ())
     grounded, unresolved, observations, policy, canonical = [], [], {}, {}, {}
+    dependent = changed_reference_dependencies(task, values) if task else set()
     for field, value in values.items():
         if field not in (*_RAW_FIELDS, "transfer_method"):
             continue
@@ -576,6 +589,16 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
         prior = _prior_evidence(task, field)
         advertised = field != "amount" and advertised_option(request.context, task, field, value)
         observations[field] = _observation(evidence, span, reason)
+        # Never treat a prior value echoed by Intelligence as a fresh selection
+        # after a dependency changed. Fresh literal, scoped context or bound
+        # evidence is required; ordinary workflow collection handles omission.
+        if (task is not None and (field in dependent or field in task.inactive_parameters)
+                and evidence is None and (field in dependent or not advertised)
+                and reason not in _EVIDENCE_CONFLICTS and not (reason or "").startswith("context_")):
+            canonical[field] = None
+            policy[field] = {"classification": "dependency_reselection", "proposed_value": value,
+                             "effective_value": None}
+            continue
         needs_reaffirmation = field == "transfer_method" and task is not None and any(
             item.reason == METHOD_REAFFIRMATION_REQUIRED for item in task.pending_inputs
         )
@@ -655,7 +678,13 @@ def validate_playground_evidence(request, tool, arguments, task, *, source_span=
 def record_playground_evidence(request, arguments, old, proposed, *, source_span=None):
     data = proposed.data
     previous = old.evidence if old is not None else {}
-    evidence = {field: item for field, item in previous.items() if getattr(data, field, None) == item.value}
+    # Evidence for a reselected child must originate in the new scope, even
+    # when its display label happens to equal the previous ordinal or alias.
+    supplied = arguments.parameter_values() if isinstance(arguments, BusinessTaskInput) else {}
+    reselected = (changed_reference_dependencies(old, supplied) if old else set()) | (
+        set(old.inactive_parameters) - set(proposed.inactive_parameters) if old else set())
+    evidence = {field: item for field, item in previous.items() if getattr(data, field, None) == item.value
+                and not (field in reselected and field in supplied)}
     if proposed.status == TaskStatus.CANCELLED:
         return evidence
     chosen = bound(request)
@@ -672,7 +701,9 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
     for field in fields:
         if isinstance(arguments, TransactionInquiryInput) and field not in (*_RAW_FIELDS, "transfer_method") and not (chosen and chosen.field == field):
             continue
-        if field in evidence and not (chosen and chosen.field == field):
+        if field in evidence and not (chosen and chosen.field == field) and not (
+            old and field in old.inactive_parameters and field not in proposed.inactive_parameters
+        ):
             continue
         value = getattr(arguments, field, None)
         if value is None or value != getattr(data, field, None):

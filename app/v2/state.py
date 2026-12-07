@@ -185,7 +185,7 @@ EDITABLE_PARAMETERS = {
 
 class StateFieldChange(Contract):
     value: Text | int | None
-    status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
+    status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INACTIVE", "INVALIDATED"]
     evidence: FieldEvidence | None = None
     restored_from_revision: TaskRevision | None = None
 
@@ -222,10 +222,15 @@ class TaskState(Contract):
     confirmation: ConfirmationState | None = None
     execution: ExecutionOutcome | None = None
     evidence: dict[Identifier, FieldEvidence] = Field(default_factory=dict)
+    inactive_parameters: dict[ParameterName, Identifier] = Field(default_factory=dict)
     state_changes: list[TaskStateChange] = Field(default_factory=list)
     business_error: Identifier | None = None
     condition: BalanceConditionEvaluation | None = None
     pending_condition: PendingBalanceCondition | None = None
+
+    def active_data(self) -> TaskData:
+        """The operation view omits retained but currently inapplicable values."""
+        return self.data.model_copy(update=dict.fromkeys(self.inactive_parameters))
 
     def parameter_views(self) -> dict:
         """Logical partition of the current snapshot; no duplicate persisted values."""
@@ -279,11 +284,18 @@ class TaskState(Contract):
             raise ValueError("Task change contains an incompatible field.")
         if self.effective_parameters() != {field: getattr(self.data, field) for field in allowed}:
             raise ValueError("Effective task parameters do not match committed changes.")
+        if {field for field, change in self.latest_field_changes().items() if change.status == "INACTIVE"} != set(self.inactive_parameters):
+            raise ValueError("Inactive parameters must match committed change history.")
 
     @model_validator(mode="after")
     def check_binding(self):
         if self.data.tool != self.tool:
             raise ValueError("Task data must match the banking tool.")
+        if (set(self.inactive_parameters) - set(EDITABLE_PARAMETERS[self.tool])
+                or any(getattr(self.data, field) is None for field in self.inactive_parameters)):
+            raise ValueError("Inactive parameters must retain an applicable field value.")
+        if self.prepared_operation is not None and self.inactive_parameters:
+            raise ValueError("A financial operation cannot prepare with inactive parameters.")
         if self.tool in {"loan_inquiry", "transaction_inquiry", "banking_details"} and (
             self.status in {TaskStatus.AWAITING_CONFIRMATION, TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
             or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))

@@ -60,21 +60,22 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
     if bank is None:
         return None, "resolver_unavailable"
 
+    data = task.active_data()
     scope = None
     bound_identity = None
     balance_lookup = task.tool in {"balance", "banking_details"}
     if field == "recipient":
         candidates = recipient_candidates(bank, context)
     elif field in {"source", "source_reference"}:
-        transfer_method = task.data.transfer_method if field == "source" else None
+        transfer_method = data.transfer_method if field == "source" else None
         if balance_lookup:
-            established_type, proposed_type = task.data.source_type, arguments.source_type
+            established_type, proposed_type = data.source_type, arguments.source_type
             if established_type and proposed_type and established_type != proposed_type:
                 return None, "source_type_conflict"
             scope = established_type or proposed_type
         if task.tool == "transaction_inquiry":
-            scope = task.data.source_type if task.data.source_type in {"card", "account"} else None
-        identity = getattr(task.data, "funding_identity", None) if field == "source" and not selected_id else None
+            scope = data.source_type if data.source_type in {"card", "account"} else None
+        identity = getattr(data, "funding_identity", None) if field == "source" and not selected_id else None
         if identity is not None and identity.reference == established:
             scope = identity.resource_type
             if explicit_source_type(proposed) not in (None, scope):
@@ -92,6 +93,11 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         else:
             candidates = source_candidates(bank, context, scope,
                                            balance_lookup=balance_lookup or task.tool == "transaction_inquiry")
+        if task.tool == "banking_details" and selected_id and any(
+            item.reason == "DETAILS_LINKED_CARD_REQUIRED" for item in task.pending_inputs
+        ):
+            candidates = [item for item in candidates if isinstance(item.record, Card)
+                          and item.record.account_id == data.resolved_account_id]
     elif field == "loan_reference":
         candidates = (loan_references(bank.get_customer_loans(context), read_only=True)
                       if task.tool == "loan_inquiry" else loan_candidates(bank, context))
@@ -99,7 +105,7 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         if any(pending.field == "loan_reference" for pending in task.pending_inputs):
             return None, "loan_scope_unresolved"
         candidates = scoped_installment_candidates(
-            bank, context, getattr(task.data, "resolved_loan_id", None) or task.data.loan_reference,
+            bank, context, getattr(data, "resolved_loan_id", None) or data.loan_reference,
             read_only=task.tool == "loan_inquiry",
         )
         if candidates is None:

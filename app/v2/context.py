@@ -98,12 +98,17 @@ class ContextPendingInput(Contract):
 
 class ContextFieldChange(Contract):
     value: Text | int | None
-    status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INVALIDATED"]
+    status: Literal["UNRESOLVED", "VALIDATED", "INVALID", "INACTIVE", "INVALIDATED"]
 
 
 class ContextStateChange(Contract):
     revision: TaskRevision
     changes: dict[Identifier, ContextFieldChange]
+
+
+class ContextInactiveField(Contract):
+    value: Text | int
+    reason: Identifier
 
 
 class ContextTask(Contract):
@@ -114,6 +119,7 @@ class ContextTask(Contract):
     eligible_tools: list[Identifier]
     collected_fields: dict[Identifier, Text | int]
     pending_candidates: dict[Identifier, Text | int] = Field(default_factory=dict)
+    inactive_fields: dict[Identifier, ContextInactiveField] = Field(default_factory=dict)
     state_changes: list[ContextStateChange] = Field(default_factory=list)
     business_error: Identifier | None = None
     condition: dict[Identifier, JsonValue] = Field(default_factory=dict)
@@ -175,8 +181,12 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         unresolved = (set(pending) - latest.keys()) | {
             name for name, change in latest.items() if change.status in {"UNRESOLVED", "INVALID"}
         }
-        candidates = {name: value for name, value in fields.items() if value is not None and name in unresolved}
-        collected = {name: value for name, value in fields.items() if value is not None and name not in unresolved}
+        inactive = {name: ContextInactiveField(value=fields[name], reason=reason)
+                    for name, reason in task.inactive_parameters.items()}
+        candidates = {name: value for name, value in fields.items()
+                      if value is not None and name in unresolved and name not in inactive}
+        collected = {name: value for name, value in fields.items()
+                     if value is not None and name not in unresolved and name not in inactive}
         changes = []
         for entry in task.model_state_changes():
             earlier = {name: ContextFieldChange(value=change.value, status=change.status)
@@ -191,7 +201,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         tasks.append(ContextTask(
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
-            pending_candidates=candidates, state_changes=changes,
+            pending_candidates=candidates, inactive_fields=inactive, state_changes=changes,
             business_error=task.business_error,
             condition=({
                 "source": task.condition.source_label, "operator": task.condition.predicate.operator,
@@ -225,7 +235,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
                 or record.result.status != ToolResultStatus.COMPLETED
                 or not isinstance(record.result.data, TransactionInquiryResultData)):
             continue
-        data = completed[record.task_id].data
+        data = completed[record.task_id].active_data()
         recent_query = {name: getattr(data, name) for name in EDITABLE_PARAMETERS["transaction_inquiry"]
                         if getattr(data, name) is not None}
         recent_query["query_type"] = record.result.data.query_type
@@ -312,7 +322,7 @@ class AgentContext(Contract):
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
         for task in projection["state"]["tasks"]:
-            for field in ("collected_fields", "pending_candidates", "pending_inputs", "state_changes",
+            for field in ("collected_fields", "pending_candidates", "inactive_fields", "pending_inputs", "state_changes",
                           "business_error", "condition"):
                 if not task[field]:
                     del task[field]

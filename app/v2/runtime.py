@@ -543,7 +543,7 @@ class AgentRuntime:
     def _funding_choices(self, context, task, field):
         if field not in {"source", "source_reference"}:
             return []
-        method = getattr(task.data, "transfer_method", None)
+        method = getattr(task.active_data(), "transfer_method", None)
         try:
             candidates = source_candidates(self.bank, context, transfer_source_type(method) if method else None,
                                            linked_cards=True)

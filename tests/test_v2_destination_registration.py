@@ -100,7 +100,9 @@ def test_incompatible_type_change_invalidates_method_but_preserves_funding():
     same = choose(workflow, menu, DESTINATION_CHOICES["card"]).proposed_task
     assert same.data.transfer_method == "CARD_TO_CARD" and same.data.source == "کارت اصلی"
     changed = choose(workflow, menu, DESTINATION_CHOICES["iban"]).proposed_task
-    assert changed.data.transfer_method is None and changed.data.source == task.data.source
+    assert changed.data.transfer_method == task.data.transfer_method and changed.data.source == task.data.source
+    assert changed.inactive_parameters == {"transfer_method": "DESTINATION_TYPE_CHANGED"}
+    assert changed.active_data().transfer_method is None
     assert changed.data.destination_collection.selected_type == "iban"
     assert changed.data.amount == task.data.amount and changed.data.recipient == task.data.recipient
     assert changed.prepared_operation is None and changed.confirmation is None
@@ -204,7 +206,8 @@ def test_private_number_entry_after_switching_from_card_to_account(monkeypatch):
     assert {item["text"] for item in turn["actions"]} == {"شماره کارت", "شماره حساب", "شماره شبا"}
     turn = click(turn, "شماره حساب", DESTINATION_CHOICES["account"])
     assert turn["response"]["message"] == "لطفاً شماره حساب را وارد کنید (۱۰ رقم)."
-    assert turn["state"]["tasks"][0]["data"]["transfer_method"] is None
+    assert turn["state"]["tasks"][0]["data"]["transfer_method"] == "CARD_TO_CARD"
+    assert turn["state"]["tasks"][0]["inactive_parameters"] == {"transfer_method": "DESTINATION_TYPE_CHANGED"}
     assert turn["state"]["tasks"][0]["data"]["source"] == "کارت حقوق"
     assert turn["state"]["tasks"][0]["data"]["funding_identity"] == original_funding
     assert turn["state"]["tasks"][0]["evidence"]["source"] == original_evidence

@@ -305,6 +305,10 @@ const studioViews = (() => {
         body.append(detail("Derived parameters", table(null, Object.entries(task.derived_parameters)), true));
         if (task.data?.destination_collection) body.append(detail("Destination collection", table(null, Object.entries(task.data.destination_collection))));
       }
+      if (Object.keys(task.inactive_parameters ?? {}).length) {
+        body.append(detail("Inactive parameters (retained, not executed)", table(["Parameter", "Retained value", "Reason"],
+          Object.entries(task.inactive_parameters).map(([field, reason]) => [field, task.data?.[field], reason])), true));
+      }
       if (task.state_changes?.length) body.append(original("State changes (append-only)", task.state_changes));
       result.append(detail(task.tool + " · " + task.status + (change || ""), body));
     }
@@ -333,7 +337,7 @@ const studioViews = (() => {
             ["Task", task.task_id], ["Revision", task.revision],
             ["Eligible tools", task.eligible_tools?.join(", ") || unavailable],
             ["Collected values", task.collected_fields ?? {}], ["Missing", task.missing_fields?.join(", ") || "None"],
-            ["Pending candidates", task.pending_candidates ?? {}], ["State changes (model view)", task.state_changes ?? []],
+            ["Pending candidates", task.pending_candidates ?? {}], ["Inactive fields", task.inactive_fields ?? {}], ["State changes (model view)", task.state_changes ?? []],
             ["Business rejection", task.business_error ?? "—"],
             ["Unresolved", task.unresolved_fields?.join(", ") || "None"],
             ["Awaiting", task.pending_inputs?.map((item) => item.field + " · " + item.reason).join(", ")

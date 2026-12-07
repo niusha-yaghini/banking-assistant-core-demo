@@ -29,7 +29,8 @@ from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
     PendingInput, TaskState, TaskStatus, TransactionInquiryTaskData, TransferTaskData, BankingDetailsTaskData,
 )
-from .state_revision import merge_parameter_delta
+from .state_revision import (DEPENDENCIES, execution_view, merge_task_delta,
+                             restore_canonical_parameters, suspend_parameters)
 from .task_alternatives import (
     RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options, transaction_scope_options,
 )
@@ -149,11 +150,12 @@ class _BankingWorkflow:
         return self._merge(task, changes)
 
     def _merge(self, task: TaskState, changes: dict) -> TaskState:
-        data = merge_parameter_delta(task, changes, self.derived_by_field)
-        return task.model_copy(update={
-            "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
+        draft = merge_task_delta(task, changes)
+        return draft.model_copy(update={
+            "status": TaskStatus.COLLECTING_INFORMATION,
             "pending_inputs": [item.model_copy(update={"requires_explicit_replacement": True})
                                for item in task.pending_inputs if item.field not in changes
+                               and not (item.field in task.inactive_parameters and item.field not in draft.inactive_parameters)
                                and (item.requires_explicit_replacement or item.reason == METHOD_REAFFIRMATION_REQUIRED)],
             "prepared_operation": None, "confirmation": None,
         })
@@ -199,8 +201,17 @@ class _BankingWorkflow:
         return _result(context, self.tool, status, task=draft, original=original, error=error)
 
     def _advance(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
+        active = execution_view(draft)
+        if "transfer_method" in draft.inactive_parameters:
+            # Even a single compatible rail must be explicitly reaffirmed when
+            # an earlier user-selected rail was made incompatible by a revision.
+            hold = PendingInput(field="transfer_method", reason=METHOD_REAFFIRMATION_REQUIRED,
+                                requires_explicit_replacement=True)
+            active = active.model_copy(update={"pending_inputs": [
+                *[item for item in active.pending_inputs if item.field != "transfer_method"], hold,
+            ]})
         try:
-            result = self._evaluate(context, draft, original)
+            result = self._evaluate(context, active, original)
         except NeedInput as need:
             draft = draft.model_copy(update={
                 "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [need.pending],
@@ -213,7 +224,20 @@ class _BankingWorkflow:
                 result = self._business_rejection(context, draft, original, error.error)
             else:
                 return rejected(context, self.tool, error.error)
-        hold = [item for item in draft.pending_inputs if item.requires_explicit_replacement]
+        if result.proposed_task is not None:
+            proposed = restore_canonical_parameters(draft, result.proposed_task)
+            if proposed.inactive_parameters and result.prepared_summary is not None:
+                raise _error(ErrorCategory.STATE_CONFLICT, "INACTIVE_EXECUTION_PARAMETER",
+                             "An operation cannot be prepared with inactive parameters.")
+            pending = [item.model_copy(update={"requires_explicit_replacement": True,
+                       **({"reason": METHOD_REAFFIRMATION_REQUIRED} if item.field == "transfer_method" else {})})
+                       if item.field in proposed.inactive_parameters else item
+                       for item in proposed.pending_inputs]
+            proposed = proposed.model_copy(update={"pending_inputs": pending})
+            result = result.model_copy(update={"proposed_task": proposed,
+                "result": result.result.model_copy(update={"required_inputs": pending})})
+        hold = [item for item in draft.pending_inputs if item.requires_explicit_replacement
+                and item.field not in draft.inactive_parameters]
         if result.proposed_task is not None and result.result.error is None:
             result = result.model_copy(update={
                 "proposed_task": result.proposed_task.model_copy(update={"business_error": None}),
@@ -258,14 +282,8 @@ class BalanceWorkflow(_BankingWorkflow):
     tool = "balance"
     input_model = BalanceInput
     data_model = BalanceTaskData
-    derived_by_field = {
-        field: ("resolved_account_id", "resolved_card_id") for field in ("query_type", "source_reference", "source_type")
-    }
+    derived_by_field = DEPENDENCIES["balance"]
 
-    def _merge(self, task, changes):
-        if changes.get("query_type") in {"TOTAL", "LIST"}:
-            changes = {"source_reference": None, **changes}
-        return super()._merge(task, changes)
 
     def _aggregate(self, context, draft, original):
         data = draft.data
@@ -323,9 +341,7 @@ class BankingDetailsWorkflow(_BankingWorkflow):
     tool = "banking_details"
     input_model = BankingDetailsInput
     data_model = BankingDetailsTaskData
-    derived_by_field = {
-        field: ("resolved_account_id", "resolved_card_id") for field in ("query_type", "source_type", "source_reference")
-    }
+    derived_by_field = DEPENDENCIES["banking_details"]
 
     def _evaluate(self, context, draft, original):
         data = draft.data
@@ -352,10 +368,11 @@ class BankingDetailsWorkflow(_BankingWorkflow):
             if len(linked) > 1:
                 pending = PendingInput(field="source_reference", reason="DETAILS_LINKED_CARD_REQUIRED",
                                        options=reference_options(linked))
-                collecting = draft.model_copy(update={
-                    "data": data.model_copy(update={"query_type": query, "source_type": "card",
-                                                     "source_reference": None, "resolved_account_id": account_id,
-                                                     "resolved_card_id": None}),
+                collecting = suspend_parameters(draft, ("source_reference", "source_type"), "LINKED_CARD_SELECTION_REQUIRED")
+                collecting = collecting.model_copy(update={
+                    "data": collecting.data.model_copy(update={"query_type": query,
+                                                               "resolved_account_id": account_id,
+                                                               "resolved_card_id": None}),
                     "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [pending],
                 })
                 return _result(context, self.tool, ToolResultStatus.NEEDS_CLARIFICATION, task=collecting, original=original)
@@ -383,27 +400,8 @@ class LoanInquiryWorkflow(_BankingWorkflow):
     tool = "loan_inquiry"
     input_model = LoanInquiryInput
     data_model = LoanInquiryTaskData
-    derived_by_field = {
-        "query_type": ("resolved_loan_id", "resolved_installment_id"),
-        "loan_reference": ("resolved_loan_id", "resolved_installment_id"),
-        "installment_reference": ("resolved_installment_id",),
-    }
+    derived_by_field = DEPENDENCIES["loan_inquiry"]
 
-    def _merge(self, task, changes):
-        query = changes.get("query_type")
-        if query is not None and query != task.data.query_type:
-            retained = {}
-            if query not in ("LIST_INSTALLMENTS", "COUNT_INSTALLMENTS"):
-                retained["installment_status"] = None
-            if query != "INSTALLMENT_DETAILS":
-                retained["installment_reference"] = None
-            if query == "TOTAL_DEBT":
-                retained["loan_reference"] = None
-            changes = retained | changes
-        if (task.data.loan_reference is not None and "loan_reference" in changes
-                and changes["loan_reference"] != task.data.loan_reference):
-            changes = {"installment_reference": None, **changes}
-        return super()._merge(task, changes)
 
     def _evaluate(self, context, draft, original):
         data = draft.data
@@ -473,10 +471,7 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
     tool = "transaction_inquiry"
     input_model = TransactionInquiryInput
     data_model = TransactionInquiryTaskData
-    derived_by_field = {
-        "source_type": ("resolved_account_id", "resolved_card_id"),
-        "source_reference": ("resolved_account_id", "resolved_card_id"),
-    }
+    derived_by_field = DEPENDENCIES["transaction_inquiry"]
 
     def resume(self, context, task, arguments):
         # A refusal is an input action, not a persisted transaction query shape.
@@ -495,20 +490,6 @@ class TransactionInquiryWorkflow(_BankingWorkflow):
             return self.cancel(context, task)
         return super().resume(context, task, arguments)
 
-    def _merge(self, task, changes):
-        scope = changes.get("source_type")
-        if changes.get("source_reference") == ALL_TRANSACTIONS:
-            changes = {**changes, "source_type": "all"}
-        elif changes.get("source_reference") is not None and task.data.source_type == "all" and scope is None:
-            changes = {**changes, "source_type": None}
-        elif scope is not None and (scope == "all" or scope != task.data.source_type) and "source_reference" not in changes:
-            changes = {**changes, "source_reference": None}
-        period = changes.get("period")
-        if period is not None and period != task.data.period:
-            changes = {**changes, **{field: None for field in ("days", "start_date", "end_date", "date_calendar")
-                                     if field not in changes and (period != "CUSTOM" or field == "days")
-                                     and (period != "ROLLING_DAYS" or field != "days")}}
-        return super()._merge(task, changes)
 
     @staticmethod
     def _ask(field, reason, options=None):
@@ -714,12 +695,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
     tool = "money_transfer"
     input_model = MoneyTransferInput
     data_model = TransferTaskData
-    derived_by_field = {
-        "amount": ("amount_rial",),
-        "recipient": ("resolved_destination_id", "resolved_destination_reference_id", "recipient_destination_type"),
-        "source": ("funding_identity", "resolved_source_account_id", "resolved_source_card_id"),
-        "transfer_method": ("resolved_source_account_id", "resolved_source_card_id", "resolved_destination_reference_id"),
-    }
+    derived_by_field = DEPENDENCIES["money_transfer"]
 
     def _advance(self, context, draft, original):
         data = draft.data
@@ -733,7 +709,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                                and original.data.source == data.source else None)
             try:
                 identity = resolve_funding_identity(self._bank, context.request, data.source,
-                                                    previous_method or data.transfer_method)
+                                                    previous_method or draft.active_data().transfer_method)
             except BankingError:
                 # This is an independent early lookup, not authorization. The
                 # workflow still reports the relevant business error and retries
@@ -759,7 +735,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 "evidence": {field: item for field, item in draft.evidence.items() if field != "transfer_method"},
             })
         if (collection is not None and collection.selected_type is not None
-                and collection.selected_type not in self._registration_types(draft.data.transfer_method)):
+                and collection.selected_type not in self._registration_types(draft.active_data().transfer_method)):
             collection = collection.model_copy(update={"status": "CONSENT", "selected_type": None})
         return draft.model_copy(update={"data": draft.data.model_copy(update={"destination_collection": collection})})
 
@@ -792,7 +768,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 raise _error(ErrorCategory.INVALID_ARGUMENTS, "REGISTRATION_SELECTION_REQUIRED",
                              "Use the current destination registration interaction.")
             types = (list(DESTINATION_LABELS) if collection.status == "CHANGE_TYPE"
-                     else self._registration_types(task.data.transfer_method))
+                     else self._registration_types(task.active_data().transfer_method))
             draft = self._merge(task, {})
             if collection.status == "CONSENT" and value == DECLINE_DESTINATION:
                 collection = collection.model_copy(update={"status": "DECLINED"})
@@ -800,7 +776,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 # The established rail determines the initial identifier prompt.
                 # PAYA/SATNA prefer IBAN; an account remains a compatible alternative.
                 preferred = types[0] if len(types) == 1 else None
-                if task.data.transfer_method in {"PAYA", "SATNA"} and "iban" in types:
+                if task.active_data().transfer_method in {"PAYA", "SATNA"} and "iban" in types:
                     _, qualifier = recipient_name_and_qualifier(task.data.recipient or "")
                     preferred = qualifier if qualifier in types else "iban"
                 collection = collection.model_copy(update={
@@ -810,14 +786,19 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 collection = collection.model_copy(update={"status": "CHANGE_TYPE", "selected_type": None})
             elif collection.status in {"TYPE", "CHANGE_TYPE"} and value in [DESTINATION_CHOICES[kind] for kind in types]:
                 kind = next(kind for kind in types if DESTINATION_CHOICES[kind] == value)
-                if kind not in self._registration_types(task.data.transfer_method):
-                    # The destination type may invalidate the rail, but never
-                    # the independently selected funding identity.
-                    draft = self._merge(task, {"transfer_method": None})
-                    draft = draft.model_copy(update={"evidence": {
-                        field: item for field, item in draft.evidence.items()
-                        if field != "transfer_method"
-                    }})
+                if kind not in self._registration_types(task.active_data().transfer_method):
+                    # A user rail is retained but unavailable for execution; a
+                    # bank-derived rail is merely a cache and may be discarded.
+                    method_evidence = task.evidence.get("transfer_method")
+                    if method_evidence is not None and method_evidence.source == "destination_policy":
+                        draft = self._merge(task, {"transfer_method": None})
+                    else:
+                        draft = suspend_parameters(draft, ("transfer_method",), "DESTINATION_TYPE_CHANGED")
+                elif (task.inactive_parameters.get("transfer_method") == "DESTINATION_TYPE_CHANGED"
+                      and kind in self._registration_types(task.data.transfer_method)):
+                    # A compatible type explicitly selected again restores the
+                    # original user rail, not a new inferred method.
+                    draft = self._merge(task, {"transfer_method": task.data.transfer_method})
                 collection = collection.model_copy(update={"status": "IDENTIFIER", "selected_type": kind})
             elif (collection.status == "IDENTIFIER" and value == DESTINATION_INPUT
                   and collection.selected_type in types and submitted is not None and submitted.identifier is not None):
@@ -855,7 +836,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
 
     def _destination_pending(self, context, draft, original, collection, *, reason=None):
         types = (list(DESTINATION_LABELS) if collection.status == "CHANGE_TYPE"
-                 else self._registration_types(draft.data.transfer_method))
+                 else self._registration_types(draft.active_data().transfer_method))
         options = []
         if not types:
             reason = "DESTINATION_REGISTRATION_UNAVAILABLE"
@@ -1127,16 +1108,8 @@ class InstallmentPaymentWorkflow(_FinancialWorkflow):
     tool = "installment_payment"
     input_model = InstallmentPaymentInput
     data_model = InstallmentTaskData
-    derived_by_field = {
-        "loan_reference": ("resolved_loan_id", "resolved_installment_id"),
-        "installment_reference": ("resolved_installment_id",), "source_reference": ("resolved_source_account_id",),
-    }
+    derived_by_field = DEPENDENCIES["installment_payment"]
 
-    def _merge(self, task: TaskState, changes: dict) -> TaskState:
-        if (task.data.loan_reference is not None and "loan_reference" in changes
-                and changes["loan_reference"] != task.data.loan_reference):
-            changes = {"installment_reference": None, **changes}
-        return super()._merge(task, changes)
 
     def _evaluate(self, context: WorkflowContext, draft: TaskState, original: TaskState | None) -> WorkflowResult:
         data = draft.data
