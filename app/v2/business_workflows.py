@@ -31,6 +31,7 @@ from .state import (
 )
 from .state_revision import (DEPENDENCIES, execution_view, merge_task_delta,
                              restore_canonical_parameters, suspend_parameters)
+from .task_lifecycle import is_editable
 from .task_alternatives import (
     RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options, transaction_scope_options,
 )
@@ -47,8 +48,6 @@ from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIR
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
 
 
-_COLLECTING = (TaskStatus.CREATED, TaskStatus.COLLECTING_INFORMATION, TaskStatus.VALIDATING)
-_EDITABLE = (*_COLLECTING, TaskStatus.AWAITING_CONFIRMATION)
 _HISTORICAL_PENDING = "HISTORICAL_VALUE_REQUIRES_CLARIFICATION"
 
 
@@ -96,7 +95,7 @@ class _BankingWorkflow:
             raise _error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "The task is unavailable.")
 
     def _require_editable(self, task: TaskState) -> None:
-        if task.status not in _EDITABLE or task.execution is not None:
+        if not is_editable(task):
             raise _error(ErrorCategory.STATE_CONFLICT, "INVALID_TASK_STATUS", "This task cannot be changed now.")
 
     def _changes(self, arguments: BankingInput) -> dict:

@@ -9,12 +9,13 @@ from .reference_resolution import (
     scoped_installment_candidates, source_candidates, transfer_source_candidates,
 )
 from .state import TaskStatus
+from .task_lifecycle import is_editable
 from .transaction_history import ALL_TRANSACTIONS
 
 
 def choice_is_current(choice, task):
     return bool(
-        task and task.task_id == choice.task_id and task.revision == choice.revision
+        is_editable(task) and task.task_id == choice.task_id and task.revision == choice.revision
         and task.status == TaskStatus.COLLECTING_INFORMATION
         and any(
             pending.field == choice.field and (

@@ -17,9 +17,10 @@ from .conversation_facts import ConversationFactWindow
 from .intelligence import GenerationConfig, LLMMessage, LLMRequest, ToolDefinition
 from .recent_references import RecentReference
 from .reference_resolution import recipient_candidates, source_candidates
-from .state import ConfirmationState, SessionState, TaskStatus
+from .state import ConfirmationState, SessionState
 from .storage import ChatRecord, ToolHistoryRecord
 from .system_prompt import SYSTEM_PROMPT
+from .task_lifecycle import current_confirmation
 
 
 @dataclass(frozen=True)
@@ -64,8 +65,7 @@ class ContextBuilder:
             pass
         if (projection_state.selected_interaction is None and presentation is not None
                 and request.context.reply_to_confirmation_id == presentation.confirmation_id
-                and any(task.task_id == presentation.task_id and task.status == TaskStatus.AWAITING_CONFIRMATION
-                        and task.confirmation == presentation for task in state.tasks)):
+                and any(current_confirmation(task, now) == presentation for task in state.tasks)):
             projection_state.confirmation_target = presentation.task_id
         projection_state.recent_references = [item.model_view(index) for index, item in enumerate(references)]
         projected_chat = project_chat(chat, self.input_profile)

@@ -34,6 +34,7 @@ from .playground_evidence import (
 )
 from .runtime import build_runtime
 from .trusted_selection import choice_is_current
+from .task_lifecycle import current_confirmation
 from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 from .transaction_history import TransactionInquiryResultData
@@ -257,12 +258,9 @@ class Playground:
         if task is None or task.revision != item.revision:
             return False
         if item.field in {"confirm", "cancel", "edit"}:
-            binding = task.confirmation
-            now = datetime.now(UTC)
+            binding = current_confirmation(task, datetime.now(UTC), allow_expired=item.field != "confirm")
             return bool(
-                binding and task.status == TaskStatus.AWAITING_CONFIRMATION and binding.consumed_at is None
-                and binding.presented_at <= now and (item.field != "confirm" or now < binding.expires_at)
-                and task.prepared_operation == binding.prepared_operation
+                binding
                 and (binding.session_id, binding.customer_id) == (state.session_id, state.customer_id)
                 and binding.assistant_message_id == item.message_id and binding.confirmation_id == item.value
                 and item.fingerprint == fingerprint(binding.prepared_operation)

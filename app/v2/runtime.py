@@ -27,6 +27,7 @@ from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION
 from .task_alternatives import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
 from .task_manager import apply_transition, error, preflight, replace_task, with_task
+from .task_lifecycle import current_confirmation, focus_for_question
 from .tool_composition import build_tool_registry
 from .tools import BalanceResultData, ConversationType, MoneyTransferInput, TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
 from .workflows import VerifiedApproval, WorkflowResult
@@ -89,10 +90,11 @@ class AgentRuntime:
         if request.context != context or ingress is None:
             return self._failure(context, "SESSION_UNAVAILABLE", "نشست در دسترس نیست.")
         # Snapshot before waiting. Only a trusted reply to one already presented summary can bind.
-        candidates = [task.confirmation for task in ingress.tasks if task.confirmation
-                      and task.status == Status.AWAITING_CONFIRMATION
-                      and task.confirmation.assistant_message_id == context.reply_to_message_id
-                      and context.reply_to_confirmation_id in (None, task.confirmation.confirmation_id)]
+        now = self.clock()
+        candidates = [binding for task in ingress.tasks
+                      if (binding := current_confirmation(task, now)) is not None
+                      and binding.assistant_message_id == context.reply_to_message_id
+                      and context.reply_to_confirmation_id in (None, binding.confirmation_id)]
         presentation = candidates[0] if len(candidates) == 1 else None
         with self.stores.coordinate(context):
             if not self.stores.begin(context):
@@ -379,7 +381,7 @@ class AgentRuntime:
                      if record.proposed_call.name == "confirm_task" and record.error}
         for task in state.tasks:
             if task.business_error in RECOVERABLE_FIELDS and recovered.get(task.task_id) == task.business_error:
-                self._offer_corrections(rendered, task)
+                state = self._offer_corrections(rendered, task, state, message_id)
         confirmation_reminders = {
             record.task_id for record in trace.tool_records
             if record.proposed_call.name == "confirm_task" and record.error is not None
@@ -387,16 +389,9 @@ class AgentRuntime:
         }
         now = self.clock()
         rendered.confirmations = [
-            PresentedConfirmation(task_id=task.task_id, confirmation_id=task.confirmation.confirmation_id)
-            for task in state.tasks if task.confirmation and (
-                task.confirmation.assistant_message_id == message_id or (
-                    task.task_id in confirmation_reminders
-                    and task.status == Status.AWAITING_CONFIRMATION
-                    and task.prepared_operation == task.confirmation.prepared_operation
-                    and task.confirmation.consumed_at is None
-                    and task.confirmation.presented_at <= now < task.confirmation.expires_at
-                )
-            )
+            PresentedConfirmation(task_id=task.task_id, confirmation_id=binding.confirmation_id)
+            for task in state.tasks if (binding := current_confirmation(task, now)) is not None
+            and (binding.assistant_message_id == message_id or task.task_id in confirmation_reminders)
         ]
         messages = (
             ChatRecord(message_id=uuid4().hex, session_id=context.session_id, request_id=context.request_id,
@@ -766,9 +761,7 @@ class AgentRuntime:
         issue = error(ErrorCategory.CONFIRMATION_FAILURE, "CONFIRMATION_REQUIRED",
                       "تأیید معتبر برای همین خلاصه لازم است.")
         diagnostic.begin("independent_approval_validation")
-        if (presentation is None or task is None or task.confirmation != presentation
-                or task.prepared_operation != presentation.prepared_operation
-                or presentation.consumed_at is not None or not presentation.presented_at <= now < presentation.expires_at
+        if (presentation is None or current_confirmation(task, now) != presentation
                 or self.verify_approval is None or self.validate_semantics is None):
             diagnostic.fail("binding_rejected")
             return None, state, state, issue
@@ -1009,11 +1002,15 @@ class AgentRuntime:
                          pending_inputs=[pending] if pending else [])
 
     @staticmethod
-    def _offer_corrections(response, task):
+    def _offer_corrections(response, task, state, message_id):
         pending = next((item for item in task.pending_inputs if item.reason == "BUSINESS_CORRECTION"), None)
         if pending and pending.options:
             response.options.extend(option.model_copy(update={"task_id": task.task_id}) for option in pending.options)
             response.input_type = "choice_or_text"
+            focus = focus_for_question(task, message_id, pending.field)
+            if focus is not None and state.focus is None:
+                return state.model_copy(update={"focus": focus})
+        return state
 
     @staticmethod
     def _invalidate_terms(task, state, *, request_id, result=None):
@@ -1099,7 +1096,7 @@ class AgentRuntime:
                     message_id = uuid4().hex
                     rendered = render_reconciliation_response(context.request_id, message_id, updated)
                     if code:
-                        self._offer_corrections(rendered, published_task)
+                        next_state = self._offer_corrections(rendered, published_task, next_state, message_id)
                     messages = (ChatRecord(
                         message_id=message_id, session_id=context.session_id,
                         request_id=context.request_id, role="assistant", origin="runtime",

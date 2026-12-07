@@ -9,11 +9,11 @@ from pydantic import ValidationError
 from .banking import ExecutionStatus
 from .contracts import ErrorCategory, StructuredError
 from .state import (
-    EDITABLE_PARAMETERS, ConfirmationState, StateFieldChange, TaskStateChange, SessionState, TaskFocus, TaskState,
+    EDITABLE_PARAMETERS, ConfirmationState, StateFieldChange, TaskStateChange, SessionState, TaskState,
     TaskStatus as Status, TransferTaskData,
 )
 
-EDITABLE = {Status.CREATED, Status.COLLECTING_INFORMATION, Status.VALIDATING, Status.AWAITING_CONFIRMATION}
+from .task_lifecycle import EDITABLE, is_editable, current_focus, focus_for_question
 MANAGEMENT = {"cancel_task", "confirm_task"}
 
 
@@ -46,7 +46,7 @@ def preflight(state, calls, registry):
         task = tasks.get(ref)
         if counts[call.call_id] > 1 or (ref is not None and len(targets[ref]) > 1):
             issue = error(ErrorCategory.STATE_CONFLICT, "BATCH_CONFLICT", "درخواست‌های این کار با هم ناسازگارند.")
-        elif ref is not None and (task is None or task.status not in EDITABLE
+        elif ref is not None and (not is_editable(task)
                                   or (call.name not in MANAGEMENT and task.tool != call.name)
                                   or (call.name == "confirm_task" and task.status != Status.AWAITING_CONFIRMATION)):
             issue = error(ErrorCategory.INVALID_TASK_REFERENCE, "TASK_UNAVAILABLE", "این کار در دسترس نیست.")
@@ -144,7 +144,7 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
         allowed = ({Status.COMPLETED, Status.FAILED, Status.RECONCILIATION_REQUIRED}
                    if previous.status == Status.EXECUTING else
                    {Status.COLLECTING_INFORMATION, Status.AWAITING_CONFIRMATION, Status.COMPLETED, Status.CANCELLED}
-                   if previous.status in EDITABLE else set())
+                   if is_editable(previous) else set())
     else:
         if (proposed.task_id != new_task_id or proposed.origin_request_id != context.request_id
                 or proposed.revision != 1 or any(item.task_id == proposed.task_id for item in state.tasks)):
@@ -188,8 +188,7 @@ def apply_transition(state, previous, result, context, message_id, now, *, new_t
     if focus and focus.task_id == updated.task_id:
         focus = None
     if updated.pending_inputs:
-        focus = TaskFocus(task_id=updated.task_id, task_revision=revision,
-                          awaiting_field=updated.pending_inputs[0].field, assistant_message_id=message_id)
+        focus = focus_for_question(updated, message_id, updated.pending_inputs[0].field)
     return replace_task(state, updated, focus)
 
 
@@ -214,4 +213,4 @@ def replace_task(state, task, focus=None, *, request_id=None):
         )])
     task.validate_committed_changes()
     tasks = [item for item in state.tasks if item.task_id != task.task_id] + [task]
-    return SessionState.model_validate(state.model_copy(update={"tasks": tasks, "focus": focus}).model_dump())
+    return SessionState.model_validate(state.model_copy(update={"tasks": tasks, "focus": current_focus(tasks, focus)}).model_dump())

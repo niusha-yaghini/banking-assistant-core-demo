@@ -14,7 +14,7 @@ from .contracts import BankingTool, Contract, Identifier, Text
 from .intelligence import LLMMessage, ToolDefinition
 from .state import EDITABLE_PARAMETERS, SessionState, TaskRevision, TaskStatus
 from .storage import ChatRecord, ToolHistoryRecord
-from .task_manager import EDITABLE
+from .task_lifecycle import is_editable, current_confirmation, current_focus
 from .task_alternatives import focused_pending_input, visible_pending_options
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
 from .transaction_history import TransactionInquiryResultData
@@ -187,7 +187,7 @@ class ContextToolOutcome(Contract):
 
 
 def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime, *, history=()) -> ContextState:
-    eligible = {task.task_id: task for task in state.tasks if task.status in EDITABLE and task.execution is None}
+    eligible = {task.task_id: task for task in state.tasks if is_editable(task)}
     tasks = []
     for task in eligible.values():
         fields = {name: getattr(task.data, name) for name in EDITABLE_PARAMETERS[task.tool]}
@@ -209,9 +209,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             if earlier:
                 changes.append(ContextStateChange(revision=entry.revision, changes=earlier))
         tools = [task.tool, "cancel_task"]
-        if (task.status == TaskStatus.AWAITING_CONFIRMATION and task.confirmation is not None
-              and task.confirmation.consumed_at is None
-              and task.confirmation.presented_at <= now < task.confirmation.expires_at):
+        if current_confirmation(task, now) is not None:
             tools.append("confirm_task")
         tasks.append(ContextTask(
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
@@ -227,7 +225,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             } if task.pending_condition else {}),
             pending_inputs=[ContextPendingInput(field=name, reason=reason) for name, reason in pending.items()],
         ))
-    focus = state.focus
+    focus = current_focus(state.tasks, state.focus)
     if focus is not None and focus.task_id in eligible:
         _, pending = focused_pending_input(state)
         focus = ContextFocus(task_id=focus.task_id, awaiting_field=focus.awaiting_field,
@@ -286,7 +284,7 @@ def project_history(history: tuple[ToolHistoryRecord, ...], state: SessionState)
         key = ("execution", execution.operation_id) if execution else ("task", record.task_id)
         if key in seen:
             continue
-        if not execution and not balance and not inquiry and task is not None and task.status in EDITABLE:
+        if not execution and not balance and not inquiry and is_editable(task):
             continue
         status, payload, issue = result.status, None, result.error
         if execution:

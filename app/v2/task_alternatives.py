@@ -12,7 +12,8 @@ from .reference_resolution import (
     generic_source_type, loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
     scoped_installment_candidates, source_candidates,
 )
-from .state import EDITABLE_PARAMETERS, PendingInput, TaskStatus, TransferTaskData
+from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
+from .task_lifecycle import current_focus
 from .transfer_method_evidence import METHOD_LABELS
 from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQuery, is_directional_report
 from .banking_details import DETAIL_LABELS, default_details_scope
@@ -64,12 +65,10 @@ MODEL_CHOICE_LIMIT = 12
 
 
 def focused_pending_input(state):
-    focus = state.focus
+    focus = current_focus(state.tasks, state.focus)
     if focus is None:
         return None, None
-    task = next((item for item in state.tasks if item.task_id == focus.task_id
-                 and item.revision == focus.task_revision and item.execution is None
-                 and item.status == TaskStatus.COLLECTING_INFORMATION), None)
+    task = next((item for item in state.tasks if item.task_id == focus.task_id), None)
     if task is None:
         return None, None
     pending = next((item for item in task.pending_inputs if item.field == focus.awaiting_field), None)
