@@ -192,3 +192,12 @@ button.primary:hover:not(:disabled) { background: #075d59; }
 .banking-resource-details .kv-wrap { overflow-x: auto; }
 .banking-resource-details table { width: 100%; }
 .banking-resource-details td { text-align: left; font-variant-numeric: tabular-nums; user-select: text; overflow-wrap: anywhere; }
+
+/* Aggregate balance: total in the message, optional per-account breakdown. */
+.balance-disclosure { max-width: 100%; margin: .65rem 0 0; min-width: 0; }
+.balance-disclosure > summary { color: #11665f; }
+.balance-rows { margin: 0; padding: .2rem .72rem; }
+.balance-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem .85rem; padding: .5rem 0; }
+.balance-row + .balance-row { border-top: 1px solid var(--line); }
+.balance-row dt { min-width: 0; overflow-wrap: anywhere; }
+.balance-row dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }

@@ -223,13 +223,10 @@ def _balance_response(data):
     if data.query_type not in {"TOTAL", "LIST"}:
         return f"موجودی {data.source_label}: {data.balance_rial:,} ریال."
     rial = lambda amount: f"{amount:,}".translate(_FA_DIGITS) + " ریال"
-    total = f"مجموع موجودی: {rial(data.balance_rial)}."
-    if data.query_type == "TOTAL":
-        count = str(data.resource_count).translate(_FA_DIGITS)
-        label = data.source_label
-        total = f"مجموع موجودی {count} {label} قابل‌استعلام شما: {rial(data.balance_rial)}."
-    lines = [f"{item.label}: {rial(item.balance_rial)}" for item in data.items]
-    lines.append(total)
+    count = str(data.resource_count).translate(_FA_DIGITS)
+    label = data.source_label
+    total = f"مجموع موجودی {count} {label} قابل‌استعلام شما: {rial(data.balance_rial)}."
+    lines = [total]
     if data.excluded_resource_count:
         excluded = str(data.excluded_resource_count).translate(_FA_DIGITS)
         lines.append(f"{excluded} منبع در دسترس نیست و در این مجموع لحاظ نشده است.")

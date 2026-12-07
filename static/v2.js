@@ -15,6 +15,7 @@ const failedMessages = new Set();
 const failedAttempts = new Map();
 const loanInquiryResults = new Map();
 const inquiryAnchors = new Map();
+const openBalanceDetails = new Set();
 const sections = new Map();
 let busy = false;
 let ready = false;
@@ -239,6 +240,25 @@ function renderWelcome() {
   log.append(welcome);
 }
 
+function balanceDisclosure(result, key) {
+  const disclosure = node("details", null, "balance-disclosure");
+  disclosure.open = openBalanceDetails.has(key);
+  disclosure.append(node("summary", "جزئیات موجودی " + ({account: "حساب‌ها", card: "کارت‌ها", combined: "حساب‌ها و کارت‌ها"}[result.scope] || "منابع")));
+  const list = node("dl", null, "balance-rows");
+  for (const item of result.items) {
+    const line = node("div", null, "balance-row");
+    line.append(node("dt", item.label), node("dd", persianNumber.format(item.balance_rial) + " ریال"));
+    list.append(line);
+  }
+  disclosure.append(list);
+  disclosure.addEventListener("toggle", () => {
+    if (!disclosure.isConnected) return;
+    if (disclosure.open) openBalanceDetails.add(key);
+    else openBalanceDetails.delete(key);
+  });
+  return disclosure;
+}
+
 function renderState() {
   if (!session) return;
   data("current", session.state);
@@ -287,6 +307,13 @@ function renderState() {
       row.append(anchor);
       inquiryAnchors.set(record.message_id, anchor);
       renderLoanInquiryDetails(record.message_id);
+      if (Array.isArray(record.balance_inquiries)) {
+        for (const [index, result] of record.balance_inquiries.entries()) {
+          if (Array.isArray(result.items) && result.items.length) {
+            row.append(balanceDisclosure(result, record.message_id + ":" + index));
+          }
+        }
+      }
       if (Array.isArray(record.banking_details)) {
         for (const result of record.banking_details) {
           row.append(studioViews.bankingDetailsRows(result));
@@ -693,6 +720,7 @@ reset.addEventListener("click", () => perform(async () => {
   exportAttemptId = null;
   exportError.hidden = true;
   loanInquiryResults.clear();
+  openBalanceDetails.clear();
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);
   return "Conversation reset. Synthetic banking data retained.";

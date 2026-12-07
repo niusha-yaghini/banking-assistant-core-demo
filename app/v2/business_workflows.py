@@ -270,12 +270,11 @@ class BalanceWorkflow(_BankingWorkflow):
         for card in cards:
             linked.setdefault(card.account_id, []).append(card.alias)
         rows = []
-        if data.query_type == "LIST":
-            for account in accounts:
-                labels = linked.get(account.account_id, [])
-                if scope != "card":
-                    labels = [account.alias, *labels]
-                rows.append(BalanceItem(label=" / ".join(labels), balance_rial=account.balance_rial))
+        for account in accounts:
+            labels = linked.get(account.account_id, [])
+            if scope != "card":
+                labels = [account.alias, *labels]
+            rows.append(BalanceItem(label=" / ".join(labels), balance_rial=account.balance_rial))
         resource_count = (len(accounts) if scope != "card" else 0) + len(cards)
         label = {"account": "حساب", "card": "کارت", "combined": "حساب و کارت"}[scope]
         completed = draft.model_copy(update={"status": TaskStatus.COMPLETED})

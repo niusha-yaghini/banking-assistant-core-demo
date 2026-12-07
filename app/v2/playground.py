@@ -38,7 +38,7 @@ from .state import TaskStatus, TransferTaskData
 from .system_prompt import PROMPT_VERSION
 from .transaction_history import TransactionInquiryResultData
 from .banking_details import BankingDetailsResultData
-from .tools import ToolResultStatus
+from .tools import BalanceResultData, ToolResultStatus
 
 _COOKIE = "niusha_v2"
 _IN_FLIGHT = {TaskStatus.EXECUTING, TaskStatus.RECONCILIATION_REQUIRED}
@@ -166,8 +166,14 @@ class Playground:
         chat, history = self.runtime.stores.history(scope)
         inquiries = {}
         details = {}
+        balances = {}
         for record in history:
             result = record.result
+            if result is not None and result.status == ToolResultStatus.COMPLETED:
+                balance = (result.data if isinstance(result.data, BalanceResultData)
+                           else getattr(result.data, "balance", None))
+                if isinstance(balance, BalanceResultData) and balance.query_type in {"TOTAL", "LIST"}:
+                    balances.setdefault(record.request_id, []).append(balance.model_dump(mode="json"))
             if (result is not None and result.status == ToolResultStatus.COMPLETED
                     and isinstance(result.data, TransactionInquiryResultData)):
                 inquiries.setdefault(record.request_id, []).append(result.data.model_dump(mode="json"))
@@ -179,6 +185,8 @@ class Playground:
             "architecture": "V2", "session_id": scope.session_id,
             "state": _public(state.model_dump(mode="json")),
             "chat": [{**record.model_dump(mode="json"),
+                      **({"balance_inquiries": balances[record.request_id]}
+                         if record.role == "assistant" and record.request_id in balances else {}),
                       **({"transaction_inquiries": inquiries[record.request_id]}
                          if record.role == "assistant" and record.request_id in inquiries else {}),
                       **({"banking_details": details[record.request_id]}
