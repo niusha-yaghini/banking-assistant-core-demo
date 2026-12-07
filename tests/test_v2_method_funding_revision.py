@@ -45,6 +45,7 @@ def test_card_to_account_method_revision(amount, method, expected_error):
         {'source':'کارت حقوق','amount':'500 هزار تومن','recipient':'علی رضایی','transfer_method':'CARD_TO_CARD'})
     assert task.status == 'AWAITING_CONFIRMATION', reply
     old_confirmation = task.confirmation
+    original_identity, original_evidence = task.data.funding_identity, task.evidence['source']
     task, reply = turn(1, f'مبلغ رو بکن {amount}', {'task_id':task.task_id,'amount':amount})
     if expected_error:
         assert task.business_error == 'TRANSFER_LIMIT'
@@ -56,8 +57,11 @@ def test_card_to_account_method_revision(amount, method, expected_error):
         task, reply = turn(3, option.label, {'task_id':task.task_id,'transfer_method':method}, selection)
     else:
         task, reply = turn(2, 'ساتنا' if method == 'SATNA' else 'پایا', {'task_id':task.task_id,'transfer_method':method})
-    assert task.data.source == 'SYN-ACCOUNT-SALARY', reply
-    assert task.evidence['source'].relationship == 'linked_account'
+    assert task.data.source == 'کارت حقوق', reply
+    assert task.data.funding_identity == original_identity
+    assert task.evidence['source'] == original_evidence
+    assert task.data.resolved_source_account_id == 'SYN-ACCOUNT-SALARY'
+    assert task.data.resolved_source_card_id is None
     assert task.business_error == expected_error, reply
     if expected_error:
         assert task.confirmation is None
@@ -95,19 +99,30 @@ def test_account_to_card_method_revision(multiple, explicit):
     reply = runtime.process(AgentRequest(context=scope,message='از حساب حقوق 500 هزار تومن ساتنا کن واسه علی رضایی'),scope)
     task = stores.load(scope).tasks[-1]
     assert task.status == 'AWAITING_CONFIRMATION', reply
+    original_identity, original_evidence = task.data.funding_identity, task.evidence['source']
     scope = scope.model_copy(update={'request_id':'request-1'})
     provider.args = {'task_id':task.task_id,'transfer_method':'CARD_TO_CARD'}
     if explicit: provider.args['source'] = 'کارت اصلی'
     reply = runtime.process(AgentRequest(context=scope,message='کارت به کارت از کارت اصلی' if explicit else 'روش انتقال رو بکن کارت به کارت'),scope)
     task = stores.load(scope).tasks[-1]
     if multiple and not explicit:
-        assert task.data.source is None
+        assert task.data.source == 'حساب حقوق'
+        assert task.data.funding_identity == original_identity
+        assert task.evidence['source'] == original_evidence
+        assert task.data.resolved_source_card_id is None
         assert task.confirmation is None
         assert any(p.field == 'source' for p in task.pending_inputs)
+        assert {o.value for p in task.pending_inputs for o in p.options} == {'SYN-CARD-SALARY', 'SYN-CARD-SALARY-ALT'}
     else:
         assert task.status == 'AWAITING_CONFIRMATION', reply
         assert task.prepared_operation.arguments.source_card_id == ('SYN-CARD-MAIN' if explicit else 'SYN-CARD-SALARY')
-        if not explicit: assert task.evidence['source'].relationship == 'linked_card'
+        if not explicit:
+            assert task.data.funding_identity == original_identity
+            assert task.evidence['source'] == original_evidence
+            assert task.data.source == 'حساب حقوق'
+        else:
+            assert task.data.source == 'کارت اصلی'
+            assert task.data.funding_identity.account_id == 'SYN-ACCOUNT-MAIN'
 
 
 @pytest.mark.parametrize('structured', [False, True])
@@ -140,7 +155,10 @@ def test_initial_transfer_limit_with_linked_source(structured):
         {'source':'SYN-CARD-SALARY','amount':'80 میلیون','recipient':'علی رضایی','transfer_method':'CARD_TO_CARD'})
     assert task.business_error == 'TRANSFER_LIMIT'
     assert task.data.resolved_source_account_id is None
+    assert task.data.funding_identity.account_id == 'SYN-ACCOUNT-SALARY'
+    assert task.data.funding_identity.resource_id == 'SYN-CARD-SALARY'
     assert task.evidence['source'].relationship == 'linked_card'
+    original_identity, original_evidence = task.data.funding_identity, task.evidence['source']
     task_id = task.task_id
     if structured:
         option = next(o for p in task.pending_inputs for o in p.options if o.value == 'transfer_method')
@@ -152,9 +170,11 @@ def test_initial_transfer_limit_with_linked_source(structured):
     else:
         task, reply = turn(2, 'ساتنا کن', {'task_id':task_id,'transfer_method':'SATNA'})
     assert task.task_id == task_id
-    assert task.data.source == 'SYN-ACCOUNT-SALARY', reply
+    assert task.data.source == 'SYN-CARD-SALARY', reply
     assert task.data.resolved_source_account_id == 'SYN-ACCOUNT-SALARY'
-    assert task.evidence['source'].relationship == 'linked_account'
+    assert task.data.resolved_source_card_id is None
+    assert task.data.funding_identity == original_identity
+    assert task.evidence['source'] == original_evidence
     assert task.business_error == 'INSUFFICIENT_FUNDS', reply
     assert task.confirmation is None and task.prepared_operation is None
     task, reply = turn(4, 'مبلغ رو بکن 5 میلیون تومان', {'task_id':task_id,'amount':'5 میلیون تومان'})

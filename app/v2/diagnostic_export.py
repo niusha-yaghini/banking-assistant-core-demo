@@ -23,6 +23,7 @@ _REFERENCE_NUMBER = re.compile(r"\s*\d(?:[ \t.\-/\u200c]*\d){7,}\s*")
 _REFERENCE_FIELDS = frozenset({
     "recipient", "source", "source_reference", "loan_reference", "installment_reference",
     "destination", "destination_reference", "destination_reference_id", "account_id", "card_id",
+    "reference", "resource_id", "resolved_source_account_id", "resolved_source_card_id",
 })
 
 

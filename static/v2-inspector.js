@@ -296,9 +296,15 @@ const studioViews = (() => {
       const rows = [["Task", task.task_id], ["Revision", task.revision], ["Pending", task.pending_inputs?.map((item) => item.field).join(", ") || "None recorded"],
         ["Confirmation", task.confirmation ? task.confirmation.consumed_at ? "Consumed" : "Presentation recorded" : "None recorded"],
         ["Execution", task.execution?.status ?? unavailable]];
-      rows.push(...Object.entries(task.data ?? {}).filter(([key]) => key !== "tool"));
+      const partitioned = task.parameters && task.derived_parameters;
+      if (!partitioned) rows.push(...Object.entries(task.data ?? {}).filter(([key]) => key !== "tool"));
       const body = node("div");
       body.append(table(null, rows));
+      if (partitioned) {
+        body.append(detail("User parameters", table(null, Object.entries(task.parameters)), true));
+        body.append(detail("Derived parameters", table(null, Object.entries(task.derived_parameters)), true));
+        if (task.data?.destination_collection) body.append(detail("Destination collection", table(null, Object.entries(task.data.destination_collection))));
+      }
       if (task.state_changes?.length) body.append(original("State changes (append-only)", task.state_changes));
       result.append(detail(task.tool + " · " + task.status + (change || ""), body));
     }

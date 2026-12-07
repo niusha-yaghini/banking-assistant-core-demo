@@ -109,6 +109,9 @@ def test_balance_disclosure_in_browser(omit_projection):
                     pw.expect(item.locator('.balance-row').first).to_be_visible()
                     assert active.provider.calls == i + 1
             assert details.first.evaluate('(el) => el.open')
+            # The real Inspector uses the backend's diagnostic parameter partition.
+            pw.expect(page.get_by_text('User parameters', exact=True).first).to_be_attached(timeout=10000)
+            pw.expect(page.get_by_text('Derived parameters', exact=True).first).to_be_attached(timeout=10000)
             page.goto("about:blank")
             load_page()
             pw.expect(details).to_have_count(3)

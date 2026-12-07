@@ -92,7 +92,7 @@ def test_change_action_and_length_guidance(kind, hint):
     assert [opt.value for opt in reply.options] == [CHANGE_DESTINATION_TYPE]
 
 
-def test_incompatible_type_change_invalidates_method_and_funding_but_same_type_preserves_them():
+def test_incompatible_type_change_invalidates_method_but_preserves_funding():
     workflow = MoneyTransferWorkflow(BankingSimulator.from_scenario())
     task = collecting_task("CARD_TO_CARD")
     menu = choose(workflow, task, CHANGE_DESTINATION_TYPE).proposed_task
@@ -100,7 +100,7 @@ def test_incompatible_type_change_invalidates_method_and_funding_but_same_type_p
     same = choose(workflow, menu, DESTINATION_CHOICES["card"]).proposed_task
     assert same.data.transfer_method == "CARD_TO_CARD" and same.data.source == "کارت اصلی"
     changed = choose(workflow, menu, DESTINATION_CHOICES["iban"]).proposed_task
-    assert changed.data.transfer_method is None and changed.data.source is None
+    assert changed.data.transfer_method is None and changed.data.source == task.data.source
     assert changed.data.destination_collection.selected_type == "iban"
     assert changed.data.amount == task.data.amount and changed.data.recipient == task.data.recipient
     assert changed.prepared_operation is None and changed.confirmation is None
@@ -189,11 +189,14 @@ def test_private_number_entry_after_switching_from_card_to_account(monkeypatch):
         action, = [item["action"] for item in turn["actions"] if item["text"] == text]
         return send(text, proposal(task_id=task_id, recipient=value), action=action)
 
-    first = send("۵۰۰ تومان کارت به کارت کن واسه ساسان", proposal(
-        amount="۵۰۰ تومان", transfer_method="CARD_TO_CARD", recipient="ساسان"))
+    first = send("از کارت حقوق ۵۰۰ تومان کارت به کارت کن واسه ساسان", proposal(
+        amount="۵۰۰ تومان", transfer_method="CARD_TO_CARD", recipient="ساسان", source="کارت حقوق"))
     task_id = first["state"]["tasks"][0]["task_id"]
     turn = send("۵۰۰ هزار تومان", proposal(task_id=task_id, amount="۵۰۰ هزار تومان"))
     assert turn["state"]["tasks"][0]["data"]["destination_collection"]["status"] == "CONSENT"
+    original_funding = turn["state"]["tasks"][0]["data"]["funding_identity"]
+    original_evidence = turn["state"]["tasks"][0]["evidence"]["source"]
+    assert original_funding["resource_id"] == "SYN-CARD-SALARY"
     turn = send("بله", proposal(task_id=task_id, recipient=REGISTER_DESTINATION))
     assert turn["response"]["message"] == "لطفاً شماره کارت را وارد کنید (۱۶ رقم)."
     assert [item["text"] for item in turn["actions"]] == ["تغییر نوع شماره مقصد"]
@@ -202,6 +205,9 @@ def test_private_number_entry_after_switching_from_card_to_account(monkeypatch):
     turn = click(turn, "شماره حساب", DESTINATION_CHOICES["account"])
     assert turn["response"]["message"] == "لطفاً شماره حساب را وارد کنید (۱۰ رقم)."
     assert turn["state"]["tasks"][0]["data"]["transfer_method"] is None
+    assert turn["state"]["tasks"][0]["data"]["source"] == "کارت حقوق"
+    assert turn["state"]["tasks"][0]["data"]["funding_identity"] == original_funding
+    assert turn["state"]["tasks"][0]["evidence"]["source"] == original_evidence
 
     raw = "8765439999"
     before = playground.banking.snapshot()
@@ -238,6 +244,19 @@ def test_private_number_entry_after_switching_from_card_to_account(monkeypatch):
     assert recipients[0].destinations()[0].masked_reference == "•••• 9999"
     assert playground.banking.snapshot().transactions == before.transactions
     assert len(provider.requests) == 7  # one inference for each attempted user turn
+    assert task["data"]["funding_identity"] == original_funding
+    assert task["evidence"]["source"] == original_evidence
+    method_action, = [item["action"] for item in accepted["actions"] if item["text"] == "پایا"]
+    final = send("پایا", proposal(task_id=task_id, transfer_method="PAYA"), action=method_action)
+    task, = final["state"]["tasks"]
+    assert task["status"] == "AWAITING_CONFIRMATION", final["response"]
+    assert task["data"]["source"] == "کارت حقوق"
+    assert task["data"]["funding_identity"] == original_funding
+    assert task["evidence"]["source"] == original_evidence
+    assert task["prepared_operation"]["arguments"]["source_account_id"] == "SYN-ACCOUNT-SALARY"
+    assert task["prepared_operation"]["arguments"]["source_card_id"] is None
+    assert len(provider.requests) == 8
+    assert playground.banking.snapshot().transactions == before.transactions
 
 
 @pytest.mark.parametrize("label", ["شماره مقصد: •••• 9999", "شماره مقصد: IR •••• 9999", "شماره مقصد: ••••"])

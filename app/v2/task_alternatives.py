@@ -281,6 +281,11 @@ def field_alternatives(bank, scope, task, field):
         if field == "recipient" and data.resolved_destination_reference_id:
             current = next((item for item in candidates if item.identifier == data.resolved_destination_reference_id),
                            current)
+        if field == "source":
+            execution_id = (data.resolved_source_card_id if data.transfer_method == "CARD_TO_CARD"
+                            else data.resolved_source_account_id)
+            if execution_id is not None:
+                current = next((item for item in candidates if item.identifier == execution_id), current)
         if current:
             value = current.identifier
             candidates = [item for item in candidates if item.identifier != value

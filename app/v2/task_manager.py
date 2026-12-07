@@ -96,6 +96,9 @@ def _state_change(previous, proposed, result, context, revision, historical):
             or (isinstance(proposed.data, TransferTaskData) and (
                 (field == "amount" and proposed.data.amount_rial is not None)
                 or (field == "transfer_method" and evidence is not None and evidence.value == value)
+                or (field == "source" and proposed.data.funding_identity is not None
+                    and proposed.data.funding_identity.reference == value
+                    and evidence is not None and evidence.value == value)
             ))
             or (getattr(proposed.data, {
                 "recipient": "resolved_destination_reference_id", "source": "resolved_source_account_id",

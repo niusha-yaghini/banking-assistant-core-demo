@@ -15,12 +15,15 @@ from .destination_collection import (
     REGISTER_DESTINATION, REGISTRATION_CHOICES, destination_submission, offers_registration_consent,
 )
 from .financial_diagnostics import active_confirmation
+from .funding_resolution import (
+    identity_from_resource, resolve_execution_source, resolve_funding_identity, resolve_initial_source,
+)
 from .persian_text import eligible_reference_text
 from .reference_resolution import (
     NeedInput, ReferenceResolution, explicit_source_type, generic_source_type, installment_candidates, installment_label,
     inquiry_installment_references, loan_candidates, loan_references, matching_references, recipient_candidates,
     recipient_name_and_qualifier, reference_options, require_reference,
-    source_candidates, transfer_source_candidates,
+    source_candidates,
 )
 from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
@@ -714,47 +717,32 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
     derived_by_field = {
         "amount": ("amount_rial",),
         "recipient": ("resolved_destination_id", "resolved_destination_reference_id", "recipient_destination_type"),
-        "source": ("resolved_source_account_id",),
-        "transfer_method": ("resolved_source_account_id", "resolved_destination_reference_id"),
+        "source": ("funding_identity", "resolved_source_account_id", "resolved_source_card_id"),
+        "transfer_method": ("resolved_source_account_id", "resolved_source_card_id", "resolved_destination_reference_id"),
     }
 
     def _advance(self, context, draft, original):
-        raw = draft.data.amount
+        data = draft.data
+        raw = data.amount
         amount_rial = normalize_amount(raw).amount_rial if raw is not None else None
-        draft = draft.model_copy(update={"data": draft.data.model_copy(update={"amount_rial": amount_rial})})
+        identity = data.funding_identity
+        if identity is None and data.source is not None:
+            # Legacy snapshots may not have an identity yet. Preserve their original
+            # reference scope rather than reinterpreting a name after a rail change.
+            previous_method = (original.data.transfer_method if original is not None
+                               and original.data.source == data.source else None)
+            try:
+                identity = resolve_funding_identity(self._bank, context.request, data.source,
+                                                    previous_method or data.transfer_method)
+            except BankingError:
+                # This is an independent early lookup, not authorization. The
+                # workflow still reports the relevant business error and retries
+                # resource validation before preparing an operation.
+                identity = None
+        draft = draft.model_copy(update={"data": data.model_copy(update={
+            "amount_rial": amount_rial, "funding_identity": identity,
+        })})
         return super()._advance(context, draft, original)
-
-    def _merge_for_resume(self, context, task, changes):
-        previous, following = task.data.transfer_method, changes.get("transfer_method")
-        old = task.evidence.get("source")
-        if (previous and following and transfer_source_type(previous) != transfer_source_type(following)
-                and "source" not in changes and task.data.source is not None
-                and old is not None and old.value == task.data.source
-                and not any(item.field == "source" for item in task.pending_inputs)
-                and task.condition is None and task.pending_condition is None):
-            # Keep the verified funding identity, not a card/account label guess.
-            previous_scope = transfer_source_type(previous)
-            matches = matching_references(task.data.source,
-                transfer_source_candidates(self._bank, context.request, previous), source_type=previous_scope)
-            if len(matches) == 1:
-                origin = next(iter(matches.values()))[0]
-                account_id = origin.record.account_id
-                # Early business errors may precede source resolution. Re-resolve
-                # the evidenced source against owned, eligible banking resources.
-                if task.data.resolved_source_account_id not in (None, account_id):
-                    return self._merge(task, changes)
-                targets = [item for item in transfer_source_candidates(self._bank, context.request, following)
-                           if item.selectable and item.record.account_id == account_id]
-                if origin.selectable and len(targets) == 1:
-                    target = targets[0]
-                    draft = self._merge(task, {**changes, "source": target.identifier})
-                    evidence = FieldEvidence(value=target.identifier, original=old.original,
-                        request_id=context.request.request_id, source="relationship",
-                        origin_turn=old.request_id, origin_reference=origin.identifier,
-                        relationship="linked_account" if previous_scope == "card" else "linked_card")
-                    return draft.model_copy(update={"evidence": {**draft.evidence, "source": evidence},
-                        "data": draft.data.model_copy(update={"resolved_source_account_id": account_id})})
-        return self._merge(task, changes)
 
     def _merge(self, task, changes):
         collection = task.data.destination_collection
@@ -765,11 +753,6 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         policy_method = method_evidence is not None and method_evidence.source == "destination_policy"
         if policy_method and reference is not None and reference != task.data.recipient and "transfer_method" not in changes:
             changes = {**changes, "transfer_method": None}
-        previous_method, next_method = task.data.transfer_method, changes.get("transfer_method")
-        if (previous_method and next_method
-                and transfer_source_type(previous_method) != transfer_source_type(next_method)
-                and "source" not in changes):
-            changes = {**changes, "source": None}
         draft = super()._merge(task, changes)
         if policy_method and "transfer_method" in changes:
             draft = draft.model_copy(update={
@@ -828,12 +811,12 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             elif collection.status in {"TYPE", "CHANGE_TYPE"} and value in [DESTINATION_CHOICES[kind] for kind in types]:
                 kind = next(kind for kind in types if DESTINATION_CHOICES[kind] == value)
                 if kind not in self._registration_types(task.data.transfer_method):
-                    # A different destination type explicitly chosen by the user
-                    # invalidates incompatible transfer and funding parameters.
-                    draft = self._merge(task, {"transfer_method": None, "source": None})
+                    # The destination type may invalidate the rail, but never
+                    # the independently selected funding identity.
+                    draft = self._merge(task, {"transfer_method": None})
                     draft = draft.model_copy(update={"evidence": {
                         field: item for field, item in draft.evidence.items()
-                        if field not in {"transfer_method", "source"}
+                        if field != "transfer_method"
                     }})
                 collection = collection.model_copy(update={"status": "IDENTIFIER", "selected_type": kind})
             elif (collection.status == "IDENTIFIER" and value == DESTINATION_INPUT
@@ -869,32 +852,6 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             return self._destination_pending(context, draft, task, collection)
         except BankingError as failure:
             return rejected(context, self.tool, failure.error)
-
-    def _transfer_source(self, context, method, reference):
-        scope = transfer_source_type(method)
-        candidates = transfer_source_candidates(self._bank, context.request, method)
-        incompatible = False
-        if reference is not None:
-            qualifier = explicit_source_type(reference)
-            opposite = "account" if scope == "card" else "card"
-            incompatible = qualifier == opposite
-            if qualifier is None:
-                other = source_candidates(self._bank, context.request, opposite)
-                # An unqualified name shared across types can still use the method's scope.
-                other_matches = matching_references(reference, other, source_type=opposite)
-                scoped_matches = matching_references(reference, candidates, source_type=scope)
-                incompatible = bool(
-                    any(match == "identifier" for _, match in other_matches.values())
-                    or (other_matches and not scoped_matches)
-                )
-        if incompatible:
-            try:
-                require_reference("source", None, candidates)
-            except NeedInput as need:
-                pending = need.pending.model_copy(update={"reason": "INCOMPATIBLE_FUNDING_SOURCE"})
-                raise NeedInput(pending, ToolResultStatus.NEEDS_CLARIFICATION) from None
-        return require_reference("source", reference, candidates, source_type=scope, selectable_only=True,
-                                 diagnostics=context.reference_resolutions)
 
     def _destination_pending(self, context, draft, original, collection, *, reason=None):
         types = (list(DESTINATION_LABELS) if collection.status == "CHANGE_TYPE"
@@ -972,6 +929,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             # Recompute against the current destination inventory before using a derived method.
             data = data.model_copy(update={
                 "transfer_method": None, "resolved_destination_reference_id": None, "resolved_source_account_id": None,
+                "resolved_source_card_id": None,
             })
             draft = draft.model_copy(update={
                 "data": data,
@@ -1116,14 +1074,32 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
             if rejected_amount is not None:
                 return rejected_amount
         try:
-            source = self._transfer_source(context, data.transfer_method, data.source)
+            identity = data.funding_identity
+            if identity is None:
+                source = resolve_initial_source(self._bank, context.request, data.transfer_method, data.source,
+                                                diagnostics=context.reference_resolutions)
+                identity = identity_from_resource(data.source, source)
+            else:
+                prior = original.evidence.get("source") if original is not None else None
+                allow_linked = (original is not None and original.data.source == data.source
+                                and prior is not None and prior.value == data.source
+                                and original.condition is None and original.pending_condition is None
+                                and not any(item.field == "source" and item.requires_explicit_replacement
+                                            for item in original.pending_inputs))
+                source = resolve_execution_source(self._bank, context.request, identity, data.transfer_method,
+                                                  allow_linked=allow_linked, diagnostics=context.reference_resolutions)
         except NeedInput as need:
-            if need.pending.reason in {"INCOMPATIBLE_FUNDING_SOURCE", "INELIGIBLE_REFERENCE", "NO_MATCH"}:
-                data = data.model_copy(update={"resolved_source_account_id": None})
+            data = data.model_copy(update={"resolved_source_account_id": None, "resolved_source_card_id": None})
             collecting = draft.model_copy(update={
                 "data": data, "status": TaskStatus.COLLECTING_INFORMATION, "pending_inputs": [need.pending],
             })
             return _result(context, self.tool, need.status, task=collecting, original=original)
+        # Execution values are derived independently of the user's original reference.
+        data = data.model_copy(update={
+            "funding_identity": identity, "resolved_source_account_id": source.account_id,
+            "resolved_source_card_id": source.card_id if isinstance(source, Card) else None,
+        })
+        draft = draft.model_copy(update={"data": data})
         args = TransferExecutionArguments(
             source_account_id=source.account_id, source_card_id=source.card_id if isinstance(source, Card) else None,
             destination_id=recipient.recipient_id, destination_reference_id=selected.reference_id,

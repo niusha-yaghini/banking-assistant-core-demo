@@ -85,6 +85,23 @@ def _public(value, *, trace=False):
     return value
 
 
+def _state_view(state):
+    """Diagnostic partition only: keep the legacy data shape during migration."""
+    if state is None:
+        return None
+    result = state.model_dump(mode="json")
+    for item, task in zip(result["tasks"], state.tasks, strict=True):
+        item.update(task.parameter_views())
+    return result
+
+
+def _trace_view(record):
+    result = record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"})
+    result["state_before"] = _state_view(record.state_before)
+    result["committed_state"] = _state_view(record.committed_state)
+    return result
+
+
 def _recorded_transport(record, capture_enabled):
     bodies = {}
     for direction in ("request", "response"):
@@ -183,7 +200,7 @@ class Playground:
                 details.setdefault(record.request_id, []).append(result.data.model_dump(mode="json", exclude_none=True))
         return {
             "architecture": "V2", "session_id": scope.session_id,
-            "state": _public(state.model_dump(mode="json")),
+            "state": _public(_state_view(state)),
             "chat": [{**record.model_dump(mode="json"),
                       **({"balance_inquiries": balances[record.request_id]}
                          if record.role == "assistant" and record.request_id in balances else {}),
@@ -507,8 +524,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                     raise HTTPException(404, detail="TRACE_UNAVAILABLE")
                 return {"trace": None}
             stored_history = [item.model_dump(mode="json") for item in active.runtime.stores.tool_history.list(scope)]
-            trace_data = _public(record.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}),
-                                 trace=True)
+            trace_data = _public(_trace_view(record), trace=True)
             bodies = _recorded_transport(record, active.provider.config.capture_synthetic_transport)
             return {"trace": trace_data, "transport": bodies, "stored_tools_history": _public(stored_history, trace=True)}
 
@@ -533,7 +549,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
             private_values.update(item.value for item in session.presentations.values() if item.field == "confirm")
             private_values.update(payload.action for payload, _, _ in session.submitted.values())
             privacy = ExportPrivacy(sensitive, private_values)
-            traces = [item.model_dump(mode="json", exclude={"raw_request_body", "raw_response_body"}) for item in records]
+            traces = [_trace_view(item) for item in records]
             privacy.register_correlations(traces)
             attempts = []
             for item, trace_data in zip(records, traces, strict=True):
@@ -560,7 +576,7 @@ def install_routes(app: FastAPI, get_playground, static, *, local_development, s
                     scope="full_session", attempts=attempts,
                     conversation=privacy.scrub([item.model_dump(mode="json") for item in chat]),
                     stored_tools_history=privacy.scrub([item.model_dump(mode="json") for item in tools]),
-                    current_session_state=privacy.scrub(stores.load(scope).model_dump(mode="json")),
+                    current_session_state=privacy.scrub(_state_view(stores.load(scope))),
                     current_banking_snapshot=privacy.scrub(banking),
                     retention={"retained_attempts": len(attempts), "known_missing_attempts": missing,
                                "incomplete_attempt_history": bool(missing),

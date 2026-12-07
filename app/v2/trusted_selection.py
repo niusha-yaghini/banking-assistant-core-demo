@@ -61,6 +61,7 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         return None, "resolver_unavailable"
 
     scope = None
+    bound_identity = None
     balance_lookup = task.tool in {"balance", "banking_details"}
     if field == "recipient":
         candidates = recipient_candidates(bank, context)
@@ -73,7 +74,17 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
             scope = established_type or proposed_type
         if task.tool == "transaction_inquiry":
             scope = task.data.source_type if task.data.source_type in {"card", "account"} else None
-        if transfer_method is not None:
+        identity = getattr(task.data, "funding_identity", None) if field == "source" and not selected_id else None
+        if identity is not None and identity.reference == established:
+            scope = identity.resource_type
+            if explicit_source_type(proposed) not in (None, scope):
+                return None, "source_type_conflict"
+            candidates = source_candidates(bank, context, scope, linked_cards=True)
+            # Compare the proposal against the already identified resource, not
+            # a potentially reassigned alias or the current executable type.
+            established = identity.resource_id
+            bound_identity = identity
+        elif transfer_method is not None:
             scope = transfer_source_type(transfer_method)
             if any(explicit_source_type(value) not in (None, scope) for value in (established, proposed)):
                 return None, "source_type_conflict"
@@ -97,7 +108,7 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
         return None, "unsupported_selection_field"
 
     rules = {"source_type": scope, "qualified_recipient": field == "recipient", "compose_balance": balance_lookup or task.tool == "transaction_inquiry"}
-    if selected_id:
+    if selected_id or bound_identity is not None:
         target = next((item for item in candidates if item.identifier == established), None)
     else:
         baseline = matching_references(established, candidates, **rules)
@@ -105,6 +116,8 @@ def argument_equivalence(bank, context, task, arguments, field, established, pro
             return None, "ambiguous_established_reference" if baseline else "unknown_established_reference"
         target = next(iter(baseline.values()))[0]
     if target is None or not target.selectable:
+        return None, "selected_reference_unavailable"
+    if bound_identity is not None and target.record.account_id != bound_identity.account_id:
         return None, "selected_reference_unavailable"
     if isinstance(target.record, Card) and not balance_lookup:
         if not any(

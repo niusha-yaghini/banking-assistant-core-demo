@@ -372,7 +372,14 @@ def _prepared_is_grounded(task, *, require_confirmation=True):
                 and args.destination_reference_id == data.resolved_destination_reference_id
                 and (method_evidence.source != "destination_policy"
                      or method_evidence.origin_reference == args.destination_reference_id)
-                and args.source_account_id == data.resolved_source_account_id and args.method == data.transfer_method)
+                and data.funding_identity is not None
+                and data.funding_identity.reference == data.source
+                and args.source_account_id == data.funding_identity.account_id == data.resolved_source_account_id
+                and args.source_card_id == data.resolved_source_card_id
+                and (args.source_card_id is None if args.method != "CARD_TO_CARD" else args.source_card_id is not None)
+                and (data.funding_identity.resource_type != "card" or args.method != "CARD_TO_CARD"
+                     or args.source_card_id == data.funding_identity.resource_id)
+                and args.method == data.transfer_method)
     return (isinstance(args, InstallmentExecutionArguments) and args.loan_id == data.resolved_loan_id
             and args.installment_id == data.resolved_installment_id and args.source_account_id == data.resolved_source_account_id)
 
@@ -498,9 +505,9 @@ def _stage_established(request, arguments, task, bank, *, selected):
             continue
         if field == "source" and task.data.transfer_method is not None:
             span = _source_span(request.message, proposed, reference=True, possessive=True)
-            if span and conflicting_source_type(
-                request.message, span.start, proposed, transfer_source_type(task.data.transfer_method),
-            ):
+            identity = task.data.funding_identity
+            scope = identity.resource_type if identity is not None and identity.reference == prior.value else transfer_source_type(task.data.transfer_method)
+            if span and conflicting_source_type(request.message, span.start, proposed, scope):
                 policy[field] = {"classification": "conflicting", "proposed_value": proposed,
                                  "reason": "incompatible_source_qualifier"}
                 issue = _evidence_error()
@@ -657,11 +664,6 @@ def record_playground_evidence(request, arguments, old, proposed, *, source_span
         evidence["transfer_method"] = derived_method
     elif "transfer_method" in evidence and evidence["transfer_method"].source == "destination_policy":
         evidence.pop("transfer_method")
-    linked_source = proposed.evidence.get("source")
-    if (linked_source is not None and linked_source.source == "relationship"
-            and linked_source.request_id == request.context.request_id
-            and linked_source.value == getattr(data, "source", None)):
-        evidence["source"] = linked_source
     registered = proposed.evidence.get("recipient")
     if (registered is not None and registered.source == "registration"
             and registered.request_id == request.context.request_id and registered.value == getattr(data, "recipient", None)):

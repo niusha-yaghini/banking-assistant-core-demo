@@ -190,7 +190,13 @@ def recent_references(state, bank, scope):
                     kind = "destination" if target.registered_destination is not None else "beneficiary"
                     add(kind, target.identifier, target.label, "recipient", "recipient",
                         validated=data.resolved_destination_reference_id == target.identifier)
-            funding(data.source, "source", transfer_source_type(data.transfer_method) if data.transfer_method else "funding")
+            identity = data.funding_identity
+            source_evidence = task.evidence.get("source")
+            if source_evidence is not None and source_evidence.value == data.source:
+                if identity is not None and identity.reference == data.source:
+                    funding(identity.resource_id, "source", identity.resource_type)
+                else:
+                    funding(data.source, "source", transfer_source_type(data.transfer_method) if data.transfer_method else "funding")
         # Keep each historical operation together where possible; do not silently mix groups.
         if len(found) + len(items) > REFERENCE_LIMIT:
             break

@@ -80,6 +80,21 @@ class DestinationCollection(Contract):
     status: Literal["CONSENT", "TYPE", "CHANGE_TYPE", "IDENTIFIER", "DECLINED"] = "CONSENT"
 
 
+class FundingIdentity(Contract):
+    """Bank-resolved identity of the user's funding reference, independent of the rail."""
+
+    reference: Text
+    resource_type: Literal["account", "card"]
+    resource_id: Identifier
+    account_id: Identifier
+
+    @model_validator(mode="after")
+    def check_account_identity(self):
+        if self.resource_type == "account" and self.resource_id != self.account_id:
+            raise ValueError("An account reference must identify its own account.")
+        return self
+
+
 class TransferTaskData(Contract):
     tool: Literal["money_transfer"] = "money_transfer"
     amount: Text | None = None
@@ -88,7 +103,9 @@ class TransferTaskData(Contract):
     recipient_destination_type: DestinationType | None = None
     transfer_method: TransferMethod | None = None
     source: Text | None = None
+    funding_identity: FundingIdentity | None = None
     resolved_source_account_id: Identifier | None = None
+    resolved_source_card_id: Identifier | None = None
     resolved_destination_id: Identifier | None = None
     resolved_destination_reference_id: Identifier | None = None
     destination_collection: DestinationCollection | None = None
@@ -210,6 +227,19 @@ class TaskState(Contract):
     condition: BalanceConditionEvaluation | None = None
     pending_condition: PendingBalanceCondition | None = None
 
+    def parameter_views(self) -> dict:
+        """Logical partition of the current snapshot; no duplicate persisted values."""
+        editable = set(EDITABLE_PARAMETERS[self.tool])
+        method = self.evidence.get("transfer_method")
+        if self.tool == "money_transfer" and method is not None and method.source == "destination_policy":
+            editable.discard("transfer_method")
+        values = self.data.model_dump(mode="json")
+        return {
+            "parameters": {key: value for key, value in values.items() if key in editable},
+            "derived_parameters": {key: value for key, value in values.items()
+                                   if key not in editable | {"tool", "destination_collection"}},
+        }
+
     def latest_field_changes(self) -> dict[ParameterName, StateFieldChange]:
         """Latest accepted value/status/evidence for each field; not a stored history."""
         return {field: change for entry in self.state_changes for field, change in entry.changes.items()}
@@ -259,6 +289,17 @@ class TaskState(Contract):
             or any(item is not None for item in (self.prepared_operation, self.confirmation, self.execution))
         ):
             raise ValueError("Read-only inquiries cannot enter a financial execution lifecycle.")
+        if isinstance(self.data, TransferTaskData) and self.data.funding_identity is not None:
+            identity = self.data.funding_identity
+            if identity.reference != self.data.source:
+                raise ValueError("Funding identity must bind to the current source reference.")
+            if self.data.resolved_source_account_id not in (None, identity.account_id):
+                raise ValueError("Execution funding account must match the selected identity.")
+            if self.data.resolved_source_card_id is not None and (
+                self.data.transfer_method != "CARD_TO_CARD" or self.data.resolved_source_account_id is None
+                or (identity.resource_type == "card" and self.data.resolved_source_card_id != identity.resource_id)
+            ):
+                raise ValueError("Execution card must match the current funding identity and rail.")
         if isinstance(self.data, TransferTaskData) and self.data.destination_collection is not None:
             if (self.data.recipient is None or self.data.resolved_destination_id is not None
                     or self.data.resolved_destination_reference_id is not None
