@@ -729,7 +729,7 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
         previous, following = task.data.transfer_method, changes.get("transfer_method")
         old = task.evidence.get("source")
         if (previous and following and transfer_source_type(previous) != transfer_source_type(following)
-                and "source" not in changes and task.data.resolved_source_account_id
+                and "source" not in changes and task.data.source is not None
                 and old is not None and old.value == task.data.source
                 and not any(item.field == "source" for item in task.pending_inputs)
                 and task.condition is None and task.pending_condition is None):
@@ -739,10 +739,14 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 transfer_source_candidates(self._bank, context.request, previous), source_type=previous_scope)
             if len(matches) == 1:
                 origin = next(iter(matches.values()))[0]
-                account_id = task.data.resolved_source_account_id
+                account_id = origin.record.account_id
+                # Early business errors may precede source resolution. Re-resolve
+                # the evidenced source against owned, eligible banking resources.
+                if task.data.resolved_source_account_id not in (None, account_id):
+                    return self._merge(task, changes)
                 targets = [item for item in transfer_source_candidates(self._bank, context.request, following)
                            if item.selectable and item.record.account_id == account_id]
-                if origin.selectable and origin.record.account_id == account_id and len(targets) == 1:
+                if origin.selectable and len(targets) == 1:
                     target = targets[0]
                     draft = self._merge(task, {**changes, "source": target.identifier})
                     evidence = FieldEvidence(value=target.identifier, original=old.original,

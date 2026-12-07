@@ -108,3 +108,55 @@ def test_account_to_card_method_revision(multiple, explicit):
         assert task.status == 'AWAITING_CONFIRMATION', reply
         assert task.prepared_operation.arguments.source_card_id == ('SYN-CARD-MAIN' if explicit else 'SYN-CARD-SALARY')
         if not explicit: assert task.evidence['source'].relationship == 'linked_card'
+
+
+@pytest.mark.parametrize('structured', [False, True])
+def test_initial_transfer_limit_with_linked_source(structured):
+    bank = BankingSimulator(BankingDataStore(make_bank_seed()))
+    stores = MemoryStores()
+    class Provider:
+        name = 'balance'
+        args = None
+        def generate(self, request):
+            return LLMResponse(tool_calls=[LLMToolCall(call_id='call', name=self.name, arguments=self.args)])
+    provider = Provider()
+    runtime = build_runtime(provider, bank, model='test', stores=stores,
+        stage_arguments=partial(stage_playground_arguments, bank=bank),
+        record_evidence=record_playground_evidence, validate_semantics=validate_playground_evidence,
+        validate_preparation=validate_playground_preparation)
+    def turn(i, message, args, selection=None):
+        scope = RequestContext(request_id=f'request-{i}', session_id='session', customer_id=PRIMARY_CUSTOMER)
+        if i == 0: stores.create(scope)
+        provider.args = args
+        token = current_interaction.set(BoundInteraction(scope.session_id, scope.request_id, selection)) if selection else None
+        try:
+            reply = runtime.process(AgentRequest(context=scope,message=message),scope)
+        finally:
+            if token is not None: current_interaction.reset(token)
+        return stores.load(scope).tasks[-1], reply
+    turn(0, 'موجودی حساب حقوقیم رو بگو', {'query_type':'SINGLE','source_type':'account','source_reference':'حساب حقوق'})
+    provider.name = 'money_transfer'
+    task, reply = turn(1, 'حالا از همین کارت 80 میلیون کارت به کارت کن واسه علی رضایی',
+        {'source':'SYN-CARD-SALARY','amount':'80 میلیون','recipient':'علی رضایی','transfer_method':'CARD_TO_CARD'})
+    assert task.business_error == 'TRANSFER_LIMIT'
+    assert task.data.resolved_source_account_id is None
+    assert task.evidence['source'].relationship == 'linked_card'
+    task_id = task.task_id
+    if structured:
+        option = next(o for p in task.pending_inputs for o in p.options if o.value == 'transfer_method')
+        selection = Interaction('token',task.task_id,task.revision,reply.assistant_message_id,'clarify',option.label,option.value)
+        task, reply = turn(2, option.label, {'task_id':task_id,'clarify':'transfer_method'}, selection)
+        option = next(o for p in task.pending_inputs for o in p.options if o.value == 'SATNA')
+        selection = Interaction('token',task.task_id,task.revision,reply.assistant_message_id,'transfer_method',option.label,option.value)
+        task, reply = turn(3, option.label, {'task_id':task_id,'transfer_method':'SATNA'}, selection)
+    else:
+        task, reply = turn(2, 'ساتنا کن', {'task_id':task_id,'transfer_method':'SATNA'})
+    assert task.task_id == task_id
+    assert task.data.source == 'SYN-ACCOUNT-SALARY', reply
+    assert task.data.resolved_source_account_id == 'SYN-ACCOUNT-SALARY'
+    assert task.evidence['source'].relationship == 'linked_account'
+    assert task.business_error == 'INSUFFICIENT_FUNDS', reply
+    assert task.confirmation is None and task.prepared_operation is None
+    task, reply = turn(4, 'مبلغ رو بکن 5 میلیون تومان', {'task_id':task_id,'amount':'5 میلیون تومان'})
+    assert task.status == 'AWAITING_CONFIRMATION', reply
+    assert task.prepared_operation.arguments.source_account_id == 'SYN-ACCOUNT-SALARY'
