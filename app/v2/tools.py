@@ -66,8 +66,10 @@ class TransferFields(Contract):
     )
     transfer_method: TransferMethod | None = Field(
         default=None,
-        description="Transfer method enum when established by the request or targeted task. Recipient and funding "
-        "account or card references alone do not establish the method.",
+        description="Explicitly selected rail only: کارت به کارت/CARD_TO_CARD, پایا/PAYA, ساتنا/SATNA, "
+        "انتقال داخلی or حساب به حساب/INTERNAL_TRANSFER, or a valid bound choice/reference. "
+        "Omit when unspecified, even for transfers from a card to a card or from an account to an account. "
+        "Source and recipient types never establish the method. Do not guess or repeat unchanged fields.",
     )
     source: Text | None = Field(default=None, description=_FUNDING_REFERENCE)
 

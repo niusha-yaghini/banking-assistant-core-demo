@@ -31,7 +31,7 @@ from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BusinessTaskInput, InstallmentPaymentInput, LoanInquiryInput, MoneyTransferInput,
     TransactionInquiryInput, BankingDetailsInput,
 )
-from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
+from .transfer_method_evidence import METHOD_EVIDENCE_LABELS, METHOD_REAFFIRMATION_REQUIRED
 from .task_choices import advertised_option, field_choices
 from .trusted_selection import argument_equivalence, choice_is_current, selection_equivalence
 
@@ -284,7 +284,8 @@ def _literal_argument_evidence(request, args, task, field, *, source_span=None):
         return None, None, "ambiguous_amount_evidence" if spans else "no_literal_span"
     if field == "transfer_method":
         # A registered rail label supplies provenance only. The model selects the enum.
-        span = _source_span(request.message, METHOD_LABELS[value])
+        span = next((match for label in METHOD_EVIDENCE_LABELS[value]
+                     if (match := _source_span(request.message, label)) is not None), None)
         if span is None:
             return None, None, "no_literal_span"
     elif field == "recipient" and synthetic_destination_type(value) is not None:
@@ -629,6 +630,13 @@ def stage_playground_arguments(request, arguments, task, *, source_span=None, ba
                                        error=_parameter_question(field), argument_policy=policy)
             unresolved.append(field)
             classification = "model_candidate"
+            if field == "transfer_method" and (
+                task is None or task.active_data().transfer_method is None
+                or (prior is None and "transfer_method" not in task.evidence)
+            ):
+                # Keep the proposal in diagnostics, not the initial operation.
+                # An ungrounded rail must not drive destination or amount checks.
+                canonical[field] = None
         policy[field] = {"classification": classification, "proposed_value": value,
                          "effective_value": canonical.get(field, value), "reason": reason}
     if canonical:

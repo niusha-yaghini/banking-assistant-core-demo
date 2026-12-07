@@ -34,6 +34,7 @@ from .state_revision import (DEPENDENCIES, execution_view, merge_task_delta,
 from .task_lifecycle import is_editable
 from .task_choices import (
     RECOVERABLE_FIELDS, correction_input, field_choices, field_choice_options, transaction_scope_options,
+    transfer_method_options,
 )
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
@@ -44,7 +45,7 @@ from .transaction_dates import format_calendar_date, parse_date, tehran_today, t
 from .transaction_history import (
     ALL_TRANSACTIONS, PERIOD_LABELS, TRANSACTION_ROW_LIMIT, TransactionInquiryResultData, is_directional_report, transaction_row,
 )
-from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
+from .transfer_method_evidence import METHOD_REAFFIRMATION_REQUIRED
 from .workflows import BankingInput, PreparedSummary, VerifiedApproval, WorkflowContext, WorkflowResult
 
 
@@ -721,6 +722,15 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
 
     def _merge(self, task, changes):
         collection = task.data.destination_collection
+        # An unresolved proposal stored by an older runtime is not an accepted
+        # rail. Do not reuse it when the user has not supplied a replacement.
+        previous_method_change = task.latest_field_changes().get("transfer_method")
+        if ("transfer_method" not in changes and task.data.transfer_method is not None
+                and "transfer_method" not in task.evidence
+                and (any(item.field == "transfer_method" and item.reason == "PREPARATION_EVIDENCE_REQUIRED"
+                         for item in task.pending_inputs)
+                     or (previous_method_change is not None and previous_method_change.status == "UNRESOLVED"))):
+            changes = {**changes, "transfer_method": None}
         reference = changes.get("recipient")
         if collection is not None and reference is not None and reference != task.data.recipient:
             collection = None
@@ -1025,34 +1035,18 @@ class MoneyTransferWorkflow(_FinancialWorkflow):
                 return self._recipient_pending(context, draft, original, "DESTINATION_UNAVAILABLE", alternatives)
             if len(eligible_destinations) == 1:
                 selected = eligible_destinations[0]
-            options = [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()
-                       if any(permits(method, item) for item in eligible_destinations)]
-            if len(options) == 1 and selected is None:
-                choices = [item for item in alternatives if item.registered_destination in eligible_destinations]
-                return self._recipient_pending(context, draft, original, "AMBIGUOUS_DESTINATION", choices)
         data = data.model_copy(update={
             "amount_rial": amount.amount_rial, "resolved_destination_id": recipient.recipient_id,
             "resolved_destination_reference_id": selected.reference_id if selected else None,
         })
         draft = draft.model_copy(update={"data": data})
         if data.transfer_method is None:
-            if selected is None or len(options) != 1 or any(
-                item.field == "transfer_method" and item.requires_explicit_replacement for item in draft.pending_inputs
-            ):
-                collecting = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
-                    "pending_inputs": [PendingInput(field="transfer_method", reason="MISSING_METHOD", options=options)]})
-                return _result(context, self.tool, ToolResultStatus.NEEDS_INPUT, task=collecting, original=original)
-            method = options[0].value
-            if (method_evidence is None or method_evidence.source != "destination_policy"
-                    or (method_evidence.value, method_evidence.origin_reference) != (method, selected.reference_id)):
-                method_evidence = FieldEvidence(value=method, original=selected.reference_id,
-                                                request_id=context.request.request_id, source="destination_policy",
-                                                origin_reference=selected.reference_id)
-            data = data.model_copy(update={"transfer_method": method})
-            draft = draft.model_copy(update={"data": data, "evidence": {**draft.evidence, "transfer_method": method_evidence}})
-            rejected_amount = self._check_method_limit(context, draft, original, amount.amount_rial)
-            if rejected_amount is not None:
-                return rejected_amount
+            # A destination identity never selects a transfer rail, even when
+            # only one currently registered destination is compatible.
+            collecting = draft.model_copy(update={"status": TaskStatus.COLLECTING_INFORMATION,
+                "pending_inputs": [PendingInput(field="transfer_method", reason="MISSING_METHOD",
+                                                options=transfer_method_options())]})
+            return _result(context, self.tool, ToolResultStatus.NEEDS_INPUT, task=collecting, original=original)
         try:
             identity = data.funding_identity
             if identity is None:

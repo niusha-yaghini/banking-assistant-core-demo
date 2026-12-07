@@ -162,6 +162,11 @@ def transaction_scope_options(bank, scope, data, *, kind=None):
     return [*options, ResponseOption(label=label, value=ALL_TRANSACTIONS)]
 
 
+def transfer_method_options():
+    """All supported rails for an unresolved method; selection is not authorization."""
+    return [ResponseOption(label=label, value=method) for method, label in METHOD_LABELS.items()]
+
+
 def field_choices(bank, scope, task, field):
     data = task.active_data()
     value = getattr(data, field)
@@ -238,6 +243,13 @@ def field_choices(bank, scope, task, field):
     elif field == "amount" and value:
         options = scale_options(normalize_amount(value))
     elif field == "transfer_method":
+        if value is None or reselect_current or any(
+            item.field == field and item.reason == "MISSING_METHOD" for item in task.pending_inputs
+        ):
+            # The user has not selected a rail. Destination qualifiers and a
+            # model candidate cannot restrict the initial choice. Validate the
+            # actual rail, amount and endpoints only after explicit selection.
+            return TaskChoices(options=transfer_method_options())
         recipients = recipient_candidates(bank, scope) if data.recipient else []
         matches = matching_references(data.recipient, recipients, qualified_recipient=True) if recipients else {}
         selected = next(iter(matches.values()))[0] if len(matches) == 1 else None
