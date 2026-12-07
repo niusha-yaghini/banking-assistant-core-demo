@@ -195,7 +195,7 @@ class ConversationType(StrEnum):
 
 class ConversationInput(Contract):
     type: ConversationType = Field(
-        strict=False, description="Non-Persian takes precedence. GREETING is a salutation; WELLBEING_INQUIRY asks how Niusha is.",
+        strict=False, description="Non-Persian takes precedence. GREETING is a salutation alone; WELLBEING_INQUIRY asks how Niusha is and includes any accompanying greeting. Never emit both types together.",
     )
 
 
@@ -426,7 +426,7 @@ def initial_registry() -> ToolRegistry:
                  "existing task. Negation alone does not establish cancellation.",
                  TaskReferenceInput, TaskActionResultData, ToolMetadata("task_management")),
         BaseTool("conversation", "Handle a routine social interaction or capability inquiry. Select the type based on "
-                 "the user's intended meaning. Use a separate banking tool for any independent supported banking request.",
+                 "the user's intended meaning. Required also for a social act accompanying a banking request; emit both this call and the applicable banking call(s) in the same response. Never discard a greeting because banking is the main intent. Combine a greeting and wellbeing inquiry into one WELLBEING_INQUIRY call; do not duplicate social types.",
                  ConversationInput, ConversationResultData, ToolMetadata("stateless")),
     )
     for tool in tools:
