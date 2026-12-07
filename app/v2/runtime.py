@@ -9,7 +9,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from .amount_normalization import normalize_amount
-from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus, transfer_source_type
+from .banking import AuthorizedExecution, BankingError, BankingService, ExecutionOutcome, ExecutionStatus
 from .conditions import BALANCE_OPERATOR_LABELS, BalanceConditionEvaluation, BalancePredicate, PendingBalanceCondition
 from .conversation_facts import ConversationFactWindow
 from .context import InputProfile
@@ -21,11 +21,10 @@ from .intelligence import GenerationConfig, LLMProvider, LLMResponse, LLMToolCal
 from .memory_stores import MemoryStores
 from .response_generator import render_response, render_reconciliation_response
 from .recent_references import HISTORY_LIMIT, ResourceOrigin, active_references, ground_related_source, recent_references
-from .reference_resolution import reference_options, source_candidates
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, FieldEvidence, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION
-from .task_choices import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
+from .task_choices import RECOVERABLE_FIELDS, active_pending_choices, correction_input, evidence_pending_choices, pending_choice_index
 from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .task_lifecycle import current_confirmation, focus_for_question
 from .tool_composition import build_tool_registry
@@ -520,18 +519,19 @@ class AgentRuntime:
                 if issue is not None:
                     diagnostic["preparation_error"] = issue.code
                     pending = [
-                        PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED",
-                                     options=self._funding_choices(context, proposed, field))
+                        PendingInput(field=field, reason="PREPARATION_EVIDENCE_REQUIRED")
                         for field in EDITABLE_PARAMETERS[proposed.tool]
                         if field not in proposed.evidence
                         or proposed.evidence[field].value != getattr(proposed.data, field)
                     ]
                     if issue.code == "PREPARATION_EVIDENCE_REQUIRED" and pending:
+                        collecting = with_task(
+                            proposed, status=Status.COLLECTING_INFORMATION,
+                            prepared_operation=None, pending_inputs=pending,
+                        )
+                        pending = evidence_pending_choices(self.bank, context, collecting)
                         result = result.model_copy(update={
-                            "proposed_task": with_task(
-                                proposed, status=Status.COLLECTING_INFORMATION,
-                                prepared_operation=None, pending_inputs=pending,
-                            ),
+                            "proposed_task": with_task(collecting, pending_inputs=pending),
                             "prepared_summary": None,
                             "result": result.result.model_copy(update={
                                 "status": ToolResultStatus.NEEDS_CLARIFICATION,
@@ -561,17 +561,6 @@ class AgentRuntime:
                      KeyError: "key_error", BankingError: "banking_error"}
             details["kind"] = kinds.get(type(failure), "unexpected_exception")
         diagnostic["invocation_failure"] = details
-
-    def _funding_choices(self, context, task, field):
-        if field not in {"source", "source_reference"}:
-            return []
-        method = getattr(task.active_data(), "transfer_method", None)
-        try:
-            candidates = source_candidates(self.bank, context, transfer_source_type(method) if method else None,
-                                           linked_cards=True)
-        except BankingError:
-            return []
-        return reference_options(candidates, group_funding=task.tool == "installment_payment")
 
     def _context(self, request, state, chat, history, *, presentation=None, fact_window=None):
         active = active_references.get()

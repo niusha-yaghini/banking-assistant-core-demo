@@ -165,6 +165,13 @@ def transaction_scope_options(bank, scope, data, *, kind=None):
 def field_choices(bank, scope, task, field):
     data = task.active_data()
     value = getattr(data, field)
+    # Evidence collection is not a request to change an established value.
+    # The current candidate is still unverified and must remain selectable
+    # when it belongs to the currently eligible choices.
+    reselect_current = any(
+        item.field == field and item.reason == "PREPARATION_EVIDENCE_REQUIRED"
+        for item in task.pending_inputs
+    )
     if task.tool == "transaction_inquiry" and field == "query_type" and value is None:
         intent_choice = next((pending for pending in task.pending_inputs
                               if pending.field == field and any(
@@ -285,14 +292,33 @@ def field_choices(bank, scope, task, field):
                             else data.resolved_source_account_id)
             if execution_id is not None:
                 current = next((item for item in candidates if item.identifier == execution_id), current)
-        if current:
+        if current and not reselect_current:
             value = current.identifier
             candidates = [item for item in candidates if item.identifier != value
                           and (not group_funding or item.record.account_id != current.record.account_id)]
         if field == "source" or group_funding:
             candidates = _funding_with_available_balance(bank, scope, task, candidates)
         options = reference_options(candidates, group_funding=group_funding)
-    return TaskChoices(options=[option for option in options if option.value != value])
+    return TaskChoices(options=options if reselect_current else [option for option in options if option.value != value])
+
+
+def evidence_pending_choices(bank, scope, task):
+    """Populate evidence questions using the same scoped choice authority as edits.
+
+    This is read-only: presenting a candidate does not grant evidence or approval.
+    Free-text fields and unavailable inventories may legitimately have no options.
+    """
+    pending = []
+    for item in task.pending_inputs:
+        if item.reason != "PREPARATION_EVIDENCE_REQUIRED":
+            pending.append(item)
+            continue
+        try:
+            options = field_choices(bank, scope, task, item.field).options
+        except BankingError:
+            options = []
+        pending.append(item.model_copy(update={"options": options}))
+    return pending
 
 
 def advertised_option(scope, task, field, value, *, refresh=False):
