@@ -55,8 +55,10 @@ class TransferFields(Contract):
     )
     recipient: Text | None = Field(
         default=None,
-        description="Identifying recipient or destination. Include the destination type qualifier with the name "
-        "when the request specifies a card or account; do not move that qualifier into transfer_method. "
+        description="Complete identifying destination phrase, including any explicitly stated card or account qualifier. "
+        "For «به کارت علی رضایی» use «کارت علی رضایی»; for «به حساب علی رضایی» use «حساب علی رضایی». "
+        "Never reduce a qualified destination to a bare name, even if transfer_method is known. "
+        "Do not infer transfer_method from destination wording. "
         "Preserve exact canonical recipient or destination IDs and historical references. Use the user's name wording "
         "when several recipients may match. For a bound registration interaction, "
         "use only the selected recipient value with task_id. During DESTINATION_REGISTRATION_CONSENT, use "
