@@ -16,6 +16,8 @@ const failedAttempts = new Map();
 const loanInquiryResults = new Map();
 const inquiryAnchors = new Map();
 const openBalanceDetails = new Set();
+const balanceHistory = new Map();
+const balanceAnchors = new Map();
 const sections = new Map();
 let busy = false;
 let ready = false;
@@ -259,6 +261,41 @@ function balanceDisclosure(result, key) {
   return disclosure;
 }
 
+function validBalance(result) {
+  return result?.kind === "balance" && ["TOTAL", "LIST"].includes(result.query_type)
+    && Array.isArray(result.items) && result.items.length > 0
+    && result.items.every((item) => typeof item?.label === "string" && Number.isSafeInteger(item.balance_rial));
+}
+
+function renderBalanceDetails(record) {
+  const anchor = balanceAnchors.get(record.message_id);
+  if (!anchor) return;
+  const projected = Array.isArray(record.balance_inquiries) ? record.balance_inquiries.filter(validBalance) : [];
+  const results = projected.length ? projected : (balanceHistory.get(record.request_id) || []);
+  anchor.replaceChildren(...results.map((result, index) => balanceDisclosure(result, record.message_id + ":" + index)));
+}
+
+function recoverBalanceHistory(records) {
+  if (!Array.isArray(records)) return;
+  const committed = new Set(session.chat.filter((record) => record.role === "assistant").map((record) => record.request_id));
+  const next = new Map();
+  for (const record of records) {
+    if (record.session_id !== session.session_id || !committed.has(record.request_id)
+        || record.call_status !== "PROCESSED" || record.result?.status !== "COMPLETED") continue;
+    const result = record.result.data;
+    const balance = validBalance(result) ? result : result?.balance;
+    if (!validBalance(balance)) continue;
+    if (!next.has(record.request_id)) next.set(record.request_id, []);
+    next.get(record.request_id).push(balance);
+  }
+  balanceHistory.clear();
+  for (const [key, values] of next) balanceHistory.set(key, values);
+  for (const record of session.chat) {
+    if (record.role === "assistant" && !(Array.isArray(record.balance_inquiries)
+        && record.balance_inquiries.some(validBalance))) renderBalanceDetails(record);
+  }
+}
+
 function renderState() {
   if (!session) return;
   data("current", session.state);
@@ -270,6 +307,7 @@ function renderState() {
   }
   const tasks = new Map(session.state.tasks.map((task) => [task.task_id, task]));
   inquiryAnchors.clear();
+  balanceAnchors.clear();
   log.replaceChildren();
   const committedRequests = new Set(session.chat.map((record) => record.request_id));
   for (const requestId of committedRequests) failedAttempts.delete(requestId);
@@ -307,13 +345,10 @@ function renderState() {
       row.append(anchor);
       inquiryAnchors.set(record.message_id, anchor);
       renderLoanInquiryDetails(record.message_id);
-      if (Array.isArray(record.balance_inquiries)) {
-        for (const [index, result] of record.balance_inquiries.entries()) {
-          if (Array.isArray(result.items) && result.items.length) {
-            row.append(balanceDisclosure(result, record.message_id + ":" + index));
-          }
-        }
-      }
+      const balanceAnchor = node("div", null, "balance-details");
+      row.append(balanceAnchor);
+      balanceAnchors.set(record.message_id, balanceAnchor);
+      renderBalanceDetails(record);
       if (Array.isArray(record.banking_details)) {
         for (const result of record.banking_details) {
           row.append(studioViews.bankingDetailsRows(result));
@@ -504,6 +539,7 @@ async function renderInspection(requestId = null) {
   } else {
     inspection = await api("trace");
   }
+  recoverBalanceHistory(inspection.stored_tools_history);
   const trace = inspection.trace;
   const messageId = trace?.response?.assistant_message_id;
   if (messageId && inquiryAnchors.has(messageId)) {
@@ -721,6 +757,8 @@ reset.addEventListener("click", () => perform(async () => {
   exportError.hidden = true;
   loanInquiryResults.clear();
   openBalanceDetails.clear();
+  balanceHistory.clear();
+  balanceAnchors.clear();
   renderState();
   await Promise.all([renderInspection(), refreshBank()]);
   return "Conversation reset. Synthetic banking data retained.";
