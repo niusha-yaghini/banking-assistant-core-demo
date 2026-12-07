@@ -26,6 +26,7 @@ from .state import (
     EDITABLE_PARAMETERS, BalanceTaskData, DestinationCollection, FieldEvidence, InstallmentTaskData, LoanInquiryTaskData,
     PendingInput, TaskState, TaskStatus, TransactionInquiryTaskData, TransferTaskData, BankingDetailsTaskData,
 )
+from .state_revision import merge_parameter_delta
 from .task_alternatives import (
     RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options, transaction_scope_options,
 )
@@ -145,9 +146,7 @@ class _BankingWorkflow:
         return self._merge(task, changes)
 
     def _merge(self, task: TaskState, changes: dict) -> TaskState:
-        changed = {field: value for field, value in changes.items() if getattr(task.data, field) != value}
-        derived = {item: None for field in changed for item in self.derived_by_field.get(field, ())}
-        data = task.data.model_copy(update={**changed, **derived})
+        data = merge_parameter_delta(task, changes, self.derived_by_field)
         return task.model_copy(update={
             "data": data, "status": TaskStatus.COLLECTING_INFORMATION,
             "pending_inputs": [item.model_copy(update={"requires_explicit_replacement": True})

@@ -12,9 +12,9 @@ from .banking import ExecutionStatus
 from .contracts import BankingTool, Contract, Identifier, Text
 from .intelligence import LLMMessage, ToolDefinition
 from .state import EDITABLE_PARAMETERS, SessionState, TaskRevision, TaskStatus
-from .task_alternatives import TaskAlternatives
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_manager import EDITABLE
+from .task_alternatives import focused_pending_input, visible_pending_options
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
 from .transaction_history import TransactionInquiryResultData
 from .banking_details import BankingDetailsResultData
@@ -115,7 +115,6 @@ class ContextTask(Contract):
     collected_fields: dict[Identifier, Text | int]
     pending_candidates: dict[Identifier, Text | int] = Field(default_factory=dict)
     state_changes: list[ContextStateChange] = Field(default_factory=list)
-    alternatives: dict[Identifier, TaskAlternatives] = Field(default_factory=dict)
     business_error: Identifier | None = None
     condition: dict[Identifier, JsonValue] = Field(default_factory=dict)
     pending_inputs: list[ContextPendingInput] = Field(default_factory=list)
@@ -129,8 +128,16 @@ class SelectedInteraction(Contract):
     task_tool: BankingTool | None = None
 
 
+class ContextChoice(Contract):
+    label: Text
+    value: Text
+
+
 class ContextFocus(Contract):
     task_id: Identifier
+    awaiting_field: Identifier
+    choices: list[ContextChoice] = Field(default_factory=list)
+    choice_count: int = 0
 
 
 class ContextUnresolvedOperation(Contract):
@@ -158,7 +165,7 @@ class ContextToolOutcome(Contract):
     error_code: Identifier | None = None
 
 
-def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime, *, alternatives=None, history=()) -> ContextState:
+def project_state(state: SessionState, interaction: SelectedInteraction | None, now: datetime, *, history=()) -> ContextState:
     eligible = {task.task_id: task for task in state.tasks if task.status in EDITABLE and task.execution is None}
     tasks = []
     for task in eligible.values():
@@ -185,7 +192,7 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
             task_id=task.task_id, tool=task.tool, revision=task.revision, status=task.status, eligible_tools=tools,
             collected_fields=collected,
             pending_candidates=candidates, state_changes=changes,
-            alternatives=(alternatives or {}).get(task.task_id, {}), business_error=task.business_error,
+            business_error=task.business_error,
             condition=({
                 "source": task.condition.source_label, "operator": task.condition.predicate.operator,
                 "threshold_rial": task.condition.predicate.threshold_rial, "met": task.condition.met,
@@ -197,7 +204,11 @@ def project_state(state: SessionState, interaction: SelectedInteraction | None, 
         ))
     focus = state.focus
     if focus is not None and focus.task_id in eligible:
-        focus = ContextFocus(task_id=focus.task_id)
+        _, pending = focused_pending_input(state)
+        focus = ContextFocus(task_id=focus.task_id, awaiting_field=focus.awaiting_field,
+                             choices=[ContextChoice(label=o.label, value=o.value)
+                                      for o in visible_pending_options(pending)],
+                             choice_count=len(pending.options) if pending else 0)
     else:
         focus = None
     if interaction is not None:
@@ -301,17 +312,7 @@ class AgentContext(Contract):
         excluded = {"experiment"} if profile.transmits_history else {"experiment", "tools_history"}
         projection = self.model_dump(mode="json", exclude=excluded)
         for task in projection["state"]["tasks"]:
-            parameters = task["collected_fields"] | task["pending_candidates"]
-            for name, alternatives in list(task["alternatives"].items()):
-                if alternatives["current"] in (None, parameters.get(name)):
-                    del alternatives["current"]
-                for option in alternatives["options"]:
-                    option.pop("task_id", None)
-                if not alternatives["options"]:
-                    del alternatives["options"]
-                if not alternatives:
-                    del task["alternatives"][name]
-            for field in ("collected_fields", "pending_candidates", "pending_inputs", "state_changes", "alternatives",
+            for field in ("collected_fields", "pending_candidates", "pending_inputs", "state_changes",
                           "business_error", "condition"):
                 if not task[field]:
                     del task[field]

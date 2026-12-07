@@ -6,12 +6,13 @@ from typing import get_args
 from .amount_normalization import normalize_amount, scale_options
 from .banking import BankingError, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type
 from .banking_models import Card, InternalDestination
+from .destination_collection import contains_private_destination_number
 from .contracts import BalanceQuery, BalanceScope, Contract, InstallmentStatus, LoanQuery, ResponseOption, Text
 from .reference_resolution import (
     generic_source_type, loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
     scoped_installment_candidates, source_candidates,
 )
-from .state import EDITABLE_PARAMETERS, PendingInput, TransferTaskData
+from .state import EDITABLE_PARAMETERS, PendingInput, TaskStatus, TransferTaskData
 from .transfer_method_evidence import METHOD_LABELS
 from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQuery, is_directional_report
 from .banking_details import DETAIL_LABELS, default_details_scope
@@ -22,7 +23,7 @@ class TaskAlternatives(Contract):
     options: list[ResponseOption]
 
 
-active_alternatives = ContextVar("v2_task_alternatives", default=None)
+active_pending_choices = ContextVar("v2_pending_choices", default=None)
 
 RECOVERABLE_FIELDS = {
     "TRANSFER_LIMIT": ("amount", "transfer_method"),
@@ -59,16 +60,46 @@ def correction_input(task, code):
     return PendingInput(field="clarify", reason="BUSINESS_CORRECTION", options=options) if options else None
 
 
-def task_alternatives(bank, scope, task):
-    fields = {}
-    for field in EDITABLE_PARAMETERS[task.tool]:
-        try:
-            choices = field_alternatives(bank, scope, task, field)
-        except BankingError:
-            continue
-        if choices.options or choices.current is not None:
-            fields[field] = choices
-    return fields
+MODEL_CHOICE_LIMIT = 12
+
+
+def focused_pending_input(state):
+    focus = state.focus
+    if focus is None:
+        return None, None
+    task = next((item for item in state.tasks if item.task_id == focus.task_id
+                 and item.revision == focus.task_revision and item.execution is None
+                 and item.status == TaskStatus.COLLECTING_INFORMATION), None)
+    if task is None:
+        return None, None
+    pending = next((item for item in task.pending_inputs if item.field == focus.awaiting_field), None)
+    return task, pending
+
+
+def visible_pending_options(pending):
+    if pending is None:
+        return []
+    visible = []
+    for option in pending.options[:MODEL_CHOICE_LIMIT]:
+        # Do not shift positional references by dropping a private entry in the middle.
+        if contains_private_destination_number(option.value) or contains_private_destination_number(option.label):
+            break
+        visible.append(option)
+    return visible
+
+
+def pending_choice_index(state):
+    """Index only model-visible choices already presented at the focused revision.
+
+    No enumeration of unrelated fields or banking calls at inference time.
+    The index is request-local and never serialized to the model.
+    """
+    task, pending = focused_pending_input(state)
+    options = visible_pending_options(pending)
+    if task is None or pending is None or pending.field not in EDITABLE_PARAMETERS[task.tool] or not options:
+        return {}
+    return {task.task_id: {pending.field: TaskAlternatives(
+        current=getattr(task.data, pending.field), options=options)}}
 
 
 def _funding_with_available_balance(bank, scope, task, candidates):
@@ -261,12 +292,15 @@ def field_alternatives(bank, scope, task, field):
 
 
 def advertised_option(scope, task, field, value, *, refresh=False):
-    active = active_alternatives.get()
+    active = active_pending_choices.get()
     if active is None or scope != active[0] or task is None:
         return False
     options = active[1].get(task.task_id, {}).get(field)
     if options is None or all(item.value != value for item in options.options):
         return False
-    return not refresh or any(
-        item.value == value for item in field_alternatives(active[2], scope, task, field).options
-    )
+    if not refresh:
+        return True
+    try:
+        return any(item.value == value for item in field_alternatives(active[2], scope, task, field).options)
+    except BankingError:
+        return False

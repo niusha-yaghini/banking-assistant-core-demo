@@ -25,8 +25,8 @@ from .reference_resolution import recipient_candidates, reference_options, sourc
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION, SYSTEM_PROMPT
-from .task_alternatives import RECOVERABLE_FIELDS, active_alternatives, correction_input, task_alternatives
-from .task_manager import EDITABLE, apply_transition, error, preflight, replace_task, with_task
+from .task_alternatives import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
+from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .tool_composition import build_tool_registry
 from .tools import BalanceResultData, ConversationType, MoneyTransferInput, TaskActionResultData, ToolResult, ToolResultData, ToolResultStatus
 from .workflows import VerifiedApproval, WorkflowResult
@@ -103,16 +103,13 @@ class AgentRuntime:
             try:
                 chat, history = self.stores.history(context)
                 references = recent_references(state, self.bank, context) if state is not None else ()
-                alternatives = {
-                    task.task_id: task_alternatives(self.bank, context, task)
-                    for task in state.tasks if task.status in EDITABLE and task.execution is None
-                } if state is not None else {}
+                choices = pending_choice_index(state) if state is not None else {}
                 token = active_references.set((context, references, self.bank))
-                choices_token = active_alternatives.set((context, alternatives, self.bank))
+                choices_token = active_pending_choices.set((context, choices, self.bank))
                 try:
                     return self._turn(request, state, presentation, trace, chat, history)
                 finally:
-                    active_alternatives.reset(choices_token)
+                    active_pending_choices.reset(choices_token)
                     active_references.reset(token)
             finally:
                 trace.stages["runtime_duration_ms"] = (perf_counter() - started) * 1000
@@ -555,10 +552,8 @@ class AgentRuntime:
         return reference_options(candidates, group_funding=task.tool == "installment_payment")
 
     def _context(self, request, state, chat, history, *, presentation=None):
-        alternatives = active_alternatives.get()
         projection_state = project_state(
             state, self.interaction_context() if self.interaction_context is not None else None, self.clock(),
-            alternatives=alternatives[1] if alternatives and alternatives[0] == request.context else None,
             history=history,
         )
         try:
