@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 _FUNDING_REFERENCE = (
     "Identifying funding account or card. Keep meaningful qualifiers, exact IDs, and masked references. "
-    "Drop only non-identifying grammar. The backend resolves identity."
+    "Drop only non-identifying grammar. For an explicit reference to a prior resource, copy the exact value or unique linked_resource ID from recent_references; resolve the intended recent topic before filtering by type. Omit if ambiguous. The backend resolves identity."
 )
 
 

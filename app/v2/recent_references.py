@@ -31,6 +31,7 @@ class RecentReference:
     task_status: str
     value_status: str
     parent: str | None = None
+    linked_resource: str | None = None
 
     def model_view(self, index):
         item = {"type": self.kind, "value": self.model_value(index), "label": self.label,
@@ -38,6 +39,8 @@ class RecentReference:
                 "task_status": self.task_status, "value_status": self.value_status}
         if self.parent:
             item["loan"] = self.parent
+        if self.linked_resource:
+            item["linked_resource"] = self.linked_resource
         return item
 
     def model_value(self, index):
@@ -106,16 +109,15 @@ def recent_references(state, bank, scope):
         return cache[key]
 
     found = []
-    group_number = 0
+    groups = {}
     for task in reversed(state.tasks[-HISTORY_LIMIT:]):
         if (task.status not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED}
                 or not _scoped_task(task, scope) or not task.state_changes):
             continue
         data = task.data
         latest = task.latest_field_changes()
-        group_number += 1
-        group = f"history_{group_number}"
         terminal_turn = task.state_changes[-1].request_id
+        group = groups.setdefault(terminal_turn, f"history_{len(groups) + 1}")
         items = []
 
         def accepted(field):
@@ -127,7 +129,7 @@ def recent_references(state, bank, scope):
                 return None
             return change
 
-        def add(kind, value, label, role, field, parent=None, *, validated=False):
+        def add(kind, value, label, role, field, parent=None, *, validated=False, linked_resource=None):
             if not value:
                 return
             change = accepted(field)
@@ -140,7 +142,7 @@ def recent_references(state, bank, scope):
                 return
             status = "VALIDATED" if validated else change.status
             items.append(RecentReference(kind, value, label, role, task.tool, terminal_turn,
-                                         group, str(task.status), status, parent))
+                                         group, str(task.status), status, parent, linked_resource))
 
         def funding(raw, field, kind="funding", *, validated=False):
             if not raw or (not validated and accepted(field) is None):
@@ -148,7 +150,11 @@ def recent_references(state, bank, scope):
             target = _unique(raw, candidates(kind), source_type=None if kind == "funding" else kind)
             if target is not None:
                 actual_kind = "card" if isinstance(target.record, Card) else "account"
-                add(actual_kind, target.identifier, target.label, "source", field, validated=validated)
+                counterparts = [item.identifier for item in candidates("account" if actual_kind == "card" else "card")
+                                if item.selectable and item.record.account_id == target.record.account_id]
+                linked = counterparts[0] if len(counterparts) == 1 else None
+                add(actual_kind, target.identifier, target.label, "source", field, validated=validated,
+                    linked_resource=linked)
 
         if task.tool in {"balance", "transaction_inquiry", "banking_details"}:
             if task.status == TaskStatus.COMPLETED:
