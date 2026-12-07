@@ -7,7 +7,7 @@ from .amount_normalization import normalize_amount, scale_options
 from .banking import BankingError, TransferExecutionArguments, transfer_destination_compatible, transfer_source_type
 from .banking_models import Card, InternalDestination
 from .destination_collection import contains_private_destination_number
-from .contracts import BalanceQuery, BalanceScope, Contract, InstallmentStatus, LoanQuery, ResponseOption, Text
+from .contracts import BalanceQuery, BalanceScope, Contract, InstallmentStatus, LoanQuery, ResponseOption
 from .reference_resolution import (
     generic_source_type, loan_candidates, loan_references, matching_references, recipient_candidates, reference_options,
     scoped_installment_candidates, source_candidates,
@@ -19,8 +19,9 @@ from .transaction_history import ALL_TRANSACTIONS, PERIOD_LABELS, TransactionQue
 from .banking_details import DETAIL_LABELS, default_details_scope
 
 
-class TaskAlternatives(Contract):
-    current: Text | int | None = None
+class TaskChoices(Contract):
+    """Transient options for a single active question; never a state field."""
+
     options: list[ResponseOption]
 
 
@@ -97,8 +98,7 @@ def pending_choice_index(state):
     options = visible_pending_options(pending)
     if task is None or pending is None or pending.field not in EDITABLE_PARAMETERS[task.tool] or not options:
         return {}
-    return {task.task_id: {pending.field: TaskAlternatives(
-        current=getattr(task.active_data(), pending.field), options=options)}}
+    return {task.task_id: {pending.field: TaskChoices(options=options)}}
 
 
 def _funding_with_available_balance(bank, scope, task, candidates):
@@ -151,7 +151,7 @@ def _funding_with_available_balance(bank, scope, task, candidates):
 
 
 def transaction_scope_options(bank, scope, data, *, kind=None):
-    """Use the same scoped choices for workflow clarification and alternatives."""
+    """Use the same scoped choices for workflow clarification and current choices."""
     directional = is_directional_report(data.query_type, data.direction)
     if kind is None:
         kind = data.source_type if data.source_type in {"card", "account"} else None
@@ -162,7 +162,7 @@ def transaction_scope_options(bank, scope, data, *, kind=None):
     return [*options, ResponseOption(label=label, value=ALL_TRANSACTIONS)]
 
 
-def field_alternatives(bank, scope, task, field):
+def field_choices(bank, scope, task, field):
     data = task.active_data()
     value = getattr(data, field)
     if task.tool == "transaction_inquiry" and field == "query_type" and value is None:
@@ -171,7 +171,7 @@ def field_alternatives(bank, scope, task, field):
                                   option.value == "DECLINE_INQUIRY" for option in pending.options
                               )), None)
         if intent_choice is not None:
-            return TaskAlternatives(current=value, options=intent_choice.options)
+            return TaskChoices(options=intent_choice.options)
     group_funding = task.tool == "installment_payment" and field == "source_reference"
     candidates = None
     options = []
@@ -184,20 +184,20 @@ def field_alternatives(bank, scope, task, field):
             if any(item.reason == "DETAILS_LINKED_CARD_REQUIRED" for item in task.pending_inputs):
                 candidates = [item for item in candidates if item.record.account_id == data.resolved_account_id]
             options = reference_options(candidates)
-            return TaskAlternatives(current=value, options=[item for item in options if item.value != value])
+            return TaskChoices(options=[item for item in options if item.value != value])
         labels = DETAIL_LABELS if field == "query_type" else {"card": "کارت", "account": "حساب"} if field == "source_type" else {}
-        return TaskAlternatives(current=value, options=[ResponseOption(label=label, value=key)
+        return TaskChoices(options=[ResponseOption(label=label, value=key)
                                                         for key, label in labels.items() if key != value])
     if field in {"source", "source_reference"}:
         balance = task.tool == "balance"
         if task.tool == "transaction_inquiry":
             options = transaction_scope_options(bank, scope, data)
-            return TaskAlternatives(current=value, options=[item for item in options if item.value != value])
+            return TaskChoices(options=[item for item in options if item.value != value])
         if balance and data.query_type in {"TOTAL", "LIST"}:
-            return TaskAlternatives(current=value, options=[])
+            return TaskChoices(options=[])
         method = data.transfer_method if field == "source" else None
         if field == "source" and method is None:
-            return TaskAlternatives(current=value, options=[])
+            return TaskChoices(options=[])
         kind = transfer_source_type(method) if method else getattr(data, "source_type", None)
         candidates = source_candidates(bank, scope, kind, balance_lookup=balance, linked_cards=not balance)
     elif field == "period" and task.tool == "transaction_inquiry":
@@ -217,7 +217,7 @@ def field_alternatives(bank, scope, task, field):
         if any(item.field == field and item.reason == "AMBIGUOUS_REFERENCE" for item in task.pending_inputs):
             matches = matching_references(value, candidates, qualified_recipient=True) if value else {}
             owners = {item.record.recipient_id for item, _ in matches.values()}
-            return TaskAlternatives(current=value, options=reference_options([
+            return TaskChoices(options=reference_options([
                 item for item in candidates if item.registered_destination is None and item.identifier in owners
             ]))
         if data.transfer_method:
@@ -252,7 +252,7 @@ def field_alternatives(bank, scope, task, field):
                     continue
             options.append(ResponseOption(label=label, value=method))
         if correcting_method:
-            return TaskAlternatives(current=value, options=options)
+            return TaskChoices(options=options)
     else:
         enum = {
             "query_type": (TransactionQuery if task.tool == "transaction_inquiry" else
@@ -268,7 +268,7 @@ def field_alternatives(bank, scope, task, field):
                 "direction": {"CREDIT": "واریزی‌ها", "DEBIT": "برداشت‌ها", "ALL": "همه تراکنش‌ها"},
                 "date_calendar": {"PERSIAN": "شمسی", "GREGORIAN": "میلادی"},
             }.get(field, {})
-            return TaskAlternatives(current=value, options=[ResponseOption(label=label, value=key)
+            return TaskChoices(options=[ResponseOption(label=label, value=key)
                                                             for key, label in labels.items() if key != value])
         if enum and (field != "installment_status" or data.query_type in {"LIST_INSTALLMENTS", "COUNT_INSTALLMENTS"}):
             options = [ResponseOption(label=item, value=item) for item in get_args(enum)
@@ -292,7 +292,7 @@ def field_alternatives(bank, scope, task, field):
         if field == "source" or group_funding:
             candidates = _funding_with_available_balance(bank, scope, task, candidates)
         options = reference_options(candidates, group_funding=group_funding)
-    return TaskAlternatives(current=value, options=[option for option in options if option.value != value])
+    return TaskChoices(options=[option for option in options if option.value != value])
 
 
 def advertised_option(scope, task, field, value, *, refresh=False):
@@ -305,6 +305,6 @@ def advertised_option(scope, task, field, value, *, refresh=False):
     if not refresh:
         return True
     try:
-        return any(item.value == value for item in field_alternatives(active[2], scope, task, field).options)
+        return any(item.value == value for item in field_choices(active[2], scope, task, field).options)
     except BankingError:
         return False

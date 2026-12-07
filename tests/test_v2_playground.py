@@ -1,4 +1,4 @@
-﻿"""Source-only integration cases for the isolated synthetic V2 Playground."""
+"""Source-only integration cases for the isolated synthetic V2 Playground."""
 
 import json
 from uuid import uuid4
@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, ollama
+from app import main
 from app.v2.banking_fixtures import (
     ALI, HOUSING_INSTALLMENT, HOUSING_LOAN, MAIN_ACCOUNT, MAIN_CARD, MARRIAGE_INSTALLMENT, MARRIAGE_LOAN,
     PRIMARY_CUSTOMER, SALARY_ACCOUNT, SALARY_CARD, SAVINGS_ACCOUNT, SAVINGS_CARD, SECOND_CUSTOMER,
@@ -66,9 +66,8 @@ class Script:
 
 
 def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scenario.NORMAL, model=None,
-               base_url=None, input_profile="full", max_tokens=None, v1_max_tokens=None, num_ctx=None):
-    settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower(),
-                "LLM_PROVIDER": "ollama", "LLM_MODEL": "qwen3:1.7b"}
+               base_url=None, input_profile="full", max_tokens=None, num_ctx=None):
+    settings = {"NIUSHA_V2_ENABLED": str(enabled).lower(), "NIUSHA_V2_CAPTURE": str(capture).lower()}
     if model is not None:
         settings["NIUSHA_V2_MODEL"] = model
     if input_profile is not None:
@@ -77,13 +76,9 @@ def client_for(monkeypatch, script, *, enabled=True, capture=True, scenario=Scen
         settings["NIUSHA_V2_MAX_TOKENS"] = max_tokens
     if num_ctx is not None:
         settings["NIUSHA_V2_NUM_CTX"] = num_ctx
-    if v1_max_tokens is not None:
-        settings["LLM_MAX_TOKENS"] = v1_max_tokens
     if base_url is not None:
         settings["NIUSHA_V2_BASE_URL"] = base_url
-        settings["LLM_BASE_URL"] = "http://127.0.0.1:11435"
     monkeypatch.setattr(main, "read_environment", lambda: settings)
-    monkeypatch.setattr(ollama, "read_environment", lambda _path=None: settings)
     monkeypatch.setattr(main, "V2Playground",
                         lambda provider, **kwargs: Playground(provider, scenario=scenario, **kwargs))
     app = main.create_app(v2_transport=script.transport())
@@ -324,10 +319,9 @@ def test_structural_and_semantic_rejections_keep_backend_response_policy(monkeyp
 
 
 @pytest.mark.parametrize("model", [None, "qwen2.5:14b-instruct"])
-def test_v2_model_selection_is_independent_of_v1(monkeypatch, model):
+def test_v2_model_selection(monkeypatch, model):
     script = Script()
     with client_for(monkeypatch, script, model=model) as client:
-        assert main.load_config().model == "qwen3:1.7b"
         boot(client)
         turn = send(client, script, "سلام", "سلام")
         expected = model or DEFAULT_MODEL
@@ -341,8 +335,7 @@ def test_v2_model_selection_is_independent_of_v1(monkeypatch, model):
 @pytest.mark.parametrize(("configured", "expected"), [(None, 512), ("768", 768)])
 def test_v2_output_budget_configuration_and_serialization(monkeypatch, configured, expected):
     script = Script()
-    with client_for(monkeypatch, script, capture=False, max_tokens=configured, v1_max_tokens="640") as client:
-        assert main.load_config().max_tokens == 640
+    with client_for(monkeypatch, script, capture=False, max_tokens=configured) as client:
         boot(client)
         assert client.get("/api/v2/configuration").json()["settings"]["max_output_tokens"] == expected
         send(client, script, "سلام", "سلام")
@@ -353,11 +346,9 @@ def test_v2_output_budget_configuration_and_serialization(monkeypatch, configure
 
 
 @pytest.mark.parametrize("configured", ["", "0", "-1", "5.12", "1e3", "2147483648", "invalid"])
-def test_invalid_v2_output_budget_blocks_v2_only(monkeypatch, configured):
+def test_invalid_v2_output_budget_blocks_readiness(monkeypatch, configured):
     script = Script()
-    with client_for(monkeypatch, script, max_tokens=configured, v1_max_tokens="640") as client:
-        assert client.post("/api/sessions").status_code == 201
-        assert main.load_config().max_tokens == 640
+    with client_for(monkeypatch, script, max_tokens=configured) as client:
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_max_tokens"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MAX_TOKENS"
         assert not script.requests
@@ -367,7 +358,6 @@ def test_invalid_v2_output_budget_blocks_v2_only(monkeypatch, configured):
 def test_v2_context_window_configuration_and_serialization(monkeypatch, configured, expected):
     script = Script()
     with client_for(monkeypatch, script, capture=False, num_ctx=configured) as client:
-        assert main.load_config().num_ctx == 4096
         boot(client)
         config = client.get("/api/v2/configuration").json()["settings"]
         assert config["num_ctx"] == expected and config["max_output_tokens"] == 512
@@ -381,32 +371,29 @@ def test_v2_context_window_configuration_and_serialization(monkeypatch, configur
     ("", None), ("0", None), ("-1", None), ("6.5", None), ("8e3", None),
     ("invalid", None), ("512", None), ("513", "1024"), (None, "4096"),
 ])
-def test_invalid_v2_context_window_blocks_only_v2(monkeypatch, num_ctx, max_tokens):
+def test_invalid_v2_context_window_blocks_readiness(monkeypatch, num_ctx, max_tokens):
     script = Script()
     with client_for(monkeypatch, script, num_ctx=num_ctx, max_tokens=max_tokens) as client:
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_num_ctx"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_NUM_CTX"
-        assert client.post("/api/sessions").status_code == 201
-        assert main.load_config().num_ctx == 4096 and not script.requests
+        assert not script.requests
 
 
-def test_invalid_v2_model_leaves_v1_available(monkeypatch):
+def test_invalid_v2_model_blocks_readiness(monkeypatch):
     script = Script()
     with client_for(monkeypatch, script, model="") as client:
-        assert client.post("/api/sessions").status_code == 201
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_model"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_MODEL"
         assert not script.requests
 
 
-def test_hazm_initialization_failure_leaves_v1_available(monkeypatch):
+def test_hazm_initialization_failure_blocks_readiness(monkeypatch):
     def unavailable():
         raise PersianTextUnavailable("private initialization detail")
 
     monkeypatch.setattr("app.v2.playground.load_persian_text", unavailable)
     script = Script()
     with client_for(monkeypatch, script) as client:
-        assert client.post("/api/sessions").status_code == 201
         assert client.get("/api/v2/readiness").json() == {"status": "persian_text_unavailable"}
         assert client.post("/api/v2/session").json()["detail"] == "V2_PERSIAN_TEXT_UNAVAILABLE"
         assert not script.requests
@@ -414,19 +401,17 @@ def test_hazm_initialization_failure_leaves_v1_available(monkeypatch):
 
 def test_disabled_v2_does_not_initialize_hazm(monkeypatch):
     def unexpected():
-        pytest.fail("V1 must not initialize V2 linguistic resources")
+        pytest.fail("Disabled Playground must not initialize linguistic resources")
 
     monkeypatch.setattr("app.v2.playground.load_persian_text", unexpected)
     with client_for(monkeypatch, Script(), enabled=False) as client:
-        assert client.post("/api/sessions").status_code == 201
         assert client.get("/api/v2/readiness").json() == {"status": "disabled"}
 
 
-def test_remote_v2_origin_is_independent_of_v1_and_inbound_access(monkeypatch):
+def test_remote_v2_origin_is_independent_of_inbound_access(monkeypatch):
     script = Script()
     origin = "http://192.168.250.223:11434"
     with client_for(monkeypatch, script, model="qwen3.8:27b", base_url=origin) as client:
-        assert main.load_config().base_url == "http://127.0.0.1:11435"
         boot(client)
         config = client.get("/api/v2/configuration").json()
         assert config["connection_mode"] == "trusted_remote"
@@ -808,7 +793,7 @@ def prepare(client, script):
     return first, method, prepared
 
 
-def test_explicit_activation_v1_isolation_and_provider_lifespan(monkeypatch):
+def test_explicit_activation_and_provider_lifespan(monkeypatch):
     disabled = Script()
     with client_for(monkeypatch, disabled, enabled=False) as client:
         assert client.get("/").status_code == 200
@@ -820,12 +805,9 @@ def test_explicit_activation_v1_isolation_and_provider_lifespan(monkeypatch):
     script = Script()
     with client_for(monkeypatch, script) as client:
         assert not script.requests
-        v1 = client.post("/api/sessions")
-        assert v1.status_code == 201
-        v2 = boot(client)
+        boot(client)
         assert client.post("/api/v2/readiness").json()["status"] == "advertised_ready"
         assert len(script.requests) == 1
-        assert v2["session_id"] != v1.json()["session_id"]
         assert client.get("/api/v2/session", headers={"Origin": "https://example.invalid"}).status_code == 404
         assert client.get("/api/v2/session", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 404
     assert script.closed
@@ -2206,10 +2188,9 @@ def test_input_profiles_align_inspector_and_wire_without_removing_stored_history
         assert balance(client) == before
 
 
-def test_unsupported_input_profile_leaves_v1_available(monkeypatch):
+def test_unsupported_input_profile_blocks_readiness(monkeypatch):
     script = Script()
     with client_for(monkeypatch, script, input_profile="automatic") as client:
-        assert client.post("/api/sessions").status_code == 201
         assert client.get("/api/v2/readiness").json() == {"status": "invalid_input_profile"}
         assert client.post("/api/v2/readiness").json()["detail"] == "V2_INVALID_INPUT_PROFILE"
         assert not script.requests

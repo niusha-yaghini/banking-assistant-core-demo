@@ -1,1 +1,1 @@
-"""Niusha Planner context playground."""
+"""Niusha native-tool banking assistant."""

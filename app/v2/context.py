@@ -15,7 +15,7 @@ from .intelligence import LLMMessage, ToolDefinition
 from .state import EDITABLE_PARAMETERS, SessionState, TaskRevision, TaskStatus
 from .storage import ChatRecord, ToolHistoryRecord
 from .task_lifecycle import is_editable, current_confirmation, current_focus
-from .task_alternatives import focused_pending_input, visible_pending_options
+from .task_choices import focused_pending_input, visible_pending_options
 from .tools import BalanceResultData, LoanInquiryResultData, ToolResultStatus
 from .transaction_history import TransactionInquiryResultData
 from .banking_details import BankingDetailsResultData

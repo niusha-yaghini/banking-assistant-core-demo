@@ -1,4 +1,4 @@
-﻿"""Mock-only development regressions for V2 native Ollama transport."""
+"""Mock-only development regressions for V2 native Ollama transport."""
 
 import json
 
@@ -6,7 +6,6 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.ollama_prompts import P2_5_1
 from app.v2.banking_fixtures import MAIN_ACCOUNT, PRIMARY_CUSTOMER
 from app.v2.banking_simulator import BankingSimulator
 from app.v2.contracts import AgentRequest, RequestContext
@@ -245,7 +244,6 @@ def test_default_capture_is_disabled_and_text_cannot_be_a_native_call():
         result = provider.generate_with_capture(inference(), captured.__setitem__)
     assert result.answer == '{"name":"balance","arguments":{}}' and not result.tool_calls
     assert not captured and len(requests) == 2
-    assert SYSTEM_PROMPT != P2_5_1
 
 
 def test_runtime_order_trace_and_financial_gate():

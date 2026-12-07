@@ -87,7 +87,7 @@ def _public(value, *, trace=False):
 
 
 def _state_view(state):
-    """Diagnostic partition only: keep the legacy data shape during migration."""
+    """Expose canonical and derived diagnostic views of the authoritative typed task data."""
     if state is None:
         return None
     result = state.model_dump(mode="json")

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from secrets import compare_digest
 
-from app.amount_policy import UNITS, whole_amount_mention
+from .amount_policy import UNITS, whole_amount_mention
 
 from .amount_normalization import normalize_amount
 from .banking import BankingError, InstallmentExecutionArguments, TransferExecutionArguments, transfer_source_type
@@ -32,7 +32,7 @@ from .tools import (
     TransactionInquiryInput, BankingDetailsInput,
 )
 from .transfer_method_evidence import METHOD_LABELS, METHOD_REAFFIRMATION_REQUIRED
-from .task_alternatives import advertised_option, field_alternatives
+from .task_choices import advertised_option, field_choices
 from .trusted_selection import argument_equivalence, choice_is_current, selection_equivalence
 
 
@@ -429,7 +429,7 @@ def _stage_choice(request, arguments, task, chosen, bank):
     else:
         try:
             if any(item.field == field and item.reason == "ALTERNATIVE_SELECTION" for item in task.pending_inputs):
-                fresh = field_alternatives(bank, request.context, task, field).options
+                fresh = field_choices(bank, request.context, task, field).options
                 match = proposed == chosen.value and any(item.value == chosen.value for item in fresh)
                 method, reason = ("exact", "equivalent") if match else (None, "alternative_unavailable")
             else:

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from app.amount_policy import interpret_amount
+from .amount_policy import interpret_amount
 
 from .contracts import ResponseOption
 

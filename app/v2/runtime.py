@@ -25,7 +25,7 @@ from .reference_resolution import reference_options, source_candidates
 from .state import EDITABLE_PARAMETERS, BalanceTaskData, ConfirmationState, FieldEvidence, PendingInput, TaskState, TaskStatus as Status
 from .storage import ChatRecord, ToolCallStatus, ToolHistoryRecord, TraceRecord
 from .system_prompt import PROMPT_VERSION
-from .task_alternatives import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
+from .task_choices import RECOVERABLE_FIELDS, active_pending_choices, correction_input, pending_choice_index
 from .task_manager import apply_transition, error, preflight, replace_task, with_task
 from .task_lifecycle import current_confirmation, focus_for_question
 from .tool_composition import build_tool_registry

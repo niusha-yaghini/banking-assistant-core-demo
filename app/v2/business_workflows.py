@@ -32,8 +32,8 @@ from .state import (
 from .state_revision import (DEPENDENCIES, execution_view, merge_task_delta,
                              restore_canonical_parameters, suspend_parameters)
 from .task_lifecycle import is_editable
-from .task_alternatives import (
-    RECOVERABLE_FIELDS, correction_input, field_alternatives, field_choice_options, transaction_scope_options,
+from .task_choices import (
+    RECOVERABLE_FIELDS, correction_input, field_choices, field_choice_options, transaction_scope_options,
 )
 from .tools import (
     EDIT_FIELD_MENU, BalanceInput, BalanceItem, BalanceResultData, ConfirmationRequirement, InstallmentPaymentInput, InstallmentResultData,
@@ -180,7 +180,7 @@ class _BankingWorkflow:
         elif field == "amount" and field in RECOVERABLE_FIELDS.get(task.business_error, ()):
             options, reason = [], "REPLACEMENT_VALUE"
         else:
-            options = field_alternatives(self._bank, context.request, task, field).options
+            options = field_choices(self._bank, context.request, task, field).options
             reason = "ALTERNATIVE_SELECTION" if options else "NO_ELIGIBLE_ALTERNATIVE"
         pending = [PendingInput(field=field, reason=reason, options=options)]
         pending.extend(item for item in task.pending_inputs if item.field not in {field, "clarify"})

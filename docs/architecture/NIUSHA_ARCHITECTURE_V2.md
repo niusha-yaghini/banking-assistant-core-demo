@@ -1,5 +1,7 @@
 # Niusha — Agentic Banking Assistant Architecture V2
 
+> **Phase 8 update:** V1 coexistence in this historical baseline is superseded by the explicitly approved V1 retirement. V2 is the only active architecture; current setup and state redesign details are in README and the phase notes. Safety and ownership principles remain in force.
+
 **Architecture Specification | Revision 1.0 | 2026-12-02**  
 **Status:** Conceptual architecture agreed; implementation pending.  
 **Repository:** `banking-assistant-core`  

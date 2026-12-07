@@ -20,7 +20,7 @@ from app.v2.playground_evidence import (stage_playground_arguments, record_playg
 from app.v2.runtime import build_runtime
 from app.v2.state import PendingInput, SessionState, TaskFocus, TaskState, TaskStatus
 from app.v2.state_revision import merge_parameter_delta
-from app.v2.task_alternatives import pending_choice_index, MODEL_CHOICE_LIMIT
+from app.v2.task_choices import pending_choice_index, MODEL_CHOICE_LIMIT
 from app.v2.tools import MoneyTransferInput
 
 
@@ -130,7 +130,7 @@ def test_runtime_delta_and_history_preserve_other_parameters():
 
 
 def test_pending_choice_privacy_and_positional_order():
-    from app.v2.task_alternatives import visible_pending_options
+    from app.v2.task_choices import visible_pending_options
     first = ResponseOption(label='حساب حقوق',value='SYN-ACCOUNT-SALARY')
     private = ResponseOption(label='شماره کارت خصوصی',value='1234567812345678')
     last = ResponseOption(label='حساب اصلی',value='SYN-ACCOUNT-MAIN')

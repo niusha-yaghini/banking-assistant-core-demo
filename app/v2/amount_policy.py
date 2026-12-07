@@ -1,8 +1,32 @@
 """Minimal evidence-based amount interpretation for the playground."""
 
 import re
+from typing import Annotated, Literal
 
-from .contracts import TransferAmount
+from pydantic import AfterValidator, Field, StrictStr
+
+from .contracts import Contract
+
+
+def require_nonblank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Message must contain non-whitespace characters")
+    return value
+
+
+AmountText = Annotated[StrictStr, AfterValidator(require_nonblank)]
+
+
+class TransferAmount(Contract):
+    raw_text: AmountText
+    number_text: AmountText | None
+    digit: int | None
+    unit_text: AmountText | None
+    unit: Literal["rial", "toman"] | None
+    scale: Literal[1, 1000, 1000000] | None
+    normalized_amount: int | None = Field(gt=0)
+    amount_rial: int | None = Field(gt=0)
+    status: Literal["MENTIONED", "MISSING_NUMBER", "MISSING_UNIT", "AMBIGUOUS_SCALE", "RESOLVED", "INVALID"]
 
 
 UNITS = {"ریال": "rial", "تومان": "toman", "تومن": "toman"}
