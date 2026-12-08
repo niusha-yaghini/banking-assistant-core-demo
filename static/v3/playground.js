@@ -1,5 +1,5 @@
 'use strict';
-// M04: persistent chat, read-only synthetic bank and scoped graph events.
+// M05: persistent chat, scoped graph and read-only semantic query lab.
 const $ = id => document.getElementById(id);
 const statusNode=$('v3-status'), environmentNode=$('v3-environment'), feedbackNode=$('v3-feedback'), refreshButton=$('v3-refresh');
 const historyStatus=$('v3-history-status'), newChat=$('v3-new-chat'), chatList=$('v3-chat-list'), moreChats=$('v3-more-chats');
@@ -8,6 +8,8 @@ const composer=$('v3-message'), send=$('v3-send'), runStatus=$('v3-run-status'),
 let agentReady=false, bankingReady=false, runPending=false, watcher=null, pendingDraft=null, inspectedRun=null, exporting=false;
 const graph=window.NiushaGraph;
 const mockData=$('v3-mock-data'), mockStatus=$('v3-mock-status'), mockRefresh=$('v3-mock-refresh');
+const semanticLab=$('v3-semantic-lab'),semanticInput=$('v3-semantic-input'),semanticStatus=$('v3-semantic-status'),semanticJSON=$('v3-semantic-json');
+let semanticReady=false,semanticBusy=false,semanticSerial=0,semanticPage=null;
 const deleteChat=$('v3-delete-chat');
 const messageList=$('v3-message-list'), older=$('v3-older'), chatStatus=$('v3-chat-status');
 let active=null, conversations=[], nextCursor=null, olderCursor=null, generation=0, listGeneration=0, storageReady=false, sessionReady=false, busy=false;
@@ -34,13 +36,24 @@ function setControls() {
   for(const button of chatList.querySelectorAll('button'))button.disabled=busy;
   for(const button of messageList.querySelectorAll('.inspect-run-button'))button.disabled=busy||runPending;
   mockRefresh.disabled=!bankingReady||!active||!sessionReady;
+  semanticLab.hidden=!semanticReady;
+  const semanticDisabled=!semanticReady||!active||!sessionReady||busy||semanticBusy;
+  $('v3-semantic-query').disabled=semanticDisabled;
+  $('v3-semantic-catalog').disabled=semanticDisabled;
+  $('v3-semantic-next').disabled=semanticDisabled||!semanticPage;
+  semanticInput.disabled=!semanticReady||!active||!sessionReady;
   moreChats.hidden=!nextCursor;
   moreChats.disabled=!storageReady||busy;
   $('v3-export-run').disabled=exporting||busy||runPending||!sessionReady||!active||inspectedRun?.chatId!==active.conversation_id;
   $('v3-export-conversation').disabled=exporting||busy||runPending||!sessionReady||!active||!agentReady;
 }
 function closeWatch(){if(watcher){watcher.close();watcher=null;}}
+function resetSemantic(){
+  semanticSerial++;semanticBusy=false;semanticPage=null;
+  semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
+}
 function clearSelection(){
+  resetSemantic();
   closeWatch();runPending=false;inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
   generation++;listGeneration++;active=null;conversations=[];nextCursor=null;olderCursor=null;
@@ -136,7 +149,8 @@ async function loadBankData(id,current=generation){
 async function openChat(id,inspect=true){
   closeWatch();runPending=false;
   if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
-  if(active?.conversation_id!==id){composer.value='';pendingDraft=null;}
+  if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
+  resetSemantic();
   const current=++generation;
   active=null; rename.hidden=true; renderList();mockData.replaceChildren();mockStatus.textContent='Loading conversation…';
   $('v3-empty').hidden=true; $('v3-history').hidden=false; messageList.replaceChildren(); older.hidden=true; olderCursor=null;
@@ -165,8 +179,8 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
-    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
@@ -174,7 +188,7 @@ async function refreshHealth(){
       try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadChats();if(active)await openChat(active.conversation_id);else if(conversations.length)await openChat(conversations[0].conversation_id);}
       catch(error){sessionReady=false;showError(error);}
     }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
-  }catch{agentReady=false;bankingReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
+  }catch{agentReady=false;bankingReady=false;semanticReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
   finally{busy=false;refreshButton.disabled=false;setControls();}
 }
 newChat.addEventListener('click',async()=>{
@@ -286,6 +300,32 @@ composer.addEventListener('input',setControls);
 composer.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();submitMessage();}});
 send.addEventListener('click',submitMessage);
 mockRefresh.addEventListener('click',()=>{if(active&&bankingReady)void loadBankData(active.conversation_id);});
+async function semanticAction(mode){
+  if(!active||!semanticReady||!sessionReady||busy||semanticBusy)return;
+  const chat=active.conversation_id,current=generation,serial=++semanticSerial;
+  const path='/conversations/'+encodeURIComponent(chat)+'/semantic-banking';
+  const valid=()=>serial===semanticSerial&&current===generation&&active?.conversation_id===chat;
+  let args;
+  try{
+    args=mode==='next'&&semanticPage?{...semanticPage.args,cursor:semanticPage.cursor}:JSON.parse(semanticInput.value);
+    if(!args||typeof args!=='object'||Array.isArray(args))throw new Error('Invalid query');
+  }catch{semanticStatus.textContent='Invalid JSON object.';semanticPage=null;setControls();return;}
+  semanticBusy=true;semanticPage=null;setControls();semanticStatus.textContent='Reading synthetic data…';
+  try{
+    const result=mode==='catalog'?await api(path+'/catalog'+(args.entity?'?entity='+encodeURIComponent(args.entity):'')):
+      await api(path+'/query',json('POST',args));
+    if(!valid())return;
+    semanticJSON.textContent=JSON.stringify(result,null,2);
+    semanticStatus.textContent=mode==='catalog'?'Catalog version '+result.catalog_version:
+      result.count+' rows · '+result.page.total_matches+' matching · '+(result.coverage.complete?'snapshot':'partial coverage');
+    if(mode!=='catalog'&&result.page.next_cursor){const next={...args};delete next.cursor;semanticPage={args:next,cursor:result.page.next_cursor};}
+  }catch(error){if(valid()){semanticJSON.textContent='No result.';semanticStatus.textContent='Query rejected ('+(error.status??'network')+'). Check schema, scope or cursor.';}}
+  finally{if(valid()){semanticBusy=false;setControls();}}
+}
+semanticInput.addEventListener('input',()=>{resetSemantic();setControls();});
+$('v3-semantic-query').addEventListener('click',()=>void semanticAction('query'));
+$('v3-semantic-catalog').addEventListener('click',()=>void semanticAction('catalog'));
+$('v3-semantic-next').addEventListener('click',()=>{if(semanticPage)void semanticAction('next');});
 for(const button of document.querySelectorAll('[data-mobile-view]'))button.addEventListener('click',()=>{
   document.querySelector('.workspace').dataset.mobilePanel=button.dataset.mobileView;
   for(const item of document.querySelectorAll('[data-mobile-view]'))item.setAttribute('aria-pressed',String(item===button));

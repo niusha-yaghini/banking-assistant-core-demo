@@ -5,7 +5,7 @@ initial synthetic amounts but distinct, owner-bound opaque references.
 """
 from datetime import datetime, timezone, timedelta
 from hashlib import sha256
-from typing import Protocol
+from .ports import BankingReader
 from ..security.context import AccessDenied, SecurityContext
 from .contracts import validate_result
 
@@ -17,12 +17,6 @@ def authorize(context):
     context.require_access(context.scope, permissions=PERMISSION)
     if context.environment!='MOCK':
         raise AccessDenied('ACCESS_DENIED')
-
-
-class BankingReader(Protocol):
-    async def snapshot(self, context: SecurityContext) -> dict: ...
-    async def read(self, context: SecurityContext, entity: str, *, account_id: str | None = None,
-                   loan_id: str | None = None) -> dict: ...
 
 
 def make_snapshot(context, as_of):

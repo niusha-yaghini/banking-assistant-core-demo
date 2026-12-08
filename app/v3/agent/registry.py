@@ -27,8 +27,11 @@ class CapabilityRegistry(Mapping):
     def __len__(self): return len(self._items)
 
 
-def banking_registry(reader=None):
+def banking_registry(reader=None, *, service=None, settings=None):
     reader = reader or MockBankingReader()
+    from ..data_access.service import SemanticBankingService
+    from ..data_access.tools import semantic_capabilities
+    service = service or SemanticBankingService(reader, settings=settings)
     def handler(entity):
         async def read(context,args):
             return await reader.read(context,entity,**args.model_dump(exclude_none=True))
@@ -43,4 +46,5 @@ def banking_registry(reader=None):
         return {'banking_available':PERMISSION.issubset(context.permissions),'mode':'MOCK','read_only':True,'financial_execution':False}
     return CapabilityRegistry([Capability('available_capabilities','Read current supported synthetic capabilities',EmptyArguments,available,result_schema=CapabilityMetadata),
         *(Capability(name,description,model,handler(entity),permissions=PERMISSION, source='mock-banking-v1', result_schema=RESULT_MODELS[entity],
-                     reuse_seconds=30, trace_arguments=True) for name,description,entity,model in definitions)])
+                     reuse_seconds=30, trace_arguments=True) for name,description,entity,model in definitions),
+        *semantic_capabilities(service)])

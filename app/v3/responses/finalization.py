@@ -8,12 +8,14 @@ import json
 from copy import deepcopy
 from time import monotonic
 
-from .binding import BoundResponse, TextPart, _parse, render_response, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS
+from .binding import BoundResponse, TextPart, _parse, render_response, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS, row_fields, _QUERY_PAGE_FIELDS, _QUERY_PERIODS
 from ..security.synthetic_text import _decimal_text
+from ..data_access.catalog import BANK_DATA_SOURCES, QUERY_SOURCE
 from ..intelligence.provider import ProviderError
 from ..security.context import AccessDenied
 from ..observability.llm_capture import input_capture, output_capture
 from ..context.initial import context_bytes, PROMPT_VERSION
+from ..context.semantic import fit_previews
 
 REPAIRABLE = frozenset({'UNVERIFIED_NUMERIC_VALUE', 'INVALID_RESPONSE_BINDING',
                         'INVALID_RESPONSE_FORMAT', 'EMPTY_RESPONSE', 'RESPONSE_LENGTH_EXCEEDED',
@@ -61,7 +63,7 @@ def response_schema(observations, context, run):
     from ..banking.fixtures import PERMISSION
     ids = []
     for obs in observations.values():
-        if obs.source != 'mock-banking-v1':
+        if obs.source not in BANK_DATA_SOURCES:
             continue
         context.require_access(obs.scope, permissions=PERMISSION)
         if obs.scope != run.scope or obs.run_id != run.run_id:
@@ -72,19 +74,22 @@ def response_schema(observations, context, run):
     schema = BoundResponse.model_json_schema()
     definition = schema['$defs']['ValueReference']
     definition['properties']['observation_id'] = {'type':'string','enum':sorted(set(ids))}
-    row_fields = set()
+    allowed_fields = set()
     for obs in observations.values():
-        if obs.source == 'mock-banking-v1':
-            row_fields |= _ROW_FIELDS.get(obs.data.get('entity'), set())
-    fields = {'items','summary','coverage','count','as_of'} | _SUMMARY_FIELDS | _COVERAGE_FIELDS | row_fields
+        if obs.source in BANK_DATA_SOURCES:
+            allowed_fields |= row_fields(obs.data)
+    fields = {'items','summary','coverage','count','as_of'} | _SUMMARY_FIELDS | _COVERAGE_FIELDS | allowed_fields
+    if any(obs.source==QUERY_SOURCE for obs in observations.values()):
+        fields |= {'page'} | _QUERY_PAGE_FIELDS | _QUERY_PERIODS
     selection = schema['$defs']['RowSelection']['properties']
-    selection['fields']['items'] = {'type':'string','enum':sorted(row_fields)}
-    numeric = sorted(f for f in row_fields if f.endswith(('_rial','_toman')))
+    selection['fields']['items'] = {'type':'string','enum':sorted(allowed_fields)}
+    legacy_fields=set().union(*(row_fields(o.data) for o in observations.values() if o.source=='mock-banking-v1'))
+    numeric = sorted(f for f in legacy_fields if f.endswith(('_rial','_toman')))
     if numeric:
         schema['$defs']['RowFilter']['properties']['field'] = {'type':'string','enum':numeric}
     else:
         selection['where'] = {'type':'null','default':None}
-    sortable = sorted(set(numeric) | (row_fields & {'date','due_date'}))
+    sortable = sorted(set(numeric) | (legacy_fields & {'date','due_date'}))
     if sortable:
         selection['sort_by']['anyOf'][0] = {'type':'string','enum':sortable}
     else:
@@ -103,7 +108,7 @@ def repair_messages(messages):
         'فقط از داده‌های معتبر پیام‌های tool همین اجرا برای پاسخ به درخواست اصلی استفاده کن. '
         'یک شیء JSON مطابق schema با kind برابر bound_response و parts تولید کن. '
         'حداقل یک ref معتبر لازم است. در text هیچ مبلغ یا واحد پول ننویس؛ شماره‌گذاری را به Backend بسپار. '
-        'برای مجموعه فقط یک part با ref.path=["items"] و display و select بساز. در فیلتر operand عین عبارت مبلغ از درخواست کاربر است. '
+        'برای مجموعه فقط یک part با ref.path=["items"] و display و select بساز. در query_banking فقط فیلدهای صفحه را نمایش بده؛ فیلتر و مرتب‌سازی مجدد نکن. در فیلتر ابزار قدیمی operand عین عبارت مبلغ از درخواست کاربر است. '
         'شناسه observation_id را دقیقاً از نتیجه ابزار بردار؛ مسیر را از فیلد واقعی انتخاب کن. '
         'هیچ متن یا Markdown بیرون JSON ننویس. اگر داده کافی نیست kind=insufficient_data و parts=[] بده.')
     return result
@@ -112,7 +117,7 @@ def repair_messages(messages):
 def can_repair(provider, settings, observations, iteration, run, error):
     return (settings.mock_banking_enabled and error in REPAIRABLE
             and callable(getattr(provider, 'finalize', None))
-            and any(obs.source == 'mock-banking-v1' for obs in observations.values())
+            and any(obs.source in BANK_DATA_SOURCES for obs in observations.values())
             and iteration < min(settings.max_iterations, run.budget.max_iterations))
 
 
@@ -132,6 +137,8 @@ async def repair(provider, settings, run, messages, observations, context, trace
         current -= 1
         dropped += 1
         size = context_bytes(request, []) + schema_bytes
+    preview_trimmed=fit_previews(request,[],limit-schema_bytes)
+    size=context_bytes(request,[])+schema_bytes
     if size > limit:
         raise ProviderError('CONTEXT_BUDGET')
     node = f'inference-{iteration}'
@@ -139,7 +146,7 @@ async def repair(provider, settings, run, messages, observations, context, trace
         'name':node, 'parents':[previous], 'status':'RUNNING', 'iteration':iteration,
         'phase':'RESPONSE_REPAIR', 'repair_attempt':1, 'repair_reason':error,
         'repair_of':f'response-attempt-{iteration-1}', 'context_bytes':size,
-        'context_messages':len(request), 'history_trimmed':dropped, 'prompt_version':PROMPT_VERSION})
+        'context_messages':len(request), 'history_trimmed':dropped, 'preview_rows_trimmed':preview_trimmed, 'prompt_version':PROMPT_VERSION})
     if settings.capture:
         await record('LLM_INPUT_CAPTURED', {'iteration':iteration,
             'capture':input_capture(settings, request, [], response_schema=schema)})

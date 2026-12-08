@@ -11,6 +11,7 @@ from ..agent.loop import execute
 from ..agent.registry import banking_registry
 from ..agent.capabilities import initial_capabilities
 from ..banking.postgres import PostgresBankingReader
+from ..data_access.service import SemanticBankingService
 from ..security.synthetic_text import safe_text
 
 TERMINAL = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -22,7 +23,8 @@ class AgentRuntime:
         self.repo = repository
         self.provider = provider or (MockProvider() if settings.intelligence_provider == 'mock' else OllamaProvider(settings))
         self.bank = (bank if bank is not None else PostgresBankingReader(repository)) if settings.mock_banking_enabled else None
-        self.capabilities = banking_registry(self.bank) if self.bank else initial_capabilities()
+        self.semantic = SemanticBankingService(self.bank, settings=settings) if self.bank is not None else None
+        self.capabilities = banking_registry(self.bank, service=self.semantic) if self.bank else initial_capabilities()
         self.slots = asyncio.Semaphore(settings.max_concurrent_inferences)
         self.admission = asyncio.Lock()
         self.tasks = {}

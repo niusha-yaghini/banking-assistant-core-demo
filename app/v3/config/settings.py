@@ -44,6 +44,10 @@ class V3Settings(BaseModel):
     run_timeout_seconds: int = Field(default=300, ge=1, le=86400)
     queue_timeout_seconds: int = Field(default=120, ge=1, le=3600)
     context_profile: Literal["chronological_adaptive", "state_first", "goal_first", "minimal"] = "chronological_adaptive"
+    transaction_window_months: int = Field(default=3, ge=1, le=3)
+    query_default_page_size: int = Field(default=20, ge=1, le=100)
+    query_max_page_size: int = Field(default=100, ge=1, le=100)
+    query_inline_rows: int = Field(default=10, ge=1, le=10)
     # Full catalog is the approved early baseline; hybrid implementation is M08.
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
     observability_level: Literal["MINIMAL", "STANDARD", "DEBUG"] = "DEBUG"
@@ -103,6 +107,8 @@ class V3Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_budget(self):
+        if self.query_default_page_size > self.query_max_page_size:
+            raise ValueError("Default query page exceeds maximum")
         if self.allow_lan and (not self.allowed_networks or not any(
                 host != "localhost" and not ip_address(host).is_loopback for host in self.allowed_hosts)):
             raise ValueError("LAN access requires explicit private networks and server IP addresses")

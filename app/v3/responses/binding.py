@@ -17,6 +17,8 @@ from pydantic import Field, ValidationError, model_validator
 
 from .operands import monetary_operand
 from ..banking.contracts import validate_result
+from ..data_access.catalog import QUERY_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label
+from ..data_access.contracts import validate_query_result
 from ..banking.fixtures import PERMISSION
 from ..contracts import Contract, ValueReference
 from ..intelligence.provider import ProviderError
@@ -89,11 +91,24 @@ _ROW_FIELDS = {
 }
 _SUMMARY_FIELDS = {'total_balance_rial', 'total_balance_toman'}
 _COVERAGE_FIELDS = {'from', 'to', 'complete', 'note'}
+_QUERY_PAGE_FIELDS = {'limit', 'offset', 'total_matches', 'has_more'}
+_QUERY_PERIODS = {'requested', 'accessible', 'effective'}
+
+def row_fields(data):
+    if data.get('source') == QUERY_SOURCE:
+        return visible_fields(data['entity'], data['fields'])
+    return _ROW_FIELDS[data['entity']]
+
+def header(data, field):
+    return field_label(data['entity'],field) if data.get('source')==QUERY_SOURCE else _HEADERS[field]
+
 _LABELS = {'ACTIVE': 'فعال', 'PAID': 'پرداخت‌شده', 'OVERDUE': 'معوق',
-           'UNPAID': 'پرداخت‌نشده', 'CREDIT': 'واریز', 'DEBIT': 'برداشت'}
+           'UNPAID': 'پرداخت‌نشده', 'CREDIT': 'واریز', 'DEBIT': 'برداشت',
+           'SALARY':'حقوق','DEPOSIT':'سپرده‌گذاری','TRANSFER':'انتقال','PURCHASE':'خرید','BILL':'قبض',
+           'SYNTHETIC_ACCOUNT':'حساب آزمایشی','SYNTHETIC_CARD':'کارت آزمایشی'}
 _FA_DIGITS = str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹')
 _CURRENCY = re.compile(r'(?<!\w)(?:ریال|تومان|تومن|IRR|IRT)(?!\w)', re.I)
-_INTERNAL_ID = re.compile(r'\b(?:acct|loan|card|txn|inst)-[0-9a-f]{16}-', re.I)
+_INTERNAL_ID = re.compile(r'\b(?:acct|loan|card|txn|inst|recipient|destination|method|policy|payment)-[0-9a-f]{16}-', re.I)
 _FENCED = re.compile(r'\A```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\Z', re.S | re.I)
 
 
@@ -169,31 +184,37 @@ def _value(data, path):
         return path[0], data[path[0]]
     if len(path) == 2 and path[0] == 'summary' and entity == 'accounts' and path[1] in _SUMMARY_FIELDS:
         return path[1], data['summary'][path[1]]
-    if len(path) == 2 and path[0] == 'coverage' and entity == 'transactions' and path[1] in _COVERAGE_FIELDS:
+    if data.get('source')==QUERY_SOURCE:
+        if len(path)==2 and path[0]=='page' and path[1] in _QUERY_PAGE_FIELDS:
+            return path[1],data['page'][path[1]]
+        if len(path)==3 and path[0]=='coverage' and path[1] in _QUERY_PERIODS and path[2] in ('from','to'):
+            return path[2],data['coverage'][path[1]][path[2]]
+    if len(path) == 2 and path[0] == 'coverage' and (entity == 'transactions' or data.get('source')==QUERY_SOURCE) and path[1] in _COVERAGE_FIELDS:
         return path[1], data['coverage'][path[1]]
     if (len(path) == 3 and path[0] == 'items' and type(path[1]) is int
-            and 0 <= path[1] < len(data['items']) and path[2] in _ROW_FIELDS[entity]):
+            and 0 <= path[1] < len(data['items']) and path[2] in row_fields(data)):
         return path[2], data['items'][path[1]][path[2]]
     raise _invalid()
 
 
 def _format(field, value):
+    field=field.rsplit('.',1)[-1]
     if field.endswith(('_rial', '_toman')):
         if type(value) is not int or value < 0:
             raise _invalid()
         unit = 'ریال' if field.endswith('_rial') else 'تومان'
         return f'{value:,}'.replace(',', '٬').translate(_FA_DIGITS) + ' ' + unit
-    if field == 'count':
+    if field in ('count','limit','offset','total_matches'):
         if type(value) is not int or value < 0:
             raise _invalid()
         return str(value).translate(_FA_DIGITS)
-    if field == 'complete':
+    if field in ('complete','has_more','synthetic','execution_enabled'):
         if type(value) is not bool:
             raise _invalid()
         return 'بله' if value else 'خیر'
-    if field in ('status', 'direction'):
+    if field in ('status', 'direction','category','kind'):
         return _LABELS[value]
-    if field in ('date', 'due_date', 'as_of', 'from', 'to'):
+    if field in ('date', 'due_date','paid_date', 'as_of', 'from', 'to'):
         # ISO date is supplied by the backend, not an inferred calendar conversion.
         return value
     if not isinstance(value, str) or not safe_text(value) or _INTERNAL_ID.search(value):
@@ -213,7 +234,12 @@ def _collection(data, part, request):
         raise _invalid()
     selection = part.select
     fields = selection.fields
-    allowed = _ROW_FIELDS[data['entity']]
+    allowed = row_fields(data)
+    semantic=data.get('source')==QUERY_SOURCE
+    if semantic and (selection.where is not None or selection.sort_by is not None):
+        # Query filtering/sorting precedes pagination. Never silently treat
+        # a page-local comparison as a global query result.
+        raise _invalid()
     if len(set(fields)) != len(fields) or not set(fields) <= allowed:
         raise _invalid()
     rows = list(data['items'])
@@ -234,7 +260,9 @@ def _collection(data, part, request):
         rows.sort(key=lambda r:r[selection.sort_by], reverse=selection.descending)
     rows = rows[:selection.limit]
     coverage = ('\nنمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
-                if data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
+                if not semantic and data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
+    if semantic and len(rows)<data['count']:
+        coverage+='\nتنها بخشی از رکوردهای صفحه نمایش داده شده است.'
     if not rows:
         return '\n' + condition + 'رکوردی مطابق شرایط در داده‌های موجود یافت نشد.' + coverage + '\n'
     cells = [[_format(f, r[f]) for f in fields] for r in rows]
@@ -242,9 +270,9 @@ def _collection(data, part, request):
     if any(any(c in v for c in ('|','\n','\r','\t')) for row in cells for v in row):
         raise _invalid()
     if part.display == 'table':
-        header = '| ' + ' | '.join(_HEADERS[f] for f in fields) + ' |'
+        headings = '| ' + ' | '.join(header(data,f) for f in fields) + ' |'
         divider = '| ' + ' | '.join('---' for _ in fields) + ' |'
-        result = '\n'.join([header, divider, *['| ' + ' | '.join(row) + ' |' for row in cells]])
+        result = '\n'.join([headings, divider, *['| ' + ' | '.join(row) + ' |' for row in cells]])
     else:
         result = '\n'.join('- ' + '؛ '.join(row) for row in cells)
     return '\n' + condition + result + coverage + '\n'
@@ -287,11 +315,12 @@ def render_response(text, observations, context, run, *, banking_enabled):
         try:
             obs = observations[ref.observation_id]
             context.require_access(obs.scope, permissions=PERMISSION)
-            if (obs.run_id != run.run_id or obs.scope != run.scope or obs.source != 'mock-banking-v1'
+            if (obs.run_id != run.run_id or obs.scope != run.scope or obs.source not in BANK_DATA_SOURCES
                     or obs.created_at < run.created_at or obs.created_at > datetime.now(timezone.utc)):
                 raise _invalid()
             if ref.observation_id not in data_cache:
-                data_cache[ref.observation_id] = validate_result(obs.data['entity'], obs.data)
+                data_cache[ref.observation_id] = (validate_query_result(obs.data) if obs.source==QUERY_SOURCE
+                    else validate_result(obs.data['entity'], obs.data))
             if isinstance(part, CollectionPart):
                 pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request))
             else:
@@ -306,6 +335,23 @@ def render_response(text, observations, context, run, *, banking_enabled):
     if not count:
         raise _invalid()
     content = ''.join(pieces)
+    # Backend-owned coverage notice even for scalar bindings. Do not rely on
+    # the model to disclose that data are historical, partial or paginated.
+    notes=[]
+    for data in data_cache.values():
+        if data.get('source')!=QUERY_SOURCE: continue
+        page=data['page']; c=data['coverage']
+        note='تاریخ داده آزمایشی (میلادی UTC): '+data['as_of']+'.'
+        if data['entity']=='transactions':
+            note+=' نمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
+            if c.get('effective'):
+                note+=' بازه قابل نمایش: '+c['effective']['from']+' تا '+c['effective']['to']+'.'
+            if c['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه درخواستی خارج از محدوده دسترسی است.'
+            if c['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه درخواستی خارج از محدوده دسترسی است.'
+        if page['offset'] or page['has_more']:
+            note+=' این صفحه شامل '+_format('count',data['count'])+' از '+_format('count',page['total_matches'])+' رکورد منطبق در داده‌های در دسترس است.'
+        if note not in notes: notes.append(note)
+    if notes: content=content.rstrip()+'\n\n'+'\n'.join(notes)
     # Recheck the fully rendered text for sensitive labels, combined secret
     # patterns and length. Do not feed renderer-owned values through the old
     # ambiguous prose-number parser again.

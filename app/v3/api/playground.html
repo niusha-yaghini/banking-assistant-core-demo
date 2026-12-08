@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha V3 Playground</title>
-  <link rel="stylesheet" href="/static/v3/playground.css?v=m04-inspection2">
+  <link rel="stylesheet" href="/static/v3/playground.css?v=m05-semantic1">
   <script src="/static/v3/execution-graph.js?v=m04-finalization" defer></script>
-  <script src="/static/v3/playground.js?v=m04-inspection2" defer></script>
+  <script src="/static/v3/playground.js?v=m05-semantic1" defer></script>
 </head>
 <body>
   <header class="topbar" dir="ltr">
@@ -128,6 +128,23 @@
         <p id="v3-mock-status" role="status">Select a conversation to view the independent synthetic dataset.</p>
         <button id="v3-mock-refresh" type="button" disabled>Refresh mock data</button>
         <div id="v3-mock-data" class="mock-data"></div>
+        <details id="v3-semantic-lab" hidden class="semantic-lab">
+          <summary>Semantic Query Lab</summary>
+          <p class="muted">Read-only query, no LLM inference. Synthetic data only.</p>
+          <label for="v3-semantic-input">Query JSON</label>
+          <textarea id="v3-semantic-input" rows="8" dir="ltr" spellcheck="false" maxlength="16000">{
+  "entity": "transactions",
+  "fields": ["date", "direction", "amount_toman"],
+  "limit": 5
+}</textarea>
+          <div class="trace-actions">
+            <button type="button" id="v3-semantic-query" disabled>Run query</button>
+            <button type="button" id="v3-semantic-next" disabled>Next page</button>
+            <button type="button" id="v3-semantic-catalog" disabled>Describe entity</button>
+          </div>
+          <p id="v3-semantic-status" role="status" class="muted">Select a conversation.</p>
+          <pre id="v3-semantic-json" class="inspector-json">No query selected.</pre>
+        </details>
       </details>
     </aside>
   </main>

@@ -7,6 +7,8 @@ from ..intelligence.provider import ProviderError
 from ..context.initial import context_messages, context_bytes, PROMPT_VERSION
 from ..security.context import AccessDenied
 from ..responses.binding import render_response
+from ..data_access.catalog import BANK_DATA_SOURCES
+from ..context.semantic import model_data, fit_previews
 from ..responses.finalization import can_repair, repair, diagnostics
 from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
@@ -19,7 +21,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
         raise ProviderError('CONTEXT_SCOPE_MISMATCH')
-    available=capabilities if capabilities is not None else (banking_registry() if settings.mock_banking_enabled else initial_capabilities())
+    available=capabilities if capabilities is not None else (banking_registry(settings=settings) if settings.mock_banking_enabled else initial_capabilities())
     catalog=CapabilityRegistry(cap for cap in available.values() if cap.permissions.issubset(context.permissions))
     tools=[cap.native_schema() for cap in catalog.values()]
     messages=context_messages(history,run,settings,tools)
@@ -33,20 +35,21 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
         # Capability metadata is already known; do not advertise it again once
         # bank evidence is available. The approved catalog remains the authority.
-        bank_evidence = settings.mock_banking_enabled and any(o.source=='mock-banking-v1' for o in executor.observations.values())
+        bank_evidence = settings.mock_banking_enabled and any(o.source in BANK_DATA_SOURCES for o in executor.observations.values())
         if bank_evidence and callable(getattr(provider,'finalize',None)):
             tools=[t for t in tools if t['function']['name']!='available_capabilities']
         # Trim only optional history; never cut current request or tool messages.
         dropped=0
         while optional_history and context_bytes(messages,tools)>settings.num_ctx-settings.max_output_tokens:
             messages.pop(1); optional_history-=1; dropped+=1
+        preview_trimmed=fit_previews(messages,tools,settings.num_ctx-settings.max_output_tokens)
         size=context_bytes(messages,tools)
         if size>settings.num_ctx-settings.max_output_tokens:
             raise ProviderError('CONTEXT_BUDGET')
         inference=f'inference-{iteration}'
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,'context_bytes':size,
-            'context_messages':len(messages),'history_trimmed':dropped,'prompt_version':PROMPT_VERSION})
+            'context_messages':len(messages),'history_trimmed':dropped,'preview_rows_trimmed':preview_trimmed,'prompt_version':PROMPT_VERSION})
         if settings.capture:
             await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":input_capture(settings,messages,tools)})
         started=monotonic()
@@ -150,6 +153,6 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # their completion order differs. No partial tool role groups.
         for item,(observation,_) in zip(validated,results):
             messages.append({'role':'tool','tool_name':item.capability.name,'content':json.dumps({
-                'observation_id':observation.observation_id,'data':observation.data},ensure_ascii=False)})
+                'observation_id':observation.observation_id,'data':model_data(observation.data,settings)},ensure_ascii=False,separators=(',',':'))})
         dependencies=[node for _,node in results]; data_parents=dependencies.copy()
     raise ProviderError('ITERATION_BUDGET')

@@ -32,8 +32,17 @@ class Capability:
     trace_arguments: bool = False
 
     def native_schema(self):
+        def compact(value):
+            # Keep validation, defaults, descriptions and property names; drop
+            # generated schema titles that consume native context without meaning.
+            if isinstance(value, dict):
+                return {k: ({name: compact(schema) for name,schema in v.items()}
+                            if k in ('properties','$defs','patternProperties') and isinstance(v,dict) else compact(v))
+                        for k,v in value.items() if k != 'title'}
+            if isinstance(value, list): return [compact(v) for v in value]
+            return value
         return {'type': 'function', 'function': {'name': self.name, 'description': self.description,
-                                                 'parameters': self.arguments.model_json_schema()}}
+                                                 'parameters': compact(self.arguments.model_json_schema())}}
 
     def authorize(self, context, scope):
         context.require_access(scope, permissions=self.permissions)

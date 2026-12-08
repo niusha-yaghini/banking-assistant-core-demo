@@ -59,7 +59,7 @@ def test_configuration_opt_in_and_isolation():
 
 def test_registry_general_and_read_only():
     catalog=banking_registry(MockBankingReader(DAY))
-    assert set(catalog)=={'available_capabilities','get_customer_profile','list_accounts','list_cards','list_transactions','list_loans','list_installments'}
+    assert set(catalog)=={'available_capabilities','get_customer_profile','list_accounts','list_cards','list_transactions','list_loans','list_installments','describe_banking_catalog','query_banking'}
     assert all(c.effect=='READ_ONLY' and c.result_schema for c in catalog.values())
     assert 'customer_id' not in json.dumps([c.native_schema() for c in catalog.values()])
     cap=catalog['list_accounts']
@@ -263,7 +263,7 @@ def test_scoped_http_mock_banking_and_durable_event_graph(monkeypatch,agent_repo
     monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
-        health=c.get('/api/v3/health').json();assert health['milestone']=='M04' and health['banking_available']
+        health=c.get('/api/v3/health').json();assert health['milestone']=='M05' and health['banking_available'] and health['semantic_query_available']
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         snapshot=c.get(path+'/mock-banking');assert snapshot.status_code==200
         assert snapshot.json()==c.get(other+'/mock-banking').json()

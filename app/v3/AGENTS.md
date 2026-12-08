@@ -91,3 +91,17 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   response contracts are implemented. It is not complete semantic fact checking.
 - Capture only validated binding proposals and their rendered text when opt-in
   capture is enabled; never persist unvalidated binding JSON or private reasoning.
+
+## M05 semantic read boundary
+- `data_access` owns the typed semantic catalog, query validation, deterministic
+  read-only query service and projection of synthetic snapshots. `banking.ports`
+  defines the reader interface. Preserve the existing snapshot and legacy tools.
+- Both agent and conversation-scoped HTTP routes use the same service and
+  `mock_banking.read` authorization. Never accept caller-selected customer scope,
+  raw SQL, arbitrary joins, or financial writes. Cursors are signed and scoped.
+- Transactions are a limited synthetic sample within the configured maximum
+  three Gregorian calendar months relative to snapshot `as_of` (UTC); expose
+  coverage and paging, never equate a page or sample with a full statement.
+- Only approved fields may be rendered in responses; IDs and cursors are not
+  displayable. Model previews are bounded; full observations remain immutable.
+- M06 owns general computation and aggregation; M09 owns the full response engine.

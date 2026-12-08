@@ -183,3 +183,9 @@ footer { padding-block: 6px 10px; }
 .response-table th { background:#e8f4f3; color:var(--accent); font-weight:600; }
 .response-table td { unicode-bidi:plaintext; }
 .response-table tbody tr:last-child td { border-bottom:0; }
+
+/* M05 scoped read-only query lab. Keep sidebar/chat scrolling independent. */
+.semantic-lab { margin-top:10px; padding:8px; min-width:0; }
+.semantic-lab textarea { box-sizing:border-box; width:100%; min-height:125px; resize:vertical; font:11px/1.5 monospace; padding:8px; }
+.semantic-lab .trace-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.semantic-lab .trace-actions button { padding:5px 8px; font-size:11px; }

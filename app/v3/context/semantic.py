@@ -1,0 +1,52 @@
+"""M05 inline semantic previews; full observations remain immutable and scoped."""
+import json
+from .initial import context_bytes
+from ..data_access.catalog import QUERY_SOURCE
+
+
+def compact_catalog(data):
+    # Full field documentation stays in the catalog endpoint and observation.
+    # Inline discovery preserves field names, types, units, enums, allowed ops,
+    # relation targets and visibility. Do not copy redundant localized labels.
+    entities=[]
+    for e in data['entities']:
+        item={k:v for k,v in e.items() if k!='fields'}
+        if 'fields' in e:
+            item['fields']={f['name']:{k:v for k,v in f.items()
+                if k not in ('name','label','sortable') and v is not None and v!=[]}
+                for f in e['fields']}
+        entities.append(item)
+    return {**data,'entities':entities}
+
+
+def model_data(data,settings):
+    source=data.get('source')
+    if source=='semantic-catalog-v1': return compact_catalog(data)
+    if source!=QUERY_SOURCE: return data
+    preview=data['items'][:settings.query_inline_rows]
+    return {**data,'items':preview,'inline_count':len(preview),
+            'page_rows_omitted':len(data['items'])-len(preview)}
+
+
+def fit_previews(messages,tools,limit):
+    """Shrink only explicitly marked inline pages, oldest first, to fit bytes.
+
+    Never remove current request, fields, coverage, cursor, or native role
+    groups. The newest page retains at least one row if it was nonempty.
+    Full persisted page remains available via the same Observation ID.
+    """
+    if context_bytes(messages,tools)<=limit: return 0
+    candidates=[]
+    for message in messages:
+        if message.get('role')!='tool' or message.get('tool_name')!='query_banking': continue
+        envelope=json.loads(message['content']); data=envelope.get('data',{})
+        if data.get('source')==QUERY_SOURCE and 'inline_count' in data:
+            candidates.append((message,envelope))
+    trimmed=0
+    for i,(message,envelope) in enumerate(candidates):
+        data=envelope['data']; floor=1 if i==len(candidates)-1 else 0
+        while len(data['items'])>floor and context_bytes(messages,tools)>limit:
+            data['items'].pop(); trimmed+=1
+            data['inline_count']=len(data['items']); data['page_rows_omitted']=data['count']-data['inline_count']
+            message['content']=json.dumps(envelope,ensure_ascii=False,separators=(',',':'))
+    return trimmed

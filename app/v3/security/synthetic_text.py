@@ -10,6 +10,8 @@ def _decimal_text(text):
 
 
 _SECRET = re.compile(r'(?:password|passwd|secret|token|otp|pin|cvv2|رمز(?:\s*عبور)?|کد\s*ت[اأ]یید)\s*[:=]|\b(?:postgres(?:ql)?|redis|https?)://[^\s/@:]+:[^\s/@]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[0-9a-f]{24,}\b|\b(?:sk-[a-z0-9_-]{12,}|eyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+)\b',re.I)
+_INTERNAL_BANK_REF = re.compile(r'\b(?:acct|loan|card|txn|inst|recipient|destination|method|policy|payment)-[0-9a-f]{16}-[a-z0-9_-]+',re.I)
+_INTERNAL_QUERY_CURSOR = re.compile(r'(?<![A-Za-z0-9_])\d{1,4}\.[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])')
 _LONG = re.compile(r'\d(?:[\s\-.,/٬٫،]*\d){3,}')
 _GROUPED_NUMBER = re.compile(r'(?<!\d)\d{1,3}(?:[ ,٬،.]\d{3})+(?!\d)|(?<!\d)\d{4,}(?!\d)')
 _DATE = re.compile(r'(?<!\d)\d{4}[-/]\d{2}[-/]\d{2}(?!\d)')
@@ -76,7 +78,7 @@ def structural_error(text):
     if any(unicodedata.category(c)=='Cc' and c not in '\n\r\t' for c in text): return 'INVALID_RESPONSE_FORMAT'
     if _REASONING_TAG.search(text): return 'INVALID_RESPONSE_FORMAT'
     normalized=_guard_text(text)
-    if _SECRET.search(normalized) or _SENSITIVE_NUMBER.search(normalized): return 'SENSITIVE_CONTENT_DETECTED'
+    if _SECRET.search(normalized) or _SENSITIVE_NUMBER.search(normalized) or _INTERNAL_BANK_REF.search(normalized) or _INTERNAL_QUERY_CURSOR.search(normalized): return 'SENSITIVE_CONTENT_DETECTED'
     return None
 
 

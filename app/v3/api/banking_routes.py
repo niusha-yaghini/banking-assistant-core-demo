@@ -5,6 +5,7 @@ No network round-trip to the same FastAPI process, no V2 dependency, no writes.
 from fastapi import APIRouter, HTTPException, Request, Response, Query
 from pydantic import ValidationError
 from ..banking.fixtures import ENTITIES
+from ..data_access.contracts import DescribeArguments, DescribeResult, QueryArguments, QueryResult
 from .agent_routes import RouteID, NO_STORE
 
 
@@ -36,3 +37,26 @@ def install_banking_routes(router: APIRouter, runtime, service, principal, safe)
             return await safe(bank.read(context,entity,account_id=account_id,loan_id=loan_id))
         except (ValueError,ValidationError):
             raise HTTPException(422,'Invalid mock query',headers=NO_STORE) from None
+
+    @router.get('/conversations/{conversation_id}/semantic-banking/catalog', response_model=DescribeResult, response_model_exclude_none=True)
+    async def semantic_catalog(request:Request,response:Response,conversation_id:RouteID,
+                               entity:str|None=Query(None,max_length=64)):
+        context,_=await bound(request,response,conversation_id)
+        if set(request.query_params)-{'entity'} or len(request.query_params.getlist('entity'))>1:
+            raise HTTPException(422,'Invalid catalog query',headers=NO_STORE)
+        try:
+            args=DescribeArguments(entity=entity)
+            return await safe(runtime.agent.semantic.catalog(context,args))
+        except (ValueError,ValidationError):
+            raise HTTPException(422,'Invalid catalog query',headers=NO_STORE) from None
+
+    @router.post('/conversations/{conversation_id}/semantic-banking/query', response_model=QueryResult,
+                 response_model_exclude_none=True, summary='Read-only semantic banking query')
+    async def semantic_query(request:Request,response:Response,conversation_id:RouteID,body:QueryArguments):
+        context,_=await bound(request,response,conversation_id)
+        if request.query_params:
+            raise HTTPException(422,'Invalid semantic query',headers=NO_STORE)
+        try:
+            return await safe(runtime.agent.semantic.query(context,body))
+        except (ValueError,ValidationError):
+            raise HTTPException(422,'Invalid semantic query',headers=NO_STORE) from None

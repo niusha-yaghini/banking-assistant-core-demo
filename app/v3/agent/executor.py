@@ -72,12 +72,12 @@ class ReadExecutor:
         cap.authorize(self.context,self.run.scope)
         parents=set()
         try:
-            proposed=cap.arguments.model_validate(raw).model_dump(mode='json',exclude_none=True)
+            proposed=cap.arguments.model_validate(raw).model_dump(mode='json',by_alias=True,exclude_none=True)
             resolved=resolve(proposed,self.observations,self.context,self.run.run_id,parents)
             args=cap.arguments.model_validate(resolved)
         except ValidationError:
             raise ProviderError('INVALID_TOOL_CALL') from None
-        normalized=args.model_dump(mode='json',exclude_none=True)
+        normalized=args.model_dump(mode='json',by_alias=True,exclude_none=True)
         if contains_reference(normalized):
             raise ProviderError('INVALID_REFERENCE')
         fingerprint=(self.context.customer_id,self.context.conversation_id,cap.name,cap.version,cap.source,
