@@ -7,11 +7,13 @@ from typing import Literal
 
 from .. import ASSISTANT_VERSION, MILESTONE
 
-LifecycleEvent = Literal["FOUNDATION_STARTED", "FOUNDATION_STOPPED", "CONFIGURATION_REJECTED"]
+LifecycleEvent = Literal["FOUNDATION_STARTED", "FOUNDATION_STOPPED", "CONFIGURATION_REJECTED",
+                         "STORAGE_READY", "STORAGE_UNAVAILABLE"]
 
 
 class FoundationTelemetry:
-    def __init__(self) -> None:
+    def __init__(self, milestone: str = MILESTONE) -> None:
+        self._milestone = milestone
         self._logger = logging.getLogger("niusha.v3.foundation")
 
     def emit(self, event: LifecycleEvent) -> None:
@@ -28,8 +30,8 @@ class FoundationTelemetry:
         record = {
             "event": event,
             "assistant_version": ASSISTANT_VERSION,
-            "milestone": MILESTONE,
+            "milestone": self._milestone,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        level = logging.WARNING if event == "CONFIGURATION_REJECTED" else logging.INFO
+        level = logging.WARNING if event in {"CONFIGURATION_REJECTED", "STORAGE_UNAVAILABLE"} else logging.INFO
         self._logger.log(level, "%s", json.dumps(record, separators=(",", ":")))

@@ -1,0 +1,359 @@
+"""Async PostgreSQL storage, isolated schema and short atomic transactions.
+
+No network/LLM calls inside transactions. No Redis-dependent correctness.
+"""
+from asyncio import Semaphore, wait_for
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from uuid import uuid4
+import hashlib
+import secrets
+
+from ..contracts import (Conversation, ConversationScope, ConversationState, ExecutionEvent,
+                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier)
+from ..security.context import SecurityContext, Session, AccessDenied
+from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
+from pydantic import TypeAdapter, ValidationError
+
+SCHEMA_VERSION = 1
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def new_id():
+    return uuid4().hex
+
+
+def json_data(model, exclude):
+    from psycopg.types.json import Jsonb
+    return Jsonb(model.model_dump(mode="json", exclude=set(exclude)))
+
+
+def scoped(context: SecurityContext, permission: str):
+    context.require_access(context.scope, permissions=frozenset({permission}))
+    if context.environment != "MOCK":
+        raise AccessDenied("ACCESS_DENIED")
+    return (context.customer_id, context.conversation_id)
+
+
+def session_owner(session: Session, permission: str) -> str:
+    if (not session.authenticated or session.environment != "MOCK"
+            or session.expires_at <= now() or permission not in session.permissions):
+        raise AccessDenied("ACCESS_DENIED")
+    return session.customer_id
+
+
+class PostgresRepository:
+    def __init__(self, settings):
+        self.settings = settings
+        self._slots = Semaphore(settings.max_storage_connections)
+
+    @asynccontextmanager
+    async def connection(self):
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError:
+            raise StorageUnavailable("POSTGRES_DRIVER_UNAVAILABLE") from None
+        try:
+            await wait_for(self._slots.acquire(), self.settings.storage_timeout_seconds)
+            try:
+                async with await psycopg.AsyncConnection.connect(
+                    self.settings.database_url.get_secret_value(), row_factory=dict_row,
+                    connect_timeout=self.settings.storage_timeout_seconds,
+                    options=f"-c statement_timeout={self.settings.storage_timeout_seconds * 1000} "
+                            f"-c lock_timeout={self.settings.storage_timeout_seconds * 1000}",
+                ) as conn:
+                    yield conn
+            finally:
+                self._slots.release()
+        except (psycopg.Error, OSError, TimeoutError, ValidationError):
+            # Never include DSN, query parameters, record contents or raw database errors.
+            raise StorageUnavailable("POSTGRES_UNAVAILABLE") from None
+
+    async def health(self):
+        async with self.connection() as conn:
+            row = await (await conn.execute("SELECT array_agg(version ORDER BY version) AS versions FROM niusha_v3.schema_migrations")).fetchone()
+            if row["versions"] != [SCHEMA_VERSION]:
+                raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
+            required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
+            relations = await (await conn.execute(
+                "SELECT count(*) AS present FROM unnest(%s::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
+                (["niusha_v3." + name for name in required],))).fetchone()
+            if relations["present"] != len(required):
+                raise StorageUnavailable("SCHEMA_INCOMPLETE")
+
+    async def resolve_identity(self, token: str):
+        if not isinstance(token, str) or len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
+            return None
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        async with self.connection() as conn:
+            return await (await conn.execute(
+                "SELECT customer_id, expires_at FROM niusha_v3.demo_identities WHERE token_hash=%s AND expires_at>now()", (digest,))).fetchone()
+
+    async def issue_identity(self, expires_at):
+        token = secrets.token_hex(32)
+        customer_id = "demo-" + new_id()
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        async with self.connection() as conn:
+            await conn.execute("INSERT INTO niusha_v3.demo_identities(token_hash, customer_id, expires_at) VALUES (%s,%s,%s)",
+                               (digest, customer_id, expires_at))
+        return token, {"customer_id": customer_id, "expires_at": expires_at}
+
+    async def create(self, session):
+        customer_id = session_owner(session, "conversation.write")
+        conv = Conversation(customer_id=customer_id, conversation_id=new_id(), title="گفت‌وگوی جدید",
+                            created_at=now(), updated_at=now())
+        state = ConversationState(customer_id=customer_id, conversation_id=conv.conversation_id,
+                                  last_event_sequence=1)
+        async with self.connection() as conn:
+            await conn.execute("""INSERT INTO niusha_v3.conversations
+                (customer_id,conversation_id,title,status,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s)""",
+                               (customer_id, conv.conversation_id, conv.title, conv.status.value, conv.created_at, conv.updated_at))
+            await conn.execute("""INSERT INTO niusha_v3.conversation_states
+                (customer_id,conversation_id,version,last_event_sequence,data) VALUES (%s,%s,%s,%s,%s)""",
+                               (customer_id, conv.conversation_id, 0, 1, self._state_data(state)))
+            await self._insert_event(conn, ExecutionEvent(customer_id=customer_id, conversation_id=conv.conversation_id,
+                event_id=new_id(), sequence=1, type="CONVERSATION_CREATED", timestamp=now()))
+        return conv
+
+    async def list(self, session, limit, cursor=None):
+        customer_id = session_owner(session, "conversation.read")
+        self._limit(limit)
+        sql = "SELECT * FROM niusha_v3.conversations WHERE customer_id=%s AND status='ACTIVE'"
+        args = [customer_id]
+        if cursor:
+            sql += " AND (updated_at,conversation_id)<(%s,%s)"
+            args += [cursor.timestamp, cursor.identifier]
+        async with self.connection() as conn:
+            rows = await (await conn.execute(sql + " ORDER BY updated_at DESC,conversation_id DESC LIMIT %s", (*args, limit))).fetchall()
+        return [Conversation.model_validate(row) for row in rows]
+
+    @staticmethod
+    def _limit(limit):
+        if type(limit) is not int or not 1 <= limit <= 101:
+            raise ValueError("Invalid page size")
+
+    async def _get(self, conn, scope, lock=False):
+        row = await (await conn.execute("SELECT * FROM niusha_v3.conversations WHERE customer_id=%s AND conversation_id=%s AND status='ACTIVE'" + (" FOR UPDATE" if lock else ""),
+                                        (scope.customer_id, scope.conversation_id))).fetchone()
+        if not row:
+            raise NotFound("CONVERSATION_NOT_FOUND")
+        return Conversation.model_validate(row)
+
+    async def get(self, session, conversation_id):
+        scope = ConversationScope(customer_id=session_owner(session, "conversation.read"), conversation_id=conversation_id)
+        async with self.connection() as conn:
+            return await self._get(conn, scope)
+
+    @staticmethod
+    def _state_data(state):
+        return json_data(state, ("customer_id", "conversation_id", "version", "last_event_sequence"))
+
+    async def _state(self, conn, scope):
+        row = await (await conn.execute("SELECT * FROM niusha_v3.conversation_states WHERE customer_id=%s AND conversation_id=%s",
+                                        (scope.customer_id, scope.conversation_id))).fetchone()
+        if not row:
+            raise NotFound("STATE_NOT_FOUND")
+        data = row.pop("data")
+        return ConversationState.model_validate({**data, **row})
+
+    async def state(self, context):
+        scoped(context, "conversation.read")
+        async with self.connection() as conn:
+            await self._get(conn, context.scope)
+            return await self._state(conn, context.scope)
+
+    async def messages(self, context, limit, cursor=None):
+        args = list(scoped(context, "conversation.read"))
+        self._limit(limit)
+        sql = "SELECT customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id FROM niusha_v3.messages WHERE customer_id=%s AND conversation_id=%s"
+        if cursor:
+            sql += " AND (created_at,message_id)<(%s,%s)"
+            args += [cursor.timestamp, cursor.identifier]
+        async with self.connection() as conn:
+            await self._get(conn, context.scope)
+            rows = await (await conn.execute(sql + " ORDER BY created_at DESC,message_id DESC LIMIT %s", (*args, limit))).fetchall()
+        return [Message.model_validate(row) for row in rows]
+
+    async def _insert_event(self, conn, event):
+        from psycopg.types.json import Jsonb
+        await conn.execute("""INSERT INTO niusha_v3.events
+            (customer_id,conversation_id,sequence,event_id,type,run_id,trace_id,node_id,payload,timestamp)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (event.customer_id,event.conversation_id,event.sequence,event.event_id,event.type,event.run_id,
+             event.trace_id,event.node_id,Jsonb(event.payload),event.timestamp))
+        await conn.execute("INSERT INTO niusha_v3.outbox_events(event_id) VALUES (%s)", (event.event_id,))
+
+    async def _write_state(self, conn, current, proposed, event, *, message_added=False):
+        scope = current.scope
+        if proposed.scope != scope or event.scope != scope:
+            raise PermissionError("SCOPE_MISMATCH")
+        if proposed.version != current.version + 1 or proposed.last_event_sequence != current.last_event_sequence + 1 or event.sequence != proposed.last_event_sequence:
+            raise VersionConflict("INVALID_STATE_TRANSITION")
+        result = await conn.execute("""UPDATE niusha_v3.conversation_states SET version=%s,last_event_sequence=%s,data=%s
+            WHERE customer_id=%s AND conversation_id=%s AND version=%s""",
+            (proposed.version,proposed.last_event_sequence,self._state_data(proposed),scope.customer_id,scope.conversation_id,current.version))
+        if result.rowcount != 1:
+            raise VersionConflict("STATE_VERSION_CONFLICT")
+        stamp = event.timestamp
+        await conn.execute("""UPDATE niusha_v3.conversations SET state_version=%s, updated_at=%s,
+            message_count=message_count+%s,last_message_at=CASE WHEN %s THEN %s ELSE last_message_at END
+            WHERE customer_id=%s AND conversation_id=%s""",
+            (proposed.version,stamp,int(message_added),message_added,stamp,scope.customer_id,scope.conversation_id))
+        await self._insert_event(conn,event)
+        return proposed
+
+    async def update_state(self, context, expected_version, state, event):
+        scoped(context,"conversation.write")
+        context.require_access(state.scope)
+        context.require_access(event.scope)
+        async with self.connection() as conn:
+            await self._get(conn,context.scope,lock=True)
+            current=await self._state(conn,context.scope)
+            if current.version != expected_version:
+                raise VersionConflict("STATE_VERSION_CONFLICT")
+            # Active-run links can change only in the atomic admission/transition primitives.
+            if state.active_run_ref != current.active_run_ref or state.execution_owner != current.execution_owner:
+                raise VersionConflict("USE_RUN_TRANSITION")
+            if state.active_run_ref:
+                await self._get_run(conn,context.scope,state.active_run_ref)
+            if state.open_task_refs or state.pending_interaction_refs:
+                raise ValueError("Task and interaction stores are not implemented in M02")
+            return await self._write_state(conn,current,state,event)
+
+    async def _get_run(self, conn, scope, run_id):
+        row=await (await conn.execute("SELECT * FROM niusha_v3.runs WHERE customer_id=%s AND conversation_id=%s AND run_id=%s",
+            (scope.customer_id,scope.conversation_id,run_id))).fetchone()
+        if not row:
+            raise NotFound("RUN_NOT_FOUND")
+        data=row.pop("data")
+        return Run.model_validate({**data,**row})
+
+    async def get_run(self, context, run_id):
+        scoped(context,"conversation.read")
+        async with self.connection() as conn:
+            await self._get(conn,context.scope)
+            return await self._get_run(conn,context.scope,run_id)
+
+    async def accept_message(self, context, client_message_id, content, expected_version):
+        """Trusted future M03 admission primitive; not exposed as an HTTP write route in M02."""
+        scope=context.scope
+        scoped(context,"conversation.write")
+        TypeAdapter(Identifier).validate_python(client_message_id)
+        if not isinstance(content,str) or not content.strip() or len(content)>16000 or "\x00" in content:
+            raise ValueError("Invalid message")
+        async with self.connection() as conn:
+            await self._get(conn,scope,lock=True)
+            prior=await (await conn.execute("SELECT run_id,content FROM niusha_v3.messages WHERE customer_id=%s AND conversation_id=%s AND client_message_id=%s",
+                (scope.customer_id,scope.conversation_id,client_message_id))).fetchone()
+            if prior:
+                if prior['content'] != content:
+                    raise VersionConflict("CLIENT_MESSAGE_ID_CONFLICT")
+                return await self._get_run(conn,scope,prior['run_id'])
+            current=await self._state(conn,scope)
+            if current.version != expected_version or current.active_run_ref:
+                raise VersionConflict("STATE_VERSION_CONFLICT_OR_ACTIVE_RUN")
+            stamp=now()
+            run=Run(**scope.model_dump(),run_id=new_id(),message_id=new_id(),original_request=content,created_at=stamp,
+                    budget=ExecutionBudget(max_iterations=self.settings.max_iterations,max_tool_calls=self.settings.max_tool_calls))
+            await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id,client_message_id)
+                VALUES (%s,%s,%s,'user',%s,%s,%s,%s)""",(scope.customer_id,scope.conversation_id,run.message_id,content,stamp,run.run_id,client_message_id))
+            await conn.execute("""INSERT INTO niusha_v3.runs(customer_id,conversation_id,run_id,message_id,status,version,created_at,data)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",(scope.customer_id,scope.conversation_id,run.run_id,run.message_id,run.status.value,run.version,stamp,
+                json_data(run,("customer_id","conversation_id","run_id","message_id","status","version","created_at"))))
+            state=ConversationState.model_validate({**current.model_dump(),"version":current.version+1,
+                "last_event_sequence":current.last_event_sequence+1,"active_run_ref":run.run_id,"execution_owner":ExecutionOwner.AGENT})
+            event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=state.last_event_sequence,type="RUN_QUEUED",run_id=run.run_id,timestamp=stamp)
+            await self._write_state(conn,current,state,event,message_added=True)
+            return run
+
+    async def rename(self,context,title,expected_version):
+        scoped(context,'conversation.write')
+        async with self.connection() as conn:
+            conv=await self._get(conn,context.scope,lock=True)
+            # Validate before writing and preserve all other metadata.
+            Conversation.model_validate({**conv.model_dump(),'title':title})
+            current=await self._state(conn,context.scope)
+            if current.version!=expected_version:
+                raise VersionConflict('STATE_VERSION_CONFLICT')
+            state=ConversationState.model_validate({**current.model_dump(),'version':current.version+1,
+                'last_event_sequence':current.last_event_sequence+1})
+            event=ExecutionEvent(**context.scope.model_dump(),event_id=new_id(),sequence=state.last_event_sequence,
+                                 type='CONVERSATION_RENAMED',timestamp=now())
+            await self._write_state(conn,current,state,event)
+            await conn.execute('UPDATE niusha_v3.conversations SET title=%s WHERE customer_id=%s AND conversation_id=%s',
+                               (title,context.customer_id,context.conversation_id))
+            return await self._get(conn,context.scope)
+
+
+    async def events(self, context, *, after=0, limit=100):
+        scoped(context, "conversation.read")
+        self._limit(limit)
+        if type(after) is not int or after < 0:
+            raise ValueError("Invalid event sequence")
+        async with self.connection() as conn:
+            await self._get(conn, context.scope)
+            rows = await (await conn.execute("""SELECT * FROM niusha_v3.events
+                WHERE customer_id=%s AND conversation_id=%s AND sequence>%s
+                ORDER BY sequence ASC LIMIT %s""",
+                (context.customer_id, context.conversation_id, after, limit))).fetchall()
+        return [ExecutionEvent.model_validate(row) for row in rows]
+
+    async def transition_run(self, context, run_id, *, expected_run_version,
+                             expected_state_version, status, assistant_content=None,
+                             termination_reason=None):
+        """Persist a basic run transition and optional terminal text together.
+
+        M03 uses these primitives; actual scheduling and inference are not here.
+        Waiting/interaction transitions are deferred to their own milestones.
+        """
+        scope = context.scope
+        scoped(context, "conversation.write")
+        status = RunStatus(status)
+        terminal = status in {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
+        if assistant_content is not None and (not terminal or not isinstance(assistant_content, str)
+                or not assistant_content.strip() or len(assistant_content) > 16000 or "\x00" in assistant_content):
+            raise ValueError("Invalid assistant content")
+        if status == RunStatus.COMPLETED and assistant_content is None:
+            raise ValueError("Completed run needs an assistant message")
+        if termination_reason is not None:
+            TypeAdapter(Identifier).validate_python(termination_reason)
+        if not terminal and termination_reason is not None:
+            raise ValueError("Nonterminal run cannot have a termination reason")
+        async with self.connection() as conn:
+            await self._get(conn, scope, lock=True)
+            current = await self._state(conn, scope)
+            run = await self._get_run(conn, scope, run_id)
+            if (current.version != expected_state_version or run.version != expected_run_version
+                    or current.active_run_ref != run_id):
+                raise VersionConflict("RUN_OR_STATE_VERSION_CONFLICT")
+            allowed = {RunStatus.QUEUED: {RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CANCELLED},
+                       RunStatus.RUNNING: {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}}
+            if status not in allowed.get(run.status, set()):
+                raise VersionConflict("INVALID_RUN_TRANSITION")
+            updated = Run.model_validate({**run.model_dump(), "status": status, "version": run.version+1,
+                                          "termination_reason": termination_reason})
+            result = await conn.execute("""UPDATE niusha_v3.runs SET status=%s,version=%s,data=%s
+                WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND version=%s""",
+                (status.value, updated.version, json_data(updated, ("customer_id", "conversation_id", "run_id",
+                 "message_id", "status", "version", "created_at")), scope.customer_id, scope.conversation_id,
+                 run_id, expected_run_version))
+            if result.rowcount != 1:
+                raise VersionConflict("RUN_VERSION_CONFLICT")
+            stamp = now()
+            if assistant_content is not None:
+                await conn.execute("""INSERT INTO niusha_v3.messages
+                    (customer_id,conversation_id,message_id,role,content,created_at,run_id)
+                    VALUES (%s,%s,%s,'assistant',%s,%s,%s)""",
+                    (scope.customer_id, scope.conversation_id, new_id(), assistant_content, stamp, run_id))
+            state = ConversationState.model_validate({**current.model_dump(), "version": current.version+1,
+                "last_event_sequence": current.last_event_sequence+1,
+                "active_run_ref": None if terminal else run_id,
+                "execution_owner": None if terminal else ExecutionOwner.AGENT})
+            event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=state.last_event_sequence,
+                type="RUN_"+status.value, run_id=run_id, timestamp=stamp)
+            await self._write_state(conn, current, state, event, message_added=assistant_content is not None)
+            return updated

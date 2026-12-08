@@ -1,0 +1,133 @@
+"""M02 conversation navigation API. No model or public message write endpoint."""
+from typing import Annotated
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query, Path
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from ..contracts import Identifier, Conversation, ConversationState, Message
+from ..conversations.service import ConversationService, COOKIE
+from ..security.context import AccessDenied
+from ..storage.ports import Cursor, NotFound, StorageUnavailable, VersionConflict
+
+NO_STORE={'Cache-Control':'no-store'}
+
+class EmptyBody(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+
+class RenameBody(EmptyBody):
+    title: Annotated[str, Field(strict=True,min_length=1,max_length=160)]
+    expected_version: Annotated[int, Field(strict=True,ge=0)]
+
+class ConversationPage(BaseModel):
+    items: list[Conversation]
+    next_cursor: str | None = None
+
+class MessagePage(BaseModel):
+    items: list[Message]
+    next_cursor: str | None = None
+
+
+def parse_cursor(value):
+    if not value:
+        return None
+    try:
+        timestamp,identifier=value.split('|',1)
+        return Cursor(TypeAdapter(AwareDatetime).validate_python(timestamp),TypeAdapter(Identifier).validate_python(identifier))
+    except (ValueError,ValidationError):
+        raise HTTPException(422,'Invalid cursor',headers=NO_STORE) from None
+
+
+def page(items, limit, timestamp_field, id_field):
+    more=len(items)>limit
+    items=items[:limit]
+    cursor=f'{getattr(items[-1],timestamp_field).isoformat()}|{getattr(items[-1],id_field)}' if more else None
+    return {'items':items,'next_cursor':cursor}
+
+
+def install_conversation_routes(app: FastAPI,runtime,require_local):
+    router=APIRouter(prefix='/api/v3',tags=['V3 Conversations'])
+    service=ConversationService(runtime)
+
+    def guard(request,response):
+        require_local(request)
+        response.headers.update(NO_STORE)
+        if not runtime.settings.enabled or runtime.status.value!='foundation_ready':
+            raise HTTPException(503,'V3 unavailable',headers=NO_STORE)
+
+    async def principal(request,response):
+        guard(request,response)
+        try:
+            session=await service.identify(request.cookies.get(COOKIE))
+        except StorageUnavailable:
+            raise HTTPException(503,'Storage unavailable',headers=NO_STORE) from None
+        if session is None:
+            raise HTTPException(401,'Demo session required',headers=NO_STORE)
+        return session
+
+    async def safe(awaitable):
+        try:
+            return await awaitable
+        except (NotFound,AccessDenied):
+            raise HTTPException(404,'Not Found',headers=NO_STORE) from None
+        except VersionConflict:
+            raise HTTPException(409,'State version conflict',headers=NO_STORE) from None
+        except StorageUnavailable:
+            raise HTTPException(503,'Storage unavailable',headers=NO_STORE) from None
+
+    @router.post('/demo-session')
+    async def demo_session(request:Request,response:Response,body:EmptyBody):
+        guard(request,response)
+        existing=await safe(service.identify(request.cookies.get(COOKIE)))
+        if existing is None:
+            token=await safe(service.issue())
+            # HTTP is allowed for synthetic LAN development only. No real data.
+            response.set_cookie(COOKIE,token,max_age=runtime.settings.demo_identity_days*86400,
+                                httponly=True,samesite='strict',secure=request.url.scheme=='https',path='/api/v3')
+        return {'mode':'MOCK_BROWSER','ready':True,'new_identity':existing is None}
+
+    @router.post('/conversations',response_model=Conversation,status_code=201)
+    async def create(request:Request,response:Response,body:EmptyBody):
+        session=await principal(request,response)
+        conv=await safe(service.repo.create(session))
+        await runtime.storage.cache.signal_version(conv.scope, conv.state_version)
+        return conv
+
+    @router.get('/conversations',response_model=ConversationPage)
+    async def list_conversations(request:Request,response:Response,limit:int=Query(20,ge=1,le=100),cursor:str|None=Query(None,max_length=256)):
+        session=await principal(request,response)
+        items=await safe(service.repo.list(session,limit+1,parse_cursor(cursor)))
+        return page(items,limit,'updated_at','conversation_id')
+
+    @router.get('/conversations/{conversation_id}',response_model=Conversation)
+    async def get_conversation(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
+        session=await principal(request,response)
+        conv,_=await safe(service.bind(session,conversation_id))
+        return conv
+
+    @router.get('/conversations/{conversation_id}/state',response_model=ConversationState)
+    async def state(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        return await safe(service.repo.state(context))
+
+    @router.get('/conversations/{conversation_id}/messages',response_model=MessagePage)
+    async def messages(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)],limit:int=Query(30,ge=1,le=100),cursor:str|None=Query(None,max_length=256)):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        items=await safe(service.repo.messages(context,limit+1,parse_cursor(cursor)))
+        result=page(items,limit,'created_at','message_id')
+        result['items']=list(reversed(result['items']))
+        return result
+
+    @router.patch('/conversations/{conversation_id}',response_model=Conversation)
+    async def rename(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)],body:RenameBody):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        # Titles are synthetic only. Reject control characters and long digit runs.
+        import re
+        title=body.title.strip()
+        if not title or any(ord(c)<32 for c in title) or re.search(r'\d(?:[\s-]*\d){5,}',title):
+            raise HTTPException(422,'Invalid synthetic title',headers=NO_STORE)
+        conv=await safe(service.repo.rename(context,title,body.expected_version))
+        await runtime.storage.cache.signal_version(conv.scope, conv.state_version)
+        return conv
+
+    app.include_router(router)

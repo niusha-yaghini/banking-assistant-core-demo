@@ -17,3 +17,10 @@ class FoundationHealth(Contract):
     agent_available: Literal[False] = False
     persistence_available: Literal[False] = False
     banking_available: Literal[False] = False
+
+
+class StorageHealth(FoundationHealth):
+    milestone: Literal["M02"] = "M02"
+    persistence_available: bool = False
+    storage_status: Literal["ready", "unavailable"]
+    redis_status: Literal["ready", "unavailable", "disabled"]

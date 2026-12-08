@@ -1,9 +1,9 @@
-"""V3-only environment parsing. No provider, storage or bank connection here."""
+"""V3-only environment parsing. Configuration never opens connections."""
 
 from ipaddress import IPv4Address, IPv4Network, ip_address
 from typing import Annotated, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 
 _PRIVATE_LAN_RANGES = tuple(IPv4Network(value) for value in (
@@ -19,6 +19,13 @@ class V3Settings(BaseModel):
     allow_lan: bool = False
     allowed_networks: tuple[IPv4Network, ...] = ()
     allowed_hosts: tuple[str, ...] = ()
+    storage_enabled: bool = False
+    database_url: SecretStr | None = None
+    redis_url: SecretStr | None = None
+    redis_namespace: str = Field(default="niusha:v3", pattern=r"^niusha:v3(?::[A-Za-z0-9_-]+)?$")
+    storage_timeout_seconds: int = Field(default=5, ge=1, le=30)
+    max_storage_connections: int = Field(default=8, ge=1, le=32)
+    demo_identity_days: int = Field(default=30, ge=1, le=90)
     # Approved starting values, not benchmark results. Used by later milestones.
     model: Annotated[str, Field(min_length=1, max_length=200)] = "qwen3.8:27b"
     num_ctx: int = Field(default=16384, ge=1024, le=1048576)
@@ -35,14 +42,19 @@ class V3Settings(BaseModel):
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
     observability_level: Literal["MINIMAL", "STANDARD", "DEBUG"] = "DEBUG"
 
-    @field_validator("allow_lan", mode="before")
+    @field_validator("database_url", "redis_url", mode="before")
+    @classmethod
+    def empty_optional_dsn(cls, value):
+        return None if value == "" else value
+
+    @field_validator("allow_lan", "storage_enabled", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):
             return value
         if isinstance(value, str) and value.strip().lower() in {"true", "false"}:
             return value.strip().lower() == "true"
-        raise ValueError("Invalid V3 LAN enable flag")
+        raise ValueError("Invalid V3 enable flag")
 
     @field_validator("allowed_hosts", mode="before")
     @classmethod
@@ -88,6 +100,10 @@ class V3Settings(BaseModel):
         if self.allow_lan and (not self.allowed_networks or not any(
                 host != "localhost" and not ip_address(host).is_loopback for host in self.allowed_hosts)):
             raise ValueError("LAN access requires explicit private networks and server IP addresses")
+        if self.storage_enabled and (not self.database_url or not self.database_url.get_secret_value().startswith(("postgresql://", "postgres://"))):
+            raise ValueError("V3 storage requires an explicit PostgreSQL DSN")
+        if self.redis_url and not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
+            raise ValueError("Invalid Redis DSN")
         if not self.model.strip():
             raise ValueError("Model name must not be blank")
         if self.max_output_tokens >= self.num_ctx:

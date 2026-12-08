@@ -1,10 +1,11 @@
-"""Application-scoped M01 lifecycle and truthful readiness status."""
+"""Application-scoped V3 lifecycle with optional M02 storage."""
 
 from contextlib import asynccontextmanager
 from enum import StrEnum
 
 from ..config.settings import V3Settings
 from ..observability.foundation import FoundationTelemetry
+from ..storage.runtime import StorageRuntime
 
 
 class FoundationStatus(StrEnum):
@@ -12,15 +13,17 @@ class FoundationStatus(StrEnum):
     INVALID_CONFIGURATION = "invalid_configuration"
     NOT_STARTED = "not_started"
     FOUNDATION_READY = "foundation_ready"
+    STORAGE_UNAVAILABLE = "storage_unavailable"
 
 
 class FoundationRuntime:
-    """No inference, banking, storage connections or simulated chat replies."""
+    """Owns optional storage lifecycle, never inference or banking."""
 
     def __init__(self, settings: V3Settings | None, *, telemetry: FoundationTelemetry) -> None:
         self.settings = settings
         self._telemetry = telemetry
         self._started = False
+        self.storage = StorageRuntime(settings, telemetry=telemetry) if settings and settings.enabled and settings.storage_enabled else None
 
     @property
     def status(self) -> FoundationStatus:
@@ -38,8 +41,12 @@ class FoundationRuntime:
             self._started = True
             self._telemetry.emit("FOUNDATION_STARTED")
         try:
+            if self.storage:
+                await self.storage.probe()
             yield
         finally:
+            if self.storage:
+                await self.storage.close()
             if self._started:
                 self._started = False
                 self._telemetry.emit("FOUNDATION_STOPPED")

@@ -5,7 +5,8 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
-from .contracts import FoundationHealth
+from .contracts import FoundationHealth, StorageHealth
+from .conversation_routes import install_conversation_routes
 from ..runtime.foundation import FoundationRuntime, FoundationStatus
 from ..security.local_access import allow_local
 
@@ -30,15 +31,25 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
             "X-Content-Type-Options": "nosniff",
         })
 
-    @router.get("/api/v3/health", response_model=FoundationHealth,
-                responses={503: {"model": FoundationHealth}})
-    def health(request: Request, response: Response) -> FoundationHealth:
+    @router.get("/api/v3/health", response_model=FoundationHealth | StorageHealth,
+                responses={503: {"model": FoundationHealth | StorageHealth}})
+    async def health(request: Request, response: Response) -> FoundationHealth | StorageHealth:
         require_local(request)
         status = runtime.status
         ready = status == FoundationStatus.FOUNDATION_READY
         response.headers.update(_NO_STORE)
+        if runtime.storage:
+            persistence = ready and await runtime.storage.probe()
+            redis_status = await runtime.storage.cache.health() if ready else "disabled"
+            response.status_code = 200 if persistence else 503
+            return StorageHealth(status=status if persistence or not ready else FoundationStatus.STORAGE_UNAVAILABLE,
+                                 ready=persistence, environment=runtime.settings.environment,
+                                 persistence_available=persistence, storage_status="ready" if persistence else "unavailable",
+                                 redis_status=redis_status)
         response.status_code = 200 if ready else 503
         return FoundationHealth(status=status, ready=ready,
                                 environment=runtime.settings.environment if runtime.settings else None)
 
     app.include_router(router)
+    if runtime.storage:
+        install_conversation_routes(app, runtime, require_local)

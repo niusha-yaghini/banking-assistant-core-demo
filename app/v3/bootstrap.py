@@ -1,4 +1,4 @@
-"""Compose M01 without any dependency on V2 internals."""
+"""Compose V3 without any dependency on V2 internals."""
 
 from typing import Mapping
 
@@ -18,7 +18,8 @@ def build_foundation(environment: Mapping[str, str | None], *,
         # V3 configuration errors must not break the existing V2 application.
         # Pydantic errors may contain raw secret values, so never log them.
         settings = None
-    return FoundationRuntime(settings, telemetry=FoundationTelemetry())
+    return FoundationRuntime(settings, telemetry=FoundationTelemetry(
+        milestone="M02" if settings and settings.storage_enabled else "M01"))
 
 
 def attach_foundation(app: FastAPI, runtime: FoundationRuntime, *, local_development: bool) -> None:
