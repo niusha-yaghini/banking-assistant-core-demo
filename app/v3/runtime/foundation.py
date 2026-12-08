@@ -18,7 +18,7 @@ class FoundationStatus(StrEnum):
 
 
 class FoundationRuntime:
-    """Owns the storage and agent lifecycles; no banking adapter."""
+    """Owns storage, agent and the optional independent read-only mock adapter."""
 
     def __init__(self, settings: V3Settings | None, *, telemetry: FoundationTelemetry) -> None:
         self.settings = settings

@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def now():
@@ -76,9 +76,14 @@ class PostgresRepository:
     async def health(self):
         async with self.connection() as conn:
             row = await (await conn.execute("SELECT array_agg(version ORDER BY version) AS versions FROM niusha_v3.schema_migrations")).fetchone()
-            if row["versions"] != [SCHEMA_VERSION]:
+            versions=row["versions"]
+            # Existing M02/M03 schemas remain usable when banking is disabled;
+            # M04 banking requires the additive v2 migration.
+            if versions not in ([1], [1,2]) or (self.settings.mock_banking_enabled and versions != [1,2]):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
             required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
+            if versions==[1,2]:
+                required += ("mock_bank_snapshots",)
             relations = await (await conn.execute(
                 "SELECT count(*) AS present FROM unnest(%s::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
                 (["niusha_v3." + name for name in required],))).fetchone()

@@ -8,16 +8,21 @@ from ..contracts import ExecutionEvent, RunStatus
 from ..storage.ports import VersionConflict, StorageUnavailable
 from ..intelligence.provider import OllamaProvider, MockProvider, ProviderError
 from ..agent.loop import execute
+from ..agent.registry import banking_registry
+from ..agent.capabilities import initial_capabilities
+from ..banking.postgres import PostgresBankingReader
 from ..security.synthetic_text import safe_text
 
 TERMINAL = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
 
 
 class AgentRuntime:
-    def __init__(self, settings, repository, provider=None):
+    def __init__(self, settings, repository, provider=None, bank=None):
         self.settings = settings
         self.repo = repository
         self.provider = provider or (MockProvider() if settings.intelligence_provider == 'mock' else OllamaProvider(settings))
+        self.bank = (bank if bank is not None else PostgresBankingReader(repository)) if settings.mock_banking_enabled else None
+        self.capabilities = banking_registry(self.bank) if self.bank else initial_capabilities()
         self.slots = asyncio.Semaphore(settings.max_concurrent_inferences)
         self.admission = asyncio.Lock()
         self.tasks = {}
@@ -85,7 +90,7 @@ class AgentRuntime:
             proposed = state.model_copy(update={'version': state.version+1, 'last_event_sequence': state.last_event_sequence+1})
             event = ExecutionEvent(**context.scope.model_dump(), event_id=uuid4().hex,
                 sequence=proposed.last_event_sequence, type=kind, run_id=run.run_id,
-                trace_id=run.run_id, payload=payload, timestamp=datetime.now(timezone.utc))
+                trace_id=run.run_id, node_id=payload.get('node_id'), payload=payload, timestamp=datetime.now(timezone.utc))
             try:
                 await self.repo.update_state(context, state.version, proposed, event)
                 return
@@ -102,7 +107,7 @@ class AgentRuntime:
             async def process():
                 history = await self.repo.messages(context, 100)
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), context)
+                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities)
             content = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
             await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content, termination_reason="FINAL_RESPONSE_ACCEPTED")
         except asyncio.CancelledError:
@@ -113,7 +118,7 @@ class AgentRuntime:
                 str(exc) if isinstance(exc, ProviderError) and str(exc) in {
                     'INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS',
                     'PROVIDER_UNAVAILABLE_OR_INVALID','CONTEXT_BUDGET','UNSAFE_OR_EMPTY_RESPONSE',
-                    'TOOL_BUDGET','REPEATED_TOOL_CALL','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH'} else 'RUN_FAILED')
+                    'TOOL_BUDGET','REPEATED_TOOL_CALL','INVALID_REFERENCE','ACCESS_DENIED','TOOL_TIMEOUT','INVALID_TOOL_RESULT','TOOL_RESULT_BUDGET','TOOL_FAILED','STORAGE_UNAVAILABLE','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH'} else 'RUN_FAILED')
             # Never include exception content or raw model output in diagnostics.
             await self._transition(context, run, RunStatus.FAILED, termination_reason=reason)
         finally:

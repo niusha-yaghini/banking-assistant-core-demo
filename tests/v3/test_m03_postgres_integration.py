@@ -25,7 +25,7 @@ def test_real_agent_persists_response_events_and_scope(settings):
             assert (await reopened.state(ctx)).active_run_ref is None
             assert await reopened.messages(other,100)==[]
             events=await reopened.events(ctx,run_id=admitted.run_id)
-            assert [e.type for e in events]==['RUN_QUEUED','RUN_RUNNING','INFERENCE_STARTED','INFERENCE_COMPLETED','TOOL_COMPLETED','INFERENCE_STARTED','INFERENCE_COMPLETED','RUN_COMPLETED']
+            assert [e.type for e in events]==['RUN_QUEUED','RUN_RUNNING','GRAPH_STARTED','INFERENCE_STARTED','INFERENCE_COMPLETED','TOOL_STARTED','TOOL_COMPLETED','OBSERVATION_CREATED','INFERENCE_STARTED','INFERENCE_COMPLETED','RESPONSE_VALIDATED','RUN_COMPLETED']
             assert [e.sequence for e in await reopened.events(ctx,run_id=admitted.run_id,after=events[-2].sequence)]==[events[-1].sequence]
             assert (await runtime.submit(ctx,'first','سلام نیوشا',0)).run_id==admitted.run_id
             assert len(await reopened.messages(ctx,100))==2

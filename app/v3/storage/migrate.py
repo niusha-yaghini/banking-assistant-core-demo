@@ -15,15 +15,16 @@ async def migrate(settings):
         await conn.execute("CREATE TABLE IF NOT EXISTS niusha_v3.schema_migrations(version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
         rows=await (await conn.execute("SELECT version FROM niusha_v3.schema_migrations ORDER BY version")).fetchall()
         versions=[r['version'] for r in rows]
-        if versions not in ([],[SCHEMA_VERSION]):
+        if versions!=list(range(1,len(versions)+1)) or len(versions)>SCHEMA_VERSION:
             raise StorageUnavailable("UNSUPPORTED_SCHEMA_VERSION")
-        if not versions:
-            sql=Path(__file__).with_name('migrations').joinpath('0001_initial.sql').read_text(encoding='utf-8')
-            # The fixed v1 script contains simple DDL, with no embedded semicolons.
+        scripts={1:'0001_initial.sql',2:'0002_mock_bank_snapshots.sql'}
+        for version in range(len(versions)+1,SCHEMA_VERSION+1):
+            sql=Path(__file__).with_name('migrations').joinpath(scripts[version]).read_text(encoding='utf-8')
+            # Trusted bundled DDL scripts contain no embedded semicolons.
             for statement in sql.split(";"):
                 if statement.strip():
                     await conn.execute(statement)
-            await conn.execute("INSERT INTO niusha_v3.schema_migrations(version) VALUES (%s)",(SCHEMA_VERSION,))
+            await conn.execute("INSERT INTO niusha_v3.schema_migrations(version) VALUES (%s)",(version,))
     await repo.health()
 
 if __name__ == '__main__':
@@ -36,6 +37,6 @@ if __name__ == '__main__':
             asyncio.run(migrate(settings), loop_factory=asyncio.SelectorEventLoop)
         else:
             asyncio.run(migrate(settings))
-        print('V3 schema version 1 ready.')
+        print(f'V3 schema version {SCHEMA_VERSION} ready.')
     except (ValueError,StorageUnavailable,ImportError):
         raise SystemExit('V3 migration failed. Check dependencies, V3 DSN, database permissions and server readiness. No secrets logged.') from None

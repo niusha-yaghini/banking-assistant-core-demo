@@ -51,8 +51,8 @@ def test_multistep_native_roles_and_metadata():
     assert result=='سلام، خوش آمدید.'
     assert [m['role'] for m in provider.requests[1]]==['system','user','assistant','tool']
     assert provider.requests[1][-1]['tool_name']=='available_capabilities'
-    assert [k for k,_ in events]==['INFERENCE_STARTED','INFERENCE_COMPLETED','TOOL_COMPLETED','INFERENCE_STARTED','INFERENCE_COMPLETED']
-    assert events[-1][1]['output_tokens']==6
+    assert [k for k,_ in events]==['GRAPH_STARTED','INFERENCE_STARTED','INFERENCE_COMPLETED','TOOL_STARTED','TOOL_COMPLETED','OBSERVATION_CREATED','INFERENCE_STARTED','INFERENCE_COMPLETED','RESPONSE_VALIDATED']
+    assert events[-2][1]['output_tokens']==6
     assert 'سلام نیوشا' not in str(events)
 
 
@@ -193,7 +193,7 @@ def agent_app(monkeypatch):return app_for(monkeypatch,env={**ENV,'NIUSHA_V3_AGEN
 
 def test_http_run_sse_history_and_idempotency(monkeypatch,agent_repo):
     with client(agent_app(monkeypatch)) as c:
-        h=c.get('/api/v3/health').json();assert h['milestone']=='M03' and h['agent_available'] and h['provider']=='mock'
+        h=c.get('/api/v3/health').json();assert h['milestone']=='M04' and h['agent_available'] and h['provider']=='mock'
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         body={'content':'سلام نیوشا','client_message_id':'client-a','expected_version':0}
         r=c.post(path+'/messages',json=body);assert r.status_code==202,r.text

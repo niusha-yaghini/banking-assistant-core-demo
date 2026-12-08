@@ -1,4 +1,4 @@
-"""M02 conversation navigation API. No model or public message write endpoint."""
+"""Scoped conversation navigation, agent and optional synthetic read API."""
 from typing import Annotated
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -141,4 +141,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
     if runtime.agent:
         from .agent_routes import install_agent_routes
         install_agent_routes(router, runtime, service, principal, safe)
+        if runtime.agent.bank is not None:
+            from .banking_routes import install_banking_routes
+            install_banking_routes(router, runtime, service, principal, safe)
     app.include_router(router)

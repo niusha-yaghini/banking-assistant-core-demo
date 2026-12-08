@@ -6,6 +6,7 @@ checked from PostgreSQL on each request. Losing the cookie loses demo access.
 from datetime import datetime, timezone, timedelta
 from ..security.context import Session
 from hashlib import sha256
+from ..banking.fixtures import PERMISSION as MOCK_BANKING_PERMISSION
 
 COOKIE = 'niusha_v3_demo'
 PERMISSIONS = frozenset({'conversation.read','conversation.write'})
@@ -21,7 +22,8 @@ class ConversationService:
             return None
         return Session(session_id='demo-session-'+sha256(token.encode()).hexdigest(),
                        customer_id=row['customer_id'], environment='MOCK', authenticated=True,
-                       permissions=PERMISSIONS,expires_at=row['expires_at'])
+                       permissions=PERMISSIONS | (MOCK_BANKING_PERMISSION if self.runtime.settings.mock_banking_enabled else frozenset()),
+                       expires_at=row['expires_at'])
 
     async def issue(self):
         expires=datetime.now(timezone.utc)+timedelta(days=self.runtime.settings.demo_identity_days)

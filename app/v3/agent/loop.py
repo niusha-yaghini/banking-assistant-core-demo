@@ -1,71 +1,93 @@
-"""Bounded model-driven loop, with a temporary non-banking capability."""
+"""Bounded model-driven loop using an independent capability registry and DAG."""
 import asyncio
 import json
 from time import monotonic
-from pydantic import ValidationError
+from uuid import uuid4
 from ..intelligence.provider import ProviderError
 from ..context.initial import context_messages, context_bytes, PROMPT_VERSION
-from ..security.synthetic_text import safe_text
+from ..security.context import AccessDenied
+from ..security.synthetic_text import safe_text, safe_observed_response
 from .capabilities import initial_capabilities
+from .registry import CapabilityRegistry, banking_registry
+from .executor import ReadExecutor
+from .graph import ExecutionTrace
 
 
 async def execute(provider, settings, run, history, record, context, capabilities=None):
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
         raise ProviderError('CONTEXT_SCOPE_MISMATCH')
-    catalog = initial_capabilities() if capabilities is None else capabilities
-    tools = [cap.native_schema() for cap in catalog.values()]
-    messages = context_messages(history, run, settings, tools)
-    seen = set()
-    count = 0
-    for iteration in range(1, min(settings.max_iterations, run.budget.max_iterations) + 1):
-        size = context_bytes(messages, tools)
-        if size > settings.num_ctx - settings.max_output_tokens:
+    available=capabilities if capabilities is not None else (banking_registry() if settings.mock_banking_enabled else initial_capabilities())
+    catalog=CapabilityRegistry(cap for cap in available.values() if cap.permissions.issubset(context.permissions))
+    tools=[cap.native_schema() for cap in catalog.values()]
+    messages=context_messages(history,run,settings,tools)
+    trace=ExecutionTrace(record)
+    executor=ReadExecutor(context,run,settings,trace)
+    await trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_request','status':'SUCCESS','parents':[]})
+    dependencies=['request']; data_parents=[]; count=0; optional_history=len(messages)-2
+    for iteration in range(1,min(settings.max_iterations,run.budget.max_iterations)+1):
+        context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
+        # Trim only optional history; never cut current request or tool messages.
+        dropped=0
+        while optional_history and context_bytes(messages,tools)>settings.num_ctx-settings.max_output_tokens:
+            messages.pop(1); optional_history-=1; dropped+=1
+        size=context_bytes(messages,tools)
+        if size>settings.num_ctx-settings.max_output_tokens:
             raise ProviderError('CONTEXT_BUDGET')
-        await record('INFERENCE_STARTED', {'iteration': iteration, 'context_bytes': size,
-                     'context_messages': len(messages), 'prompt_version': PROMPT_VERSION})
-        started = monotonic()
+        inference=f'inference-{iteration}'
+        await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
+            'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,'context_bytes':size,
+            'context_messages':len(messages),'history_trimmed':dropped,'prompt_version':PROMPT_VERSION})
+        started=monotonic()
         try:
-            reply = await asyncio.wait_for(provider.infer(messages, tools), settings.inference_timeout_seconds)
-        except (ProviderError, TimeoutError):
-            await record('INFERENCE_FAILED', {'iteration': iteration, 'duration_ms': int((monotonic()-started)*1000)})
+            reply=await asyncio.wait_for(provider.infer(messages,tools),settings.inference_timeout_seconds)
+        except (Exception,asyncio.CancelledError) as exc:
+            cancelled=isinstance(exc,asyncio.CancelledError)
+            await trace.emit('INFERENCE_FAILED',{'node_id':inference,'status':'CANCELLED' if cancelled else 'FAILED',
+                'iteration':iteration,'duration_ms':int((monotonic()-started)*1000)})
             raise
-        await record('INFERENCE_COMPLETED', {'iteration': iteration, 'duration_ms': int((monotonic()-started)*1000),
-                     'input_tokens': reply.input_tokens, 'output_tokens': reply.output_tokens, 'tool_calls': len(reply.calls)})
+        await trace.emit('INFERENCE_COMPLETED',{'node_id':inference,'status':'SUCCESS','iteration':iteration,
+            'duration_ms':int((monotonic()-started)*1000),'input_tokens':reply.input_tokens,
+            'output_tokens':reply.output_tokens,'tool_calls':len(reply.calls)})
         if not reply.calls:
-            if not safe_text(reply.content):
+            guard_ok=(safe_observed_response(reply.content,executor.observations.values())
+                      if settings.mock_banking_enabled else safe_text(reply.content))
+            if not guard_ok:
+                await trace.emit('RESPONSE_REJECTED',{'node_id':'response','node_type':'RESPONSE','name':'response',
+                    'parents':[inference],'status':'FAILED','error_code':'UNSAFE_OR_EMPTY_RESPONSE'})
                 raise ProviderError('UNSAFE_OR_EMPTY_RESPONSE')
+            await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
+                'parents':[inference],'status':'PENDING'})
             return reply.content
-        if count + len(reply.calls) > min(settings.max_tool_calls, run.budget.max_tool_calls):
+        if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
             raise ProviderError('TOOL_BUDGET')
-        # Validate and authorize the complete batch before dispatch. No model-supplied scope.
-        validated = []
-        fingerprints = set()
+        # Validate/authorize every proposed call before executing any sibling.
+        validated=[]; fingerprints=set()
         for call in reply.calls:
-            function = call.get('function') if isinstance(call, dict) else None
-            if not isinstance(function, dict) or not isinstance(function.get('name'), str) or not isinstance(function.get('arguments'), dict):
-                raise ProviderError('INVALID_TOOL_CALL')
-            capability = catalog.get(function['name'])
-            if capability is None:
-                raise ProviderError('INVALID_TOOL_CALL')
-            capability.authorize(context, run.scope)
+            name='unrecognized_capability'
             try:
-                args = capability.arguments.model_validate(function['arguments'])
-            except ValidationError:
-                raise ProviderError('INVALID_TOOL_CALL') from None
-            normalized = args.model_dump(mode='json')
-            fingerprint = (capability.name, json.dumps(normalized, sort_keys=True))
-            if fingerprint in seen or fingerprint in fingerprints:
-                raise ProviderError('REPEATED_TOOL_CALL')
-            fingerprints.add(fingerprint)
-            validated.append((capability, args, normalized))
-        seen.update(fingerprints)
-        count += len(validated)
-        messages.append({'role': 'assistant', 'content': '', 'tool_calls': [
-            {'function': {'name': cap.name, 'arguments': normalized}} for cap, _, normalized in validated]})
-        for capability, args, _ in validated:
-            capability.authorize(context, run.scope)
-            result = capability.execute(context, args)
-            await record('TOOL_COMPLETED', {'name': capability.name, 'status': 'SUCCESS'})
-            messages.append({'role': 'tool', 'tool_name': capability.name, 'content': json.dumps(result)})
+                function=call.get('function') if isinstance(call,dict) else None
+                if not isinstance(function,dict) or not isinstance(function.get('name'),str) or not isinstance(function.get('arguments'),dict):
+                    raise ProviderError('INVALID_TOOL_CALL')
+                capability=catalog.get(function['name'])
+                if capability is None: raise ProviderError('INVALID_TOOL_CALL')
+                name=capability.name
+                item=executor.validate(capability,function['arguments'])
+                if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
+                fingerprints.add(item.fingerprint); validated.append(item)
+            except (ProviderError,AccessDenied) as exc:
+                code=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
+                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':'DATA_QUERY','parents':[inference],
+                    'name':name,'status':'FAILED','error_code':code})
+                raise ProviderError(code) from None
+        count+=len(validated)
+        messages.append({'role':'assistant','content':'','tool_calls':[
+            {'function':{'name':item.capability.name,'arguments':item.proposed}} for item in validated]})
+        results=await executor.batch(validated,inference)
+        # Keep native tool results in the exact original call order, even when
+        # their completion order differs. No partial tool role groups.
+        for item,(observation,_) in zip(validated,results):
+            messages.append({'role':'tool','tool_name':item.capability.name,'content':json.dumps({
+                'observation_id':observation.observation_id,'data':observation.data},ensure_ascii=False)})
+        dependencies=[node for _,node in results]; data_parents=dependencies.copy()
     raise ProviderError('ITERATION_BUDGET')

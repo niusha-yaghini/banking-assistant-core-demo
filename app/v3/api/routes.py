@@ -46,7 +46,8 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
                 return AgentHealth(status=status if persistence or not ready else FoundationStatus.STORAGE_UNAVAILABLE,
                     ready=persistence, environment=runtime.settings.environment, persistence_available=persistence,
                     storage_status="ready" if persistence else "unavailable", redis_status=redis_status,
-                    agent_available=persistence and runtime.agent.ready, provider=runtime.settings.intelligence_provider)
+                    agent_available=persistence and runtime.agent.ready, provider=runtime.settings.intelligence_provider,
+                    banking_available=persistence and runtime.agent.ready and runtime.agent.bank is not None)
             return StorageHealth(status=status if persistence or not ready else FoundationStatus.STORAGE_UNAVAILABLE,
                                  ready=persistence, environment=runtime.settings.environment,
                                  persistence_available=persistence, storage_status="ready" if persistence else "unavailable",

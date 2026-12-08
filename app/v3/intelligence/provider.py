@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 import httpx
+import json
 
 
 class ProviderError(RuntimeError):
@@ -68,6 +69,18 @@ class OllamaProvider:
 class MockProvider:
     """Explicit synthetic provider, not a fallback for real inference."""
     async def infer(self, messages, tools):
-        if messages[-1]['role'] == 'tool':
-            return Reply('این پاسخ آزمایشی است؛ هنوز داده یا عملیات بانکی در دسترس نیست.')
-        return Reply('', ({'function': {'name': 'available_capabilities', 'arguments': {}}},))
+        # Deterministic acceptance fixture, not natural-language intent routing.
+        # In banking mode exercise parallel reads and an explicit dependency.
+        names={tool['function']['name'] for tool in tools}
+        def call(name,arguments=None):
+            return {'function':{'name':name,'arguments':arguments or {}}}
+        if {'list_accounts','list_loans','list_installments'}.issubset(names):
+            if messages[-1]['role']!='tool':
+                return Reply('',(call('list_accounts'),call('list_loans')))
+            if messages[-1].get('tool_name')=='list_loans':
+                data=json.loads(messages[-1]['content'])
+                return Reply('',(call('list_installments',{'loan_id':{'observation_id':data['observation_id'],'path':['items',0,'loan_id']}}),))
+            return Reply('این اجرای آزمایشی Mock Provider است. ابزارهای خواندنی و گراف وابستگی بررسی شدند. هیچ عملیات مالی انجام نشده است.')
+        if messages[-1]['role']=='tool':
+            return Reply('این پاسخ آزمایشی Mock Provider است؛ عملیات مالی انجام نمی‌شود.')
+        return Reply('',(call('available_capabilities'),))

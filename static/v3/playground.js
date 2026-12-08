@@ -1,11 +1,13 @@
 'use strict';
-// M03: persistent synthetic chat and scoped runtime events; no bank execution.
+// M04: persistent chat, read-only synthetic bank and scoped graph events.
 const $ = id => document.getElementById(id);
 const statusNode=$('v3-status'), environmentNode=$('v3-environment'), feedbackNode=$('v3-feedback'), refreshButton=$('v3-refresh');
 const historyStatus=$('v3-history-status'), newChat=$('v3-new-chat'), chatList=$('v3-chat-list'), moreChats=$('v3-more-chats');
 const rename=$('v3-rename'), titleInput=$('v3-title'), saveTitle=$('v3-save-title');
 const composer=$('v3-message'), send=$('v3-send'), runStatus=$('v3-run-status'), runEvents=$('v3-run-events');
-let agentReady=false, runPending=false, watcher=null, pendingDraft=null;
+let agentReady=false, bankingReady=false, runPending=false, watcher=null, pendingDraft=null;
+const graph=window.NiushaGraph;
+const mockData=$('v3-mock-data'), mockStatus=$('v3-mock-status'), mockRefresh=$('v3-mock-refresh');
 const deleteChat=$('v3-delete-chat');
 const messageList=$('v3-message-list'), older=$('v3-older'), chatStatus=$('v3-chat-status');
 let active=null, conversations=[], nextCursor=null, olderCursor=null, generation=0, listGeneration=0, storageReady=false, sessionReady=false, busy=false;
@@ -30,12 +32,15 @@ function setControls() {
   composer.disabled=!agentReady||!storageReady||!sessionReady||busy||!active||runPending;
   send.disabled=composer.disabled||!composer.value.trim();
   for(const button of chatList.querySelectorAll('button'))button.disabled=busy;
+  for(const button of messageList.querySelectorAll('.inspect-run-button'))button.disabled=busy||runPending;
+  mockRefresh.disabled=!bankingReady||!active||!sessionReady;
   moreChats.hidden=!nextCursor;
   moreChats.disabled=!storageReady||busy;
 }
 function closeWatch(){if(watcher){watcher.close();watcher=null;}}
 function clearSelection(){
-  closeWatch();runPending=false;pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';
+  closeWatch();runPending=false;pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
+  mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
   generation++;listGeneration++;active=null;conversations=[];nextCursor=null;olderCursor=null;
   rename.hidden=true;messageList.replaceChildren();older.hidden=true;
   $('chat-heading').textContent='گفت‌وگو با نیوشا'; $('v3-history').hidden=true; $('v3-empty').hidden=false;
@@ -66,15 +71,49 @@ async function loadChats(append=false) {
   historyStatus.textContent=conversations.length?'Saved conversations · MOCK':'No saved conversations yet.';
 }
 function renderMessages(items,prepend=false){
-  const nodes=items.map(item=>{const el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');el.textContent=item.content;return el;});
-  if(prepend)messageList.prepend(...nodes); else messageList.replaceChildren(...nodes);
+  const scroll=$('v3-history'),beforeHeight=scroll.scrollHeight,beforeTop=scroll.scrollTop;
+  const nodes=items.map(item=>{
+    const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');el.textContent=item.content;group.append(el);
+    if(item.run_id&&item.role==='user'){
+      const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.textContent='Inspect run';
+      inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
+    }
+    return group;
+  });
+  if(prepend){messageList.prepend(...nodes);scroll.scrollTop=beforeTop+scroll.scrollHeight-beforeHeight;}
+  else{messageList.replaceChildren(...nodes);scroll.scrollTop=scroll.scrollHeight;requestAnimationFrame(()=>{scroll.scrollTop=scroll.scrollHeight;});}
+}
+function renderMock(snapshot){
+  mockData.replaceChildren();
+  const labels={customer:'Customer',accounts:'Accounts',cards:'Cards',transactions:'Transactions',loans:'Loans',installments:'Installments'};
+  const fieldLabel=k=>k.replaceAll('_',' ');
+  for(const [key,label] of Object.entries(labels)){
+    const result=snapshot.entities?.[key];if(!result||!Array.isArray(result.items))continue;
+    const section=document.createElement('details'),summary=document.createElement('summary');summary.textContent=label+' · '+result.count;section.append(summary);
+    if(result.coverage&&!result.coverage.complete){const coverage=document.createElement('p');coverage.className='mock-coverage';coverage.textContent='Partial sample: '+result.coverage.from+' — '+result.coverage.to;section.append(coverage);}
+    for(const row of result.items){const block=document.createElement('div');block.className='mock-row';const list=document.createElement('dl');
+      for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):String(value);list.append(dt,dd);}
+      block.append(list);section.append(block);
+    }
+    if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_toman.toLocaleString('en-US')+' toman';section.append(p);}
+    const raw=document.createElement('details'),rawTitle=document.createElement('summary'),pre=document.createElement('pre');rawTitle.textContent='Raw API JSON';pre.textContent=JSON.stringify(result,null,2);raw.append(rawTitle,pre);section.append(raw);mockData.append(section);
+  }
+  mockStatus.textContent='Synthetic dataset · Read only · IRR / toman';
+}
+async function loadBankData(id,current=generation){
+  mockData.replaceChildren();
+  if(!bankingReady){mockStatus.textContent='Mock banking is disabled.';return;}
+  if(!id){mockStatus.textContent='Select a conversation to view mock data.';return;}
+  mockStatus.textContent='Loading synthetic bank data…';
+  try{const snapshot=await api('/conversations/'+encodeURIComponent(id)+'/mock-banking');if(current===generation&&active?.conversation_id===id)renderMock(snapshot);}
+  catch{if(current===generation&&active?.conversation_id===id)mockStatus.textContent='Mock data unavailable. Refresh to retry.';}
 }
 async function openChat(id,inspect=true){
   closeWatch();runPending=false;
-  if(inspect){runEvents.replaceChildren();runStatus.textContent='No run selected.';}
+  if(inspect){runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;}
   const current=++generation;
-  active=null; rename.hidden=true; renderList();
+  active=null; rename.hidden=true; renderList();mockData.replaceChildren();mockStatus.textContent='Loading conversation…';
   $('v3-empty').hidden=true; $('v3-history').hidden=false; messageList.replaceChildren(); older.hidden=true; olderCursor=null;
   $('chat-heading').textContent='در حال بازیابی مکالمه…';chatStatus.textContent='در حال بازیابی مکالمه…';
   try{
@@ -91,6 +130,7 @@ async function openChat(id,inspect=true){
       if(lastRun)watchRun(id,lastRun,Boolean(state.active_run_ref)||data.items.at(-1)?.role==='user');
     }
     renderList();
+    void loadBankData(id,current);
   }catch(error){if(current===generation){$('chat-heading').textContent='گفت‌وگو با نیوشا';showError(error,chatStatus);}}
 }
 async function refreshHealth(){
@@ -100,8 +140,8 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
-    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
@@ -109,7 +149,7 @@ async function refreshHealth(){
       try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadChats();if(active)await openChat(active.conversation_id);else if(conversations.length)await openChat(conversations[0].conversation_id);}
       catch(error){sessionReady=false;showError(error);}
     }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
-  }catch{agentReady=false;$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
+  }catch{agentReady=false;bankingReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
   finally{busy=false;refreshButton.disabled=false;setControls();}
 }
 newChat.addEventListener('click',async()=>{
@@ -156,7 +196,8 @@ function watchRun(chatId,runId,refreshOnEnd){
     const item=JSON.parse(event.data);
     if(item.sequence<=lastSequence)return;lastSequence=item.sequence;
     const li=document.createElement('li');
-    const details=Object.entries(item.payload||{}).map(([k,v])=>k+': '+String(v)).join(' · ');
+    graph.event(item);
+    const details=Object.entries(item.payload||{}).filter(([k,v])=>!['node_id','node_type','parents','data_parents','tool_call','observation'].includes(k)&&typeof v!=='object').map(([k,v])=>k+': '+String(v)).join(' · ');
     li.textContent=item.type+(details?' · '+details:'');runEvents.append(li);
     if(runEvents.children.length>100)runEvents.firstElementChild.remove();
     runStatus.textContent='Run: '+runId+' · '+item.type;
@@ -199,4 +240,9 @@ async function submitMessage(){
 composer.addEventListener('input',setControls);
 composer.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();submitMessage();}});
 send.addEventListener('click',submitMessage);
+mockRefresh.addEventListener('click',()=>{if(active&&bankingReady)void loadBankData(active.conversation_id);});
+for(const button of document.querySelectorAll('[data-mobile-view]'))button.addEventListener('click',()=>{
+  document.querySelector('.workspace').dataset.mobilePanel=button.dataset.mobileView;
+  for(const item of document.querySelectorAll('[data-mobile-view]'))item.setAttribute('aria-pressed',String(item===button));
+});
 refreshButton.addEventListener('click',refreshHealth);refreshHealth();

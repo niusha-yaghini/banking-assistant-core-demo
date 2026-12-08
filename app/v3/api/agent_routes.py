@@ -10,6 +10,7 @@ from ..contracts import Contract, Identifier, NonNegativeInt, RunStatus
 from ..security.context import AccessDenied
 from ..storage.ports import NotFound, StorageUnavailable
 from ..runtime.agent_runtime import TERMINAL
+from ..agent.graph import project_graph, GraphIntegrityError
 from ..security.synthetic_text import safe_text
 
 
@@ -57,6 +58,27 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
         session = await principal(request, response)
         _, context = await safe(service.bind(session, conversation_id))
         return public_run(await safe(service.repo.get_run(context, run_id)))
+
+    @router.get('/conversations/{conversation_id}/runs/{run_id}/graph')
+    async def graph(request: Request, response: Response, conversation_id: RouteID, run_id: RouteID):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        await safe(service.repo.get_run(context,run_id))
+        # A run has bounded iterations/tool calls. Page the immutable event log;
+        # never reconstruct a fake legacy graph or retrieve a foreign run.
+        all_events=[]; cursor=0
+        for _ in range(10):
+            batch=await safe(service.repo.events(context,after=cursor,limit=100,run_id=run_id))
+            all_events.extend(batch)
+            if len(batch)<100: break
+            cursor=batch[-1].sequence
+        else:
+            raise HTTPException(503,'Graph event budget exceeded',headers=NO_STORE)
+        try:
+            graph_data=project_graph(all_events)
+        except (GraphIntegrityError,ValueError,KeyError):
+            raise HTTPException(503,'Graph unavailable',headers=NO_STORE) from None
+        return {'run_id':run_id,**graph_data,'last_sequence':all_events[-1].sequence if all_events else 0}
 
     @router.get('/conversations/{conversation_id}/runs/{run_id}/events')
     async def events(request: Request, response: Response, conversation_id: RouteID, run_id: RouteID,

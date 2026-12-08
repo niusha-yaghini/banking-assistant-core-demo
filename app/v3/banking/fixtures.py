@@ -1,0 +1,94 @@
+"""Independent read-only bank seed adapted from V2 NORMAL fixture values.
+
+No V2 imports, no real identifiers or credentials. Demo owners have identical
+initial synthetic amounts but distinct, owner-bound opaque references.
+"""
+from datetime import datetime, timezone, timedelta
+from hashlib import sha256
+from typing import Protocol
+from ..security.context import AccessDenied, SecurityContext
+from .contracts import validate_result
+
+PERMISSION = frozenset({'mock_banking.read'})
+ENTITIES = ('customer','accounts','cards','transactions','loans','installments')
+
+
+def authorize(context):
+    context.require_access(context.scope, permissions=PERMISSION)
+    if context.environment!='MOCK':
+        raise AccessDenied('ACCESS_DENIED')
+
+
+class BankingReader(Protocol):
+    async def snapshot(self, context: SecurityContext) -> dict: ...
+    async def read(self, context: SecurityContext, entity: str, *, account_id: str | None = None,
+                   loan_id: str | None = None) -> dict: ...
+
+
+def make_snapshot(context, as_of):
+    authorize(context)
+    prefix=sha256(('m04:'+context.customer_id).encode()).hexdigest()[:16]
+    def ref(kind,suffix): return f'{kind}-{prefix}-{suffix}'
+    accounts=[{'account_id':ref('acct',suffix),'alias':alias,'balance_rial':balance,
+               'balance_toman':balance//10,'status':'ACTIVE'}
+              for suffix,alias,balance in [('main','حساب اصلی',250_000_000),('salary','حساب حقوق',120_000_000),('savings','حساب پس انداز',800_000_000)]]
+    loans=[{'loan_id':ref('loan',suffix),'alias':alias,'remaining_debt_rial':debt,'remaining_debt_toman':debt//10}
+           for suffix,alias,debt in [('marriage','وام ازدواج',1_200_000_000),('housing','وام مسکن',4_500_000_000)]]
+    cards=[{'card_id':ref('card',suffix),'account_id':a['account_id'],'alias':alias,
+            'masked_reference':f'SYN-****-{i+1:02d}','status':'ACTIVE'}
+           for i,(a,suffix,alias) in enumerate(zip(accounts,['main','salary','savings'],['کارت اصلی','کارت حقوق','کارت پس انداز']))]
+    transactions=[]
+    for i in range(12):
+        a=accounts[i%3];amount=100_000+i*83_790
+        transactions.append({'transaction_id':ref('txn',chr(97+i)),'account_id':a['account_id'],
+            'date':(as_of-timedelta(days=i*5)).isoformat(),'direction':'CREDIT' if i%2==0 else 'DEBIT',
+            'amount_rial':amount,'amount_toman':amount//10})
+    installments=[]
+    for loan,amounts in zip(loans,[(30_000_000,30_000_000,1_170_000_000),(70_000_000,4_430_000_000)]):
+        for i,amount in enumerate(amounts):
+            paid=loan is loans[0] and i==0;due=as_of+timedelta(days=(i-1)*30)
+            installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+chr(97+i)),
+                'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
+                'status':'PAID' if paid else 'OVERDUE' if due<as_of else 'UNPAID'})
+    data={'customer':[{'name':'مشتری نمونه یک','synthetic':True}],'accounts':accounts,'cards':cards,
+          'transactions':transactions,'loans':loans,'installments':installments}
+    snapshot={}
+    for entity,rows in data.items():
+        result={'status':'SUCCESS' if rows else 'EMPTY','source':'mock-banking-v1','entity':entity,
+                'currency':'IRR','as_of':as_of.isoformat(),'items':rows,'count':len(rows)}
+        if entity=='accounts':
+            total=sum(a['balance_rial'] for a in rows)
+            result['summary']={'total_balance_rial':total,'total_balance_toman':total//10}
+        if entity=='transactions':
+            result['coverage']={'from':(as_of-timedelta(days=55)).isoformat(),'to':as_of.isoformat(),
+                                'complete':False,'note':'Limited synthetic sample; not a full statement.'}
+        snapshot[entity]=validate_result(entity,result)
+    return snapshot
+
+
+def select_entity(context,snapshot,entity,*,account_id=None,loan_id=None):
+    authorize(context)
+    if entity not in ENTITIES:
+        raise AccessDenied('ACCESS_DENIED')
+    if (account_id is not None and entity!='transactions') or (loan_id is not None and entity!='installments'):
+        raise ValueError('INVALID_FILTER')
+    if account_id is not None and account_id not in {a['account_id'] for a in snapshot['accounts']['items']}:
+        raise AccessDenied('ACCESS_DENIED')
+    if loan_id is not None and loan_id not in {a['loan_id'] for a in snapshot['loans']['items']}:
+        raise AccessDenied('ACCESS_DENIED')
+    result=snapshot[entity]
+    rows=[r for r in result['items'] if (account_id is None or r.get('account_id')==account_id)
+         and (loan_id is None or r.get('loan_id')==loan_id)]
+    return validate_result(entity,{**result,'items':rows,'count':len(rows),'status':'SUCCESS' if rows else 'EMPTY'})
+
+
+class MockBankingReader:
+    """Explicit in-memory fixture for deterministic tests; not production fallback."""
+    def __init__(self,as_of=None):
+        self.as_of=as_of or datetime.now(timezone.utc).date()
+
+    async def snapshot(self,context):
+        return make_snapshot(context,self.as_of)
+
+    async def read(self,context,entity,*,account_id=None,loan_id=None):
+        return select_entity(context,await self.snapshot(context),entity,account_id=account_id,loan_id=loan_id)

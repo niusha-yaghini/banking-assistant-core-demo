@@ -21,6 +21,7 @@ class V3Settings(BaseModel):
     allowed_hosts: tuple[str, ...] = ()
     storage_enabled: bool = False
     agent_enabled: bool = False
+    mock_banking_enabled: bool = False
     intelligence_provider: Literal["ollama", "mock"] = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
     database_url: SecretStr | None = None
@@ -37,6 +38,7 @@ class V3Settings(BaseModel):
     max_tool_calls: int = Field(default=20, ge=1, le=1000)
     max_concurrent_inferences: int = Field(default=1, ge=1, le=32)
     max_parallel_read_tools: int = Field(default=4, ge=1, le=32)
+    read_tool_timeout_seconds: int = Field(default=10, ge=1, le=120)
     inference_timeout_seconds: int = Field(default=180, ge=1, le=3600)
     run_timeout_seconds: int = Field(default=300, ge=1, le=86400)
     queue_timeout_seconds: int = Field(default=120, ge=1, le=3600)
@@ -50,7 +52,7 @@ class V3Settings(BaseModel):
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
 
-    @field_validator("allow_lan", "storage_enabled", "agent_enabled", mode="before")
+    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):
@@ -109,6 +111,8 @@ class V3Settings(BaseModel):
             raise ValueError("Invalid Redis DSN")
         if self.agent_enabled and (self.context_profile != "chronological_adaptive" or self.tool_catalog_mode != "full"):
             raise ValueError("M03 supports only chronological_adaptive and full catalog")
+        if self.mock_banking_enabled and not self.agent_enabled:
+            raise ValueError("Mock banking requires the V3 agent")
         if self.agent_enabled and not self.storage_enabled:
             raise ValueError("Agent requires storage")
         from urllib.parse import urlsplit

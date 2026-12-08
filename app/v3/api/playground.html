@@ -4,15 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha V3 Playground</title>
-  <link rel="stylesheet" href="/static/v3/playground.css?v=m03-agent1">
-  <script src="/static/v3/playground.js?v=m03-agent1" defer></script>
+  <link rel="stylesheet" href="/static/v3/playground.css?v=m04-graph1">
+  <script src="/static/v3/execution-graph.js?v=m04-graph1" defer></script>
+  <script src="/static/v3/playground.js?v=m04-graph1" defer></script>
 </head>
 <body>
   <header class="topbar" dir="ltr">
     <div class="brand"><strong>NIUSHA</strong><span>Agentic Banking Assistant</span></div>
     <div class="header-controls"><span class="version" id="v3-version">V3</span><a href="/v2">Open V2</a></div>
   </header>
-  <main class="workspace">
+  <nav class="mobile-panel-nav" aria-label="Workspace panels">
+    <button type="button" data-mobile-view="inspector" aria-pressed="false">Inspector</button>
+    <button type="button" data-mobile-view="chat" aria-pressed="true">گفت‌وگو</button>
+    <button type="button" data-mobile-view="banking" aria-pressed="false">History &amp; Data</button>
+  </nav>
+  <main class="workspace" data-mobile-panel="chat">
     <aside class="sidebar inspector-sidebar" lang="en" dir="ltr" aria-label="Foundation inspector">
       <details open>
         <summary>Foundation Inspector</summary>
@@ -23,7 +29,7 @@
           <dt>Provider</dt><dd id="v3-provider">—</dd>
           <dt>Persistent storage</dt><dd id="v3-storage">Checking…</dd>
           <dt>Redis</dt><dd id="v3-redis">—</dd>
-          <dt>Banking adapter</dt><dd>Not implemented</dd>
+          <dt>Banking adapter</dt><dd id="v3-banking">Checking…</dd>
         </dl>
         <button id="v3-refresh" type="button">Refresh health</button>
         <p><a href="/api/v3/health">Health JSON</a></p>
@@ -31,7 +37,37 @@
       <details open>
         <summary>Run Inspector</summary>
         <p id="v3-run-status" role="status">No run selected.</p>
-        <ol id="v3-run-events" class="run-events"></ol>
+        <nav class="inspector-tabs" aria-label="Execution inspector views">
+          <button type="button" data-inspector-tab="graph" aria-pressed="true">Graph</button>
+          <button type="button" data-inspector-tab="timeline" aria-pressed="false">Timeline</button>
+          <button type="button" data-inspector-tab="tools" aria-pressed="false">Tools</button>
+          <button type="button" data-inspector-tab="observations" aria-pressed="false">Observations</button>
+        </nav>
+        <section id="v3-graph-panel" data-inspector-panel="graph">
+          <div id="v3-graph-stage" class="graph-stage">
+            <div class="graph-toolbar">
+              <button id="v3-graph-fit" type="button" title="Fit graph">Fit</button>
+              <button id="v3-graph-minus" type="button" aria-label="Zoom out">−</button>
+              <button id="v3-graph-plus" type="button" aria-label="Zoom in">+</button>
+              <button id="v3-graph-expand" type="button">Expand</button>
+            </div>
+            <p id="v3-graph-empty" class="graph-empty">Send a message or inspect a historical run.</p>
+            <svg id="v3-graph-svg" class="execution-graph" role="group" aria-label="Execution dependency graph" hidden></svg>
+            <div class="graph-legend" aria-label="Node statuses">
+              <span data-state="RUNNING">Running</span><span data-state="SUCCESS">Success</span>
+              <span data-state="FAILED">Failed</span><span data-state="REUSED">Reused</span>
+              <span data-state="PENDING">Pending</span><span data-state="CANCELLED">Cancelled</span>
+            </div>
+            <p class="muted graph-hint">Select a node for details. Drag to pan; use zoom controls.</p>
+            <div id="v3-graph-selection" class="graph-selection" hidden>
+              <strong id="v3-graph-selection-title"></strong>
+              <pre id="v3-graph-selection-data"></pre>
+            </div>
+          </div>
+        </section>
+        <section data-inspector-panel="timeline" hidden><ol id="v3-run-events" class="run-events"></ol></section>
+        <section data-inspector-panel="tools" hidden><div id="v3-graph-tools" class="graph-records"></div></section>
+        <section data-inspector-panel="observations" hidden><div id="v3-graph-observations" class="graph-records"></div></section>
       </details>
     </aside>
     <section class="conversation" aria-labelledby="chat-heading">
@@ -40,7 +76,7 @@
         <span class="logo-mark" aria-hidden="true">N</span>
         <h2>به نیوشا نسخه سوم خوش اومدی</h2>
         <p id="v3-feedback" role="status" aria-live="polite">در حال بررسی زیرساخت نسخه سوم…</p>
-        <p class="muted">برای شروع یک گفت‌وگوی جدید بسازید. این نسخه هنوز به اطلاعات یا عملیات بانکی دسترسی ندارد. فقط داده آزمایشی وارد کنید.</p>
+        <p class="muted">برای شروع یک گفت‌وگوی جدید بسازید. اطلاعات بانکی صرفاً آزمایشی و خواندنی هستند. هیچ عملیات مالی انجام نمی‌شود.</p>
       </div>
       <section id="v3-history" class="history-messages" hidden aria-label="پیام‌های ذخیره‌شده">
         <button id="v3-older" type="button" hidden>پیام‌های قدیمی‌تر</button>
@@ -70,10 +106,16 @@
       </details>
       <details>
         <summary>Mock Banking Data</summary>
-        <p>Independent V3 banking fixtures will be introduced in M05.</p>
+        <p id="v3-mock-status" role="status">Select a conversation to view the independent synthetic dataset.</p>
+        <button id="v3-mock-refresh" type="button" disabled>Refresh mock data</button>
+        <div id="v3-mock-data" class="mock-data"></div>
       </details>
     </aside>
   </main>
+  <dialog id="v3-graph-dialog" class="graph-dialog" lang="en" dir="ltr" aria-label="Expanded execution graph">
+    <header class="graph-dialog-header"><strong>Execution Graph</strong><button id="v3-graph-close" type="button">Close</button></header>
+    <div id="v3-graph-dialog-body"></div>
+  </dialog>
   <footer dir="ltr">Development Playground · Synthetic data only · No financial execution</footer>
 </body>
 </html>

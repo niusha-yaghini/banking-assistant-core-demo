@@ -27,6 +27,7 @@ class StorageHealth(FoundationHealth):
 
 
 class AgentHealth(StorageHealth):
-    milestone: Literal["M03"] = "M03"
+    milestone: Literal["M04"] = "M04"
+    banking_available: bool = False
     agent_available: bool = False
     provider: Literal["ollama", "mock"]
