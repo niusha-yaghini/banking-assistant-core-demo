@@ -243,7 +243,7 @@ def agent_app(monkeypatch):return app_for(monkeypatch,env={**ENV,'NIUSHA_V3_AGEN
 
 def test_http_run_sse_history_and_idempotency(monkeypatch,agent_repo):
     with client(agent_app(monkeypatch)) as c:
-        h=c.get('/api/v3/health').json();assert h['milestone']=='M10' and h['memory_available'] and h['agent_available'] and h['provider']=='mock'
+        h=c.get('/api/v3/health').json();assert h['milestone']=='M15' and h['memory_available'] and h['agent_available'] and h['provider']=='mock'
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         body={'content':'سلام نیوشا','client_message_id':'client-a','expected_version':0}
         r=c.post(path+'/messages',json=body);assert r.status_code==202,r.text

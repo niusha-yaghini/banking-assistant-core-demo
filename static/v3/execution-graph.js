@@ -10,10 +10,10 @@
   let llmTab='input', llmIteration=null, llmJson=null, llmManual=false;
   let selected=null, viewport=null, bounds={width:300,height:180}, autoFit=true, drag=null;
   const statuses=new Set(['PENDING','RUNNING','SUCCESS','FAILED','REUSED','CANCELLED']);
-  const nodeTypes=new Set(['USER_INTERACTION','INFERENCE','DATA_QUERY','COMPUTATION','OBSERVATION','RESPONSE']);
-  const kinds={USER_INTERACTION:'User request',INFERENCE:'Inference',DATA_QUERY:'Tool',COMPUTATION:'Computation',OBSERVATION:'Observation',RESPONSE:'Response'};
+  const nodeTypes=new Set(['USER_INTERACTION','INFERENCE','DATA_QUERY','COMPUTATION','OBSERVATION','RESPONSE','WORKFLOW']);
+  const kinds={USER_INTERACTION:'User request',INFERENCE:'Inference',DATA_QUERY:'Tool',COMPUTATION:'Computation',OBSERVATION:'Observation',RESPONSE:'Response',WORKFLOW:'Workflow outcome'};
   const elem=(tag,attrs={},text=null)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(text!==null)el.textContent=text;return el;};
-  function title(node){return node.node_type==='USER_INTERACTION'?'User request':node.node_type==='RESPONSE'?(node.name.startsWith('response-attempt-')?'Rejected response':'Final response'):node.node_type==='INFERENCE'?(node.details.phase==='SCHEMA_DISCOVERY_RECOVERY'?'Schema recovery #'+node.details.iteration:node.details.phase==='TOOL_CALL_REPAIR'?'Tool call repair #'+node.details.iteration:node.details.phase==='RESPONSE_REPAIR'?'Response repair #'+node.details.iteration:node.name.replace('inference-','Inference #')):node.node_type==='OBSERVATION'?'Obs: '+node.name:node.name;}
+  function title(node){if(node.node_type==='WORKFLOW')return node.details.member_index!==undefined?'Member '+(node.details.member_index+1)+' · '+node.details.business_outcome:'Workflow · '+(node.details.business_outcome||node.name);return node.node_type==='USER_INTERACTION'?'User request':node.node_type==='RESPONSE'?(node.name.startsWith('response-attempt-')?'Rejected response':'Final response'):node.node_type==='INFERENCE'?(node.details.phase==='SCHEMA_DISCOVERY_RECOVERY'?'Schema recovery #'+node.details.iteration:node.details.phase==='TOOL_CALL_REPAIR'?'Tool call repair #'+node.details.iteration:node.details.phase==='RESPONSE_REPAIR'?'Response repair #'+node.details.iteration:node.name.replace('inference-','Inference #')):node.node_type==='OBSERVATION'?'Obs: '+node.name:node.name;}
   function applyViewport(){if(viewport)svg.setAttribute('viewBox',`${viewport.x} ${viewport.y} ${viewport.w} ${viewport.h}`);}
   function fit(){autoFit=true;viewport={x:0,y:0,w:bounds.width,h:bounds.height};applyViewport();}
   function zoom(factor,centerX=null,centerY=null){

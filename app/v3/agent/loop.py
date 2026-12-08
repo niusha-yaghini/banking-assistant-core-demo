@@ -117,7 +117,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m11-v1-financial-workflows' if allow_financial else PROMPT_VERSION,'tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},

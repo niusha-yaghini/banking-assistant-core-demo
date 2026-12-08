@@ -84,6 +84,28 @@ class AgentRuntime:
                 task.add_done_callback(lambda t: self._done(run.run_id,t))
             return run
 
+    async def cancel(self, context, run_id):
+        """Durable cancellation wins by optimistic version, not task timing.
+
+        If completion already committed, return that actual outcome. Financial
+        execution is independent and is never reversed by cancelling a Run.
+        """
+        context.require_access(context.scope,permissions=frozenset({'conversation.write'}))
+        async with self.admission:
+            for _ in range(4):
+                run=await self.repo.get_run(context,run_id)
+                if run.status in TERMINAL: return run
+                if run.status not in (RunStatus.QUEUED,RunStatus.RUNNING):
+                    raise VersionConflict('RUN_NOT_CANCELLABLE')
+                try:
+                    result=await self._transition(context,run,RunStatus.CANCELLED,termination_reason='USER_CANCELLED')
+                except VersionConflict:
+                    continue
+                task=self.tasks.get(run_id)
+                if task is not None and not task.done(): task.cancel()
+                return result
+            raise VersionConflict('RUN_CANCELLATION_CONFLICT')
+
     def _done(self, run_id, task):
         self.tasks.pop(run_id, None)
         if not task.cancelled() and task.exception() is not None:
@@ -143,7 +165,11 @@ class AgentRuntime:
                 return
             await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
-            await self._transition(context, run, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
+            fresh=await self.repo.get_run(context,run.run_id)
+            if fresh.status not in TERMINAL:
+                try: await self._transition(context, fresh, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
+                except VersionConflict:
+                    if (await self.repo.get_run(context,run.run_id)).status not in TERMINAL: raise
             raise
         except Exception as exc:
             reason = ('INFERENCE_OR_RUN_TIMEOUT' if acquired else 'QUEUE_TIMEOUT') if isinstance(exc, TimeoutError) else (
@@ -151,8 +177,12 @@ class AgentRuntime:
                     'INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS',
                     'PROVIDER_UNAVAILABLE_OR_INVALID','CONTEXT_BUDGET','UNSAFE_OR_EMPTY_RESPONSE','EMPTY_RESPONSE','SENSITIVE_CONTENT_DETECTED','UNVERIFIED_NUMERIC_VALUE','RESPONSE_LENGTH_EXCEEDED','INVALID_RESPONSE_FORMAT','INVALID_RESPONSE_BINDING','RESPONSE_REPAIR_FAILED',
                     'COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE','TOOL_BUDGET','REPEATED_TOOL_CALL','REDUNDANT_CAPABILITY_CALL','INVALID_REFERENCE','ACCESS_DENIED','TOOL_TIMEOUT','INVALID_TOOL_RESULT','TOOL_RESULT_BUDGET','TOOL_FAILED','STORAGE_UNAVAILABLE','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH','INVALID_FINANCIAL_PROPOSAL'} else 'RUN_FAILED')
-            # Never include exception content or raw model output in diagnostics.
-            await self._transition(context, run, RunStatus.FAILED, termination_reason=reason)
+            # A durable cancellation/completion may have won the race.
+            fresh=await self.repo.get_run(context,run.run_id)
+            if fresh.status not in TERMINAL:
+                try: await self._transition(context, fresh, RunStatus.FAILED, termination_reason=reason)
+                except VersionConflict:
+                    if (await self.repo.get_run(context,run.run_id)).status not in TERMINAL: raise
         finally:
             if acquired:
                 self.slots.release()

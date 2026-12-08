@@ -5,6 +5,7 @@ const statusNode=$('v3-status'), environmentNode=$('v3-environment'), feedbackNo
 const historyStatus=$('v3-history-status'), newChat=$('v3-new-chat'), chatList=$('v3-chat-list'), moreChats=$('v3-more-chats');
 const rename=$('v3-rename'), titleInput=$('v3-title'), saveTitle=$('v3-save-title');
 const composer=$('v3-message'), send=$('v3-send'), runStatus=$('v3-run-status'), runEvents=$('v3-run-events');
+let activeRunRef=null,evaluationRows=[];
 let agentReady=false, bankingReady=false, runPending=false, watcher=null, pendingDraft=null, inspectedRun=null, exporting=false;
 const graph=window.NiushaGraph;
 const mockData=$('v3-mock-data'), mockStatus=$('v3-mock-status'), mockRefresh=$('v3-mock-refresh');
@@ -52,7 +53,7 @@ function setControls() {
   if(Number.isFinite(nextExpiry))interactionExpiryTimer=setTimeout(setControls,Math.min(2147483647,Math.max(50,nextExpiry-Date.now()+20)));
   financialPanel.hidden=!financialReady;
   const finDisabled=!financialReady||!active||!sessionReady||busy||runPending;
-  for(const node of financialPanel.querySelectorAll('button,input,select'))node.disabled=finDisabled||node.dataset.finLocked==='true';
+  for(const node of financialPanel.querySelectorAll('button,input,select,textarea'))node.disabled=finDisabled||node.dataset.finLocked==='true';
   for(const node of messageList.querySelectorAll('.financial-open'))node.disabled=finDisabled;
   mockRefresh.disabled=!bankingReady||!active||!sessionReady;
   memoryPanel.hidden=!memoryReady;memoryRefresh.disabled=!memoryReady||!active||!sessionReady;
@@ -68,6 +69,11 @@ function setControls() {
   moreChats.disabled=!storageReady||busy;
   $('v3-export-run').disabled=exporting||busy||runPending||!sessionReady||!active||inspectedRun?.chatId!==active.conversation_id;
   $('v3-export-conversation').disabled=exporting||busy||runPending||!sessionReady||!active||!agentReady;
+  $('v3-export-history').disabled=exporting||busy||runPending||!sessionReady||!active;
+  $('v3-cancel-run').disabled=busy||!sessionReady||!agentReady||!active||!runPending||!activeRunRef;
+  $('v3-recover-chat').disabled=busy||!sessionReady||!active;
+  $('v3-mock-reset').disabled=busy||runPending||!sessionReady||!active||!financialReady;
+  $('v3-evaluate-run').disabled=exporting||busy||runPending||!sessionReady||!active||inspectedRun?.chatId!==active.conversation_id;
 }
 function closeWatch(){if(watcher){watcher.close();watcher=null;}}
 function resetSemantic(){
@@ -76,7 +82,7 @@ function resetSemantic(){
 }
 function clearSelection(){
   resetMemory();resetSemantic();resetFinancial();
-  closeWatch();runPending=false;inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
+  closeWatch();runPending=false;activeRunRef=null;rememberChat(null);resetEvaluation();inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
   generation++;listGeneration++;active=null;pendingInteractions.clear();conversations=[];nextCursor=null;olderCursor=null;
   rename.hidden=true;messageList.replaceChildren();older.hidden=true;
@@ -250,7 +256,7 @@ function renderResponseSnapshot(el, response){
       else if(b.type==='interaction')frag.append(renderInteraction(b,response));
       else if(['operation_summary','receipt','execution_status'].includes(b.type)){
         if(b.synthetic!==true||typeof b.operation_id!=='string'||! /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(b.operation_id)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new Error('Invalid financial block');
-        if((b.type==='receipt')!==(b.status==='SUCCEEDED')||(b.type==='operation_summary')!==['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(b.status))throw new Error('Invalid financial status');
+        if((b.type==='receipt')!==(['SUCCEEDED','PARTIAL','FAILED_BATCH'].includes(b.status))||(b.type==='operation_summary')!==['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(b.status))throw new Error('Invalid financial status');
         const box=document.createElement('section');box.className='response-financial';box.append(textNode('div',b.content));
         const btn=textNode('button','بررسی وضعیت عملیات','financial-open');btn.type='button';btn.addEventListener('click',()=>void openFinancialOperation(b.operation_id));box.append(btn);frag.append(box);
       }
@@ -337,7 +343,7 @@ async function loadBankData(id,current=generation){
   catch{if(current===generation&&active?.conversation_id===id)mockStatus.textContent='Mock data unavailable. Refresh to retry.';}
 }
 async function openChat(id,inspect=true){
-  resetMemory();resetFinancial();closeWatch();runPending=false;pendingInteractions.clear();
+  resetMemory();resetFinancial();closeWatch();runPending=false;activeRunRef=null;resetEvaluation();pendingInteractions.clear();
   if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
   resetSemantic();
@@ -350,10 +356,10 @@ async function openChat(id,inspect=true){
     const state=await api(path+'/state');
     const [chat,data]=await Promise.all([api(path),api(path+'/messages?limit=30')]);
     if(current!==generation)return;
-    active=chat; $('chat-heading').textContent=chat.title; titleInput.value=chat.title; rename.hidden=false;
+    active=chat; rememberChat(chat.conversation_id); $('chat-heading').textContent=chat.title; titleInput.value=chat.title; rename.hidden=false;
     // State and chat versions must agree before controls become enabled.
     pendingInteractions=new Set(state.version===chat.state_version&&Array.isArray(state.pending_interaction_refs)?state.pending_interaction_refs:[]);
-    runPending=Boolean(state.active_run_ref);
+    activeRunRef=state.active_run_ref||null;runPending=Boolean(activeRunRef);
     renderMessages(data.items); olderCursor=data.next_cursor; older.hidden=!olderCursor;
     chatStatus.textContent=runPending?'در حال پردازش درخواست…':agentReady?(data.items.length?'':'این مکالمه هنوز پیامی ندارد.'):'Agent فعال نیست.';
     if(agentReady && (inspect || state.active_run_ref)){
@@ -364,6 +370,7 @@ async function openChat(id,inspect=true){
     void loadBankData(id,current);
     if(financialReady)void loadFinancial();
     if(memoryPanel.open)void loadMemory();
+    return true;
   }catch(error){if(current===generation){$('chat-heading').textContent='گفت‌وگو با نیوشا';showError(error,chatStatus);}}
 }
 async function refreshHealth(){
@@ -373,14 +380,14 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11','M12','M13','M14','M15'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
     $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;interactionReady=data.interaction_available===true;financialReady=data.financial_workflows_available===true;$('v3-banking').textContent=bankingReady?(financialReady?'MOCK · financial workflows':'MOCK · read only'):'Disabled / unavailable';
     $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
     if(storageReady){
-      try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadChats();if(active)await openChat(active.conversation_id);else if(conversations.length)await openChat(conversations[0].conversation_id);}
+      try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadChats();const preferred=active?.conversation_id||rememberedChat();if(preferred){if(!await openChat(preferred)&&sessionReady&&conversations.length)await openChat(conversations[0].conversation_id);}else if(conversations.length)await openChat(conversations[0].conversation_id);}
       catch(error){sessionReady=false;showError(error);}
     }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
   }catch{$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
@@ -417,7 +424,7 @@ older.addEventListener('click',async()=>{
   catch(error){if(current===generation)showError(error,chatStatus);}finally{older.disabled=false;}
 });
 function watchRun(chatId,runId,refreshOnEnd){
-  closeWatch();
+  closeWatch();resetEvaluation();
   const current=generation;
   inspectedRun={chatId,runId};$('v3-trace-feedback').textContent='';setControls();
   const base='/api/v3/conversations/'+encodeURIComponent(chatId)+'/runs/'+encodeURIComponent(runId);
@@ -440,7 +447,7 @@ function watchRun(chatId,runId,refreshOnEnd){
     if(runPending)chatStatus.textContent=item.type==='RUN_QUEUED'?'در صف پردازش…':'در حال پردازش درخواست…';
   });
   source.addEventListener('end',async event=>{
-    if(!valid())return;const result=JSON.parse(event.data);closeWatch();runPending=false;
+    if(!valid())return;const result=JSON.parse(event.data);closeWatch();runPending=false;activeRunRef=null;
     runStatus.textContent='Run: '+runId+' · '+result.status+(result.termination_reason?' · '+result.termination_reason:'');
     if(refreshOnEnd){
       await openChat(chatId,false);
@@ -542,21 +549,47 @@ async function loadMemory(){
   }catch(error){if(valid()){memoryJSON.textContent='No result.';memoryStatus.textContent='Memory unavailable ('+(error.status??'network')+').';}}
 }
 // M11: trusted UI for synthetic financial operations. No model callbacks.
-const finNames=Object.freeze({TRANSFER:'انتقال وجه',PAY_INSTALLMENT:'پرداخت کامل قسط',REGISTER_DESTINATION:'ثبت مقصد مصنوعی'});
-const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق (صرفاً Mock)',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده'});
+const finNames=Object.freeze({TRANSFER:'انتقال وجه',PAY_INSTALLMENT:'پرداخت کامل قسط',REGISTER_DESTINATION:'ثبت مقصد مصنوعی',BATCH:'گروه عملیات'});
+const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق (صرفاً Mock)',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی (Mock)',FAILED_BATCH:'گروه ناموفق'});
 const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
 function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(text??'');return el;}
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
 function resetFinancial(){financialSerial++;financialSelected=null;financialList.replaceChildren();financialDetail.replaceChildren();financialStatus.textContent='';}
 function validFin(op){return op&&op.synthetic===true&&typeof op.operation_id==='string'&&Object.hasOwn(finStatuses,op.status)&&Object.hasOwn(finNames,op.plan?.kind)&&Number.isSafeInteger(op.revision)&&Number.isSafeInteger(op.expected_version);}
+function renderBatchSummary(box,op,q){
+  if(!Array.isArray(q.items)||q.items.length<1||q.items.length>12||q.policy!=='STOP_ON_FAILURE')throw new Error('Invalid batch quote');
+  const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
+  box.append(finText('p','ترتیب زیر قطعی است؛ در نخستین شکست، اعضای بعدی اجرا نمی‌شوند.'));
+  const funding=op.plan.funding;
+  if(funding)box.append(finText('p','تأمین چندحسابی با ترتیب صریح؛ مبلغ هدف '+amount(funding.amount*(funding.unit==='TOMAN'?10:1))+'، ذخیره هر منبع '+amount(funding.reserve_rial)+'، سقف هر منبع '+amount(funding.max_per_source_rial)+'، حداکثر منابع '+funding.max_sources+'؛ ترتیب منابع مجاز: '+(q.funding_sources||[]).join('، ')+'.'));
+  const outcomes=op.receipt?.items;
+  if(op.receipt&&(!Array.isArray(outcomes)||outcomes.length!==q.items.length))throw new Error('Invalid batch receipt');
+  const statuses={SUCCEEDED:'انجام شد',SKIPPED:'شرط برقرار نبود',FAILED:'ناموفق',NOT_EXECUTED:'اجرا نشد'};
+  let actual=0,planned=0,fees=0;
+  for(const [i,item] of q.items.entries()){
+    if(item.index!==i||!['EXECUTE','SKIP_CONDITION'].includes(item.decision)||!item.quote?.synthetic)throw new Error('Invalid batch member');
+    const member=item.quote,row=finText('section','', 'response-financial');
+    row.append(finText('strong',(i+1)+'. '+finNames[member.kind]+' — '+(item.decision==='EXECUTE'?'برنامه اجرا':'عدم اجرا به دلیل شرط')));
+    row.append(finText('p',member.source_label+' ← '+member.target_label+(member.installment_due_date?' · '+member.installment_due_date:'')+' · '+amount(member.amount_rial)+' · کارمزد '+amount(member.fee_rial)));
+    if(item.condition?.type==='CATALOG'){const c=item.condition;row.append(finText('p','شرط کاتالوگ: '+c.entity+' · '+c.quantifier+' · '+JSON.stringify(c.filter)+'؛ تعداد تطابق '+c.match_count+'؛ '+(c.matched?'برقرار':'برقرار نیست')));}
+    else if(item.condition){const c=item.condition;row.append(finText('p','شرط: '+c.account_label+' '+({GT:'بیشتر از',GTE:'حداقل',EQ:'برابر',NE:'نابرابر',LT:'کمتر از',LTE:'حداکثر'}[c.op]||'?')+' '+amount(c.amount_rial)+'؛ مقدار بررسی شده '+amount(c.observed_rial)+'؛ '+(c.matched?'برقرار':'برقرار نیست')));}
+    if(item.decision==='EXECUTE'){planned+=member.total_debit_rial;fees+=member.fee_rial;}
+    if(outcomes){const result=outcomes[i];if(result.index!==i||!Object.hasOwn(statuses,result.status))throw new Error('Invalid member outcome');row.append(finText('p','نتیجه: '+statuses[result.status]+(result.error_code?' · '+result.error_code:'')));if(result.status==='SUCCEEDED')actual+=result.receipt.quote.total_debit_rial;}
+    box.append(row);
+  }
+  if(planned!==q.total_debit_rial||fees!==q.fee_rial)throw new Error('Invalid batch totals');
+  box.append(finText('p','مجموع برداشت برنامه‌ریزی‌شده: '+amount(planned)+'؛ کارمزد: '+amount(fees)));
+  if(outcomes){box.append(finText('strong','برداشت ثبت‌شده آزمایشی: '+amount(actual)));if(op.receipt.executed_count===0)box.append(finText('p','هیچ عضو مالی اجرا نشده است.'));}
+}
 function financialSummary(op){
   if(!validFin(op))throw new Error('Invalid operation');
   const box=document.createElement('section');box.className='response-financial';
   box.append(finText('strong',finNames[op.plan.kind]+' — '+finStatuses[op.status]));
   const q=op.receipt?.quote||op.quote;
   if(q&&q.missing?.length)box.append(finText('p','اطلاعات لازم را از فرم اصلاح عملیات تکمیل کنید.'));
-  if(q&&q.synthetic===true){
+  if(op.plan.kind==='BATCH'&&q?.synthetic===true){renderBatchSummary(box,op,q);}
+  else if(q&&q.synthetic===true){
     const dl=document.createElement('dl');dl.className='response-key-values';
     const pair=(key,v)=>{if(v!==null&&v!==undefined)dl.append(finText('dt',key),finText('dd',v));};
     const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
@@ -610,7 +643,16 @@ async function openFinancialForm(op=null){
     function build(){
       fields.replaceChildren();const k=kind.value,p=op?.plan||{};
       const accounts=opts.accounts.map(a=>[a.account_id,a.alias+' · '+a.balance_rial.toLocaleString('fa-IR')+' ریال']);
-      if(k==='TRANSFER'){
+      if(k==='BATCH'){
+        fields.append(finText('p','اعضای گروه را به ترتیب وارد کنید. شناسه‌ها از فهرست مجاز زیر هستند. پیش‌نمایش برای همه اعضا الزامی است و هیچ اجرا در این فرم انجام نمی‌شود.'));
+        const directory=finText('details','');directory.append(finText('summary','شناسه‌های آزمایشی مجاز'));
+        const entries=finText('pre',JSON.stringify({accounts:opts.accounts.map(a=>({id:a.account_id,alias:a.alias})),destinations:opts.destinations.map(a=>({id:a.destination_id,alias:a.alias})),installments:opts.installments.map(a=>({id:a.installment_id,due:a.due_date,status:a.status}))},null,2),'inspector-json');directory.append(entries);fields.append(directory);
+        const editor=document.createElement('textarea');editor.rows=12;editor.maxLength=14000;editor.dir='ltr';editor.dataset.finEditor='true';
+        const template={kind:'BATCH',policy:'STOP_ON_FAILURE',members:[{plan:{kind:'TRANSFER',source_account_id:opts.accounts[0]?.account_id??null,destination_account_id:opts.accounts[1]?.account_id??null,amount:1000,unit:'TOMAN'},condition:null}],funding:null};
+        editor.value=JSON.stringify(op?.plan.kind==='BATCH'?op.plan:template,null,2);fields.append(editor);
+        const help=finText('details','');help.append(finText('summary','نمونه شرط و تأمین چندحسابی'),finText('pre',JSON.stringify({condition:{account_id:opts.accounts[0]?.account_id,op:'GTE',amount_rial:10000},funding:{source_account_ids:opts.accounts.slice(0,2).map(a=>a.account_id),destination_account_id:opts.accounts[2]?.account_id,amount:1000,unit:'TOMAN',reserve_rial:0,max_per_source_rial:1000000000,max_sources:2}},null,2),'inspector-json'));fields.append(help);
+        gather=()=>{try{const value=JSON.parse(editor.value);if(!value||value.kind!=='BATCH'||value.policy!=='STOP_ON_FAILURE')throw new Error();return value;}catch{financialStatus.textContent='ساختار JSON گروه نامعتبر است.';return null;}};
+      }else if(k==='TRANSFER'){
         const [sl,source]=select('حساب مبدأ',accounts,p.source_account_id),[dl,dest]=select('مقصد',[...opts.accounts.map(a=>['account|'+a.account_id,a.alias+' (حساب خودم)']),...opts.destinations.map(a=>['destination|'+a.destination_id,a.alias+' (مصنوعی)'])],p.destination_account_id?'account|'+p.destination_account_id:p.destination_id?'destination|'+p.destination_id:'');
         const al=finText('label','مبلغ صحیح'),amount=document.createElement('input');amount.type='number';amount.min='1';amount.max='1000000000000';amount.step='1';amount.value=p.amount??'';al.append(amount);
         const [ul,unit]=select('واحد',[['TOMAN','تومان'],['IRR','ریال']],p.unit);fields.append(sl,dl,al,ul);
@@ -621,7 +663,7 @@ async function openFinancialForm(op=null){
       }else if(k==='REGISTER_DESTINATION'){
         const al=finText('label','نام کاملاً ساختگی مقصد'),alias=document.createElement('input');alias.maxLength=80;alias.value=p.alias??'';al.append(alias);const [kl,dk]=select('نوع مقصد',[['SYNTHETIC_ACCOUNT','حساب مصنوعی'],['SYNTHETIC_CARD','کارت مصنوعی']],p.destination_kind);fields.append(al,kl);gather=()=>({kind:k,alias:alias.value.trim()||null,destination_kind:dk.value||null});
       }else gather=()=>null;
-    }kind.addEventListener('change',build);build();const submit=finText('button',op?'ثبت اصلاح و صدور پیش‌نمایش':'آماده‌سازی (بدون اجرا)');submit.type='submit';form.append(submit);form.addEventListener('submit',event=>{event.preventDefault();const plan=gather();if(!plan)return;if(op){const changes={};for(const [k,v] of Object.entries(plan))if(k!=='kind'&&(op.plan[k]??null)!==v)changes[k]=v;void submitFinancial({...op,expected_version:opts.expected_version},'revise',{changes});}else void submitFinancial(null,'prepare',{expected_version:opts.expected_version,plan});});financialDetail.replaceChildren(form);setControls();
+    }kind.addEventListener('change',build);build();const submit=finText('button',op?'ثبت اصلاح و صدور پیش‌نمایش':'آماده‌سازی (بدون اجرا)');submit.type='submit';form.append(submit);form.addEventListener('submit',event=>{event.preventDefault();const plan=gather();if(!plan)return;if(op){const changes={};for(const [k,v] of Object.entries(plan))if(!['kind','policy'].includes(k)&&JSON.stringify(op.plan[k]??null)!==JSON.stringify(v))changes[k]=v;void submitFinancial({...op,expected_version:opts.expected_version},'revise',{changes});}else void submitFinancial(null,'prepare',{expected_version:opts.expected_version,plan});});financialDetail.replaceChildren(form);setControls();
   }catch{if(serial===financialSerial){financialStatus.textContent='اطلاعات فرم قابل بازیابی نیست.';}}
 }
 async function submitFinancial(op,action,extra){
@@ -640,6 +682,43 @@ async function submitFinancial(op,action,extra){
 $('v3-financial-refresh').addEventListener('click',async()=>{const id=financialSelected;await loadFinancial();if(id)await openFinancialOperation(id);});
 $('v3-financial-new').addEventListener('click',()=>void openFinancialForm());
 financialPanel.addEventListener('toggle',()=>{if(financialPanel.open&&!financialList.childNodes.length)void loadFinancial();});
+
+// M13 navigation recovery (tab-local ID only; no message or credential storage).
+function rememberChat(id){try{if(id)sessionStorage.setItem('niusha-v3-chat',id);else sessionStorage.removeItem('niusha-v3-chat');}catch{}}
+function rememberedChat(){try{return sessionStorage.getItem('niusha-v3-chat');}catch{return null;}}
+$('v3-recover-chat').addEventListener('click',async()=>{if(!active||busy)return;const chat=active.conversation_id;busy=true;setControls();try{await openChat(chat);}finally{busy=false;setControls();}});
+$('v3-cancel-run').addEventListener('click',async()=>{
+  if(!active||!activeRunRef||busy)return;const chat=active.conversation_id,run=activeRunRef;
+  if(!window.confirm('پردازش درخواست متوقف شود؟ این کار هیچ عملیات مالی ثبت‌شده‌ای را برنمی‌گرداند.'))return;
+  busy=true;setControls();try{await api('/conversations/'+encodeURIComponent(chat)+'/runs/'+encodeURIComponent(run)+'/cancel',json('POST',{action:'CANCEL_RUN'}));}
+  catch{chatStatus.textContent='نتیجه لغو نامشخص است؛ فقط وضعیت را بازیابی کنید.';}
+  finally{try{await openChat(chat);}finally{busy=false;setControls();}}
+});
+$('v3-mock-reset').addEventListener('click',async()=>{
+  if(!active||busy||runPending||!financialReady)return;
+  if(!window.confirm('تمام داده بانکی آزمایشی این هویت بازنشانی می‌شود؛ پیش‌نمایش‌های معوق در همه چت‌ها نامعتبر می‌شوند و رسیدهای تاریخی حفظ می‌شوند. ادامه؟'))return;
+  const chat=active.conversation_id,version=active.state_version;busy=true;setControls();let ok=false;
+  try{await api('/conversations/'+encodeURIComponent(chat)+'/mock-reset',json('POST',{action:'RESET_MOCK_DATA',expected_version:version}));ok=true;}catch{}
+  finally{try{await openChat(chat);await loadChats();}finally{busy=false;setControls();}}
+  historyStatus.textContent=ok?'داده آزمایشی بازنشانی شد.':'نتیجه بازنشانی نامشخص است؛ درخواست را خودکار تکرار نکنید.';
+});
+$('v3-export-history').addEventListener('click',async()=>{
+  if(!active||exporting||busy)return;const chat=active.conversation_id,current=generation;exporting=true;setControls();
+  try{const data=await api('/conversations/'+encodeURIComponent(chat)+'/history-export');if(current!==generation)return;const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='niusha-v3-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  catch{if(current===generation)historyStatus.textContent='History export failed or exceeded limits.';}finally{exporting=false;setControls();}
+});
+// M14 sanitized recorded-event replay. The timeline slider never calls a tool.
+function resetEvaluation(){evaluationRows=[];$('v3-evaluation').hidden=true;$('v3-evaluation-json').textContent='';$('v3-replay-event').textContent='';$('v3-replay-position').disabled=true;}
+function showReplayEvent(){const i=Number($('v3-replay-position').value);$('v3-replay-event').textContent=evaluationRows[i]?JSON.stringify(evaluationRows[i],null,2):'No recorded event.';}
+$('v3-replay-position').addEventListener('input',showReplayEvent);
+$('v3-evaluate-run').addEventListener('click',async()=>{
+  if(!active||busy||exporting||inspectedRun?.chatId!==active.conversation_id)return;
+  const run=inspectedRun,current=generation;exporting=true;setControls();resetEvaluation();
+  try{const data=await api('/conversations/'+encodeURIComponent(run.chatId)+'/runs/'+encodeURIComponent(run.runId)+'/evaluation');if(current!==generation||inspectedRun!==run)return;
+    if(data.replay_mode!=='RECORDED_EVENTS_ONLY'||!Array.isArray(data.timeline))throw new Error();
+    evaluationRows=data.timeline;$('v3-evaluation').hidden=false;$('v3-evaluation-json').textContent=JSON.stringify(data.metrics,null,2);const pos=$('v3-replay-position');pos.max=String(Math.max(0,evaluationRows.length-1));pos.value='0';pos.disabled=evaluationRows.length===0;showReplayEvent();
+  }catch{if(current===generation)$('v3-trace-feedback').textContent='Evaluation unavailable.';}finally{exporting=false;setControls();}
+});
 
 memoryRefresh.addEventListener('click',()=>void loadMemory());
 memoryPanel.addEventListener('toggle',()=>{if(memoryPanel.open)void loadMemory();});

@@ -626,14 +626,14 @@ class FinancialBlock(Contract):
     type: Literal['operation_summary','receipt','execution_status'] = 'operation_summary'
     operation_id: Identifier
     revision: NonNegativeInt
-    status: Literal['WAITING_INPUT','AWAITING_CONFIRMATION','SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED']
+    status: Literal['WAITING_INPUT','AWAITING_CONFIRMATION','SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED','PARTIAL','FAILED_BATCH']
     # Snapshot is backend-rendered, not an executable callback or live grant.
     content: Annotated[Text, Field(max_length=2000)]
     synthetic: Literal[True] = True
 
     @model_validator(mode='after')
     def lifecycle(self):
-        if (self.type=='receipt') != (self.status=='SUCCEEDED') or (self.type=='operation_summary') != (self.status in ('WAITING_INPUT','AWAITING_CONFIRMATION')):
+        if (self.type=='receipt') != (self.status in ('SUCCEEDED','PARTIAL','FAILED_BATCH')) or (self.type=='operation_summary') != (self.status in ('WAITING_INPUT','AWAITING_CONFIRMATION')):
             raise ValueError('Financial block status mismatch')
         return self
 

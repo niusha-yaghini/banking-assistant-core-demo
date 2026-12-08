@@ -127,15 +127,45 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         result['items']=list(reversed(result['items']))
         return result
 
+    @router.get('/conversations/{conversation_id}/history-export')
+    async def history_export(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
+        from ..observability.evaluation import redact
+        import json
+        session=await principal(request,response)
+        chat,context=await safe(service.bind(session,conversation_id))
+        rows=[]; cursor=None; size=0
+        for _ in range(10):
+            batch=await safe(service.repo.messages(context,100,cursor))
+            for row in batch:
+                item=redact(row.model_dump(mode='json'))
+                size+=len(json.dumps(item,ensure_ascii=False).encode())
+                if size>8_000_000: raise HTTPException(413,'History export too large',headers=NO_STORE)
+                rows.append(item)
+            if len(batch)<100: break
+            cursor=Cursor(batch[-1].created_at,batch[-1].message_id)
+        else:
+            if await safe(service.repo.messages(context,1,cursor)):
+                raise HTTPException(413,'History export exceeds message limit',headers=NO_STORE)
+        return {'schema_version':1,'synthetic':True,'title':chat.title,'messages':list(reversed(rows))}
+
     @router.patch('/conversations/{conversation_id}',response_model=Conversation)
-    async def rename(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)],body:RenameBody):
+    async def rename(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
-        # Titles are synthetic only. Reject control characters and long digit runs.
+        from ..interactions.service import _strict_json
+        from ..security.synthetic_text import safe_text
         import re
-        title=body.title.strip()
-        if not title or any(ord(c)<32 for c in title) or re.search(r'\d(?:[\s-]*\d){5,}',title):
-            raise HTTPException(422,'Invalid synthetic title',headers=NO_STORE)
+        try:
+            if request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json': raise ValueError()
+            raw=bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw)>4096: raise ValueError()
+            body=RenameBody.model_validate(_strict_json(raw))
+            title=body.title.strip()
+            if not safe_text(title) or any(ord(c)<32 for c in title) or re.search(r'\d(?:[\s-]*\d){5,}',title): raise ValueError()
+        except (ValueError,ValidationError,UnicodeError,RecursionError):
+            raise HTTPException(422,'Invalid synthetic title',headers=NO_STORE) from None
         conv=await safe(service.repo.rename(context,title,body.expected_version))
         await runtime.storage.cache.signal_version(conv.scope, conv.state_version)
         return conv

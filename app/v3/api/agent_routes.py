@@ -13,6 +13,8 @@ from ..runtime.agent_runtime import TERMINAL
 from ..agent.graph import project_graph, GraphIntegrityError
 from ..security.synthetic_text import safe_text
 from ..observability.llm_capture import CAPTURE_EVENTS
+from ..interactions.service import _strict_json
+from ..observability.evaluation import redact, summarize, project_timeline
 
 
 class MessageBody(Contract):
@@ -47,10 +49,10 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
                 raw.extend(chunk)
                 if len(raw) > 100000:
                     raise ValueError()
-            body = MessageBody.model_validate_json(raw)
+            body = MessageBody.model_validate(_strict_json(raw))
             if not safe_text(body.content):
                 raise ValueError()
-        except (ValueError, ValidationError, UnicodeError):
+        except (ValueError, ValidationError, UnicodeError, RecursionError):
             raise HTTPException(422, 'Invalid or sensitive synthetic message', headers=NO_STORE) from None
         run = await safe(runtime.agent.submit(context, body.client_message_id, body.content, body.expected_version))
         return public_run(run)
@@ -80,6 +82,23 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
         _, context = await safe(service.bind(session, conversation_id))
         return public_run(await safe(service.repo.get_run(context, run_id)))
 
+    @router.post('/conversations/{conversation_id}/runs/{run_id}/cancel')
+    async def cancel_run(request: Request, response: Response, conversation_id: RouteID, run_id: RouteID):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        # No model input or financial operation endpoint here. A scoped cancel is idempotent.
+        if request.query_params or request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json':
+            raise HTTPException(422,'Invalid cancellation',headers=NO_STORE)
+        try:
+            raw=bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw)>128: raise ValueError()
+            if _strict_json(raw)!={'action':'CANCEL_RUN'}: raise ValueError()
+        except (ValueError, UnicodeError, RecursionError):
+            raise HTTPException(422,'Invalid cancellation',headers=NO_STORE) from None
+        return public_run(await safe(runtime.agent.cancel(context,run_id)))
+
     @router.get('/conversations/{conversation_id}/runs/{run_id}/graph')
     async def graph(request: Request, response: Response, conversation_id: RouteID, run_id: RouteID):
         session=await principal(request,response)
@@ -99,7 +118,7 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
             graph_data=project_graph(all_events)
         except (GraphIntegrityError,ValueError,KeyError):
             raise HTTPException(503,'Graph unavailable',headers=NO_STORE) from None
-        return {'run_id':run_id,**graph_data,'last_sequence':all_events[-1].sequence if all_events else 0}
+        return {'run_id':run_id,**redact(graph_data),'last_sequence':all_events[-1].sequence if all_events else 0}
 
     def event_view(event, *, progress_only=False):
         payload=event.payload
@@ -114,7 +133,7 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
         if event.type in CAPTURE_EVENTS and not runtime.settings.capture:
             payload={'iteration':payload.get('iteration'),'capture':{'capture_status':'DISABLED'}}
         return {'sequence':event.sequence,'type':event.type,'timestamp':event.timestamp.isoformat(),
-                'run_id':event.run_id,'payload':payload}
+                'run_id':event.run_id,'payload':redact(payload)}
 
     async def trace_events(context,run_id=None):
         # Bounded export; never silently truncate a trace. Use existing scoped
@@ -141,7 +160,16 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
         run=await safe(service.repo.get_run(context,run_id))
         events=await trace_events(context,run_id)
         return {'schema_version':1,'scope':'run','conversation_id':conversation_id,'run':public_run(run),
-                'capture_enabled':runtime.settings.capture,'events':events}
+                'capture_enabled':runtime.settings.capture,'events':events,'metrics':summarize(events)}
+
+    @router.get('/conversations/{conversation_id}/runs/{run_id}/evaluation')
+    async def evaluation(request: Request,response: Response,conversation_id: RouteID,run_id: RouteID):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        run=await safe(service.repo.get_run(context,run_id))
+        events=await trace_events(context,run_id)
+        return {'schema_version':1,'run':public_run(run),'metrics':summarize(events),
+                'replay_mode':'RECORDED_EVENTS_ONLY','timeline':project_timeline(events)}
 
     @router.get('/conversations/{conversation_id}/trace')
     async def export_conversation(request: Request,response: Response,conversation_id: RouteID):

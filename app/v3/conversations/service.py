@@ -20,7 +20,7 @@ class ConversationService:
         row=await self.repo.resolve_identity(token) if token else None
         if not row:
             return None
-        financial_permissions=frozenset({'mock_banking.prepare','mock_banking.confirm'}) if self.runtime.settings.financial_workflows_enabled else frozenset()
+        financial_permissions=frozenset({'mock_banking.prepare','mock_banking.confirm','mock_banking.reset'}) if self.runtime.settings.financial_workflows_enabled else frozenset()
         return Session(session_id='demo-session-'+sha256(token.encode()).hexdigest(),
                        customer_id=row['customer_id'], environment='MOCK', authenticated=True,
                        permissions=PERMISSIONS | (MOCK_BANKING_PERMISSION if self.runtime.settings.mock_banking_enabled else frozenset()) | financial_permissions,

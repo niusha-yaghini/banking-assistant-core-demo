@@ -12,7 +12,7 @@ from ..storage.ports import NotFound, VersionConflict, StorageUnavailable
 from ..security.context import AccessDenied
 from ..banking.postgres import load_bank
 from ..banking.fixtures import make_snapshot
-from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory
+from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan
 from .domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
 
 TTL=timedelta(minutes=10)
@@ -21,7 +21,7 @@ NOTICE='پیش‌نویس عملیات آزمایشی آماده بررسی اس
 PROMPT=('\nMOCK financial proposals only, never execution. For transfer, full installment payment or synthetic destination registration final JSON may be '
         '{"kind":"financial_proposal","plan":{"kind":"TRANSFER","source_account_id":"observed id","destination_account_id":"observed id","amount":123,"unit":"TOMAN"}}. '
         'Other kinds PAY_INSTALLMENT (source_account_id,installment_id), REGISTER_DESTINATION (alias,destination_kind:SYNTHETIC_ACCOUNT|SYNTHETIC_CARD). '
-        'TRANSFER destination_id OR destination_account_id; omit unknowns. For revisions read list_financial_drafts then final {"kind":"financial_revision","operation_id":"observed id","revision":0,"changes":{"amount":123}} (null clears, omission keeps). Cancel via UI. Never invent amount/unit/ID, substitute source, discard conditions, or authorize. Batch/conditions unsupported; text confirmation is not authority.')
+        'TRANSFER destination_id OR destination_account_id; omit unknowns. For revisions read list_financial_drafts then final {"kind":"financial_revision","operation_id":"observed id","revision":0,"changes":{"amount":123}} (null clears, omission keeps). Cancel via UI. Never invent amount/unit/ID, substitute source, discard conditions, or authorize. BATCH: members=[{plan: complete transfer or installment, condition?:{account_id,op:GT|GTE|EQ|NE|LT|LTE,amount_rial} or {entity,filter (catalog predicate/group),quantifier:EXISTS|NOT_EXISTS}}], or funding={source_account_ids (explicit order),destination_account_id or destination_id,amount,unit,reserve_rial,max_per_source_rial,max_sources}. Only explicit delegation; STOP_ON_FAILURE. Preserve conditions. Text confirmation is not authority.')
 
 def parse_proposal(raw, *, allowed, context, run, observations=None):
     from ..interactions.service import _strict_json
@@ -132,7 +132,7 @@ class FinancialWorkflowService:
             original_request=user_text,created_at=stamp,execution_owner=ExecutionOwner.WORKFLOW,
             checkpoint_ref=row['operation_id'],status=RunStatus.COMPLETED,version=1,termination_reason=reason)
         content=terminal_summary(row)
-        block=FinancialBlock(type='receipt' if row['status']=='SUCCEEDED' else 'execution_status',
+        block=FinancialBlock(type='receipt' if row['status'] in ('SUCCEEDED','PARTIAL','FAILED_BATCH') else 'execution_status',
             operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=content)
         snapshot=Response(**context.scope.model_dump(),response_id=uuid4().hex,run_id=run.run_id,
             origin=ResponseOrigin.WORKFLOW,created_at=stamp,blocks=(block,))
@@ -148,9 +148,20 @@ class FinancialWorkflowService:
             await self.repo._write_state(conn,current,next_state,record,message_added=message)
             return next_state
         state=await event(state,'FINANCIAL_ACTION_ACCEPTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'mock_financial_event','parents':[],'status':'SUCCESS','inference_count':0},message=True)
+        parent='request'
+        if row['plan']['kind']=='BATCH' and row['receipt'] is not None:
+            for item,approved in zip(row['receipt']['items'],row['receipt']['quote']['items'],strict=True):
+                node='member-'+str(item['index']+1)
+                # This is a recorded outcome, not an invented tool invocation.
+                # SUCCESS denotes recording; business_outcome is the actual effect.
+                state=await event(state,'BATCH_MEMBER_RECORDED',{'node_id':node,'node_type':'WORKFLOW','name':'batch_member_result',
+                    'parents':[parent],'status':'SUCCESS','member_index':item['index'],'business_outcome':item['status'],
+                    'condition':approved['condition'] if item['status']!='NOT_EXECUTED' else None,
+                    'error_code':item['error_code'],'inference_count':0})
+                parent=node
         # The workflow node denotes successful processing of the trusted event,
         # not a successful debit. The separate business outcome is authoritative.
-        state=await event(state,'FINANCIAL_OUTCOME_RECORDED',{'node_id':'workflow','node_type':'WORKFLOW','name':'mock_financial_outcome','parents':['request'],'status':'SUCCESS','business_outcome':row['status'],'inference_count':0})
+        state=await event(state,'FINANCIAL_OUTCOME_RECORDED',{'node_id':'workflow','node_type':'WORKFLOW','name':'mock_financial_outcome','parents':[parent],'status':'SUCCESS','business_outcome':row['status'],'inference_count':0})
         state=await event(state,'RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'verified_financial_outcome','parents':['workflow'],'status':'PENDING','inference_count':0})
         await conn.execute('''INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id)
             VALUES (%s,%s,%s,'assistant',%s,%s,%s,%s)''',(*args,uuid4().hex,content,stamp+timedelta(microseconds=1),run.run_id,snapshot.response_id))
@@ -180,7 +191,7 @@ class FinancialWorkflowService:
     def _revision(self,context,state,bank,row,changes):
         rev=row['revision']+1
         if rev>100: raise VersionConflict('REVISION_LIMIT')
-        plan=Plan.model_validate({**row['plan'],**changes}); expiry=now()+TTL
+        plan=parse_plan({**row['plan'],**changes}); expiry=now()+TTL
         q,status,error=self._quote(plan,bank,context)
         challenge=token_hex(16) if status=='AWAITING_CONFIRMATION' else None
         new_digest=binding(context,row['operation_id'],rev,plan,q,bank,state.version+1,expiry)
@@ -268,7 +279,7 @@ class FinancialWorkflowService:
             self._check_state(state,body.expected_version)
             if row['revision']!=body.revision or row['status'] not in PENDING: raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
             if row['generation']!=bank['generation']: raise VersionConflict('DATASET_GENERATION_CHANGED')
-            status=row['status']; q=row['quote']; plan=Plan.model_validate(row['plan']); expiry=row['expires_at']; rev=row['revision']; error=None; receipt=None
+            status=row['status']; q=row['quote']; plan=parse_plan(row['plan']); expiry=row['expires_at']; rev=row['revision']; error=None; receipt=None
             challenge=None; new_digest=row['digest']; bank_rev=bank['bank_revision']
             if action=='REVISE':
                 plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,body.changes)
@@ -290,7 +301,7 @@ class FinancialWorkflowService:
                     except Rejected as exc:
                         status='FAILED';error=str(exc)
                     else:
-                        status='SUCCEEDED';bank_rev+=1
+                        status=receipt['status'];bank_rev+=1
                         self._enabled(context,confirm=True)
                         result=await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,workflow_data=%s,bank_revision=%s
                             WHERE customer_id=%s AND generation=%s AND bank_revision=%s''',
@@ -310,7 +321,7 @@ class FinancialWorkflowService:
             return public(row,bank,state,include_challenge=CONFIRM_PERMISSION.issubset(context.permissions))
 
     async def reset_mock(self,context,expected_version):
-        """Trusted internal reset boundary, not an agent capability or public route (M13 UI)."""
+        """Trusted scoped reset boundary exposed by M13; never an agent capability."""
         self._enabled(context);context.require_access(context.scope,permissions=frozenset({'mock_banking.reset'}))
         from psycopg.types.json import Jsonb
         async with self.repo.connection() as conn:
@@ -320,13 +331,17 @@ class FinancialWorkflowService:
                 WHERE customer_id=%s''',(Jsonb(data),today,context.customer_id))
             await conn.execute('''UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,error_code='DATASET_RESET',updated_at=now()
                 WHERE customer_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')''',(context.customer_id,))
-            await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')
+            state=await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')
+            return {'synthetic':True,'generation':bank['generation']+1,'expected_version':state.version}
 
 
 def historical_summary(row):
     """Exact historical quote text; credentials/IDs/challenges are never embedded."""
     q=row['quote']
     kinds={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}
+    if row['plan']['kind']=='BATCH':
+        if row['status']!='AWAITING_CONFIRMATION': return 'پیش‌نویس گروه آزمایشی نیاز به اصلاح دارد؛ هیچ مبلغی جابه‌جا نشده است.'
+        return f"پیش‌نمایش گروه آزمایشی شامل {len(q['items'])} عضو؛ مجموع برداشت برنامه‌ریزی‌شده {q['total_debit_rial']:,} ریال. ترتیب، شروط و تک‌تک اعضا را در پنل بررسی کنید. هنوز اجرا نشده است."
     label=kinds[row['plan']['kind']]
     if row['status']!='AWAITING_CONFIRMATION':
         return f'{label} آزمایشی: اطلاعات یا اعتبارسنجی تکمیلی لازم است. هیچ عملیات مالی انجام نشده است. جزئیات را در پنل عملیات بررسی کنید.'
@@ -337,6 +352,8 @@ def historical_summary(row):
 
 
 def terminal_summary(row):
+    if row['plan']['kind']=='BATCH' and row['receipt'] is not None:
+        r=row['receipt']; return f"نتیجه گروه صرفاً آزمایشی: {r['executed_count']} عضو موفق، {r['skipped_count']} عضو رد شده به دلیل شرط. وضعیت {r['status']}. نتیجه تک‌تک اعضا در دفتر عملیات موجود است؛ هیچ عملیات واقعی انجام نشده است."
     if row['status']=='SUCCEEDED':
         receipt=row['receipt']; q=receipt['quote']
         source=f"از {q['source_label']} " if q['source_label'] else ''

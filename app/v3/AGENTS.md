@@ -179,3 +179,25 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   across reset. Do not expose challenges in traces or historical snapshots.
 - No real payment rail, credential capture, real OTP, external destination data,
   batch/conditional operations, or V2 changes. A mock button is not bank auth.
+
+## M12–M15 combined implementation boundary
+- Schema v4 extends the M11 ledger; all financial effects are MOCK only.
+  M12 permits an explicit ordered batch of complete transfers/full installment
+  payments, or delegated multi-source transfer allocation. No nested batches,
+  implicit account substitution, partial installments or automatic retries.
+  Bind all selected members, conditions, decisions, order and exact quote to
+  the independent M11 confirmation. Preflight on copies; revalidate at commit.
+  False conditions are skipped, first business failure stops later members;
+  record prior successful effects and every member outcome atomically. A
+  technical transaction failure rolls back rather than inventing a receipt.
+- M13 navigation/history/export/reconciliation are read-only and zero inference.
+  SSE streams recorded run progress, not unvalidated model text. Cancellation
+  of an Agent run is distinct from cancellation/reversal of a financial event.
+  Trusted reset invalidates pending operations across the owner generation;
+  never delete historical receipts or expose reset as an Agent capability.
+- M14 evaluation/replay uses recorded scoped events only. Never execute a tool,
+  replay a debit or invoke the model from replay. Unknown token usage is null;
+  context bytes are a proxy, completed runs do not establish goal correctness.
+- M15: do not release/tag or enable beyond isolated MOCK until all acceptance
+  gates pass. V2 is frozen. Read the combined implementation report for real
+  database/provider/browser limitations, regression blockers and test evidence.

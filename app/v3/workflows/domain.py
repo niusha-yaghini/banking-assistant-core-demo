@@ -11,7 +11,7 @@ from .contracts import Plan
 POLICY_VERSION = 'm11-mock-v1'
 PERMISSION = frozenset({'mock_banking.read','mock_banking.prepare','conversation.write'})
 CONFIRM_PERMISSION = PERMISSION | {'mock_banking.confirm'}
-TERMINAL = frozenset({'SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED'})
+TERMINAL = frozenset({'SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED','PARTIAL','FAILED_BATCH'})
 PENDING = frozenset({'WAITING_INPUT','AWAITING_CONFIRMATION'})
 MAX_AMOUNT_RIAL = 10**12
 MAX_DESTINATIONS = 100
@@ -42,8 +42,12 @@ def directory(snapshot, metadata, customer_id):
     _, rows=semantic_view(snapshot,customer_id,metadata=metadata)
     return {k:rows[k] for k in ('accounts','installments','loans','destinations')}
 
-def quote(plan, snapshot, metadata, customer_id):
+def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     """Validate even supplied partial identifiers before reporting missing fields."""
+    from .contracts import BatchPlan
+    if isinstance(plan,BatchPlan):
+        from .batch import quote_batch
+        return quote_batch(plan,snapshot,metadata,customer_id)
     plan=Plan.model_validate(plan.model_dump())
     rows=directory(snapshot,metadata,customer_id)
     source=find(rows['accounts'],'account_id',plan.source_account_id)
@@ -61,9 +65,9 @@ def quote(plan, snapshot, metadata, customer_id):
         target='OWN_ACCOUNT' if dest_account else dest['kind']
     elif plan.kind=='PAY_INSTALLMENT':
         loan=find(rows['loans'],'loan_id',inst['loan_id'])
-        if inst['status']=='PAID': raise Rejected('INSTALLMENT_ALREADY_PAID')
+        if check_eligibility and inst['status']=='PAID': raise Rejected('INSTALLMENT_ALREADY_PAID')
         amount=inst['amount_rial']; label=loan['alias']; target='INSTALLMENT'
-        if loan['remaining_debt_rial']<amount: raise Rejected('INSTALLMENT_EXCEEDS_DEBT')
+        if check_eligibility and loan['remaining_debt_rial']<amount: raise Rejected('INSTALLMENT_EXCEEDS_DEBT')
     else:
         if len(metadata.get('destinations',[]))>=MAX_DESTINATIONS: raise Rejected('DESTINATION_LIMIT')
         if any(r['alias']==plan.alias for r in rows['destinations']): raise Rejected('DESTINATION_ALIAS_EXISTS')
@@ -71,8 +75,8 @@ def quote(plan, snapshot, metadata, customer_id):
     # Exact existing whole-toman bank contract. Never round an operation amount.
     if amount>MAX_AMOUNT_RIAL or amount%10: raise Rejected('INVALID_AMOUNT_OR_UNIT')
     fee=0  # explicit Stage A fixed policy, not a real fee schedule
-    if source and source['balance_rial']<amount+fee: raise Rejected('INSUFFICIENT_FUNDS')
-    if dest_account and dest_account['balance_rial']+amount>10**15: raise Rejected('BALANCE_LIMIT')
+    if check_eligibility and source and source['balance_rial']<amount+fee: raise Rejected('INSUFFICIENT_FUNDS')
+    if check_eligibility and dest_account and dest_account['balance_rial']+amount>10**15: raise Rejected('BALANCE_LIMIT')
     return {'missing':[], 'kind':plan.kind, 'source_label':source['alias'] if source else None,
             'target_label':label,'target_type':target,'amount_rial':amount,'fee_rial':fee,
             'total_debit_rial':amount+fee,'policy_version':POLICY_VERSION,
@@ -81,6 +85,10 @@ def quote(plan, snapshot, metadata, customer_id):
 
 def apply(plan, approved_quote, snapshot, metadata, customer_id, operation_id, today):
     """Revalidate and mutate only a local copy. Caller atomically persists bank + receipt."""
+    from .contracts import BatchPlan
+    if isinstance(plan,BatchPlan):
+        from .batch import apply_batch
+        return apply_batch(plan,approved_quote,snapshot,metadata,customer_id,operation_id,today)
     actual,status=quote(plan,snapshot,metadata,customer_id)
     if status!='AWAITING_CONFIRMATION' or actual!=approved_quote: raise Rejected('QUOTE_CHANGED')
     data=deepcopy(snapshot); meta=deepcopy(metadata); amount=actual['amount_rial']; prefix=prefix_for(customer_id)

@@ -3,6 +3,12 @@ from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 from ..interactions.service import _strict_json
 from ..workflows.contracts import Prepare, Revision, Confirm, Cancel
+from ..contracts import Contract, NonNegativeInt
+from typing import Literal
+
+class ResetBody(Contract):
+    expected_version: NonNegativeInt
+    action: Literal['RESET_MOCK_DATA']
 from .agent_routes import RouteID, NO_STORE
 
 
@@ -31,6 +37,12 @@ def install_financial_routes(router,runtime,service,principal,safe):
             return schema.model_validate(_strict_json(data))
         except (ValueError,ValidationError,RecursionError,UnicodeError):
             raise HTTPException(422,'Invalid MOCK workflow request',headers=NO_STORE) from None
+
+    @router.post('/conversations/{conversation_id}/mock-reset')
+    async def reset(request:Request,response:Response,conversation_id:RouteID):
+        ctx,workflow=await bound(request,response,conversation_id)
+        body=await parse(request,ResetBody)
+        return await safe(workflow.reset_mock(ctx,body.expected_version))
 
     @router.get(base)
     async def list_operations(request:Request,response:Response,conversation_id:RouteID):

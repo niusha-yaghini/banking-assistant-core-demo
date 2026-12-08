@@ -271,7 +271,7 @@ def test_scoped_http_mock_banking_and_durable_event_graph(monkeypatch,agent_repo
     monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
-        health=c.get('/api/v3/health').json();assert health['milestone']=='M10' and health['banking_available'] and health['semantic_query_available']
+        health=c.get('/api/v3/health').json();assert health['milestone']=='M15' and health['banking_available'] and health['semantic_query_available']
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         snapshot=c.get(path+'/mock-banking');assert snapshot.status_code==200
         assert snapshot.json()==c.get(other+'/mock-banking').json()
