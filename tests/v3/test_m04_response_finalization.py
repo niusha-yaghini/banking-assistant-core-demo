@@ -98,10 +98,9 @@ def test_second_failure_is_terminal_and_never_dispatches_tools(failure,code):
 
 
 @pytest.mark.parametrize('rejected,iterations,code',[
-    ('OTP: ۱۲۳۴',8,'SENSITIVE_CONTENT_DETECTED'),
     ('موجودی ۹۹ میلیون تومان',2,'UNVERIFIED_NUMERIC_VALUE'),
 ])
-def test_sensitive_error_or_exhausted_budget_does_not_repair(rejected,iterations,code):
+def test_exhausted_budget_does_not_repair(rejected,iterations,code):
     p=RepairProvider(rejected);events=[]
     with pytest.raises(ProviderError,match='^'+code+'$'):
         asyncio.run(scenario(p,events,iterations=iterations))

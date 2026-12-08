@@ -72,10 +72,33 @@ async function loadChats(append=false) {
   nextCursor=data.next_cursor; renderList();
   historyStatus.textContent=conversations.length?'Saved conversations · MOCK':'No saved conversations yet.';
 }
+// Render the backend's bounded pipe-table presentation as DOM text nodes only.
+// Arbitrary Markdown/HTML remains plain text; never interpret it as markup.
+function renderAssistantContent(el, content){
+  const lines=content.split('\n');
+  const cells=line=>{const t=line.trim();return t.startsWith('|')&&t.endsWith('|')?t.slice(1,-1).split('|').map(v=>v.trim()):null;};
+  let i=0, plain=[];
+  const flush=()=>{if(plain.length){el.append(document.createTextNode(plain.join('\n')+'\n'));plain=[];}};
+  while(i<lines.length){
+    const head=cells(lines[i]),rule=i+1<lines.length?cells(lines[i+1]):null;
+    if(head&&head.length<=6&&head.every(Boolean)&&rule&&rule.length===head.length&&rule.every(v=>v==='---')){
+      const rows=[];let end=i+2;
+      while(end<lines.length&&rows.length<100){const row=cells(lines[end]);if(!row||row.length!==head.length)break;rows.push(row);end++;}
+      if(rows.length){
+        flush();const wrap=document.createElement('div'),table=document.createElement('table');wrap.className='response-table-wrap';table.className='response-table';
+        const thead=document.createElement('thead'),tbody=document.createElement('tbody');
+        const rowNode=(values,header)=>{const tr=document.createElement('tr');for(const value of values){const td=document.createElement(header?'th':'td');if(header)td.scope='col';td.textContent=value;tr.append(td);}return tr;};
+        thead.append(rowNode(head,true));for(const row of rows)tbody.append(rowNode(row,false));table.append(thead,tbody);wrap.append(table);el.append(wrap);i=end;continue;
+      }
+    }
+    plain.push(lines[i++]);
+  }
+  if(plain.length)el.append(document.createTextNode(plain.join('\n')));
+}
 function renderMessages(items,prepend=false){
   const scroll=$('v3-history'),beforeHeight=scroll.scrollHeight,beforeTop=scroll.scrollTop;
   const nodes=items.map(item=>{
-    const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');el.textContent=item.content;group.append(el);
+    const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');if(item.role==='assistant')renderAssistantContent(el,item.content);else el.textContent=item.content;group.append(el);
     if(item.run_id&&item.role==='user'){
       const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.textContent='Inspect run';
       inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);

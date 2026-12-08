@@ -23,12 +23,19 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     catalog=CapabilityRegistry(cap for cap in available.values() if cap.permissions.issubset(context.permissions))
     tools=[cap.native_schema() for cap in catalog.values()]
     messages=context_messages(history,run,settings,tools)
+    if settings.mock_banking_enabled:
+        messages[0]['content'] += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in catalog).lower()
     trace=ExecutionTrace(record)
     executor=ReadExecutor(context,run,settings,trace)
     await trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_request','status':'SUCCESS','parents':[]})
     dependencies=['request']; data_parents=[]; count=0; optional_history=len(messages)-2
     for iteration in range(1,min(settings.max_iterations,run.budget.max_iterations)+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
+        # Capability metadata is already known; do not advertise it again once
+        # bank evidence is available. The approved catalog remains the authority.
+        bank_evidence = settings.mock_banking_enabled and any(o.source=='mock-banking-v1' for o in executor.observations.values())
+        if bank_evidence and callable(getattr(provider,'finalize',None)):
+            tools=[t for t in tools if t['function']['name']!='available_capabilities']
         # Trim only optional history; never cut current request or tool messages.
         dropped=0
         while optional_history and context_bytes(messages,tools)>settings.num_ctx-settings.max_output_tokens:
@@ -78,7 +85,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             payload={'node_id':'response','node_type':'RESPONSE','name':'response',
                 'parents':[inference,*rendered.observation_nodes],'status':'PENDING'}
             if rendered.proposal is not None:
-                payload.update(data_parents=list(rendered.observation_nodes),response_mode='DATA_BINDING',
+                payload.update(data_parents=list(rendered.observation_nodes),response_mode=rendered.mode,
                                binding_count=rendered.binding_count)
             await trace.emit('RESPONSE_VALIDATED',payload)
             return rendered.content
@@ -87,7 +94,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_BUDGET')})
             raise ProviderError('TOOL_BUDGET')
         # Validate/authorize every proposed call before executing any sibling.
-        validated=[]; fingerprints=set()
+        validated=[]; fingerprints=set(); repeated=[]; redundant=[]
         for call in reply.calls:
             name='unrecognized_capability'
             try:
@@ -97,9 +104,19 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 capability=catalog.get(function['name'])
                 if capability is None: raise ProviderError('INVALID_TOOL_CALL')
                 name=capability.name
-                item=executor.validate(capability,function['arguments'])
+                try:
+                    item=executor.validate(capability,function['arguments'])
+                except ProviderError as exc:
+                    if str(exc) != 'REPEATED_TOOL_CALL': raise
+                    repeated.append(name)
+                    continue
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
-                fingerprints.add(item.fingerprint); validated.append(item)
+                fingerprints.add(item.fingerprint)
+                if (bank_evidence and len(reply.calls)==1 and name=='available_capabilities'
+                        and capability.source=='capability-metadata' and callable(getattr(provider,'finalize',None))):
+                    redundant.append(name)
+                else:
+                    validated.append(item)
             except (ProviderError,AccessDenied) as exc:
                 code=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
                 await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':'DATA_QUERY','parents':[inference],
@@ -107,6 +124,22 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=code)})
                 raise ProviderError(code) from None
+        if repeated or redundant:
+            # Never dispatch any siblings of a rejected batch. Recover only
+            # if every proposed call was already blocked and scoped evidence exists.
+            code='REPEATED_TOOL_CALL' if repeated else 'REDUNDANT_CAPABILITY_CALL'
+            retry=not validated and can_repair(provider,settings,executor.observations,iteration,run,code)
+            for name in repeated+redundant:
+                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':'DATA_QUERY','parents':[inference],
+                    'name':name,'status':'FAILED','error_code':code})
+            if settings.capture:
+                await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=code)})
+            if retry:
+                await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
+                    'name':f'response-attempt-{iteration}','parents':[inference],'status':'FAILED','error_code':code,'repair_scheduled':True})
+                return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
+                                    iteration+1,inference,code)
+            raise ProviderError(code)
         if settings.capture:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
         count+=len(validated)

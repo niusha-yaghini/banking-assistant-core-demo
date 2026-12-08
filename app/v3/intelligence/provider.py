@@ -33,6 +33,7 @@ def chat_body(s, messages, tools, *, response_schema=None):
         if tools:
             raise ProviderError('INVALID_RESPONSE_FORMAT')
         body['format'] = response_schema
+        body['options']['temperature'] = 0.0  # structured finalization only
     return body
 
 

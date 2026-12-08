@@ -8,12 +8,14 @@ new tool call or financial operation.
 """
 import json
 import re
+import operator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
+from .operands import monetary_operand
 from ..banking.contracts import validate_result
 from ..banking.fixtures import PERMISSION
 from ..contracts import Contract, ValueReference
@@ -30,9 +32,35 @@ class ReferencePart(Contract):
     ref: ValueReference
 
 
+class RowFilter(Contract):
+    field: str
+    op: Literal['gt', 'ge', 'lt', 'le', 'eq']
+    operand: Annotated[str, Field(strict=True, min_length=1, max_length=128)]
+
+
+class RowSelection(Contract):
+    fields: Annotated[list[str], Field(min_length=1, max_length=6)]
+    where: RowFilter | None = None
+    sort_by: str | None = None
+    descending: Annotated[bool, Field(strict=True)] = False
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 100
+
+
+class CollectionPart(Contract):
+    ref: ValueReference
+    display: Literal['list', 'table']
+    select: RowSelection
+
+
 class BoundResponse(Contract):
-    kind: Literal['bound_response']
-    parts: Annotated[list[TextPart | ReferencePart], Field(min_length=1, max_length=120)]
+    kind: Literal['bound_response', 'insufficient_data']
+    parts: Annotated[list[TextPart | ReferencePart | CollectionPart], Field(max_length=120)]
+
+    @model_validator(mode='after')
+    def valid_parts(self):
+        if (self.kind == 'bound_response') != bool(self.parts):
+            raise ValueError('Invalid response parts')
+        return self
 
 
 @dataclass(frozen=True)
@@ -41,6 +69,12 @@ class RenderedResponse:
     proposal: dict | None = None
     observation_nodes: tuple[str, ...] = ()
     binding_count: int = 0
+
+    @property
+    def mode(self):
+        if self.proposal is None:
+            return 'TEXT'
+        return 'INSUFFICIENT_DATA' if self.proposal['kind']=='insufficient_data' else 'DATA_BINDING'
 
 
 # Presentation policy for the approved M04 read contracts. In M09 this can
@@ -109,6 +143,26 @@ def _literal_policy(parts):
         raise ProviderError('UNVERIFIED_NUMERIC_VALUE')
 
 
+def _presentation_parts(parts):
+    # Model-supplied ordered line markers become bullets; no unverified number
+    # is ever displayed. Normalize only the start of actual visible lines.
+    result = []
+    at_start = True
+    for part in parts:
+        if not isinstance(part, TextPart):
+            result.append(part)
+            at_start = isinstance(part, CollectionPart)
+            continue
+        lines = part.text.splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            if at_start or i:
+                lines[i] = re.sub(r'^([ \t]*)[0-9۰-۹٠-٩]{1,2}[.)][ \t]+', r'\1- ', line)
+        text = ''.join(lines)
+        result.append(part.model_copy(update={'text':text}))
+        at_start = text.endswith(('\n','\r'))
+    return result
+
+
 def _value(data, path):
     entity = data['entity']
     if len(path) == 1 and path[0] in ('count', 'as_of'):
@@ -147,6 +201,55 @@ def _format(field, value):
     return value
 
 
+_HEADERS = {'name':'نام','alias':'عنوان','status':'وضعیت','masked_reference':'شناسه ماسک‌شده',
+            'date':'تاریخ میلادی','due_date':'سررسید میلادی','direction':'نوع',
+            'balance_rial':'موجودی','balance_toman':'موجودی',
+            'amount_rial':'مبلغ','amount_toman':'مبلغ',
+            'remaining_debt_rial':'مانده بدهی','remaining_debt_toman':'مانده بدهی'}
+
+
+def _collection(data, part, request):
+    if part.ref.path != ('items',):
+        raise _invalid()
+    selection = part.select
+    fields = selection.fields
+    allowed = _ROW_FIELDS[data['entity']]
+    if len(set(fields)) != len(fields) or not set(fields) <= allowed:
+        raise _invalid()
+    rows = list(data['items'])
+    condition = ''
+    numeric = {f for f in allowed if f.endswith(('_rial','_toman'))}
+    if selection.where is not None:
+        predicate = selection.where
+        if predicate.field not in numeric:
+            raise _invalid()
+        compare = {'gt':operator.gt,'ge':operator.ge,'lt':operator.lt,'le':operator.le,'eq':operator.eq}[predicate.op]
+        threshold = monetary_operand(predicate.operand, request, predicate.field)
+        rows = [r for r in rows if compare(r[predicate.field], threshold)]
+        op_label = {'gt':'بیشتر از','ge':'حداقل','lt':'کمتر از','le':'حداکثر','eq':'برابر با'}[predicate.op]
+        condition = 'شرط: ' + _HEADERS[predicate.field] + ' ' + op_label + ' ' + _format(predicate.field, threshold) + '\n'
+    if selection.sort_by is not None:
+        if selection.sort_by not in numeric | (allowed & {'date','due_date'}):
+            raise _invalid()
+        rows.sort(key=lambda r:r[selection.sort_by], reverse=selection.descending)
+    rows = rows[:selection.limit]
+    coverage = ('\nنمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
+                if data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
+    if not rows:
+        return '\n' + condition + 'رکوردی مطابق شرایط در داده‌های موجود یافت نشد.' + coverage + '\n'
+    cells = [[_format(f, r[f]) for f in fields] for r in rows]
+    # Reject embedded table delimiters and controls in typed row text.
+    if any(any(c in v for c in ('|','\n','\r','\t')) for row in cells for v in row):
+        raise _invalid()
+    if part.display == 'table':
+        header = '| ' + ' | '.join(_HEADERS[f] for f in fields) + ' |'
+        divider = '| ' + ' | '.join('---' for _ in fields) + ' |'
+        result = '\n'.join([header, divider, *['| ' + ' | '.join(row) + ' |' for row in cells]])
+    else:
+        result = '\n'.join('- ' + '؛ '.join(row) for row in cells)
+    return '\n' + condition + result + coverage + '\n'
+
+
 def render_response(text, observations, context, run, *, banking_enabled):
     """Return display text plus validated, scoped debug/provenance metadata.
 
@@ -164,12 +267,19 @@ def render_response(text, observations, context, run, *, banking_enabled):
         return RenderedResponse(text)
     if not banking_enabled or context.environment != 'MOCK':
         raise _invalid()
-    _literal_policy(proposal.parts)
+    if proposal.kind == 'insufficient_data':
+        return RenderedResponse('اطلاعات کافی برای پاسخ معتبر به این درخواست در دسترس نیست. لطفاً درخواست خود را دقیق‌تر بیان کنید.', proposal.model_dump(mode='json'))
+    parts = _presentation_parts(proposal.parts)
+    # Check original text for secrets before stripping presentation syntax.
+    error = structural_error(''.join(p.text if isinstance(p, TextPart) else ' value ' for p in proposal.parts))
+    if error:
+        raise ProviderError(error)
+    _literal_policy(parts)
     pieces = []
     data_cache = {}
     parents = []
     count = 0
-    for part in proposal.parts:
+    for part in parts:
         if isinstance(part, TextPart):
             pieces.append(part.text)
             continue
@@ -182,8 +292,11 @@ def render_response(text, observations, context, run, *, banking_enabled):
                 raise _invalid()
             if ref.observation_id not in data_cache:
                 data_cache[ref.observation_id] = validate_result(obs.data['entity'], obs.data)
-            field, value = _value(data_cache[ref.observation_id], ref.path)
-            pieces.append(_format(field, value))
+            if isinstance(part, CollectionPart):
+                pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request))
+            else:
+                field, value = _value(data_cache[ref.observation_id], ref.path)
+                pieces.append(_format(field, value))
             if obs.producer_node_id not in parents:
                 parents.append(obs.producer_node_id)
             count += 1

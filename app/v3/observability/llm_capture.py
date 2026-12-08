@@ -55,7 +55,7 @@ def output_capture(reply, *, error=None, validated_calls=(), rendered=None, diag
     if not error and rendered is not None and rendered.proposal is not None:
         # Only the already validated proposal and deterministic display text.
         result['response_binding']={'proposal':rendered.proposal,'rendered_content':rendered.content,
-                                    'binding_count':rendered.binding_count}
+                                    'binding_count':rendered.binding_count, 'response_mode':rendered.mode}
     if diagnostics is not None:
         result['response_diagnostics']=diagnostics
     return bounded(result)
