@@ -46,6 +46,10 @@ class OllamaProvider:
     async def infer(self, messages, tools):
         return await self._request(messages, tools)
 
+    async def repair_tools(self, messages, tools):
+        """Native tool retry; validated and budgeted by the agent, not the provider."""
+        return await self.infer(messages, tools)
+
     async def finalize(self, messages, response_schema):
         """Separate structured generation; native tools are never offered here."""
         return await self._request(messages, [], response_schema=response_schema)

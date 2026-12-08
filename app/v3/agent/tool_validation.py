@@ -1,0 +1,58 @@
+"""Bounded diagnostics for rejected calls. Never retain model-supplied values."""
+from ..intelligence.provider import ProviderError
+
+
+class ToolArgumentError(ProviderError):
+    def __init__(self, schema, error, stage):
+        super().__init__('INVALID_TOOL_CALL')
+        # Only names from backend-owned schema and bounded numeric indices.
+        names = set()
+        def visit(node):
+            if isinstance(node, dict):
+                names.update(node.get('properties', {}).keys())
+                names.update(node.get('$defs', {}).keys())
+                for value in node.values():
+                    visit(value)
+            elif isinstance(node, list):
+                for value in node:
+                    visit(value)
+        visit(schema)
+        # Root model validators use fixed backend messages. Translate only an
+        # explicit allowlist to stable codes, never serialize exception text.
+        reasons = {
+            'Invalid include': 'INVALID_INCLUDE',
+            'Period is only for transactions': 'PERIOD_NOT_SUPPORTED',
+            'Unknown query field': 'UNKNOWN_QUERY_FIELD',
+            'Duplicate fields': 'DUPLICATE_FIELDS',
+            'Duplicate sort field': 'DUPLICATE_SORT_FIELD',
+            'Invalid sort field': 'INVALID_SORT_FIELD',
+            'Invalid operator': 'INVALID_OPERATOR',
+            'Invalid operand type': 'INVALID_OPERAND_TYPE',
+            'Invalid range': 'INVALID_RANGE',
+            'Invalid period': 'INVALID_PERIOD',
+            'Filter depth exceeded': 'FILTER_DEPTH_EXCEEDED',
+            'Filter complexity exceeded': 'FILTER_COMPLEXITY_EXCEEDED',
+            'IS_NULL takes no operand': 'UNEXPECTED_OPERAND',
+            'Invalid list operand': 'INVALID_LIST_OPERAND',
+            'Invalid scalar operand': 'INVALID_SCALAR_OPERAND',
+        }
+        issues = []
+        for issue in error.errors(include_input=False, include_context=True, include_url=False)[:8]:
+            item = {'path': [p if (isinstance(p, str) and p in names) or (type(p) is int and 0 <= p <= 100) else '[unknown]' for p in issue['loc'][:12]],
+                    'type': issue['type']}
+            reason = reasons.get(str(issue.get('ctx', {}).get('error', '')))
+            if reason:
+                item['reason'] = reason
+            issues.append(item)
+        self.details = {'stage': stage, 'issues': issues}
+
+
+
+def repair_feedback(name, details):
+    import json
+    return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
+            'Replan the original user request using the provided tool schemas and existing observations. '
+            'Submit a complete corrected batch, not just the failed call. Omit unused optional arguments. '
+            'Do not invent fields, identifiers, filters or values. For unknown banking fields use describe_banking_catalog first. '
+            'If no valid query is possible, ask for clarification or state the limitation. '
+            'Validation diagnostics (no argument values): ' + json.dumps({'tool':name, **details}, ensure_ascii=True))

@@ -14,6 +14,7 @@ from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
 from .registry import CapabilityRegistry, banking_registry
 from .executor import ReadExecutor
+from .tool_validation import repair_feedback
 from .graph import ExecutionTrace
 
 
@@ -31,7 +32,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     executor=ReadExecutor(context,run,settings,trace)
     await trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_request','status':'SUCCESS','parents':[]})
     dependencies=['request']; data_parents=[]; count=0; optional_history=len(messages)-2
-    for iteration in range(1,min(settings.max_iterations,run.budget.max_iterations)+1):
+    max_iterations=min(settings.max_iterations,run.budget.max_iterations)
+    tool_repair_used=False; pending_repair=None; original_system=messages[0]['content']
+    for iteration in range(1,max_iterations+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
         # Capability metadata is already known; do not advertise it again once
         # bank evidence is available. The approved catalog remains the authority.
@@ -47,14 +50,19 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         if size>settings.num_ctx-settings.max_output_tokens:
             raise ProviderError('CONTEXT_BUDGET')
         inference=f'inference-{iteration}'
+        repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':1, 'repair_of':pending_repair} if pending_repair else {}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,'context_bytes':size,
-            'context_messages':len(messages),'history_trimmed':dropped,'preview_rows_trimmed':preview_trimmed,'prompt_version':PROMPT_VERSION})
+            'context_messages':len(messages),'history_trimmed':dropped,'preview_rows_trimmed':preview_trimmed,'prompt_version':PROMPT_VERSION,**repair_metadata})
         if settings.capture:
             await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":input_capture(settings,messages,tools)})
         started=monotonic()
         try:
-            reply=await asyncio.wait_for(provider.infer(messages,tools),settings.inference_timeout_seconds)
+            method=provider.repair_tools if pending_repair else provider.infer
+            reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
+            if pending_repair:
+                messages[0]['content']=original_system
+            pending_repair=None
         except (Exception,asyncio.CancelledError) as exc:
             cancelled=isinstance(exc,asyncio.CancelledError)
             error_code=('INFERENCE_CANCELLED' if cancelled else 'INFERENCE_OR_RUN_TIMEOUT' if isinstance(exc,TimeoutError) else
@@ -97,16 +105,19 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_BUDGET')})
             raise ProviderError('TOOL_BUDGET')
         # Validate/authorize every proposed call before executing any sibling.
-        validated=[]; fingerprints=set(); repeated=[]; redundant=[]
+        validated=[]; fingerprints=set(); repeated=[]; redundant=[]; rejected=None
         for call in reply.calls:
             name='unrecognized_capability'
             try:
                 function=call.get('function') if isinstance(call,dict) else None
-                if not isinstance(function,dict) or not isinstance(function.get('name'),str) or not isinstance(function.get('arguments'),dict):
+                if not isinstance(function,dict) or not isinstance(function.get('name'),str):
                     raise ProviderError('INVALID_TOOL_CALL')
                 capability=catalog.get(function['name'])
                 if capability is None: raise ProviderError('INVALID_TOOL_CALL')
                 name=capability.name
+                capability.authorize(context,run.scope)
+                if not isinstance(function.get('arguments'),dict):
+                    raise ProviderError('INVALID_TOOL_CALL')
                 try:
                     item=executor.validate(capability,function['arguments'])
                 except ProviderError as exc:
@@ -122,11 +133,27 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     validated.append(item)
             except (ProviderError,AccessDenied) as exc:
                 code=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
-                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':'DATA_QUERY','parents':[inference],
-                    'name':name,'status':'FAILED','error_code':code})
+                details=getattr(exc,'details',{'stage':'CALL_ENVELOPE','issues':[]})
+                retry=(code=='INVALID_TOOL_CALL' and name!='unrecognized_capability' and not tool_repair_used
+                       and iteration<max_iterations and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
+                       and callable(getattr(provider,'repair_tools',None)))
+                node=uuid4().hex
+                await trace.emit('TOOL_REJECTED',{'node_id':node,'node_type':'DATA_QUERY','parents':[inference],
+                    'name':name,'status':'FAILED','error_code':code,'tool_diagnostics':details,'repair_scheduled':retry})
                 if settings.capture:
-                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=code)})
-                raise ProviderError(code) from None
+                    capture=output_capture(reply,error=code)
+                    capture['tool_diagnostics']={'tool':name,**details,'repair_scheduled':retry}
+                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':capture})
+                if not retry:
+                    raise ProviderError(code) from None
+                rejected=node
+                tool_repair_used=True
+                count+=len(reply.calls)  # rejected proposals consume budget too
+                messages[0]['content']+='\n'+repair_feedback(name,details)
+                dependencies=[inference]; data_parents=[]; pending_repair=node
+                break
+        if rejected:
+            continue
         if repeated or redundant:
             # Never dispatch any siblings of a rejected batch. Recover only
             # if every proposed call was already blocked and scoped evidence exists.

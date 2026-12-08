@@ -13,6 +13,7 @@ from ..security.context import AccessDenied
 from ..storage.ports import StorageUnavailable, NotFound
 from ..intelligence.provider import ProviderError
 from .capabilities import Capability
+from .tool_validation import ToolArgumentError
 
 
 def resolve(value, observations, context, run_id, parents):
@@ -73,10 +74,13 @@ class ReadExecutor:
         parents=set()
         try:
             proposed=cap.arguments.model_validate(raw).model_dump(mode='json',by_alias=True,exclude_none=True)
-            resolved=resolve(proposed,self.observations,self.context,self.run.run_id,parents)
+        except ValidationError as exc:
+            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'PROPOSED_ARGUMENTS') from None
+        resolved=resolve(proposed,self.observations,self.context,self.run.run_id,parents)
+        try:
             args=cap.arguments.model_validate(resolved)
-        except ValidationError:
-            raise ProviderError('INVALID_TOOL_CALL') from None
+        except ValidationError as exc:
+            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'RESOLVED_ARGUMENTS') from None
         normalized=args.model_dump(mode='json',by_alias=True,exclude_none=True)
         if contains_reference(normalized):
             raise ProviderError('INVALID_REFERENCE')
