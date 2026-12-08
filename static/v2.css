@@ -201,3 +201,7 @@ button.primary:hover:not(:disabled) { background: #075d59; }
 .balance-row + .balance-row { border-top: 1px solid var(--line); }
 .balance-row dt { min-width: 0; overflow-wrap: anywhere; }
 .balance-row dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Navigation only: leave V2 banking and runtime behavior unchanged. */
+.header-actions .version-link { color: #fff; padding: .45rem .65rem; white-space: nowrap; }
+.header-actions .version-link:hover { color: #dcefeb; }

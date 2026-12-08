@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha V3 Playground</title>
-  <link rel="stylesheet" href="/static/v3/playground.css?v=m01">
+  <link rel="stylesheet" href="/static/v3/playground.css?v=m01-layout-2">
   <script src="/static/v3/playground.js?v=m01" defer></script>
 </head>
 <body>
@@ -13,16 +13,7 @@
     <div class="header-controls"><span class="version">V3 · M01</span><a href="/v2">Open V2</a></div>
   </header>
   <main class="workspace">
-    <aside class="sidebar" lang="en" dir="ltr" aria-label="Development panels">
-      <details open>
-        <summary>Chat History</summary>
-        <p>Persistent conversations are not available in M01.</p>
-        <button disabled type="button">+ New Chat</button>
-      </details>
-      <details>
-        <summary>Mock Banking Data</summary>
-        <p>Independent V3 banking fixtures will be introduced in M05.</p>
-      </details>
+    <aside class="sidebar inspector-sidebar" lang="en" dir="ltr" aria-label="Foundation inspector">
       <details open>
         <summary>Foundation Inspector</summary>
         <dl>
@@ -50,6 +41,17 @@
         <button disabled type="button">ارسال</button>
       </div>
     </section>
+    <aside class="sidebar banking-sidebar" lang="en" dir="ltr" aria-label="Chat history and banking data">
+      <details open>
+        <summary>Chat History</summary>
+        <p>Persistent conversations are not available in M01.</p>
+        <button disabled type="button">+ New Chat</button>
+      </details>
+      <details>
+        <summary>Mock Banking Data</summary>
+        <p>Independent V3 banking fixtures will be introduced in M05.</p>
+      </details>
+    </aside>
   </main>
   <footer dir="ltr">Development Playground · Synthetic data only · No financial execution</footer>
 </body>
