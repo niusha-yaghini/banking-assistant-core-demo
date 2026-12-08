@@ -243,7 +243,8 @@ def test_html_keeps_three_panel_layout_and_disabled_composer():
     root=Path(__file__).resolve().parents[2];html=(root/'app/v3/api/playground.html').read_text('utf-8');js=(root/'static/v3/playground.js').read_text('utf-8');css=(root/'static/v3/playground.css').read_text('utf-8')
     assert html.index('inspector-sidebar')<html.index('class="conversation"')<html.index('banking-sidebar')
     assert 'grid-template-areas: "inspector chat banking"' in css
-    assert 'id="v3-message"' in html and 'placeholder="ارسال پیام از مرحله M03 فعال خواهد شد…" disabled' in html
+    assert 'id="v3-message"' in html and 'autocomplete="off" disabled></textarea>' in html
+    assert 'composer.disabled=!agentReady' in js
     assert 'innerHTML' not in js and 'textContent=item.content' in js
 
 

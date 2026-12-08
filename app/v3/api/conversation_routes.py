@@ -138,4 +138,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         await runtime.storage.cache.signal_version(conv.scope,conv.state_version)
         return conv
 
+    if runtime.agent:
+        from .agent_routes import install_agent_routes
+        install_agent_routes(router, runtime, service, principal, safe)
     app.include_router(router)

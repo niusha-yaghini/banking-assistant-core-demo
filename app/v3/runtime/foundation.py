@@ -1,4 +1,4 @@
-"""Application-scoped V3 lifecycle with optional M02 storage."""
+"""Application-scoped V3 lifecycle with optional storage and agent."""
 
 from contextlib import asynccontextmanager
 from enum import StrEnum
@@ -6,6 +6,7 @@ from enum import StrEnum
 from ..config.settings import V3Settings
 from ..observability.foundation import FoundationTelemetry
 from ..storage.runtime import StorageRuntime
+from .agent_runtime import AgentRuntime
 
 
 class FoundationStatus(StrEnum):
@@ -17,13 +18,14 @@ class FoundationStatus(StrEnum):
 
 
 class FoundationRuntime:
-    """Owns optional storage lifecycle, never inference or banking."""
+    """Owns the storage and agent lifecycles; no banking adapter."""
 
     def __init__(self, settings: V3Settings | None, *, telemetry: FoundationTelemetry) -> None:
         self.settings = settings
         self._telemetry = telemetry
         self._started = False
         self.storage = StorageRuntime(settings, telemetry=telemetry) if settings and settings.enabled and settings.storage_enabled else None
+        self.agent = AgentRuntime(settings, self.storage.repository) if self.storage and settings.agent_enabled else None
 
     @property
     def status(self) -> FoundationStatus:
@@ -42,9 +44,12 @@ class FoundationRuntime:
             self._telemetry.emit("FOUNDATION_STARTED")
         try:
             if self.storage:
-                await self.storage.probe()
+                if await self.storage.probe() and self.agent:
+                    await self.agent.start()
             yield
         finally:
+            if self.agent:
+                await self.agent.close()
             if self.storage:
                 await self.storage.close()
             if self._started:

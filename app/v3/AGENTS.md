@@ -38,9 +38,25 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
 - Explicit migration precedes enabling storage. The new dependency list is
   `requirements-v3.txt`; do not change frozen V2 dependencies. On Windows use
   `python -m scripts.run_v3` for the compatible selector loop.
-- M02 has no public message write endpoint or provider. The atomic admission and
-  transition primitives are internal groundwork for M03. Do not fake assistant
-  responses or activate the composer until M03 is accepted.
+- M02 storage primitives are reused by the opt-in M03 Agent Runtime. Keep
+  message admission, response persistence and event sequencing transactional.
 - Use only synthetic text. Before exposing natural-language writes in M03,
   implement sensitive-input policy and do not persist credentials/OTP/PIN or
   raw sensitive data in logs, events or diagnostics.
+
+## M03 agent boundary
+- Only enable `NIUSHA_V3_AGENT_ENABLED=true` with migrated PostgreSQL in MOCK.
+  Use the single-worker launcher; a database session advisory lock prevents
+  overlapping startup recovery, not a distributed fencing guarantee.
+- V3 config is independent of V2; explicitly configure the authorized local or
+  private Ollama origin and installed model tag. Mock provider is explicit, never
+  a silent fallback. Check native tools metadata and reject remote/cloud models.
+- The initial capability is read-only capability metadata, not a bank adapter.
+  Validate complete native calls and bind trusted scope before dispatch. Full
+  capability registry, observations and graph are M04; banking data is M05.
+- Use synthetic messages only. The conservative text guard rejects recognizable
+  secrets and long digit sequences but is not comprehensive DLP. Do not enter
+  actual bank/customer data, credentials, OTP or PIN. No raw reasoning in logs or SSE.
+- Health readiness describes the runtime, not a successful live model inference.
+  Startup marks orphaned queued/running runs failed without replay. On persistent
+  storage finalization failure restart the single process after DB recovery.

@@ -24,3 +24,9 @@ class StorageHealth(FoundationHealth):
     persistence_available: bool = False
     storage_status: Literal["ready", "unavailable"]
     redis_status: Literal["ready", "unavailable", "disabled"]
+
+
+class AgentHealth(StorageHealth):
+    milestone: Literal["M03"] = "M03"
+    agent_available: bool = False
+    provider: Literal["ollama", "mock"]

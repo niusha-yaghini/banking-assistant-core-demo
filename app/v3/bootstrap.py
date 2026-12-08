@@ -19,7 +19,7 @@ def build_foundation(environment: Mapping[str, str | None], *,
         # Pydantic errors may contain raw secret values, so never log them.
         settings = None
     return FoundationRuntime(settings, telemetry=FoundationTelemetry(
-        milestone="M02" if settings and settings.storage_enabled else "M01"))
+        milestone="M03" if settings and settings.agent_enabled else "M02" if settings and settings.storage_enabled else "M01"))
 
 
 def attach_foundation(app: FastAPI, runtime: FoundationRuntime, *, local_development: bool) -> None:

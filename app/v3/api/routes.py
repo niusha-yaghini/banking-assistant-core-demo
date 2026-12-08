@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
-from .contracts import FoundationHealth, StorageHealth
+from .contracts import FoundationHealth, StorageHealth, AgentHealth
 from .conversation_routes import install_conversation_routes
 from ..runtime.foundation import FoundationRuntime, FoundationStatus
 from ..security.local_access import allow_local
@@ -31,9 +31,9 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
             "X-Content-Type-Options": "nosniff",
         })
 
-    @router.get("/api/v3/health", response_model=FoundationHealth | StorageHealth,
-                responses={503: {"model": FoundationHealth | StorageHealth}})
-    async def health(request: Request, response: Response) -> FoundationHealth | StorageHealth:
+    @router.get("/api/v3/health", response_model=FoundationHealth | StorageHealth | AgentHealth,
+                responses={503: {"model": FoundationHealth | StorageHealth | AgentHealth}})
+    async def health(request: Request, response: Response) -> FoundationHealth | StorageHealth | AgentHealth:
         require_local(request)
         status = runtime.status
         ready = status == FoundationStatus.FOUNDATION_READY
@@ -42,6 +42,11 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
             persistence = ready and await runtime.storage.probe()
             redis_status = await runtime.storage.cache.health() if ready else "disabled"
             response.status_code = 200 if persistence else 503
+            if runtime.agent:
+                return AgentHealth(status=status if persistence or not ready else FoundationStatus.STORAGE_UNAVAILABLE,
+                    ready=persistence, environment=runtime.settings.environment, persistence_available=persistence,
+                    storage_status="ready" if persistence else "unavailable", redis_status=redis_status,
+                    agent_available=persistence and runtime.agent.ready, provider=runtime.settings.intelligence_provider)
             return StorageHealth(status=status if persistence or not ready else FoundationStatus.STORAGE_UNAVAILABLE,
                                  ready=persistence, environment=runtime.settings.environment,
                                  persistence_available=persistence, storage_status="ready" if persistence else "unavailable",

@@ -20,6 +20,9 @@ class V3Settings(BaseModel):
     allowed_networks: tuple[IPv4Network, ...] = ()
     allowed_hosts: tuple[str, ...] = ()
     storage_enabled: bool = False
+    agent_enabled: bool = False
+    intelligence_provider: Literal["ollama", "mock"] = "ollama"
+    ollama_url: str = "http://127.0.0.1:11434"
     database_url: SecretStr | None = None
     redis_url: SecretStr | None = None
     redis_namespace: str = Field(default="niusha:v3", pattern=r"^niusha:v3(?::[A-Za-z0-9_-]+)?$")
@@ -47,7 +50,7 @@ class V3Settings(BaseModel):
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
 
-    @field_validator("allow_lan", "storage_enabled", mode="before")
+    @field_validator("allow_lan", "storage_enabled", "agent_enabled", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):
@@ -104,6 +107,24 @@ class V3Settings(BaseModel):
             raise ValueError("V3 storage requires an explicit PostgreSQL DSN")
         if self.redis_url and not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
             raise ValueError("Invalid Redis DSN")
+        if self.agent_enabled and (self.context_profile != "chronological_adaptive" or self.tool_catalog_mode != "full"):
+            raise ValueError("M03 supports only chronological_adaptive and full catalog")
+        if self.agent_enabled and not self.storage_enabled:
+            raise ValueError("Agent requires storage")
+        from urllib.parse import urlsplit
+        url = urlsplit(self.ollama_url)
+        import re
+        if (url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password
+                or url.query or url.fragment or url.path not in {"", "/"}
+                or (url.port is not None and not 1 <= url.port <= 65535)):
+            raise ValueError("Invalid Ollama base URL")
+        host = ip_address(url.hostname)
+        if not (host.is_loopback or (isinstance(host, IPv4Address) and any(host in net for net in _PRIVATE_LAN_RANGES))):
+            raise ValueError("Ollama requires a literal loopback or approved private IP")
+        if self.agent_enabled and self.intelligence_provider == "ollama" and (
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]*", self.model)
+                or re.search(r"(?i)(?:^|[.:-])cloud(?:$|[.:-])", self.model)):
+            raise ValueError("Use an explicit locally installed Ollama model tag")
         if not self.model.strip():
             raise ValueError("Model name must not be blank")
         if self.max_output_tokens >= self.num_ctx:

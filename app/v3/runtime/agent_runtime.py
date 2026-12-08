@@ -1,0 +1,121 @@
+"""Single-process bounded scheduler. Durable state is owned by repositories."""
+import asyncio
+import logging
+from contextlib import AsyncExitStack
+from datetime import datetime, timezone
+from uuid import uuid4
+from ..contracts import ExecutionEvent, RunStatus
+from ..storage.ports import VersionConflict, StorageUnavailable
+from ..intelligence.provider import OllamaProvider, MockProvider, ProviderError
+from ..agent.loop import execute
+from ..security.synthetic_text import safe_text
+
+TERMINAL = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
+
+
+class AgentRuntime:
+    def __init__(self, settings, repository, provider=None):
+        self.settings = settings
+        self.repo = repository
+        self.provider = provider or (MockProvider() if settings.intelligence_provider == 'mock' else OllamaProvider(settings))
+        self.slots = asyncio.Semaphore(settings.max_concurrent_inferences)
+        self.admission = asyncio.Lock()
+        self.tasks = {}
+        self.ready = False
+        self.ownership = AsyncExitStack()
+
+    async def start(self):
+        # Single worker deployment only. No replay of interrupted requests.
+        try:
+            await self.ownership.enter_async_context(self.repo.agent_ownership())
+            await self.repo.recover_interrupted_runs()
+        except StorageUnavailable:
+            await self.ownership.aclose()
+            logging.getLogger("niusha.v3.agent").warning("AGENT_STARTUP_UNAVAILABLE")
+            return
+        self.ready = True
+
+    async def close(self):
+        self.ready = False
+        tasks = list(self.tasks.values())
+        for task in tasks:
+            task.cancel()
+        try:
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            await self.ownership.aclose()
+
+    async def submit(self, context, client_id, content, version):
+        if not safe_text(content):
+            raise ValueError("Invalid synthetic message")
+        async with self.admission:
+            if not self.ready or len(self.tasks) >= 32:
+                raise StorageUnavailable('AGENT_UNAVAILABLE_OR_QUEUE_FULL')
+            run = await self.repo.accept_message(context, client_id, content, version)
+            if run.status == RunStatus.QUEUED and run.run_id not in self.tasks:
+                task = asyncio.create_task(self._run(context, run))
+                self.tasks[run.run_id] = task
+                task.add_done_callback(lambda t: self._done(run.run_id, t))
+            return run
+
+    def _done(self, run_id, task):
+        self.tasks.pop(run_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            self.ready = False
+            logging.getLogger('niusha.v3.agent').error('RUN_PERSISTENCE_FAILED: restart required')
+
+    async def _transition(self, context, run, status, **kwargs):
+        for _ in range(3):
+            state = await self.repo.state(context)
+            try:
+                return await self.repo.transition_run(context, run.run_id, expected_run_version=run.version,
+                    expected_state_version=state.version, status=status, **kwargs)
+            except VersionConflict:
+                fresh = await self.repo.get_run(context, run.run_id)
+                if fresh.version != run.version or state.active_run_ref != run.run_id:
+                    raise
+        raise VersionConflict('RUN_TRANSITION_CONFLICT')
+
+    async def _record(self, context, run, kind, payload):
+        for _ in range(3):
+            state = await self.repo.state(context)
+            if state.active_run_ref != run.run_id:
+                raise VersionConflict('RUN_NOT_ACTIVE')
+            proposed = state.model_copy(update={'version': state.version+1, 'last_event_sequence': state.last_event_sequence+1})
+            event = ExecutionEvent(**context.scope.model_dump(), event_id=uuid4().hex,
+                sequence=proposed.last_event_sequence, type=kind, run_id=run.run_id,
+                trace_id=run.run_id, payload=payload, timestamp=datetime.now(timezone.utc))
+            try:
+                await self.repo.update_state(context, state.version, proposed, event)
+                return
+            except VersionConflict:
+                continue
+        raise VersionConflict('EVENT_CONFLICT')
+
+    async def _run(self, context, run):
+        acquired = False
+        try:
+            await asyncio.wait_for(self.slots.acquire(), self.settings.queue_timeout_seconds)
+            acquired = True
+            run = await self._transition(context, run, RunStatus.RUNNING)
+            async def process():
+                history = await self.repo.messages(context, 100)
+                return await execute(self.provider, self.settings, run, history,
+                    lambda kind, payload: self._record(context, run, kind, payload), context)
+            content = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
+            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content, termination_reason="FINAL_RESPONSE_ACCEPTED")
+        except asyncio.CancelledError:
+            await self._transition(context, run, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
+            raise
+        except Exception as exc:
+            reason = ('INFERENCE_OR_RUN_TIMEOUT' if acquired else 'QUEUE_TIMEOUT') if isinstance(exc, TimeoutError) else (
+                str(exc) if isinstance(exc, ProviderError) and str(exc) in {
+                    'INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS',
+                    'PROVIDER_UNAVAILABLE_OR_INVALID','CONTEXT_BUDGET','UNSAFE_OR_EMPTY_RESPONSE',
+                    'TOOL_BUDGET','REPEATED_TOOL_CALL','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH'} else 'RUN_FAILED')
+            # Never include exception content or raw model output in diagnostics.
+            await self._transition(context, run, RunStatus.FAILED, termination_reason=reason)
+        finally:
+            if acquired:
+                self.slots.release()

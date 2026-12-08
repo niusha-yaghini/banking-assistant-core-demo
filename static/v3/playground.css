@@ -56,3 +56,9 @@ footer { text-align: center; padding: 8px 16px 20px; font-size: 12px; }
 
 .danger-action { color: #a12626; border-color: #e7c7c7; }
 .danger-action:not(:disabled):hover { background: #fff3f3; }
+
+.composer-warning { color: var(--muted); font-size: 12px; margin: 0 16px 12px; }
+.run-events { padding-inline-start: 18px; max-height: 340px; overflow-y: auto; overflow-wrap: anywhere; font-size: 12px; }
+.run-events li { margin-bottom: 8px; line-height: 1.5; }
+#v3-run-status { overflow-wrap: anywhere; }
+#v3-send:not(:disabled) { background: var(--accent); color: white; border-color: var(--accent); }

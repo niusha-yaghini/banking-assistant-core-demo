@@ -4,7 +4,7 @@ No network/LLM calls inside transactions. No Redis-dependent correctness.
 """
 from asyncio import Semaphore, wait_for
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 import hashlib
 import secrets
@@ -239,7 +239,7 @@ class PostgresRepository:
             return await self._get_run(conn,context.scope,run_id)
 
     async def accept_message(self, context, client_message_id, content, expected_version):
-        """Trusted future M03 admission primitive; not exposed as an HTTP write route in M02."""
+        """Atomically admit an authorized message and reserve its conversation."""
         scope=context.scope
         scoped(context,"conversation.write")
         TypeAdapter(Identifier).validate_python(client_message_id)
@@ -310,17 +310,20 @@ class PostgresRepository:
             return Conversation.model_validate({**conv.model_dump(), "status": "DELETED",
                 "state_version": state.version, "updated_at": event.timestamp})
 
-    async def events(self, context, *, after=0, limit=100):
+    async def events(self, context, *, after=0, limit=100, run_id=None):
         scoped(context, "conversation.read")
         self._limit(limit)
         if type(after) is not int or after < 0:
             raise ValueError("Invalid event sequence")
         async with self.connection() as conn:
             await self._get(conn, context.scope)
-            rows = await (await conn.execute("""SELECT * FROM niusha_v3.events
-                WHERE customer_id=%s AND conversation_id=%s AND sequence>%s
-                ORDER BY sequence ASC LIMIT %s""",
-                (context.customer_id, context.conversation_id, after, limit))).fetchall()
+            args = (context.customer_id, context.conversation_id, after)
+            sql = "SELECT * FROM niusha_v3.events WHERE customer_id=%s AND conversation_id=%s AND sequence>%s"
+            if run_id is not None:
+                await self._get_run(conn, context.scope, run_id)
+                sql += " AND run_id=%s"
+                args += (run_id,)
+            rows = await (await conn.execute(sql + " ORDER BY sequence ASC LIMIT %s", (*args, limit))).fetchall()
         return [ExecutionEvent.model_validate(row) for row in rows]
 
     async def transition_run(self, context, run_id, *, expected_run_version,
@@ -364,7 +367,7 @@ class PostgresRepository:
                  run_id, expected_run_version))
             if result.rowcount != 1:
                 raise VersionConflict("RUN_VERSION_CONFLICT")
-            stamp = now()
+            stamp = max(now(), run.created_at + timedelta(microseconds=1))
             if assistant_content is not None:
                 await conn.execute("""INSERT INTO niusha_v3.messages
                     (customer_id,conversation_id,message_id,role,content,created_at,run_id)
@@ -375,6 +378,59 @@ class PostgresRepository:
                 "active_run_ref": None if terminal else run_id,
                 "execution_owner": None if terminal else ExecutionOwner.AGENT})
             event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=state.last_event_sequence,
-                type="RUN_"+status.value, run_id=run_id, timestamp=stamp)
+                type="RUN_"+status.value, run_id=run_id, timestamp=stamp,
+                payload={"reason": termination_reason} if termination_reason else {})
             await self._write_state(conn, current, state, event, message_added=assistant_content is not None)
             return updated
+
+    @asynccontextmanager
+    async def agent_ownership(self):
+        """Dedicated session lock prevents a second M03 startup from recovering live runs.
+
+        Not a distributed lease or fencing protocol. No transaction is held during inference.
+        """
+        try:
+            import psycopg
+        except ImportError:
+            raise StorageUnavailable("POSTGRES_DRIVER_UNAVAILABLE") from None
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                    self.settings.database_url.get_secret_value(), autocommit=True,
+                    connect_timeout=self.settings.storage_timeout_seconds,
+                    options=f"-c statement_timeout={self.settings.storage_timeout_seconds * 1000}") as conn:
+                row = await (await conn.execute("SELECT pg_try_advisory_lock(684120303)")).fetchone()
+                if not row or not row[0]:
+                    raise StorageUnavailable("AGENT_ALREADY_RUNNING")
+                yield conn
+        except (psycopg.Error, OSError, TimeoutError):
+            raise StorageUnavailable("AGENT_OWNERSHIP_UNAVAILABLE") from None
+
+    async def recover_interrupted_runs(self):
+        """Startup-only recovery for the approved single-process deployment.
+
+        System-owned repair of durable state, not user impersonation or replay.
+        No model call or financial operation is made.
+        """
+        async with self.connection() as conn:
+            rows = await (await conn.execute("""SELECT customer_id,conversation_id,run_id FROM niusha_v3.runs
+                WHERE status IN ('QUEUED','RUNNING') ORDER BY customer_id,conversation_id""")).fetchall()
+            for row in rows:
+                scope = ConversationScope(customer_id=row['customer_id'], conversation_id=row['conversation_id'])
+                await self._get(conn, scope, lock=True)
+                state = await self._state(conn, scope)
+                run = await self._get_run(conn, scope, row['run_id'])
+                if run.status not in {RunStatus.QUEUED, RunStatus.RUNNING}:
+                    continue
+                if state.active_run_ref != run.run_id:
+                    raise StorageUnavailable('INCONSISTENT_ACTIVE_RUN')
+                updated = run.model_copy(update={'status': RunStatus.FAILED, 'version': run.version+1,
+                                               'termination_reason': 'SERVER_RESTART'})
+                await conn.execute("""UPDATE niusha_v3.runs SET status='FAILED',version=%s,data=%s
+                    WHERE customer_id=%s AND conversation_id=%s AND run_id=%s""",
+                    (updated.version, json_data(updated, ('customer_id','conversation_id','run_id','message_id','status','version','created_at')),
+                     scope.customer_id, scope.conversation_id, run.run_id))
+                proposed = state.model_copy(update={'version': state.version+1, 'last_event_sequence': state.last_event_sequence+1,
+                                                    'active_run_ref': None, 'execution_owner': None})
+                event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=proposed.last_event_sequence,
+                    type='RUN_FAILED', run_id=run.run_id, timestamp=now(), payload={'reason':'SERVER_RESTART'})
+                await self._write_state(conn, state, proposed, event)
