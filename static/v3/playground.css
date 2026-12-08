@@ -157,3 +157,21 @@ footer { padding-block: 6px 10px; }
   #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .graph-legend { grid-column:1; grid-row:3; }
   #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .graph-hint { grid-column:1; grid-row:4; }
 }
+
+/* M04 inspection follow-up: compact, scrollable JSON panels. */
+.llm-inspector { display:grid; gap:6px; min-width:0; }
+.llm-inspector[hidden] { display:none; }
+.llm-inspector label { font-size:12px; color:var(--muted); }
+.llm-inspector select { width:100%; min-width:0; border:1px solid var(--line); border-radius:6px; padding:6px; background:var(--paper); color:var(--ink); font:inherit; }
+.llm-tabs { margin:2px 0; }
+.trace-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.trace-actions button { font-size:11px; }
+.trace-export { border-top:1px solid var(--line); margin-top:10px; padding-top:8px; }
+.inspector-json { margin:4px 0; padding:8px; border-radius:6px; background:#f3f6f7; font-size:11px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; max-height:320px; overflow:auto; direction:ltr; text-align:left; }
+.tool-record { min-width:0; border:1px solid var(--line); padding:7px; border-radius:6px; }
+.tool-record > summary { font-size:12px; overflow-wrap:anywhere; }
+.tool-record > details { margin-top:6px; padding:5px; border-radius:5px; }
+.tool-record > details > summary { font-size:11px; }
+.tool-record > button { margin-top:5px; }
+.trace-copy-buffer { position:fixed; left:-10000px; top:0; width:1px; height:1px; opacity:0; }
+#v3-trace-feedback { overflow-wrap:anywhere; font-size:11px; }

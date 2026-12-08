@@ -59,8 +59,8 @@ def test_multistep_native_roles_and_metadata():
 @pytest.mark.parametrize('reply,code',[(Reply('',({'function':{'name':'transfer','arguments':{}}},)),'INVALID_TOOL_CALL'),
     (Reply('',({'function':{'name':'available_capabilities'}},)),'INVALID_TOOL_CALL'),
     (Reply('',({'function':{'name':'available_capabilities','arguments':{'customer_id':'other'}}},)),'INVALID_TOOL_CALL'),
-    (Reply('',(CALL,CALL)),'REPEATED_TOOL_CALL'),(Reply(''),'UNSAFE_OR_EMPTY_RESPONSE'),
-    (Reply('OTP: ۱۲۳۴'),'UNSAFE_OR_EMPTY_RESPONSE')])
+    (Reply('',(CALL,CALL)),'REPEATED_TOOL_CALL'),(Reply(''),'EMPTY_RESPONSE'),
+    (Reply('OTP: ۱۲۳۴'),'SENSITIVE_CONTENT_DETECTED')])
 def test_reject_invalid_model_results(reply,code):
     with pytest.raises(ProviderError,match=code):asyncio.run(perform(Scripted(reply)))
 
@@ -113,6 +113,8 @@ def test_ollama_transport_and_reuse():
         for _ in range(2):
             reply=await provider.infer([{'role':'user','content':'سلام'}],[])
             assert reply==Reply('سلام',(),5,3)
+            assert reply.finish_reason=='stop' and reply.reasoning_present is True
+            assert 'must not retain' not in repr(reply)
     asyncio.run(scenario())
     assert [path for path,_ in requests]==['/api/show','/api/chat','/api/chat']
     assert requests[1][1]['stream'] is False and requests[1][1]['options']['num_predict']==SETTINGS.max_output_tokens

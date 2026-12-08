@@ -6,7 +6,8 @@ from uuid import uuid4
 from ..intelligence.provider import ProviderError
 from ..context.initial import context_messages, context_bytes, PROMPT_VERSION
 from ..security.context import AccessDenied
-from ..security.synthetic_text import safe_text, safe_observed_response
+from ..security.synthetic_text import response_error
+from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
 from .registry import CapabilityRegistry, banking_registry
 from .executor import ReadExecutor
@@ -38,28 +39,37 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,'context_bytes':size,
             'context_messages':len(messages),'history_trimmed':dropped,'prompt_version':PROMPT_VERSION})
+        if settings.capture:
+            await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":input_capture(settings,messages,tools)})
         started=monotonic()
         try:
             reply=await asyncio.wait_for(provider.infer(messages,tools),settings.inference_timeout_seconds)
         except (Exception,asyncio.CancelledError) as exc:
             cancelled=isinstance(exc,asyncio.CancelledError)
+            error_code=('INFERENCE_CANCELLED' if cancelled else 'INFERENCE_OR_RUN_TIMEOUT' if isinstance(exc,TimeoutError) else
+                str(exc) if isinstance(exc,ProviderError) and str(exc) in {'REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS','PROVIDER_UNAVAILABLE_OR_INVALID'} else 'INFERENCE_FAILED')
             await trace.emit('INFERENCE_FAILED',{'node_id':inference,'status':'CANCELLED' if cancelled else 'FAILED',
-                'iteration':iteration,'duration_ms':int((monotonic()-started)*1000)})
+                'iteration':iteration,'duration_ms':int((monotonic()-started)*1000),'error_code':error_code})
+            if settings.capture:
+                await record("LLM_OUTPUT_CAPTURED", {"iteration":iteration,"capture":{"validation":{"status":"REJECTED","error_code":error_code}}})
             raise
         await trace.emit('INFERENCE_COMPLETED',{'node_id':inference,'status':'SUCCESS','iteration':iteration,
             'duration_ms':int((monotonic()-started)*1000),'input_tokens':reply.input_tokens,
             'output_tokens':reply.output_tokens,'tool_calls':len(reply.calls)})
         if not reply.calls:
-            guard_ok=(safe_observed_response(reply.content,executor.observations.values())
-                      if settings.mock_banking_enabled else safe_text(reply.content))
-            if not guard_ok:
+            error=response_error(reply.content,executor.observations.values() if settings.mock_banking_enabled else ())
+            if settings.capture:
+                await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=error)})
+            if error:
                 await trace.emit('RESPONSE_REJECTED',{'node_id':'response','node_type':'RESPONSE','name':'response',
-                    'parents':[inference],'status':'FAILED','error_code':'UNSAFE_OR_EMPTY_RESPONSE'})
-                raise ProviderError('UNSAFE_OR_EMPTY_RESPONSE')
+                    'parents':[inference],'status':'FAILED','error_code':error})
+                raise ProviderError(error)
             await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
                 'parents':[inference],'status':'PENDING'})
             return reply.content
         if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
+            if settings.capture:
+                await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_BUDGET')})
             raise ProviderError('TOOL_BUDGET')
         # Validate/authorize every proposed call before executing any sibling.
         validated=[]; fingerprints=set()
@@ -79,7 +89,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 code=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
                 await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':'DATA_QUERY','parents':[inference],
                     'name':name,'status':'FAILED','error_code':code})
+                if settings.capture:
+                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=code)})
                 raise ProviderError(code) from None
+        if settings.capture:
+            await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
         count+=len(validated)
         messages.append({'role':'assistant','content':'','tool_calls':[
             {'function':{'name':item.capability.name,'arguments':item.proposed}} for item in validated]})

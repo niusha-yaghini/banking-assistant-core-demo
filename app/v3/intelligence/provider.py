@@ -1,5 +1,5 @@
 """Independent native chat provider; no reasoning or raw payload logging."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 import httpx
 import json
@@ -15,10 +15,20 @@ class Reply:
     calls: tuple[dict, ...] = ()
     input_tokens: int = 0
     output_tokens: int = 0
+    # Technical metadata only; never retain the thinking text itself.
+    finish_reason: str | None = field(default=None, compare=False)
+    reasoning_present: bool = field(default=False, compare=False)
 
 
 class Provider(Protocol):
     async def infer(self, messages: list[dict], tools: list[dict]) -> Reply: ...
+
+
+def chat_body(s, messages, tools):
+    """Shared exact request shape for provider and sanitized capture."""
+    return {'model': s.model, 'messages': messages, 'tools': tools, 'stream': False,
+            'keep_alive': '30m', 'options': {'num_ctx': s.num_ctx, 'num_predict': s.max_output_tokens,
+            'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
 
 
 class OllamaProvider:
@@ -29,9 +39,7 @@ class OllamaProvider:
 
     async def infer(self, messages, tools):
         s = self.settings
-        body = {'model': s.model, 'messages': messages, 'tools': tools, 'stream': False,
-                'keep_alive': '30m', 'options': {'num_ctx': s.num_ctx, 'num_predict': s.max_output_tokens,
-                'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
+        body = chat_body(s, messages, tools)
         try:
             async with httpx.AsyncClient(timeout=s.inference_timeout_seconds, trust_env=False,
                                          transport=self.transport) as client:
@@ -61,7 +69,9 @@ class OllamaProvider:
             counts = [data.get(k, 0) for k in ('prompt_eval_count', 'eval_count')]
             if any(type(n) is not int or n < 0 for n in counts):
                 raise ProviderError('INVALID_METRICS')
-            return Reply(message.get('content', ''), tuple(calls), *counts)
+            return Reply(message.get('content', ''), tuple(calls), *counts,
+                         finish_reason=data.get('done_reason'),
+                         reasoning_present=isinstance(message.get('thinking'),str) and bool(message['thinking'].strip()))
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             raise ProviderError('PROVIDER_UNAVAILABLE_OR_INVALID') from None
 

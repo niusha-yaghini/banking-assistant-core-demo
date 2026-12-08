@@ -5,7 +5,9 @@
   const svg=$('v3-graph-svg'), empty=$('v3-graph-empty'), selection=$('v3-graph-selection');
   const stage=$('v3-graph-stage'), panel=$('v3-graph-panel'), dialog=$('v3-graph-dialog');
   const ns='http://www.w3.org/2000/svg';
-  const nodes=new Map();
+  const nodes=new Map(), captures=new Map();
+  const openTools=new Set();
+  let llmTab='input', llmIteration=null, llmJson=null, llmManual=false;
   let selected=null, viewport=null, bounds={width:300,height:180}, autoFit=true, drag=null;
   const statuses=new Set(['PENDING','RUNNING','SUCCESS','FAILED','REUSED','CANCELLED']);
   const nodeTypes=new Set(['USER_INTERACTION','INFERENCE','DATA_QUERY','OBSERVATION','RESPONSE']);
@@ -22,6 +24,7 @@
     viewport={x:cx-(cx-viewport.x)*scale,y:cy-(cy-viewport.y)*scale,w:target,h:viewport.h*scale};applyViewport();
   }
   function changeTab(name){
+    if(name==='llm')renderLLM();
     for(const button of document.querySelectorAll('[data-inspector-tab]'))button.setAttribute('aria-pressed',String(button.dataset.inspectorTab===name));
     for(const view of document.querySelectorAll('[data-inspector-panel]'))view.hidden=view.dataset.inspectorPanel!==name;
   }
@@ -33,18 +36,78 @@
     for(const el of svg.querySelectorAll('.graph-node'))el.classList.toggle('is-selected',el.dataset.nodeId===id);
     if(showGraph)changeTab('graph');
   }
-  function records(target,type,label){
-    target.replaceChildren();let count=0;
-    for(const node of nodes.values()){
-      if(node.node_type!==type)continue;count++;
-      const button=document.createElement('button');button.type='button';button.textContent=title(node)+' · '+node.status;
-      button.addEventListener('click',()=>select(node.node_id,true));target.append(button);
-    }
-    if(!count){const p=document.createElement('p');p.textContent='No '+label+' recorded.';target.append(p);}
+  // Clipboard API requires a secure context; the development LAN uses HTTP.
+  // Use a transient textarea fallback, and always report failure honestly.
+  async function copyJson(value){
+    const text=JSON.stringify(value,null,2);const feedback=$('v3-trace-feedback');
+    try{
+      if(navigator.clipboard && window.isSecureContext){await navigator.clipboard.writeText(text);}
+      else{
+        const field=document.createElement('textarea');field.className='trace-copy-buffer';field.value=text;
+        document.body.append(field);
+        try{field.select();if(!document.execCommand('copy'))throw new Error('copy failed');}
+        finally{field.remove();}
+      }
+      feedback.textContent='JSON copied.';
+    }catch{feedback.textContent='Copy unavailable in this browser. Select the JSON text or export the trace.';}
   }
+  function jsonSection(label,value){
+    const section=document.createElement('details'),summary=document.createElement('summary');summary.textContent=label;
+    const action=document.createElement('div'),button=document.createElement('button'),pre=document.createElement('pre');
+    action.className='trace-actions';button.type='button';button.textContent='Copy JSON';button.addEventListener('click',()=>copyJson(value));
+    pre.className='inspector-json';pre.textContent=JSON.stringify(value,null,2);action.append(button);section.append(summary,action,pre);return section;
+  }
+  function renderTools(){
+    const target=$('v3-graph-tools');target.replaceChildren();let count=0;
+    const observations=new Map();
+    for(const n of nodes.values())if(n.node_type==='OBSERVATION'&&n.details.observation?.observation_id)observations.set(n.details.observation.observation_id,n.details.observation);
+    for(const node of nodes.values()){
+      if(node.node_type!=='DATA_QUERY')continue;count++;
+      const details=document.createElement('details'),heading=document.createElement('summary');details.className='tool-record';
+      heading.textContent=title(node)+' · '+node.status+(typeof node.details.duration_ms==='number'?' · '+node.details.duration_ms+' ms':'');
+      details.open=openTools.has(node.node_id);details.append(heading);
+      details.addEventListener('toggle',()=>{if(!details.isConnected)return;if(details.open)openTools.add(node.node_id);else openTools.delete(node.node_id);});
+      const call=node.details.tool_call;
+      if(call){
+        details.append(jsonSection('Input arguments',call.proposed_arguments??{}),jsonSection('Resolved arguments',call.resolved_arguments??{}));
+        const refs=call.observation_refs??[];
+        details.append(jsonSection('Output / Observation',refs.map(id=>observations.get(id)??{observation_id:id,status:'NOT_RECORDED'})));
+      }else{
+        const note=document.createElement('p');note.className='muted';note.textContent='Validated call details are not recorded for this node.';details.append(note);
+      }
+      const metadata={node_id:node.node_id,status:node.status,parents:node.parents,data_parents:node.data_parents,tool_version:node.details.tool_version??call?.tool_version??null,duration_ms:node.details.duration_ms??null,error_code:node.details.error_code??null,result_status:node.details.result_status??null,observation_refs:call?.observation_refs??[]};
+      details.append(jsonSection('Execution metadata',metadata));
+      const graphButton=document.createElement('button');graphButton.type='button';graphButton.textContent='Show node in Graph';graphButton.addEventListener('click',()=>select(node.node_id,true));details.append(graphButton);target.append(details);
+    }
+    if(!count){const p=document.createElement('p');p.className='muted';p.textContent='No tool calls recorded.';target.append(p);}
+  }
+  function renderLLM(){
+    const selector=$('v3-llm-inference'),status=$('v3-llm-status'),pre=$('v3-llm-json'),copy=$('v3-llm-copy');
+    const inferences=[...nodes.values()].filter(n=>n.node_type==='INFERENCE');
+    const iterations=inferences.map(n=>Number(n.details.iteration??n.node_id.replace('inference-',''))).filter(Number.isInteger);
+    selector.replaceChildren();
+    if(!llmManual||!iterations.includes(llmIteration))llmIteration=iterations.at(-1)??null;
+    for(const n of inferences){const iteration=Number(n.details.iteration??n.node_id.replace('inference-',''));const opt=document.createElement('option');opt.value=String(iteration);opt.textContent=title(n)+' · '+n.status;selector.append(opt);}
+    selector.disabled=!iterations.length;if(llmIteration!==null)selector.value=String(llmIteration);
+    const node=inferences.find(n=>Number(n.details.iteration??n.node_id.replace('inference-',''))===llmIteration);
+    const capture=captures.get(llmIteration)??{};
+    const outcome=[...nodes.values()].find(n=>n.node_type==='RESPONSE'&&n.parents.includes(node?.node_id));
+    const toolRejection=[...nodes.values()].find(n=>n.node_type==='DATA_QUERY'&&n.parents.includes(node?.node_id)&&n.status==='FAILED');
+    const capturedValidation=capture.output?.validation;
+    status.textContent=!node?'Select a run. Enable NIUSHA_V3_CAPTURE=true for new MOCK runs.':capture.input?.capture_status==='DISABLED'||capture.output?.capture_status==='DISABLED'?'Capture disabled by server configuration.':capture.input?.capture_status==='OMITTED_SIZE_LIMIT'||capture.output?.capture_status==='OMITTED_SIZE_LIMIT'?'A capture exceeded the size limit.':(capture.input||capture.output)?'Sanitized capture · Inference #'+llmIteration:'No payload captured for this inference. Enable NIUSHA_V3_CAPTURE=true and send a new message.';
+    if(llmTab==='input')llmJson=capture.input??null;
+    else if(llmTab==='output')llmJson=capture.output??null;
+    else if(llmTab==='validation')llmJson=node?{inference_status:node.status,output_validation:capturedValidation??null,response_status:outcome?.status??null,error_code:outcome?.details.error_code??toolRejection?.details.error_code??capturedValidation?.error_code??null}:null;
+    else llmJson=node?{...node.details,status:node.status}:null;
+    pre.textContent=llmJson?JSON.stringify(llmJson,null,2):'No capture available for this view.';copy.disabled=!llmJson;
+    for(const button of document.querySelectorAll('[data-llm-tab]'))button.setAttribute('aria-pressed',String(button.dataset.llmTab===llmTab));
+  }
+  $('v3-llm-inference').addEventListener('change',e=>{llmManual=true;llmIteration=Number(e.target.value);renderLLM();});
+  for(const button of document.querySelectorAll('[data-llm-tab]'))button.addEventListener('click',()=>{llmTab=button.dataset.llmTab;renderLLM();});
+  $('v3-llm-copy').addEventListener('click',()=>{if(llmJson)void copyJson(llmJson);});
   function render(){
     empty.hidden=nodes.size>0;svg.toggleAttribute('hidden',nodes.size===0);
-    records($('v3-graph-tools'),'DATA_QUERY','tool calls');records($('v3-graph-observations'),'OBSERVATION','observations');
+    renderTools();renderLLM();
     if(!nodes.size){svg.replaceChildren();selection.hidden=true;return;}
     const levels=new Map(),layers=[];
     // Parents are earlier, validated backend nodes. Do not invent missing edges.
@@ -81,9 +144,12 @@
     if(autoFit||!viewport)fit();else applyViewport();
     if(selected&&nodes.has(selected))select(selected);
   }
-  function reset(){nodes.clear();selected=null;viewport=null;autoFit=true;empty.textContent='Send a message or inspect a historical run.';render();}
+  function reset(){nodes.clear();captures.clear();openTools.clear();llmIteration=null;llmManual=false;llmTab='input';selected=null;viewport=null;autoFit=true;empty.textContent='Send a message or inspect a historical run.';render();}
   function event(item){
     const p=item.payload||{};
+    if(['LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'].includes(item.type)&&Number.isInteger(p.iteration)&&p.capture){
+      const entry=captures.get(p.iteration)??{};entry[item.type==='LLM_INPUT_CAPTURED'?'input':'output']=p.capture;captures.set(p.iteration,entry);renderLLM();return;
+    }
     if(typeof p.node_id==='string'&&statuses.has(p.status)){
       const prior=nodes.get(p.node_id);
       const {node_id,node_type,name,parents,data_parents,status,...details}=p;

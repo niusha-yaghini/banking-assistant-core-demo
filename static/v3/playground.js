@@ -5,7 +5,7 @@ const statusNode=$('v3-status'), environmentNode=$('v3-environment'), feedbackNo
 const historyStatus=$('v3-history-status'), newChat=$('v3-new-chat'), chatList=$('v3-chat-list'), moreChats=$('v3-more-chats');
 const rename=$('v3-rename'), titleInput=$('v3-title'), saveTitle=$('v3-save-title');
 const composer=$('v3-message'), send=$('v3-send'), runStatus=$('v3-run-status'), runEvents=$('v3-run-events');
-let agentReady=false, bankingReady=false, runPending=false, watcher=null, pendingDraft=null;
+let agentReady=false, bankingReady=false, runPending=false, watcher=null, pendingDraft=null, inspectedRun=null, exporting=false;
 const graph=window.NiushaGraph;
 const mockData=$('v3-mock-data'), mockStatus=$('v3-mock-status'), mockRefresh=$('v3-mock-refresh');
 const deleteChat=$('v3-delete-chat');
@@ -36,10 +36,12 @@ function setControls() {
   mockRefresh.disabled=!bankingReady||!active||!sessionReady;
   moreChats.hidden=!nextCursor;
   moreChats.disabled=!storageReady||busy;
+  $('v3-export-run').disabled=exporting||busy||runPending||!sessionReady||!active||inspectedRun?.chatId!==active.conversation_id;
+  $('v3-export-conversation').disabled=exporting||busy||runPending||!sessionReady||!active||!agentReady;
 }
 function closeWatch(){if(watcher){watcher.close();watcher=null;}}
 function clearSelection(){
-  closeWatch();runPending=false;pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
+  closeWatch();runPending=false;inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
   generation++;listGeneration++;active=null;conversations=[];nextCursor=null;olderCursor=null;
   rename.hidden=true;messageList.replaceChildren();older.hidden=true;
@@ -110,7 +112,7 @@ async function loadBankData(id,current=generation){
 }
 async function openChat(id,inspect=true){
   closeWatch();runPending=false;
-  if(inspect){runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
+  if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;}
   const current=++generation;
   active=null; rename.hidden=true; renderList();mockData.replaceChildren();mockStatus.textContent='Loading conversation…';
@@ -185,6 +187,7 @@ older.addEventListener('click',async()=>{
 function watchRun(chatId,runId,refreshOnEnd){
   closeWatch();
   const current=generation;
+  inspectedRun={chatId,runId};$('v3-trace-feedback').textContent='';setControls();
   const base='/api/v3/conversations/'+encodeURIComponent(chatId)+'/runs/'+encodeURIComponent(runId);
   runStatus.textContent='Run: '+runId+' · Connecting…';
   const source=new EventSource(base+'/events');watcher=source;
@@ -197,6 +200,7 @@ function watchRun(chatId,runId,refreshOnEnd){
     if(item.sequence<=lastSequence)return;lastSequence=item.sequence;
     const li=document.createElement('li');
     graph.event(item);
+    if(['LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'].includes(item.type))return;
     const details=Object.entries(item.payload||{}).filter(([k,v])=>!['node_id','node_type','parents','data_parents','tool_call','observation'].includes(k)&&typeof v!=='object').map(([k,v])=>k+': '+String(v)).join(' · ');
     li.textContent=item.type+(details?' · '+details:'');runEvents.append(li);
     if(runEvents.children.length>100)runEvents.firstElementChild.remove();
@@ -218,6 +222,24 @@ function watchRun(chatId,runId,refreshOnEnd){
   source.addEventListener('unavailable',()=>{if(valid()){closeWatch();runStatus.textContent='Run status unavailable. Refresh health.';chatStatus.textContent='وضعیت اجرا نامشخص است؛ Refresh health را بزنید.';}});
   source.onerror=()=>{if(!valid())return;if(++failures>=3){closeWatch();runStatus.textContent='Event stream unavailable. Refresh health.';chatStatus.textContent='ارتباط با رویدادها قطع شد؛ Refresh health را بزنید.';}else{runStatus.textContent='Reconnecting…';}};
 }
+async function exportTrace(runOnly){
+  if(exporting||!active||!sessionReady)return;
+  const chatId=active.conversation_id, run=inspectedRun;
+  if(runOnly&&run?.chatId!==chatId)return;
+  const current=generation, feedback=$('v3-trace-feedback');
+  exporting=true;setControls();feedback.textContent='Preparing trace…';
+  try{
+    const path='/conversations/'+encodeURIComponent(chatId)+(runOnly?'/runs/'+encodeURIComponent(run.runId):'')+'/trace';
+    const data=await api(path);
+    if(current!==generation||active?.conversation_id!==chatId||(runOnly&&inspectedRun?.runId!==run.runId))return;
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob);
+    const a=document.createElement('a');a.href=url;a.download='niusha-v3-'+(runOnly?'run-'+run.runId:'conversation-'+chatId)+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    feedback.textContent='Trace exported. Review synthetic data before sharing.';
+  }catch(error){if(current===generation)feedback.textContent=error.status===413?'Trace exceeds export limits. Export one run instead.':'Trace export failed. Refresh health or inspect the run again.';}
+  finally{exporting=false;setControls();}
+}
+$('v3-export-run').addEventListener('click',()=>exportTrace(true));
+$('v3-export-conversation').addEventListener('click',()=>exportTrace(false));
 function clientId(){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');}
 async function submitMessage(){
   if(send.disabled||!active)return;

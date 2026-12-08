@@ -22,6 +22,7 @@ class V3Settings(BaseModel):
     storage_enabled: bool = False
     agent_enabled: bool = False
     mock_banking_enabled: bool = False
+    capture: bool = False
     intelligence_provider: Literal["ollama", "mock"] = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
     database_url: SecretStr | None = None
@@ -52,7 +53,7 @@ class V3Settings(BaseModel):
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
 
-    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", mode="before")
+    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "capture", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):

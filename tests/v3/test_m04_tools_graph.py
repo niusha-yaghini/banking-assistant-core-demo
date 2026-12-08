@@ -252,8 +252,8 @@ def test_observed_amounts_are_accepted_but_unknown_numbers_and_otp_rejected():
     call=native('list_accounts')
     ok='موجودی حساب اصلی ۲۵٬۰۰۰٬۰۰۰ تومان است.'
     assert asyncio.run(perform(Scripted(Reply('',(call,)),Reply(ok)),registry=banking_registry(MockBankingReader(DAY))))[0]==ok
-    for answer in ('موجودی ۹۹٬۹۹۹٬۹۹۹ تومان است.','OTP: ۲۵٬۰۰۰٬۰۰۰','کد تأیید: ۲۵۰۰۰۰۰۰'):
-        with pytest.raises(ProviderError,match='UNSAFE_OR_EMPTY_RESPONSE'):
+    for answer,code in (('موجودی ۹۹٬۹۹۹٬۹۹۹ تومان است.','UNVERIFIED_NUMERIC_VALUE'),('OTP: ۲۵٬۰۰۰٬۰۰۰','SENSITIVE_CONTENT_DETECTED'),('کد تأیید: ۲۵۰۰۰۰۰۰','SENSITIVE_CONTENT_DETECTED')):
+        with pytest.raises(ProviderError,match=code):
             asyncio.run(perform(Scripted(Reply('',(call,)),Reply(answer)),registry=banking_registry(MockBankingReader(DAY))))
 
 

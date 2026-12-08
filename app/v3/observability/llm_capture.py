@@ -1,0 +1,53 @@
+"""Opt-in scoped, bounded MOCK diagnostics; never store provider thinking/raw errors."""
+import json
+import re
+from copy import deepcopy
+from ..intelligence.provider import chat_body
+from ..security.synthetic_text import safe_text, structural_error, _LONG, _decimal_text, _guard_text
+
+CAPTURE_EVENTS = frozenset({'LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'})
+MAX_CAPTURE_BYTES = 100_000
+
+
+def bounded(value):
+    if len(json.dumps(value,ensure_ascii=False,allow_nan=False).encode())>MAX_CAPTURE_BYTES:
+        return {'capture_status':'OMITTED_SIZE_LIMIT'}
+    return value
+
+
+def input_capture(settings,messages,tools):
+    # System prompt and tool schemas are backend-owned. Tool turns are constructed
+    # exclusively from authorized validated results/calls. Historical free text
+    # is redacted conservatively; never copy arbitrary provider metadata.
+    body=deepcopy(chat_body(settings,messages,tools))
+    if settings.intelligence_provider!='ollama':
+        body={'messages':body['messages'],'tools':body['tools']}
+    for message in body['messages']:
+        if message['role'] in ('user','assistant') and message.get('content'):
+            content=message['content']
+            if structural_error(content): message['content']='[REDACTED]'
+            elif not safe_text(content): message['content']=_LONG.sub('[REDACTED_NUMBER]',_guard_text(content))
+    return bounded({'provider':settings.intelligence_provider,'request':body,'sanitized':True})
+
+
+def output_capture(reply, *, error=None, validated_calls=()):
+    # Never persist arbitrary rejected tool args, thinking, or sensitive text.
+    # Accepted final text passed the response policy; mixed/tool-turn free text
+    # is deliberately omitted because it is not used by the runtime.
+    content_status='VISIBLE' if reply.content else 'EMPTY'
+    if reply.calls:
+        content='[OMITTED_TOOL_TURN_TEXT]' if reply.content else ''
+        if reply.content: content_status='OMITTED_TOOL_TURN_TEXT'
+    elif error=='UNVERIFIED_NUMERIC_VALUE' and isinstance(reply.content,str) and not structural_error(reply.content):
+        content=re.sub(r'\d+', '[NUMBER]', _decimal_text(reply.content))
+        content_status='REDACTED_NUMERIC'
+    elif error:
+        content='[REDACTED_REJECTED_RESPONSE]' if reply.content else ''
+        if reply.content: content_status='REDACTED_REJECTED_RESPONSE'
+    else:
+        content=reply.content
+    return bounded({'message':{'role':'assistant','content':content,'tool_calls':list(validated_calls)},
+        'input_tokens':reply.input_tokens,'output_tokens':reply.output_tokens,'tool_call_count':len(reply.calls),
+        'finish_reason':reply.finish_reason if reply.finish_reason in ('stop',None) else None,
+        'content_status':content_status,'reasoning_present':reply.reasoning_present,'visible_content_present':isinstance(reply.content,str) and bool(reply.content.strip()),
+        'validation':{'status':'REJECTED' if error else 'ACCEPTED','error_code':error},'sanitized':True})
