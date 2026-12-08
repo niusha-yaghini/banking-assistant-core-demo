@@ -4,7 +4,7 @@ import logging
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from uuid import uuid4
-from ..contracts import ExecutionEvent, RunStatus
+from ..contracts import ExecutionEvent, RunStatus, Response, ResponseOrigin
 from ..storage.ports import VersionConflict, StorageUnavailable
 from ..intelligence.provider import OllamaProvider, MockProvider, ProviderError
 from ..agent.loop import execute
@@ -113,10 +113,12 @@ class AgentRuntime:
             async def process():
                 history = await self.repo.messages(context, 100)
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities, memory=memory)
-            content = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
+                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities, memory=memory, return_rendered=True)
+            rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
+            response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
+                created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback else ResponseOrigin.HYBRID if rendered.proposal else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs)
             changes = {'memory':memory.accepted} if memory.accepted is not None else {}
-            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content, termination_reason="FINAL_RESPONSE_ACCEPTED", **changes)
+            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
             await self._transition(context, run, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
             raise

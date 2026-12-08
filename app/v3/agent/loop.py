@@ -20,7 +20,7 @@ from .tool_validation import repair_feedback
 from .graph import ExecutionTrace
 
 
-async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None):
+async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False):
     run_started=monotonic()
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
@@ -135,7 +135,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if retry:
                     messages[0]['content']=original_system
                     return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
-                                        iteration+1,inference,error,memory=memory)
+                                        iteration+1,inference,error,memory=memory,return_rendered=return_rendered)
                 raise ProviderError(error) from None
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
@@ -145,10 +145,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 'agent_elapsed_ms':int((monotonic()-run_started)*1000)}
             if rendered.proposal is not None:
                 payload.update(data_parents=list(rendered.observation_nodes),response_mode=rendered.mode,
-                               binding_count=rendered.binding_count)
+                               binding_count=rendered.binding_count,component_count=len(rendered.blocks),component_version=1)
             await trace.emit('RESPONSE_VALIDATED',payload)
             if memory is not None: memory.accept(rendered,executor.observations)
-            return rendered.content
+            return rendered if return_rendered else rendered.content
         if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_BUDGET')})
@@ -218,7 +218,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     'name':f'response-attempt-{iteration}','parents':[inference],'status':'FAILED','error_code':code,'repair_scheduled':True})
                 messages[0]['content']=original_system
                 return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
-                                    iteration+1,inference,code,memory=memory)
+                                    iteration+1,inference,code,memory=memory,return_rendered=return_rendered)
             raise ProviderError(code)
         # A hidden known tool is not executable until its native schema has
         # been exposed. All calls above were validated; no sibling is dispatched.

@@ -183,7 +183,14 @@ def test_fresh_observation_reuse_once_no_second_read():
         calls=0
         async def read(self,*args,**kwargs):self.calls+=1;return await super().read(*args,**kwargs)
     reader=Counting(DAY);call=native('list_accounts')
-    _,events=asyncio.run(perform(Scripted(Reply('',(call,)),Reply('',(call,)),Reply('موجودی کل ۱۱۷٬۰۰۰٬۰۰۰ تومان است.')),registry=banking_registry(reader)))
+    class BoundReuse(Scripted):
+        async def infer(self,messages,tools):
+            if sum(m['role']=='tool' for m in messages)==2:
+                from test_m04_response_binding import bound,ref
+                obs=json.loads(messages[-1]['content'])
+                return Reply(bound(ref(obs['observation_id'],'summary','total_balance_toman')))
+            return await super().infer(messages,tools)
+    _,events=asyncio.run(perform(BoundReuse(Reply('',(call,)),Reply('',(call,))),registry=banking_registry(reader)))
     assert reader.calls==1
     assert [k for k,_ in events].count('OBSERVATION_CREATED')==1
     reused=next(p for k,p in events if k=='TOOL_REUSED')
@@ -247,11 +254,12 @@ def test_tool_failure_and_timeout_are_sanitized():
     asyncio.run(scenario(broken,'TOOL_FAILED'));asyncio.run(scenario(slow,'TOOL_TIMEOUT'))
 
 
-def test_observed_amounts_are_accepted_but_unknown_numbers_and_otp_rejected():
+def test_observed_amounts_require_binding_and_unknown_numbers_and_otp_rejected():
     assert not safe_text('۲۵٬۰۰۰٬۰۰۰')
     call=native('list_accounts')
     ok='موجودی حساب اصلی ۲۵٬۰۰۰٬۰۰۰ تومان است.'
-    assert asyncio.run(perform(Scripted(Reply('',(call,)),Reply(ok)),registry=banking_registry(MockBankingReader(DAY))))[0]==ok
+    with pytest.raises(ProviderError,match='INVALID_RESPONSE_BINDING'):
+        asyncio.run(perform(Scripted(Reply('',(call,)),Reply(ok)),registry=banking_registry(MockBankingReader(DAY))))
     for answer,code in (('موجودی ۹۹٬۹۹۹٬۹۹۹ تومان است.','UNVERIFIED_NUMERIC_VALUE'),('OTP: ۲۵٬۰۰۰٬۰۰۰','SENSITIVE_CONTENT_DETECTED'),('کد تأیید: ۲۵۰۰۰۰۰۰','SENSITIVE_CONTENT_DETECTED')):
         with pytest.raises(ProviderError,match=code):
             asyncio.run(perform(Scripted(Reply('',(call,)),Reply(answer)),registry=banking_registry(MockBankingReader(DAY))))
@@ -263,7 +271,7 @@ def test_scoped_http_mock_banking_and_durable_event_graph(monkeypatch,agent_repo
     monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
-        health=c.get('/api/v3/health').json();assert health['milestone']=='M08' and health['banking_available'] and health['semantic_query_available']
+        health=c.get('/api/v3/health').json();assert health['milestone']=='M09' and health['banking_available'] and health['semantic_query_available']
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         snapshot=c.get(path+'/mock-banking');assert snapshot.status_code==200
         assert snapshot.json()==c.get(other+'/mock-banking').json()

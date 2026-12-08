@@ -132,3 +132,20 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
 - M08 does not relax response validation or implement financial execution.
   See `docs/architecture/v3/m08-implementation.md` for activation, evidence and
   remaining real-environment acceptance requirements.
+
+## M09 unified response engine boundary
+- `responses` owns validated same-run binding, deterministic component
+  projection, coverage labels and bounded response repair. After banking
+  observations, the earlier plain-text compatibility path is superseded by
+  validated bound responses. Do not equate numeric membership with factual
+  attribution; no model-supplied financial values or unapproved reference paths.
+- Informational blocks are read-only and versioned. Store the rendered snapshot
+  with the assistant message, terminal event and state atomically; preserve
+  displayed row order. Historical display is not fresh banking evidence.
+- A verified fallback is an explicitly incomplete response, not approval of the
+  rejected proposal. Only independently validated evidence may be rendered;
+  do not commit staged task/note changes on fallback. Fail closed on unsafe,
+  unauthorized or invalid evidence. Never introduce executable UI callbacks in
+  this stage; structured interactions are M10.
+- Keep capture and exports scoped/sanitized. No raw rejected response, new
+  banking execution, database migration or V2 change is needed for M09.

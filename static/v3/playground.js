@@ -113,10 +113,71 @@ function renderAssistantContent(el, content){
   }
   if(plain.length)el.append(document.createTextNode(plain.join('\n')));
 }
+// M09: render only versioned backend-owned informational snapshots. Never
+// interpret model text, component values or labels as HTML, scripts or events.
+function renderResponseSnapshot(el, response){
+  if(!response||response.schema_version!==1||response.component_version!==1||!Array.isArray(response.blocks)||!response.blocks.length||response.blocks.length>256)return false;
+  const frag=document.createDocumentFragment();
+  const textNode=(tag,value,cls)=>{if(typeof value!=='string')throw new Error('Invalid response text');const e=document.createElement(tag);if(cls)e.className=cls;e.textContent=value;return e;};
+  const table=(headers,rows)=>{
+    if(!Array.isArray(headers)||!headers.length||headers.length>6||!Array.isArray(rows)||!rows.length||rows.length>100||!rows.every(r=>Array.isArray(r)&&r.length===headers.length))throw new Error('Invalid response collection');
+    const wrap=document.createElement('div'),t=document.createElement('table'),head=document.createElement('thead'),body=document.createElement('tbody');wrap.className='response-table-wrap';t.className='response-table';
+    const row=(values,isHeader)=>{const tr=document.createElement('tr');for(const v of values){const td=textNode(isHeader?'th':'td',v);if(isHeader)td.scope='col';tr.append(td);}return tr;};
+    head.append(row(headers,true));for(const r of rows)body.append(row(r,false));t.append(head,body);wrap.append(t);return wrap;
+  };
+  const svgNode=(tag,attrs={},value)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(value!==undefined)e.textContent=value;return e;};
+  try{
+    for(const b of response.blocks){
+      if(!b||typeof b.type!=='string')throw new Error('Invalid response block');
+      if(['text','heading','summary'].includes(b.type))frag.append(textNode(b.type==='heading'?'h3':'div',b.content,'response-'+b.type));
+      else if(b.type==='divider')frag.append(document.createElement('hr'));
+      else if(b.type==='metric'||b.type==='progress'){
+        const box=document.createElement('div');box.className='response-metric';box.append(textNode('div',b.label,'response-metric-label'),textNode('strong',b.value));
+        if(b.type==='progress'){
+          if(!Number.isInteger(b.basis_points)||b.basis_points<0||b.basis_points>10000)throw new Error('Invalid progress');
+          const p=document.createElement('progress');p.max=10000;p.value=b.basis_points;p.setAttribute('aria-label',b.label);box.append(p);
+        }
+        frag.append(box);
+      }else if(['table','list','key_value','collapsible'].includes(b.type)){
+        // Validate the same rectangular collection even when its visual layout differs.
+        const rendered=table(b.headers,b.rows);
+        if(b.type==='table')frag.append(rendered);
+        else if(b.type==='collapsible'){
+          const details=document.createElement('details');details.className='response-details';details.open=true;details.append(textNode('summary','نمایش جزئیات'),rendered);frag.append(details);
+        }else if(b.type==='key_value'){
+          if(b.headers.length!==2)throw new Error('Invalid key/value');
+          const dl=document.createElement('dl');dl.className='response-key-values';for(const r of b.rows)dl.append(textNode('dt',r[0]),textNode('dd',r[1]));frag.append(dl);
+        }else{
+          const ul=document.createElement('ul');ul.className='response-list';for(const r of b.rows)ul.append(textNode('li',r.map((v,i)=>b.headers[i]+': '+v).join('؛ ')));frag.append(ul);
+        }
+      }else if(b.type==='chart'){
+        if(!['bar','line'].includes(b.chart_type)||!Array.isArray(b.points)||!b.points.length||b.points.length>100)throw new Error('Invalid chart');
+        const points=b.points,rows=points.map(p=>[p.label,p.value]);
+        const nums=points.map(p=>{if(typeof p.number!=='string'||! /^-?(?:0|[1-9][0-9]{0,18})(?:\.[0-9]{1,6})?$/.test(p.number))throw new Error('Invalid chart number');const n=Number(p.number);if(!Number.isFinite(n))throw new Error('Invalid chart number');return n;});
+        const figure=document.createElement('figure');figure.className='response-chart';figure.append(textNode('figcaption',b.y_label+' — '+b.x_label));
+        // Numeric conversion is ONLY for geometry. All displayed values are exact
+        // backend-formatted strings; no sums, ratios or currency conversion in JS.
+        const w=Math.max(340,points.length*32+56),h=180,lo=Math.min(0,...nums),hi=Math.max(0,...nums),range=hi-lo||1;
+        const y=n=>14+(hi-n)/range*136,step=(w-48)/points.length,x=i=>24+step*(i+.5);
+        const scroll=document.createElement('div');scroll.className='response-chart-scroll';
+        const svg=svgNode('svg',{viewBox:`0 0 ${w} ${h}`,width:w,height:h,role:'img','aria-label':b.y_label});
+        svg.append(svgNode('line',{x1:20,x2:w-14,y1:y(0),y2:y(0),stroke:'currentColor','stroke-opacity':'.35'}));
+        if(b.chart_type==='line')svg.append(svgNode('polyline',{points:nums.map((n,i)=>`${x(i)},${y(n)}`).join(' '),fill:'none',stroke:'#168579','stroke-width':2}));
+        nums.forEach((n,i)=>{
+          const mark=b.chart_type==='bar'?svgNode('rect',{x:x(i)-Math.min(step*.32,18),y:Math.min(y(n),y(0)),width:Math.min(step*.64,36),height:Math.abs(y(n)-y(0)),fill:'#168579',rx:2}):svgNode('circle',{cx:x(i),cy:y(n),r:3,fill:'#168579'});
+          mark.append(svgNode('title',{},points[i].label+' — '+points[i].value));svg.append(mark);
+          if(i===0||i===nums.length-1||i%Math.max(1,Math.ceil(nums.length/6))===0)svg.append(svgNode('text',{x:x(i),y:171,'text-anchor':'middle','font-size':9,fill:'currentColor'},points[i].label.length>14?points[i].label.slice(0,13)+'…':points[i].label));
+        });
+        scroll.append(svg);figure.append(scroll);if(b.chart_type==='line')figure.append(textNode('small','محور افقی ترتیب رکوردها را نشان می‌دهد، نه فاصله زمانی.'));figure.append(table([b.x_label,b.y_label],rows));frag.append(figure);
+      }else throw new Error('Unsupported response block');
+    }
+  }catch(_){return false;}
+  el.append(frag);return true;
+}
 function renderMessages(items,prepend=false){
   const scroll=$('v3-history'),beforeHeight=scroll.scrollHeight,beforeTop=scroll.scrollTop;
   const nodes=items.map(item=>{
-    const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');if(item.role==='assistant')renderAssistantContent(el,item.content);else el.textContent=item.content;group.append(el);
+    const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');if(item.role==='assistant'){if(!renderResponseSnapshot(el,item.response))renderAssistantContent(el,item.content);}else el.textContent=item.content;group.append(el);
     if(item.run_id&&item.role==='user'){
       const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.textContent='Inspect run';
       inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
@@ -185,7 +246,7 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
     $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
     $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
@@ -256,7 +317,7 @@ function watchRun(chatId,runId,refreshOnEnd){
     runStatus.textContent='Run: '+runId+' · '+result.status+(result.termination_reason?' · '+result.termination_reason:'');
     if(refreshOnEnd){
       await openChat(chatId,false);
-      if(active?.conversation_id===chatId){chatStatus.textContent=result.status==='COMPLETED'?'پاسخ ذخیره شد.':'درخواست تکمیل نشد: '+(result.termination_reason||result.status);}
+      if(active?.conversation_id===chatId){chatStatus.textContent=result.status==='COMPLETED'?(result.termination_reason==='VERIFIED_EVIDENCE_FALLBACK'?'پاسخ کامل تأیید نشد؛ نتیجه معتبر موجود ذخیره شد.':'پاسخ ذخیره شد.'):'درخواست تکمیل نشد: '+(result.termination_reason||result.status);}
       try{await loadChats();}catch(error){showError(error);}
     }else if(active?.conversation_id===chatId && result.status!=='COMPLETED'){
       chatStatus.textContent='آخرین درخواست تکمیل نشد: '+(result.termination_reason||result.status);

@@ -6,16 +6,18 @@ resent. Rejected output, arbitrary model identifiers, and reasoning are not.
 import asyncio
 import json
 from copy import deepcopy
+from dataclasses import replace
 from time import monotonic
 
-from .binding import BoundResponse, TextPart, _parse, render_response, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS, row_fields, _QUERY_PAGE_FIELDS, _QUERY_PERIODS
-from ..security.synthetic_text import _decimal_text
+from .binding import BoundResponse, TextPart, ReferencePart, CollectionPart, _parse, render_response, validated_observation, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS, row_fields, _QUERY_PAGE_FIELDS, _QUERY_PERIODS
+from ..security.synthetic_text import _decimal_text, structural_error
 from ..data_access.catalog import BANK_DATA_SOURCES, QUERY_SOURCE, COMPUTE_SOURCE
 from ..intelligence.provider import ProviderError
 from ..security.context import AccessDenied
 from ..observability.llm_capture import input_capture, output_capture
 from ..context.initial import context_bytes, PROMPT_VERSION
 from ..context.semantic import fit_previews
+from .components import block
 
 REPAIRABLE = frozenset({'UNVERIFIED_NUMERIC_VALUE', 'INVALID_RESPONSE_BINDING',
                         'INVALID_RESPONSE_FORMAT', 'EMPTY_RESPONSE', 'RESPONSE_LENGTH_EXCEEDED',
@@ -60,14 +62,11 @@ def response_schema(observations, context, run):
     The constrained decoder is a convenience, never an authorization boundary.
     All paths and values still pass the existing deterministic renderer.
     """
-    from ..banking.fixtures import PERMISSION
     ids = []
-    for obs in observations.values():
+    for key,obs in observations.items():
         if obs.source not in BANK_DATA_SOURCES:
             continue
-        context.require_access(obs.scope, permissions=PERMISSION)
-        if obs.scope != run.scope or obs.run_id != run.run_id:
-            raise ProviderError('INVALID_RESPONSE_BINDING')
+        validated_observation(obs,context,run,expected_id=key)
         ids.append(obs.observation_id)
     if not ids:
         raise ProviderError('INVALID_RESPONSE_BINDING')
@@ -98,10 +97,15 @@ def response_schema(observations, context, run):
     definition['properties']['path'] = {'type':'array','minItems':1,'maxItems':3,
         'items':{'anyOf':[{'type':'string','enum':sorted(fields)}, {'type':'integer','minimum':0,'maximum':99}]}}
     definition['required'] = ['observation_id','path']
-    return schema
+    def compact(node):
+        if isinstance(node, dict):
+            return {k:compact(v) for k,v in node.items() if k not in ('title','description')}
+        if isinstance(node,list): return [compact(v) for v in node]
+        return node
+    return compact(schema)
 
 
-def repair_messages(messages):
+def repair_messages(messages, error=None):
     result = deepcopy(messages)
     result[0]['content'] += (
         '\nاکنون فقط پاسخ نهایی ساختاریافته را تولید کن. '
@@ -111,7 +115,14 @@ def repair_messages(messages):
         'حداقل یک ref معتبر لازم است. در text هیچ مبلغ یا واحد پول ننویس؛ شماره‌گذاری را به Backend بسپار. '
         'برای مجموعه فقط یک part با ref.path=["items"] و display و select بساز. در query_banking فقط فیلدهای صفحه را نمایش بده؛ فیلتر و مرتب‌سازی مجدد نکن. در فیلتر ابزار قدیمی operand عین عبارت مبلغ از درخواست کاربر است. '
         'شناسه observation_id را دقیقاً از نتیجه ابزار بردار؛ مسیر را از فیلد واقعی انتخاب کن. '
-        'هیچ متن یا Markdown بیرون JSON ننویس. اگر داده کافی نیست kind=insufficient_data و parts=[] بده.')
+        'هیچ متن یا Markdown بیرون JSON ننویس. اگر داده کافی نیست kind=insufficient_data و parts=[] بده.'
+        'یک ref می‌تواند به تنهایی پاسخ باشد؛ display=metric برچسب و واحد را در Backend اضافه می‌کند. '
+        'برای نمودار از display=bar یا line و دقیقاً دو فیلد مجاز (برچسب سپس مقدار عددی) استفاده کن. '
+        'هیچ عدد، تاریخ، واحد پول یا عنوان ساختگی برای مقدار در متن ننویس.')
+    if error=='UNVERIFIED_NUMERIC_VALUE':
+        result[0]['content']+=' خطای پاسخ قبلی: عدد یا واحد بدون Binding. تمام عددها و واحدها را فقط از ref بیاور؛ متن لازم نیست.'
+    elif error=='INVALID_RESPONSE_BINDING':
+        result[0]['content']+=' خطای پاسخ قبلی: ساختار یا مسیر نامعتبر. فقط از شناسه واقعی، نام فیلد موجود و مسیر مجاز استفاده کن.'
     return result
 
 
@@ -122,12 +133,59 @@ def can_repair(provider, settings, observations, iteration, run, error):
             and iteration < min(settings.max_iterations, run.budget.max_iterations))
 
 
+_FALLBACK_NOTICE = 'پاسخ کامل تولیدشده تأیید نشد. فقط نتیجه معتبر زیر از داده‌های همین اجرا قابل ارائه است.'
+
+
+def verified_fallback(content, observations, context, run, error):
+    """One deterministic fallback; no new query, guessed refs or unsafe prose.
+
+    On a literal-policy failure, require a parsed proposal with exactly one
+    reference to the sole computation result, and validate it independently.
+    For a malformed display selection, permit only a chart->table or
+    progress->metric downgrade using the same valid reference and selection.
+    Unauthorized/stale/cross-run/unknown refs never become fallback success.
+    The result is explicitly partial; no proposed task/note is committed.
+    """
+    if error not in ('UNVERIFIED_NUMERIC_VALUE','INVALID_RESPONSE_BINDING'):
+        return None
+    try:
+        parsed=_parse(content)
+        if parsed is None or parsed.kind!='bound_response': return None
+        refs=[p for p in parsed.parts if isinstance(p,(ReferencePart,CollectionPart))]
+        if len(refs)!=1: return None
+        part=refs[0]
+        if error=='UNVERIFIED_NUMERIC_VALUE':
+            computations=[o for o in observations.values() if o.source==COMPUTE_SOURCE]
+            if (not isinstance(part,ReferencePart) or len(computations)!=1
+                    or part.ref.observation_id!=computations[0].observation_id): return None
+            data=computations[0].data
+            if (data.get('count')!=1 or data.get('status')!='SUCCESS' or data.get('operation')=='ALLOCATE'
+                    or part.ref.path not in tuple(('items',0,f) for f in ('result_toman','result_rial','result_count','result_ratio','result_comparison'))):
+                return None
+            part=ReferencePart(ref=part.ref,display='metric')
+            label='نتیجه محاسبه ثبت‌شده ('+data['operation']+')'
+        elif isinstance(part,CollectionPart) and part.display in ('bar','line'):
+            part=part.model_copy(update={'display':'table'});label='داده‌های معتبر به شکل جدول'
+        elif isinstance(part,ReferencePart) and part.display=='progress':
+            part=part.model_copy(update={'display':'metric'});label='مقدار معتبر بدون نوار پیشرفت'
+        else: return None
+        # No model prose or invalid display instructions are carried forward.
+        safe=BoundResponse(kind='bound_response',parts=[TextPart(text=label,display='heading'),part])
+        rendered=render_response(safe.model_dump_json(),observations,context,run,banking_enabled=True)
+        content=_FALLBACK_NOTICE+'\n'+rendered.content
+        if structural_error(content) or len(rendered.blocks)>=256: return None
+        return replace(rendered, content=content,
+                       blocks=(block('summary',content=_FALLBACK_NOTICE),*rendered.blocks),fallback=True)
+    except (ProviderError,AccessDenied,ValueError,TypeError,KeyError):
+        return None
+
+
 async def repair(provider, settings, run, messages, observations, context, trace, record,
-                 iteration, previous, error, *, memory=None):
+                 iteration, previous, error, *, memory=None, return_rendered=False):
     """One extra inference within the existing iteration and outer run budget."""
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     schema = response_schema(observations, context, run)
-    request = repair_messages(messages)
+    request = repair_messages(messages,error)
     schema_bytes = len(json.dumps(schema, ensure_ascii=False).encode())
     limit = settings.num_ctx - settings.max_output_tokens
     current = max(i for i, message in enumerate(request) if message['role']=='user')
@@ -184,14 +242,22 @@ async def repair(provider, settings, run, messages, observations, context, trace
         if settings.capture:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(
                 reply,error=code,diagnostics=diagnostics(reply.content,code,attempt=1))})
-        await trace.emit('RESPONSE_REJECTED', {'node_id':'response','node_type':'RESPONSE','name':'response',
-            'parents':[node],'status':'FAILED','error_code':code,'repair_attempt':1})
-        raise ProviderError(code) from None
+        rendered = None if reply.calls else verified_fallback(reply.content,observations,context,run,code)
+        await trace.emit('RESPONSE_REJECTED', {'node_id':f'response-attempt-{iteration}' if rendered else 'response','node_type':'RESPONSE','name':f'response-attempt-{iteration}' if rendered else 'response',
+            'parents':[node],'status':'FAILED','error_code':code,'repair_attempt':1,'fallback_scheduled':bool(rendered)})
+        if rendered is None: raise ProviderError(code) from None
+        await trace.emit('RESPONSE_VALIDATED', {'node_id':'response','node_type':'RESPONSE','name':'response',
+            'parents':[node,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
+            'status':'PENDING','response_mode':rendered.mode,'binding_count':rendered.binding_count,
+            'component_count':len(rendered.blocks),'component_version':1,'repair_attempt':1,
+            'stop_reason':'VERIFIED_EVIDENCE_FALLBACK','fallback_reason':code})
+        if memory is not None: memory.accept(rendered,observations,commit_proposals=False)
+        return rendered if return_rendered else rendered.content
     if settings.capture:
         await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(
             reply,rendered=rendered,diagnostics=diagnostics(reply.content,attempt=1))})
     await trace.emit('RESPONSE_VALIDATED', {'node_id':'response','node_type':'RESPONSE','name':'response',
         'parents':[node,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
-        'status':'PENDING','response_mode':rendered.mode,'binding_count':rendered.binding_count,'repair_attempt':1,'stop_reason':'FINAL_RESPONSE_ACCEPTED'})
+        'status':'PENDING','response_mode':rendered.mode,'binding_count':rendered.binding_count,'component_count':len(rendered.blocks),'component_version':1,'repair_attempt':1,'stop_reason':'FINAL_RESPONSE_ACCEPTED'})
     if memory is not None: memory.accept(rendered,observations)
-    return rendered.content
+    return rendered if return_rendered else rendered.content

@@ -79,7 +79,10 @@ def test_bound_accounts_value_and_units(path,expected,evidence):
     ('installments',('items',0,'amount_toman'),'۳٬۰۰۰٬۰۰۰ تومان'),
 ])
 def test_generic_approved_bank_fields(entity,path,expected,evidence):
-    assert render(bound(ref(entity+'-obs',*path)),evidence).content==expected
+    content=render(bound(ref(entity+'-obs',*path)),evidence).content
+    if entity=='transactions':
+        assert content.startswith(expected+'\n\n') and 'صورت‌حساب کامل نیست' in content
+    else: assert content==expected
 
 
 def test_multiple_observations_and_markdown_wrapped_json(evidence):
@@ -159,9 +162,12 @@ def test_secrets_and_split_sensitive_labels_rejected(evidence):
         with pytest.raises(ProviderError):render(bound(*parts),evidence)
 
 
-def test_existing_plain_text_compatibility_and_disabled_banking(evidence):
-    assert render('سلام، خوش آمدید.',evidence).content=='سلام، خوش آمدید.'
-    assert render('مجموع موجودی ۱۱۷ میلیون تومان است.',evidence).proposal is None
+def test_plain_text_without_evidence_and_disabled_banking(evidence):
+    run,ctx,_=evidence
+    assert render('سلام، خوش آمدید.',(run,ctx,{})).content=='سلام، خوش آمدید.'
+    for content in ('سلام، خوش آمدید.','مجموع موجودی ۱۱۷ میلیون تومان است.'):
+        with pytest.raises(ProviderError,match='^INVALID_RESPONSE_BINDING$'):
+            render(content,evidence)
     with pytest.raises(ProviderError,match='^UNVERIFIED_NUMERIC_VALUE$'):
         render('مجموع موجودی ۹۹ میلیون تومان است.',evidence)
     with pytest.raises(ProviderError):render(bound(ref('accounts-obs','count')),evidence,banking_enabled=False)

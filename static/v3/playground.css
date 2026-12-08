@@ -189,3 +189,20 @@ footer { padding-block: 6px 10px; }
 .semantic-lab textarea { box-sizing:border-box; width:100%; min-height:125px; resize:vertical; font:11px/1.5 monospace; padding:8px; }
 .semantic-lab .trace-actions { display:flex; flex-wrap:wrap; gap:5px; }
 .semantic-lab .trace-actions button { padding:5px 8px; font-size:11px; }
+
+/* M09 informational blocks — no model-supplied styles or markup. */
+.response-text,.response-summary{white-space:pre-wrap;overflow-wrap:anywhere;}
+.response-heading{font-size:15px;margin:12px 0 6px;}
+.response-summary{border-inline-start:3px solid var(--accent);padding-inline-start:10px;margin:8px 0;}
+.response-metric{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin:8px 0;}
+.response-metric-label{font-size:12px;color:var(--muted);}
+.response-metric strong{font-size:19px;unicode-bidi:plaintext;overflow-wrap:anywhere;}
+.response-metric progress{width:100%;accent-color:var(--accent);}
+.response-list{margin:8px 0;padding-inline-start:22px;white-space:normal;}
+.response-key-values{display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0;white-space:normal;}
+.response-key-values dd{margin:0;overflow-wrap:anywhere;}
+.response-details summary{cursor:pointer;}
+.response-chart{margin:8px 0;max-width:100%;white-space:normal;}
+.response-chart figcaption{font-weight:600;margin-bottom:6px;}
+.response-chart-scroll{max-width:100%;overflow-x:auto;direction:ltr;}
+.response-chart-scroll svg{display:block;min-width:340px;max-width:none;}

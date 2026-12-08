@@ -10,7 +10,7 @@ import hashlib
 import secrets
 
 from ..contracts import (Conversation, ConversationScope, ConversationState, ExecutionEvent,
-                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier, MemorySnapshot)
+                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier, MemorySnapshot, Response, Observation)
 from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
@@ -174,7 +174,14 @@ class PostgresRepository:
     async def messages(self, context, limit, cursor=None):
         args = list(scoped(context, "conversation.read"))
         self._limit(limit)
-        sql = "SELECT customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id FROM niusha_v3.messages WHERE customer_id=%s AND conversation_id=%s"
+        # The terminal event is the durable response snapshot, committed with
+        # the message and state. No migration or parallel response store.
+        sql = """SELECT m.customer_id,m.conversation_id,m.message_id,m.role,m.content,m.created_at,m.run_id,m.response_id,
+            (SELECT e.payload->'response' FROM niusha_v3.events e
+             WHERE e.customer_id=m.customer_id AND e.conversation_id=m.conversation_id AND e.run_id=m.run_id
+               AND e.type='RUN_COMPLETED' AND e.payload->'response'->>'response_id'=m.response_id
+             ORDER BY e.sequence DESC LIMIT 1) AS response
+            FROM niusha_v3.messages m WHERE m.customer_id=%s AND m.conversation_id=%s"""
         if cursor:
             sql += " AND (created_at,message_id)<(%s,%s)"
             args += [cursor.timestamp, cursor.identifier]
@@ -333,8 +340,8 @@ class PostgresRepository:
 
     async def transition_run(self, context, run_id, *, expected_run_version,
                              expected_state_version, status, assistant_content=None,
-                             termination_reason=None, memory=None):
-        """Persist a basic run transition and optional terminal text together.
+                             termination_reason=None, memory=None, assistant_response=None):
+        """Persist the run transition, accepted response snapshot and state together.
 
         M03 uses these primitives; actual scheduling and inference are not here.
         Waiting/interaction transitions are deferred to their own milestones.
@@ -346,6 +353,11 @@ class PostgresRepository:
         if assistant_content is not None and (not terminal or not isinstance(assistant_content, str)
                 or not assistant_content.strip() or len(assistant_content) > 16000 or "\x00" in assistant_content):
             raise ValueError("Invalid assistant content")
+        if assistant_response is not None:
+            assistant_response = Response.model_validate(assistant_response.model_dump())
+            if (status != RunStatus.COMPLETED or assistant_content is None
+                    or assistant_response.scope != scope or assistant_response.run_id != run_id):
+                raise ValueError("Invalid assistant response scope or lifecycle")
         if status == RunStatus.COMPLETED and assistant_content is None:
             raise ValueError("Completed run needs an assistant message")
         if termination_reason is not None:
@@ -365,6 +377,19 @@ class PostgresRepository:
                        RunStatus.RUNNING: {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}}
             if status not in allowed.get(run.status, set()):
                 raise VersionConflict("INVALID_RUN_TRANSITION")
+            # A snapshot cannot link to arbitrary historical/foreign observations.
+            # The renderer has already checked typed paths and presentation; the
+            # repository independently checks that its references are durable here.
+            observations = None
+            if assistant_response is not None and assistant_response.binding_refs:
+                rows=await (await conn.execute("""SELECT payload->'observation' AS observation FROM niusha_v3.events
+                    WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND type='OBSERVATION_CREATED' ORDER BY sequence""",
+                    (scope.customer_id,scope.conversation_id,run_id))).fetchall()
+                observations=[r['observation'] for r in rows]
+                typed=[Observation.model_validate(o) for o in observations]
+                valid={o.observation_id for o in typed if o.scope==scope and o.run_id==run_id}
+                if not {ref.observation_id for ref in assistant_response.binding_refs} <= valid:
+                    raise ValueError("Response evidence does not belong to run")
             memory_update = {}
             checkpoint_ref = run.checkpoint_ref
             memory_diff = None
@@ -373,10 +398,12 @@ class PostgresRepository:
                 from ..state.persistence import validate_commit, validate_evidence
                 checkpoint_ref, memory_diff = validate_commit(current, run, memory)
                 if memory.facts != current.memory.facts or memory.presentations != current.memory.presentations or memory.selection != current.memory.selection:
-                    rows=await (await conn.execute("""SELECT payload->'observation' AS observation FROM niusha_v3.events
-                        WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND type='OBSERVATION_CREATED' ORDER BY sequence""",
-                        (scope.customer_id,scope.conversation_id,run_id))).fetchall()
-                    validate_evidence(current,run,memory,[r['observation'] for r in rows])
+                    if observations is None:
+                        rows=await (await conn.execute("""SELECT payload->'observation' AS observation FROM niusha_v3.events
+                            WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND type='OBSERVATION_CREATED' ORDER BY sequence""",
+                            (scope.customer_id,scope.conversation_id,run_id))).fetchall()
+                        observations=[r['observation'] for r in rows]
+                    validate_evidence(current,run,memory,observations)
                 memory_update = {'memory':memory, 'open_task_refs':memory.open_refs}
             updated = Run.model_validate({**run.model_dump(), "status": status, "version": run.version+1,
                                           "termination_reason": termination_reason, "checkpoint_ref":checkpoint_ref})
@@ -390,9 +417,10 @@ class PostgresRepository:
             stamp = max(now(), run.created_at + timedelta(microseconds=1))
             if assistant_content is not None:
                 await conn.execute("""INSERT INTO niusha_v3.messages
-                    (customer_id,conversation_id,message_id,role,content,created_at,run_id)
-                    VALUES (%s,%s,%s,'assistant',%s,%s,%s)""",
-                    (scope.customer_id, scope.conversation_id, new_id(), assistant_content, stamp, run_id))
+                    (customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id)
+                    VALUES (%s,%s,%s,'assistant',%s,%s,%s,%s)""",
+                    (scope.customer_id, scope.conversation_id, new_id(), assistant_content, stamp, run_id,
+                     assistant_response.response_id if assistant_response else None))
             state = ConversationState.model_validate({**current.model_dump(), "version": current.version+1,
                 "last_event_sequence": current.last_event_sequence+1,
                 "active_run_ref": None if terminal else run_id,
@@ -400,7 +428,8 @@ class PostgresRepository:
             event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=state.last_event_sequence,
                 type="RUN_"+status.value, run_id=run_id, timestamp=stamp,
                 payload={**({"reason": termination_reason} if termination_reason else {}),
-                         **({"memory_diff":memory_diff} if memory_diff else {})})
+                         **({"memory_diff":memory_diff} if memory_diff else {}),
+                         **({"response":assistant_response.model_dump(mode="json")} if assistant_response else {})})
             await self._write_state(conn, current, state, event, message_added=assistant_content is not None)
             return updated
 

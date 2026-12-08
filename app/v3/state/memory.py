@@ -377,7 +377,7 @@ class MemorySession:
         self.note_proposal=True
         return NoteProposalResult(action=args.action,note_id=note_id)
 
-    def accept(self,rendered,observations):
+    def accept(self,rendered,observations, *, commit_proposals=True):
         self._access(self.context)
         facts=list(self.base.facts); presentations=list(self.base.presentations)
         scope=self.run.scope.model_dump(); version=self.base.version+1
@@ -400,7 +400,7 @@ class MemorySession:
                     source_message_id=self.run.message_id,observation_id=obs.observation_id,entity=data['entity'],rows=tuple(rows),
                     fields=display.fields,version=version,created_at=datetime.now(timezone.utc)))
         selection=self.base.selection
-        if self.selections:
+        if self.selections and commit_proposals:
             selection=None
             if len(self.selections)==1:
                 presentation_id,ordinal=next(iter(self.selections))
@@ -409,8 +409,8 @@ class MemorySession:
         presentations=presentations[-12:]
         while sum(len(p.rows) for p in presentations)>300: presentations.pop(0)
         if selection and not any(p.presentation_id==selection.presentation_id for p in presentations): selection=None
-        if facts!=list(self.base.facts) or presentations!=list(self.base.presentations) or self.proposal is not None or self.note_proposal or selection!=self.base.selection:
-            self.accepted=MemorySnapshot(version=version,facts=tuple(facts[-64:]),notes=tuple(self.notes),presentations=tuple(presentations),task_records=tuple(self.records),selection=selection)
+        if facts!=list(self.base.facts) or presentations!=list(self.base.presentations) or (commit_proposals and (self.proposal is not None or self.note_proposal)) or selection!=self.base.selection:
+            self.accepted=MemorySnapshot(version=version,facts=tuple(facts[-64:]),notes=tuple(self.notes) if commit_proposals else self.base.notes,presentations=tuple(presentations),task_records=tuple(self.records) if commit_proposals else self.base.task_records,selection=selection)
 
     def capabilities(self):
         def recall(context,args): return self.recall(context,args).model_dump(mode='json',exclude_none=True)

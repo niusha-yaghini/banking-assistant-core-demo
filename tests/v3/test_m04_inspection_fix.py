@@ -95,18 +95,22 @@ def test_real_ollama_request_shape_and_scoped_observation_capture_with_mock_tran
     def transport(request):
         if request.url.path=='/api/show':return httpx.Response(200,json={'capabilities':['tools']})
         body=json.loads(request.content);requests.append(body)
-        content='' if len(requests)==1 else 'مجموع موجودی شما ۱۱۷ میلیون تومان است.'
+        content=''
+        if len(requests)>1:
+            from test_m04_response_binding import bound,ref,text
+            obs=json.loads(body['messages'][-1]['content'])
+            content=bound(text('مجموع موجودی شما '),ref(obs['observation_id'],'summary','total_balance_toman'),text(' است.'))
         return httpx.Response(200,json={'done':True,'done_reason':'stop','message':{
             'role':'assistant','content':content,'thinking':'PRIVATE-REASONING-NOT-FOR-TRACE',
             'tool_calls':[native('list_accounts')] if len(requests)==1 else []},'prompt_eval_count':100,'eval_count':50})
     provider=OllamaProvider(settings,httpx.MockTransport(transport))
     answer,events=asyncio.run(perform(provider,settings,banking_registry(MockBankingReader(DAY))))
-    assert answer=='مجموع موجودی شما ۱۱۷ میلیون تومان است.'
+    assert answer=='مجموع موجودی شما ۱۱۷٬۰۰۰٬۰۰۰ تومان است.'
     inputs=[p for k,p in events if k=='LLM_INPUT_CAPTURED'];outputs=[p for k,p in events if k=='LLM_OUTPUT_CAPTURED']
     assert [p['iteration'] for p in inputs]==[1,2]==[p['iteration'] for p in outputs]
     assert [p['capture']['request'] for p in inputs]==requests
     assert outputs[0]['capture']['message']['tool_calls']==[native('list_accounts')]
-    assert outputs[1]['capture']['message']['content']==answer
+    assert outputs[1]['capture']['response_binding']['rendered_content']==answer
     assert outputs[1]['capture']['reasoning_present'] is True
     assert outputs[1]['capture']['finish_reason']=='stop'
     assert 'PRIVATE-REASONING-NOT-FOR-TRACE' not in json.dumps(events,ensure_ascii=False)

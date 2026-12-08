@@ -89,6 +89,14 @@ class Message(ScopedContract):
     created_at: AwareDatetime
     run_id: Identifier | None = None
     response_id: Identifier | None = None
+    response: "Response | None" = None
+
+    @model_validator(mode="after")
+    def response_scope(self):
+        if self.response is not None and (self.role != "assistant" or self.response.scope != self.scope
+                or self.response.run_id != self.run_id or self.response.response_id != self.response_id):
+            raise ValueError("Invalid message response scope")
+        return self
 
 
 class RunStatus(StrEnum):
@@ -472,19 +480,98 @@ class ResponseOrigin(StrEnum):
 
 
 class TextBlock(Contract):
-    type: Literal["text"] = "text"
-    content: Text
+    type: Literal["text", "heading", "summary"] = "text"
+    content: Annotated[Text, Field(max_length=16000)]
+
+
+class MetricBlock(Contract):
+    type: Literal["metric"] = "metric"
+    label: Annotated[Text, Field(max_length=256)]
+    value: Annotated[Text, Field(max_length=512)]
+
+
+class CollectionBlock(Contract):
+    type: Literal["table", "list", "key_value", "collapsible"]
+    headers: Annotated[tuple[Text, ...], Field(min_length=1, max_length=6)]
+    rows: Annotated[tuple[tuple[Text, ...], ...], Field(min_length=1, max_length=100)]
+
+    @model_validator(mode="after")
+    def rectangular(self):
+        if any(len(row) != len(self.headers) for row in self.rows):
+            raise ValueError("Invalid collection shape")
+        if self.type == "key_value" and len(self.headers) != 2:
+            raise ValueError("Key-value requires two columns")
+        return self
+
+
+class ChartPoint(Contract):
+    label: Annotated[Text, Field(max_length=512)]
+    value: Annotated[Text, Field(max_length=512)]
+    # Decimal string, not a JS number: preserves exact integer/decimal values.
+    number: Annotated[str, Field(strict=True, pattern=r"^-?(?:0|[1-9][0-9]{0,18})(?:\.[0-9]{1,6})?$")]
+
+
+class ChartBlock(Contract):
+    type: Literal["chart"] = "chart"
+    chart_type: Literal["bar", "line"]
+    x_label: Annotated[Text, Field(max_length=256)]
+    y_label: Annotated[Text, Field(max_length=256)]
+    points: Annotated[tuple[ChartPoint, ...], Field(min_length=1, max_length=100)]
+
+
+class ProgressBlock(Contract):
+    type: Literal["progress"] = "progress"
+    label: Annotated[Text, Field(max_length=256)]
+    value: Annotated[Text, Field(max_length=512)]
+    basis_points: Annotated[int, Field(strict=True, ge=0, le=10000)]
+
+
+class DividerBlock(Contract):
+    type: Literal["divider"] = "divider"
+
+
+ResponseBlock = Annotated[TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock,
+                          Field(discriminator="type")]
 
 
 class Response(ScopedContract):
-    """Minimal ordered response envelope; additional block types land in M09."""
+    """Versioned backend-issued historical informational response snapshot."""
 
     response_id: Identifier
     run_id: Identifier
     origin: ResponseOrigin
-    blocks: Annotated[tuple[TextBlock, ...], Field(min_length=1)]
+    component_version: Literal[1] = 1
+    binding_refs: Annotated[tuple[ValueReference, ...], Field(max_length=120)] = ()
+    blocks: Annotated[tuple[ResponseBlock, ...], Field(min_length=1, max_length=256)]
     interaction_refs: tuple[Identifier, ...] = ()
     created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def informational_only(self):
+        # M10 owns interactions. M11 owns trusted financial blocks.
+        if self.interaction_refs:
+            raise ValueError("Interactions not available in M09")
+        from .security.synthetic_text import structural_error
+        # Defense in depth for stored backend components, even when reconstructed
+        # from history. Binding validation and units remain the renderer's job.
+        visible=[]
+        for block in self.blocks:
+            if isinstance(block,TextBlock): visible.append(block.content)
+            elif isinstance(block,(MetricBlock,ProgressBlock)): visible.extend((block.label,block.value))
+            elif isinstance(block,CollectionBlock):
+                visible.extend(block.headers)
+                visible.extend(cell for row in block.rows for cell in row)
+            elif isinstance(block,ChartBlock):
+                visible.extend((block.x_label,block.y_label))
+                visible.extend(v for point in block.points for v in (point.label,point.value))
+        joined="\n".join(visible)
+        if joined.strip() and structural_error(joined):
+            raise ValueError("Unsafe rendered response snapshot")
+        if not joined.strip(): raise ValueError("Response needs visible content")
+        return self
+
+
+Message.model_rebuild()
 
 
 class ExecutionEvent(ScopedContract):

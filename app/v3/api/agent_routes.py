@@ -81,8 +81,12 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
             raise HTTPException(503,'Graph unavailable',headers=NO_STORE) from None
         return {'run_id':run_id,**graph_data,'last_sequence':all_events[-1].sequence if all_events else 0}
 
-    def event_view(event):
+    def event_view(event, *, progress_only=False):
         payload=event.payload
+        if event.type=='RUN_COMPLETED' and 'response' in payload:
+            payload={k:v for k,v in payload.items() if k!='response'}
+            if not progress_only:
+                payload['response']={k:v for k,v in event.payload['response'].items() if k not in ('customer_id','conversation_id')}
         if event.type in CAPTURE_EVENTS and not runtime.settings.capture:
             payload={'iteration':payload.get('iteration'),'capture':{'capture_status':'DISABLED'}}
         return {'sequence':event.sequence,'type':event.type,'timestamp':event.timestamp.isoformat(),
@@ -148,7 +152,7 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
                     for event in batch:
                         cursor = event.sequence
                         # Capture events are opt-in, scoped and sanitized before persistence.
-                        payload = event_view(event)
+                        payload = event_view(event, progress_only=True)
                         yield f'id: {cursor}\nevent: progress\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n'
                     if run.status in TERMINAL and len(batch) < 100:
                         yield 'event: end\ndata: ' + json.dumps(public_run(run)) + '\n\n'

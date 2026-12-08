@@ -27,9 +27,10 @@ class StorageHealth(FoundationHealth):
 
 
 class AgentHealth(StorageHealth):
-    milestone: Literal["M04", "M05", "M06", "M07", "M08"] = "M08"
+    milestone: Literal["M04", "M05", "M06", "M07", "M08", "M09"] = "M09"
     context_profile: Literal["chronological_adaptive", "state_first", "goal_first", "minimal"] = "chronological_adaptive"
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
+    response_engine_available: bool = False
     memory_available: bool = False
     semantic_query_available: bool = False
     computation_available: bool = False

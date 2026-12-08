@@ -115,10 +115,10 @@ def test_capture_disabled_remains_disabled_during_repair():
     assert not any(k.startswith('LLM_') for k,_ in events)
 
 
-def test_safe_valid_plain_reply_does_not_add_inference():
+def test_matching_plain_numeric_reply_requires_verified_binding():
     events=[];p=RepairProvider('مجموع موجودی شما ۱۱۷ میلیون تومان است.')
-    assert asyncio.run(scenario(p,events))==p.rejected
-    assert p.finalizations==0
+    assert asyncio.run(scenario(p,events))=='مجموع موجودی شما ۱۱۷٬۰۰۰٬۰۰۰ تومان است.'
+    assert p.finalizations==1
 
 
 def test_diagnostics_distinguish_schema_and_literal_failures_without_raw_payload():

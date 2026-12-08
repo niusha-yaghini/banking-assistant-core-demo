@@ -1,4 +1,4 @@
-"""M04 typed final-response binding, deliberately not a full response engine.
+"""M09 typed binding and informational response rendering.
 
 The model may arrange prose and select approved scalar observation fields. It
 cannot supply a value, a currency conversion, an executable expression, a
@@ -16,13 +16,14 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError, model_validator
 
 from .operands import monetary_operand
+from .components import block, chart, progress
 from ..state.memory import DisplayedRows
 from ..banking.contracts import validate_result
-from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label
+from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label, field_spec, CATALOG
 from ..data_access.contracts import validate_query_result
 from ..computation.contracts import validate_result as validate_compute_result, METRIC_FIELDS
 from ..banking.fixtures import PERMISSION
-from ..contracts import Contract, ValueReference
+from ..contracts import Contract, ValueReference, ResponseBlock
 from ..intelligence.provider import ProviderError
 from ..security.context import AccessDenied
 from ..security.synthetic_text import structural_error, response_error, safe_text, _decimal_text
@@ -30,10 +31,22 @@ from ..security.synthetic_text import structural_error, response_error, safe_tex
 
 class TextPart(Contract):
     text: Annotated[str, Field(strict=True, min_length=1, max_length=4000)]
+    display: Literal['text', 'heading', 'summary'] = 'text'
+
+    @model_validator(mode='after')
+    def nonblank_block(self):
+        if self.display!='text' and not self.text.strip():
+            raise ValueError('Blank component')
+        return self
 
 
 class ReferencePart(Contract):
     ref: ValueReference
+    display: Literal['inline', 'metric', 'progress'] = 'inline'
+
+
+class DividerPart(Contract):
+    display: Literal['divider']
 
 
 class RowFilter(Contract):
@@ -52,13 +65,13 @@ class RowSelection(Contract):
 
 class CollectionPart(Contract):
     ref: ValueReference
-    display: Literal['list', 'table']
+    display: Literal['list', 'table', 'key_value', 'collapsible', 'bar', 'line']
     select: RowSelection
 
 
 class BoundResponse(Contract):
     kind: Literal['bound_response', 'insufficient_data']
-    parts: Annotated[list[TextPart | ReferencePart | CollectionPart], Field(max_length=120)]
+    parts: Annotated[list[TextPart | ReferencePart | CollectionPart | DividerPart], Field(max_length=120)]
 
     @model_validator(mode='after')
     def valid_parts(self):
@@ -74,9 +87,18 @@ class RenderedResponse:
     observation_nodes: tuple[str, ...] = ()
     binding_count: int = 0
     displayed_rows: tuple[DisplayedRows, ...] = ()
+    blocks: tuple[ResponseBlock, ...] = ()
+    fallback: bool = False
+
+    @property
+    def binding_refs(self):
+        if self.proposal is None: return ()
+        return tuple(ValueReference.model_validate(part['ref']) for part in self.proposal['parts'] if 'ref' in part)
 
     @property
     def mode(self):
+        if self.fallback:
+            return 'VERIFIED_EVIDENCE_FALLBACK'
         if self.proposal is None:
             return 'TEXT'
         return 'INSUFFICIENT_DATA' if self.proposal['kind']=='insufficient_data' else 'DATA_BINDING'
@@ -233,7 +255,14 @@ def _format(field, value):
 
 
 def _format_data(data,field,value):
-    if data.get('source')!=COMPUTE_SOURCE: return _format(field,value)
+    if data.get('source')!=COMPUTE_SOURCE:
+        if value is None and data.get('source')==QUERY_SOURCE: return 'نامشخص'
+        if data.get('source')==QUERY_SOURCE:
+            spec=field_spec(data['entity'],field,CATALOG[data['entity']].relations) if field in row_fields(data) else None
+            if spec and spec.kind=='integer': return _format('count',value)
+            if spec and spec.kind=='boolean': return _format('complete',value)
+            if spec and spec.kind=='enum': return _LABELS.get(value,value)
+        return _format(field,value)
     if field=='input_count': return _format('count',value)
     if field in ('result_rial','result_toman','capacity_rial','fee_rial','result_count','result_ratio'):
         if value is None and field=='result_ratio': return 'تعریف‌نشده (مخرج صفر)'
@@ -253,7 +282,7 @@ _HEADERS = {'name':'نام','alias':'عنوان','status':'وضعیت','masked_r
             'remaining_debt_rial':'مانده بدهی','remaining_debt_toman':'مانده بدهی'}
 
 
-def _collection(data, part, request, displayed=None):
+def _collection(data, part, request, displayed=None, blocks=None):
     if part.ref.path != ('items',):
         raise _invalid()
     selection = part.select
@@ -266,6 +295,9 @@ def _collection(data, part, request, displayed=None):
         # a page-local comparison as a global query result.
         raise _invalid()
     if len(set(fields)) != len(fields) or not set(fields) <= allowed:
+        raise _invalid()
+    if part.display=='key_value' and len(fields)!=2: raise _invalid()
+    if part.display in ('bar','line') and (len(fields)!=2 or not _numeric_field(data,fields[1]) or _numeric_field(data,fields[0])):
         raise _invalid()
     rows = list(data['items'])
     condition = ''
@@ -287,17 +319,29 @@ def _collection(data, part, request, displayed=None):
     if displayed is not None:
         indices = {id(row): i for i, row in enumerate(data['items'])}
         displayed.append(DisplayedRows(part.ref.observation_id, tuple(indices[id(row)] for row in rows), tuple(fields), True))
-    coverage = ('\nنمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
-                if not semantic and not computed and data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
-    if (semantic or computed) and len(rows)<data['count']:
+    coverage = ''  # run-level coverage notice below also applies to scalar bindings
+    if (semantic or computed or selection.where is None) and len(rows)<data['count']:
         coverage+='\nتنها بخشی از رکوردهای صفحه نمایش داده شده است.'
     if not rows:
-        return '\n' + condition + 'رکوردی مطابق شرایط در داده‌های موجود یافت نشد.' + coverage + '\n'
+        empty = condition + 'رکوردی مطابق شرایط در داده‌های موجود یافت نشد.' + coverage
+        if blocks is not None: blocks.append(block('text',content=empty))
+        return '\n' + empty + '\n'
     cells = [[_format_data(data,f, r[f]) for f in fields] for r in rows]
     # Reject embedded table delimiters and controls in typed row text.
     if any(any(c in v for c in ('|','\n','\r','\t')) for row in cells for v in row):
         raise _invalid()
-    if part.display == 'table':
+    headers = [header(data,f) for f in fields]
+    if blocks is not None:
+        if condition: blocks.append(block('text',content=condition.rstrip()))
+        if part.display in ('bar','line'):
+            y=fields[1]
+            unit='ریال' if y.endswith('_rial') else 'تومان' if y.endswith('_toman') else ''
+            chart_headers=[headers[0],headers[1]+(' ('+unit+')' if unit and unit not in headers[1] else '')]
+            blocks.append(chart(part.display,chart_headers,cells,[r[y] for r in rows]))
+        else:
+            blocks.append(block(part.display,headers=tuple(headers),rows=tuple(map(tuple,cells))))
+        if coverage: blocks.append(block('text',content=coverage.strip()))
+    if part.display in ('table','bar','line','collapsible','key_value'):
         headings = '| ' + ' | '.join(header(data,f) for f in fields) + ' |'
         divider = '| ' + ' | '.join('---' for _ in fields) + ' |'
         result = '\n'.join([headings, divider, *['| ' + ' | '.join(row) + ' |' for row in cells]])
@@ -306,10 +350,50 @@ def _collection(data, part, request, displayed=None):
     return '\n' + condition + result + coverage + '\n'
 
 
+def _numeric_field(data, field):
+    if field in METRIC_FIELDS: return field != 'result_comparison'
+    if data.get('source') in (QUERY_SOURCE, COMPUTE_SOURCE):
+        return field_spec(data['entity'],field,CATALOG[data['entity']].relations).kind in ('money','integer')
+    return field.endswith(('_rial','_toman'))
+
+
+def _scalar_label(data, field, path):
+    if field in row_fields(data):
+        label=header(data,field)
+        if field.endswith(('_rial','_toman')):
+            unit='ریال' if field.endswith('_rial') else 'تومان'
+            if unit not in label: label+=' ('+unit+')'
+        if len(path)==3 and path[0]=='items':
+            row=data['items'][path[1]]
+            # Include only a visible typed row label when present, never an ID.
+            if field!='alias' and 'alias' in row_fields(data) and 'alias' in row:
+                label=_format_data(data,'alias',row['alias'])+' — '+label
+        return label
+    return {'count':'تعداد رکوردهای نتیجه','input_count':'تعداد رکوردهای ورودی',
+            'total_balance_rial':'مجموع موجودی (ریال)','total_balance_toman':'مجموع موجودی (تومان)',
+            'as_of':'تاریخ داده','total_matches':'تعداد رکوردهای منطبق',
+            'offset':'موقعیت صفحه','limit':'حد صفحه','has_more':'صفحه بعد موجود است',
+            'complete':'پوشش کامل','from':'ابتدای بازه','to':'انتهای بازه','note':'توضیح پوشش'}.get(field,field)
+
+
+def validated_observation(obs, context, run, *, expected_id=None):
+    """Immutable same-run presentation, not a fresh tool-use grant."""
+    try:
+        context.require_access(obs.scope, permissions=PERMISSION)
+        if (obs.run_id!=run.run_id or obs.scope!=run.scope or obs.source not in BANK_DATA_SOURCES
+                or (expected_id is not None and obs.observation_id!=expected_id)
+                or obs.created_at<run.created_at or obs.created_at>datetime.now(timezone.utc)):
+            raise _invalid()
+        return (validate_compute_result(obs.data) if obs.source==COMPUTE_SOURCE else
+                validate_query_result(obs.data) if obs.source==QUERY_SOURCE else validate_result(obs.data['entity'],obs.data))
+    except (KeyError,TypeError,ValueError,AccessDenied):
+        raise _invalid() from None
+
+
 def render_response(text, observations, context, run, *, banking_enabled):
     """Return display text plus validated, scoped debug/provenance metadata.
 
-    Plain replies retain the existing strict validator for compatibility.
+    Plain replies are allowed only without banking evidence.
     Bound replies have a separate deterministic renderer: monetary values are
     never parsed from model prose. Tool-cache TTL is intentionally not a
     presentation deadline for immutable same-run MOCK observations.
@@ -317,16 +401,22 @@ def render_response(text, observations, context, run, *, banking_enabled):
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     proposal = _parse(text)
     if proposal is None:
+        bank_evidence = banking_enabled and any(o.source in BANK_DATA_SOURCES for o in observations.values())
+        # Never accept a raw financial claim just because its number appears
+        # somewhere in the observations (possibly on a different row).
         if banking_enabled and any(o.source==COMPUTE_SOURCE for o in observations.values()):
             raise _invalid()
         error = response_error(text, (o for o in observations.values() if o.source in BANK_DATA_SOURCES) if banking_enabled else ())
         if error:
             raise ProviderError(error)
-        return RenderedResponse(text)
+        if bank_evidence:
+            raise _invalid()
+        return RenderedResponse(text, blocks=(block('text',content=text),))
     if not banking_enabled or context.environment != 'MOCK':
         raise _invalid()
     if proposal.kind == 'insufficient_data':
-        return RenderedResponse('اطلاعات کافی برای پاسخ معتبر به این درخواست در دسترس نیست. لطفاً درخواست خود را دقیق‌تر بیان کنید.', proposal.model_dump(mode='json'))
+        content='اطلاعات کافی برای پاسخ معتبر به این درخواست در دسترس نیست. لطفاً درخواست خود را دقیق‌تر بیان کنید.'
+        return RenderedResponse(content, proposal.model_dump(mode='json'), blocks=(block('text',content=content),))
     parts = _presentation_parts(proposal.parts)
     # Check original text for secrets before stripping presentation syntax.
     error = structural_error(''.join(p.text if isinstance(p, TextPart) else ' value ' for p in proposal.parts))
@@ -338,25 +428,45 @@ def render_response(text, observations, context, run, *, banking_enabled):
     parents = []
     count = 0
     displayed = []
+    blocks=[]
+    inline=[]
+    def flush():
+        text=''.join(inline)
+        inline.clear()
+        if len(text)>16000: raise ProviderError('RESPONSE_LENGTH_EXCEEDED')
+        if text.strip(): blocks.append(block('text',content=text))
     for part in parts:
         if isinstance(part, TextPart):
-            pieces.append(part.text)
+            if part.display=='text':
+                pieces.append(part.text); inline.append(part.text)
+            else:
+                flush(); blocks.append(block(part.display,content=part.text))
+                pieces.append('\n'+part.text+'\n')
+            continue
+        if isinstance(part, DividerPart):
+            flush(); blocks.append(block('divider')); pieces.append('\n—\n')
             continue
         ref = part.ref
         try:
             obs = observations[ref.observation_id]
-            context.require_access(obs.scope, permissions=PERMISSION)
-            if (obs.run_id != run.run_id or obs.scope != run.scope or obs.source not in BANK_DATA_SOURCES
-                    or obs.created_at < run.created_at or obs.created_at > datetime.now(timezone.utc)):
-                raise _invalid()
             if ref.observation_id not in data_cache:
-                data_cache[ref.observation_id] = (validate_compute_result(obs.data) if obs.source==COMPUTE_SOURCE else
-                    validate_query_result(obs.data) if obs.source==QUERY_SOURCE else validate_result(obs.data['entity'], obs.data))
+                data_cache[ref.observation_id] = validated_observation(obs,context,run,expected_id=ref.observation_id)
             if isinstance(part, CollectionPart):
-                pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request, displayed))
+                flush()
+                pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request, displayed,blocks))
             else:
                 field, value = _value(data_cache[ref.observation_id], ref.path)
-                pieces.append(_format_data(data_cache[ref.observation_id],field,value))
+                data=data_cache[ref.observation_id]
+                formatted=_format_data(data,field,value)
+                if part.display=='inline':
+                    pieces.append(formatted); inline.append(formatted)
+                else:
+                    flush(); label=_scalar_label(data,field,ref.path)
+                    if part.display=='progress':
+                        if data.get('source')!=COMPUTE_SOURCE or field!='result_ratio' or value is None: raise _invalid()
+                        blocks.append(progress(label,formatted,value))
+                    else: blocks.append(block('metric',label=label,value=formatted))
+                    pieces.append('\n'+label+': '+formatted+'\n')
                 if len(ref.path)==3 and ref.path[0]=='items':
                     displayed.append(DisplayedRows(ref.observation_id, (ref.path[1],), (field,), False))
             if obs.producer_node_id not in parents:
@@ -367,7 +477,9 @@ def render_response(text, observations, context, run, *, banking_enabled):
             raise _invalid() from None
     if not count:
         raise _invalid()
+    flush()
     content = ''.join(pieces)
+    if len(content)>16000: raise ProviderError('RESPONSE_LENGTH_EXCEEDED')
     # Backend-owned coverage notice even for scalar bindings. Do not rely on
     # the model to disclose that data are historical, partial or paginated.
     notes=[]
@@ -383,14 +495,21 @@ def render_response(text, observations, context, run, *, banking_enabled):
                     if ev['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه خارج از دسترسی است.'
                     if ev['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه خارج از دسترسی است؛ نبود داده معادل صفر واقعی نیست.'
                 if ev['page_partial']: note+=' یکی از ورودی‌ها از صفحه محدود داده آمده است.'
+            if not data['complete']: note+=' پوشش داده کامل نیست؛ نتیجه فقط بر مبنای داده‌های در دسترس است.'
             if data['rounded']: note+=' گرد کردن نیم به زوج اعمال شده (مبلغ به نزدیک‌ترین ریال و نسبت تا شش رقم اعشار).'
+            if data['status']=='EMPTY': note+=' داده منطبق برای محاسبه وجود ندارد؛ این به معنی صفر واقعی نیست.'
+            if data['status']=='INSUFFICIENT': note+=' منابع فرضی برای هدف کافی نیستند.'
             if data['status']=='UNDEFINED': note+=' نتیجه تقسیم بر صفر تعریف‌نشده است.'
             if data.get('allocation'):
                 a=data['allocation']; money=lambda k:_format_data(data,'result_rial',a[k])
                 note+=' طرح فرضی تخصیص، نه مجوز یا اجرای انتقال. هدف: '+money('target_rial')+'؛ تخصیص: '+money('total_allocated_rial')+'؛ کسری: '+money('shortfall_rial')+'؛ کارمزد فرضی کل: '+money('total_fee_rial')+'. فرض کارمزد هر منبع: '+money('fee_per_source_rial')+'؛ ذخیره هر منبع: '+money('reserve_per_source_rial')+'؛ سقف هر منبع: '+money('max_per_source_rial')+'؛ حداکثر منابع: '+_format('count',a['max_sources'])+'.'
             if note not in notes: notes.append(note)
             continue
-        if data.get('source')!=QUERY_SOURCE: continue
+        if data.get('source')!=QUERY_SOURCE:
+            if data['entity']=='transactions' and not data['coverage']['complete']:
+                note='نمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست. بازه داده (میلادی UTC): '+data['coverage']['from']+' تا '+data['coverage']['to']+'.'
+                if note not in notes: notes.append(note)
+            continue
         page=data['page']; c=data['coverage']
         note='تاریخ داده آزمایشی (میلادی UTC): '+data['as_of']+'.'
         if data['entity']=='transactions':
@@ -402,11 +521,14 @@ def render_response(text, observations, context, run, *, banking_enabled):
         if page['offset'] or page['has_more']:
             note+=' این صفحه شامل '+_format('count',data['count'])+' از '+_format('count',page['total_matches'])+' رکورد منطبق در داده‌های در دسترس است.'
         if note not in notes: notes.append(note)
-    if notes: content=content.rstrip()+'\n\n'+'\n'.join(notes)
+    if notes:
+        content=content.rstrip()+'\n\n'+'\n'.join(notes)
+        blocks.extend(block('text',content=note) for note in notes)
     # Recheck the fully rendered text for sensitive labels, combined secret
     # patterns and length. Do not feed renderer-owned values through the old
     # ambiguous prose-number parser again.
     error = structural_error(content)
     if error:
         raise ProviderError(error)
-    return RenderedResponse(content, proposal.model_dump(mode='json'), tuple(parents), count, tuple(displayed))
+    if len(blocks)>256: raise ProviderError('RESPONSE_LENGTH_EXCEEDED')
+    return RenderedResponse(content, proposal.model_dump(mode='json'), tuple(parents), count, tuple(displayed),tuple(blocks))
