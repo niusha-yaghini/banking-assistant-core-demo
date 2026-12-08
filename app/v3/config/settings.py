@@ -22,6 +22,7 @@ class V3Settings(BaseModel):
     storage_enabled: bool = False
     agent_enabled: bool = False
     mock_banking_enabled: bool = False
+    financial_workflows_enabled: bool = False
     capture: bool = False
     intelligence_provider: Literal["ollama", "mock"] = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
@@ -58,7 +59,7 @@ class V3Settings(BaseModel):
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
 
-    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "capture", mode="before")
+    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "financial_workflows_enabled", "capture", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):
@@ -117,6 +118,8 @@ class V3Settings(BaseModel):
             raise ValueError("V3 storage requires an explicit PostgreSQL DSN")
         if self.redis_url and not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
             raise ValueError("Invalid Redis DSN")
+        if self.financial_workflows_enabled and not self.mock_banking_enabled:
+            raise ValueError("Financial workflows require MOCK banking")
         if self.mock_banking_enabled and not self.agent_enabled:
             raise ValueError("Mock banking requires the V3 agent")
         if self.agent_enabled and not self.storage_enabled:

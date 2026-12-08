@@ -1,0 +1,64 @@
+"""Trusted MOCK financial ingress; never an LLM tool. JSON only, bounded input."""
+from fastapi import HTTPException, Request, Response
+from pydantic import ValidationError
+from ..interactions.service import _strict_json
+from ..workflows.contracts import Prepare, Revision, Confirm, Cancel
+from .agent_routes import RouteID, NO_STORE
+
+
+def install_financial_routes(router,runtime,service,principal,safe):
+    base='/conversations/{conversation_id}/financial-operations'
+    async def bound(request,response,conversation_id):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        if not runtime.agent.ready or runtime.agent.financial is None:
+            raise HTTPException(503,'MOCK workflow unavailable',headers=NO_STORE)
+        if request.query_params: raise HTTPException(422,'Invalid workflow request',headers=NO_STORE)
+        return context,runtime.agent.financial
+
+    async def parse(request,schema):
+        try:
+            if request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json': raise ValueError()
+            # Same-origin browser actions only. Explicit non-browser clients
+            # still require the existing authenticated strict demo cookie.
+            origin=request.headers.get('origin')
+            if origin is not None and origin!=f'{request.url.scheme}://{request.url.netloc}': raise ValueError()
+            if request.headers.get('sec-fetch-site') not in (None,'same-origin','none'): raise ValueError()
+            data=bytearray()
+            async for part in request.stream():
+                data.extend(part)
+                if len(data)>16000: raise ValueError()
+            return schema.model_validate(_strict_json(data))
+        except (ValueError,ValidationError,RecursionError,UnicodeError):
+            raise HTTPException(422,'Invalid MOCK workflow request',headers=NO_STORE) from None
+
+    @router.get(base)
+    async def list_operations(request:Request,response:Response,conversation_id:RouteID):
+        ctx,workflow=await bound(request,response,conversation_id)
+        return await safe(workflow.list(ctx))
+
+    @router.get(base+'/options')
+    async def options(request:Request,response:Response,conversation_id:RouteID):
+        ctx,workflow=await bound(request,response,conversation_id)
+        return await safe(workflow.options(ctx))
+
+    @router.get(base+'/{operation_id}')
+    async def reconcile(request:Request,response:Response,conversation_id:RouteID,operation_id:RouteID):
+        ctx,workflow=await bound(request,response,conversation_id)
+        return await safe(workflow.get(ctx,operation_id))
+
+    @router.post(base)
+    async def prepare(request:Request,response:Response,conversation_id:RouteID):
+        ctx,workflow=await bound(request,response,conversation_id)
+        body=await parse(request,Prepare)
+        try: return await safe(workflow.prepare(ctx,body))
+        except (ValueError,ValidationError): raise HTTPException(422,'Invalid MOCK operation',headers=NO_STORE) from None
+
+    @router.post(base+'/{operation_id}/{action}')
+    async def change(request:Request,response:Response,conversation_id:RouteID,operation_id:RouteID,action:str):
+        ctx,workflow=await bound(request,response,conversation_id)
+        schemas={'revise':Revision,'confirm':Confirm,'cancel':Cancel}
+        if action not in schemas: raise HTTPException(404,'Not Found',headers=NO_STORE)
+        body=await parse(request,schemas[action])
+        try: return await safe(workflow.change(ctx,operation_id,body,action.upper()))
+        except (ValueError,ValidationError): raise HTTPException(422,'Invalid MOCK operation',headers=NO_STORE) from None

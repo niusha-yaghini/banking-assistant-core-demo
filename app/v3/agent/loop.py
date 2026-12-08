@@ -20,7 +20,7 @@ from .tool_validation import repair_feedback
 from .graph import ExecutionTrace
 
 
-async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False):
+async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False, allow_financial=False):
     run_started=monotonic()
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
@@ -37,6 +37,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         system_extra += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
         system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
+    financial_prompt=''
+    if allow_financial and settings.financial_workflows_enabled:
+        from ..workflows.service import PROMPT
+        from ..workflows.domain import PERMISSION
+        if PERMISSION.issubset(context.permissions):
+            financial_prompt=PROMPT
+            system_extra=system_extra.removesuffix(hint)+PROMPT+hint if hint and system_extra.endswith(hint) else system_extra+PROMPT
     interaction_prompt=''
     if allow_interactions:
         from ..interactions.service import PROMPT
@@ -57,6 +64,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 system_extra=system_extra.removesuffix(hint)
             elif interaction_prompt and interaction_prompt in system_extra:
                 system_extra=system_extra.replace(interaction_prompt,'',1)
+            elif financial_prompt and financial_prompt in system_extra:
+                system_extra=system_extra.replace(financial_prompt,'',1)
             else: raise
     original_system=messages[0]['content'].removesuffix(directory) if directory else messages[0]['content']
     trace=ExecutionTrace(record)
@@ -95,6 +104,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 elif interaction_prompt and interaction_prompt in original_system:
                     original_system=original_system.replace(interaction_prompt,'',1)
                     system_extra=system_extra.replace(interaction_prompt,'',1)
+                elif financial_prompt and financial_prompt in original_system:
+                    original_system=original_system.replace(financial_prompt,'',1)
+                    system_extra=system_extra.replace(financial_prompt,'',1)
                 else: raise
                 messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
                 current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
@@ -105,7 +117,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':PROMPT_VERSION,'tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m11-v1-financial-workflows' if allow_financial else PROMPT_VERSION,'tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -142,8 +154,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         if not reply.calls:
             try:
                 from ..interactions.service import proposal, NOTICE, historical_text
-                interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run)
-                if interaction is not None:
+                from ..workflows.service import parse_proposal, NOTICE as FINANCIAL_NOTICE
+                financial=parse_proposal(reply.content,allowed=bool(financial_prompt and financial_prompt in original_system),context=context,run=run,observations=executor.observations)
+                interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run) if financial is None else None
+                if financial is not None:
+                    from ..responses.binding import RenderedResponse
+                    from ..contracts import TextBlock
+                    rendered=RenderedResponse(FINANCIAL_NOTICE,blocks=(TextBlock(content=FINANCIAL_NOTICE),),financial_plan=financial)
+                elif interaction is not None:
                     from ..responses.binding import RenderedResponse
                     from ..contracts import TextBlock
                     rendered=RenderedResponse(historical_text(interaction),blocks=(TextBlock(content=NOTICE),interaction))
@@ -167,14 +185,15 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
             payload={'node_id':'response','node_type':'RESPONSE','name':'response',
                 'parents':[inference,*rendered.observation_nodes],'status':'PENDING',
-                'stop_reason':'PENDING_INTERACTION' if rendered.interaction_refs else 'FINAL_RESPONSE_ACCEPTED','tool_proposals_consumed':count,'reuse_count':reuse_count,
+                'stop_reason':'FINANCIAL_PREPARATION' if rendered.financial_plan is not None else 'PENDING_INTERACTION' if rendered.interaction_refs else 'FINAL_RESPONSE_ACCEPTED','tool_proposals_consumed':count,'reuse_count':reuse_count,
                 'agent_elapsed_ms':int((monotonic()-run_started)*1000)}
             if rendered.proposal is not None:
                 payload.update(data_parents=list(rendered.observation_nodes),response_mode=rendered.mode,
                                binding_count=rendered.binding_count,component_count=len(rendered.blocks),component_version=1)
             if rendered.interaction_refs: payload.update(interaction_count=len(rendered.interaction_refs),response_mode='INTERACTION',component_count=len(rendered.blocks),component_version=1)
+            if rendered.financial_plan is not None: payload.update(response_mode="FINANCIAL_PROPOSAL")
             await trace.emit('RESPONSE_VALIDATED',payload)
-            if memory is not None: memory.accept(rendered,executor.observations,commit_proposals=not rendered.interaction_refs)
+            if memory is not None and rendered.financial_plan is None: memory.accept(rendered,executor.observations,commit_proposals=not rendered.interaction_refs)
             return rendered if return_rendered else rendered.content
         if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
             if settings.capture:

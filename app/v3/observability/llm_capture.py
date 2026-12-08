@@ -45,6 +45,9 @@ def output_capture(reply, *, error=None, validated_calls=(), rendered=None, diag
     elif error:
         content='[REDACTED_REJECTED_RESPONSE]' if reply.content else ''
         if reply.content: content_status='REDACTED_REJECTED_RESPONSE'
+    elif rendered is not None and rendered.financial_plan is not None:
+        content=rendered.content
+        content_status='VALIDATED_FINANCIAL_PROPOSAL'
     elif rendered is not None and rendered.interaction_refs:
         content=rendered.content
         content_status='VALIDATED_INTERACTION'

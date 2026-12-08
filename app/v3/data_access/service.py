@@ -82,9 +82,13 @@ class SemanticBankingService:
         if limit>self.max_limit: raise ValueError('Page size exceeds policy')
         spec=CATALOG[args.entity]
         fields=list(args.fields or spec.fields)
-        snapshot=await self.reader.snapshot(context)
+        snapshot_with_metadata=getattr(self.reader,'snapshot_with_metadata',None)
+        if callable(snapshot_with_metadata):
+            snapshot,metadata=await snapshot_with_metadata(context)
+        else:
+            snapshot,metadata=await self.reader.snapshot(context),{}
         authorize(context)
-        day,rows=semantic_view(snapshot,context.customer_id)
+        day,rows=semantic_view(snapshot,context.customer_id,metadata=metadata)
         # Validate all identifier operands independently, even under OR/NE or
         # branches that would otherwise short-circuit. No existence oracle.
         for p in preds:
@@ -123,7 +127,7 @@ class SemanticBankingService:
         order=[(s.field,s.direction) for s in args.sort] or list(spec.default_sort)
         for field,direction in reversed(order): joined.sort(key=lambda r:r[field],reverse=direction=='DESC')
         authorize(context)
-        return args,day,joined,fields,order,coverage,snapshot,limit
+        return args,day,joined,fields,order,coverage,{"snapshot":snapshot,"metadata":metadata},limit
 
     async def analysis_rows(self,context: SecurityContext,args: QueryArguments):
         """Full bounded matched set before projection and pagination. Never use a page as the whole set."""

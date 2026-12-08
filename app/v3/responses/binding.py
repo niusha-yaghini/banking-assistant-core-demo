@@ -89,6 +89,7 @@ class RenderedResponse:
     displayed_rows: tuple[DisplayedRows, ...] = ()
     blocks: tuple[ResponseBlock, ...] = ()
     fallback: bool = False
+    financial_plan: object | None = None
 
     @property
     def interaction_refs(self):
@@ -101,6 +102,8 @@ class RenderedResponse:
 
     @property
     def mode(self):
+        if self.financial_plan is not None:
+            return 'FINANCIAL_PROPOSAL'
         if self.fallback:
             return 'VERIFIED_EVIDENCE_FALLBACK'
         if self.interaction_refs:

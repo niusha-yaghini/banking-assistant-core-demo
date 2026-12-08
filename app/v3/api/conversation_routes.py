@@ -154,4 +154,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         if runtime.agent.bank is not None:
             from .banking_routes import install_banking_routes
             install_banking_routes(router, runtime, service, principal, safe)
+            if runtime.agent.financial is not None:
+                from .financial_routes import install_financial_routes
+                install_financial_routes(router,runtime,service,principal,safe)
     app.include_router(router)

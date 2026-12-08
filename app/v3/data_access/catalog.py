@@ -120,20 +120,20 @@ CATALOG = MappingProxyType({
         {'loan': Relation('loans','loan_id','loan_id')}, (('due_date','ASC'),)),
     'recipients': entity('Synthetic saved recipient aliases, no actual identity or credentials', 'recipient_id', {
         'recipient_id': id_field('گیرنده','recipients'), 'alias': ALIAS}),
-    'destinations': entity('Synthetic saved destinations, masked and read-only', 'destination_id', {
+    'destinations': entity('Synthetic saved destinations; read-only query', 'destination_id', {
         'destination_id': id_field('مقصد','destinations'), 'recipient_id': id_field('گیرنده','recipients'),
         'alias': ALIAS, 'masked_reference': MASK,
         'kind': enum('نوع','Mock destination kind; not an actual bank identifier','SYNTHETIC_ACCOUNT','SYNTHETIC_CARD')},
         {'recipient': Relation('recipients','recipient_id','recipient_id')}),
-    'transfer_methods': entity('Illustrative method catalog only; execution unavailable', 'method_id', {
+    'transfer_methods': entity('Synthetic method catalog; separate trusted execution', 'method_id', {
         'method_id': id_field('روش','transfer_methods'), 'alias': ALIAS,
-        'execution_enabled': FieldSpec('boolean','اجرای فعال','False in Stage A read-only adapter')}),
-    'banking_policies': entity('Read-only mock runtime policy metadata, not real bank rules', 'policy_id', {
+        'execution_enabled': FieldSpec('boolean','اجرای فعال','True only for supported MOCK workflow')}),
+    'banking_policies': entity('Mock runtime policy metadata, not real bank rules', 'policy_id', {
         'policy_id': id_field('سیاست','banking_policies'), 'alias': ALIAS,
         'description': text('توضیح','Informational mock policy description')}),
-    'payment_records': entity('Synthetic history derived from paid installments; not a live payment receipt', 'payment_id', {
+    'payment_records': entity('Synthetic paid installment history; not a trusted receipt', 'payment_id', {
         'payment_id': id_field('پرداخت','payment_records'), 'installment_id': id_field('قسط','installments'),
-        **amounts('amount','مبلغ','Amount of the seed paid installment'),
+        **amounts('amount','مبلغ','Amount of the paid installment'),
         'paid_date': FieldSpec('date','تاریخ پرداخت میلادی','Illustrative historical payment date in MOCK'),
         'status': enum('وضعیت','Historical mock payment status','PAID')},
         {'installment': Relation('installments','installment_id','installment_id')}, (('paid_date','DESC'),)),

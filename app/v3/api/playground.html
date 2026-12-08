@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Niusha V3 Playground</title>
-  <link rel="stylesheet" href="/static/v3/playground.css?v=m10-interactions1">
-  <script src="/static/v3/execution-graph.js?v=m10-interactions1" defer></script>
-  <script src="/static/v3/playground.js?v=m10-interactions1" defer></script>
+  <link rel="stylesheet" href="/static/v3/playground.css?v=m11-financial1">
+  <script src="/static/v3/execution-graph.js?v=m11-financial1" defer></script>
+  <script src="/static/v3/playground.js?v=m11-financial1" defer></script>
 </head>
 <body>
   <header class="topbar" dir="ltr">
@@ -132,6 +132,14 @@
           <button id="v3-delete-chat" class="danger-action" type="button" disabled>Delete selected chat</button>
         </div>
       </details>
+      <details id="v3-financial-panel" hidden>
+        <summary>عملیات مالی آزمایشی</summary>
+        <p class="muted">فقط Mock؛ هیچ پول واقعی جابه‌جا نمی‌شود. تأیید فقط از همین پنل و با پیش‌نمایش معتبر انجام می‌شود.</p>
+        <div class="interaction-actions"><button type="button" id="v3-financial-refresh">بازیابی وضعیت</button><button type="button" id="v3-financial-new">عملیات جدید</button></div>
+        <p id="v3-financial-status" role="status"></p>
+        <div id="v3-financial-list"></div>
+        <div id="v3-financial-detail"></div>
+      </details>
       <details>
         <summary>Mock Banking Data</summary>
         <p id="v3-mock-status" role="status">Select a conversation to view the independent synthetic dataset.</p>
@@ -163,6 +171,6 @@
     <header class="graph-dialog-header"><strong>Execution Graph</strong><button id="v3-graph-close" type="button">Close</button></header>
     <div id="v3-graph-dialog-body"></div>
   </dialog>
-  <footer dir="ltr">Development Playground · Synthetic data only · No financial execution</footer>
+  <footer dir="ltr">Development Playground · Synthetic data only · No real financial execution</footer>
 </body>
 </html>

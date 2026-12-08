@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def now():
@@ -79,11 +79,13 @@ class PostgresRepository:
             versions=row["versions"]
             # Existing M02/M03 schemas remain usable when banking is disabled;
             # M04 banking requires the additive v2 migration.
-            if versions not in ([1], [1,2]) or (self.settings.mock_banking_enabled and versions != [1,2]):
+            if versions not in ([1], [1,2], [1,2,3]) or (self.settings.mock_banking_enabled and versions == [1]) or (self.settings.financial_workflows_enabled and versions != [1,2,3]):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
             required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
-            if versions==[1,2]:
+            if versions in ([1,2],[1,2,3]):
                 required += ("mock_bank_snapshots",)
+            if versions==[1,2,3]:
+                required += ("financial_operations", "financial_events")
             relations = await (await conn.execute(
                 "SELECT count(*) AS present FROM unnest(%s::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
                 (["niusha_v3." + name for name in required],))).fetchone()
@@ -434,7 +436,7 @@ class PostgresRepository:
 
     async def transition_run(self, context, run_id, *, expected_run_version,
                              expected_state_version, status, assistant_content=None,
-                             termination_reason=None, memory=None, assistant_response=None):
+                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None):
         """Persist the run transition, accepted response snapshot and state together.
 
         M03 uses these primitives; actual scheduling and inference are not here.
@@ -500,6 +502,20 @@ class PostgresRepository:
                         observations=[r['observation'] for r in rows]
                     validate_evidence(current,run,memory,observations)
                 memory_update = {'memory':memory, 'open_task_refs':memory.open_refs}
+            from ..contracts import FinancialBlock
+            if assistant_response is not None and any(isinstance(b,FinancialBlock) for b in assistant_response.blocks):
+                raise ValueError('Financial blocks must be issued by backend preparation')
+            if financial_plan is not None:
+                from ..workflows.service import FinancialWorkflowService, historical_summary
+                from ..contracts import FinancialBlock, ResponseOrigin
+                if (status!=RunStatus.COMPLETED or assistant_response is None or memory is not None
+                        or assistant_response.interaction_refs or assistant_response.binding_refs or termination_reason!='FINANCIAL_PREPARATION'):
+                    raise VersionConflict('INVALID_FINANCIAL_TRANSITION')
+                row=await FinancialWorkflowService(self).prepare_for_run(conn,context,current,run,financial_plan)
+                assistant_content=historical_summary(row)
+                assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
+                    'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
+                checkpoint_ref=row['operation_id']
             pending_refs=assistant_response.interaction_refs if assistant_response is not None else ()
             if pending_refs:
                 if current.pending_interaction_refs or memory is not None or termination_reason!='PENDING_INTERACTION':

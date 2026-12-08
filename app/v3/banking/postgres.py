@@ -1,47 +1,64 @@
-"""Persistent MOCK bank read adapter; immutable version-one seed per demo owner.
+"""Persistent synthetic bank snapshot, with M11 transaction-owned mutations.
 
-The first authorized read initializes a deterministic synthetic snapshot. Later
-reads use its stored snapshot/date. Only this adapter writes the initial seed;
-there are no customer/model-facing financial mutation capabilities.
+The row is locked by financial workflows; read-only callers never mutate existing
+balances. Version 2 seeds remain readable when M11 is disabled.
 """
 from datetime import datetime, timezone
 from ..storage.ports import StorageUnavailable, NotFound
 from .fixtures import authorize, make_snapshot, select_entity
+from .contracts import validate_result
+
+
+async def load_bank(conn,context,*,lock=False):
+    authorize(context)
+    allowed=await (await conn.execute('''SELECT 1 FROM niusha_v3.conversations c
+        JOIN niusha_v3.demo_identities d ON d.customer_id=c.customer_id
+        WHERE c.customer_id=%s AND c.conversation_id=%s AND c.status='ACTIVE' AND d.expires_at>now()''',
+        (context.customer_id,context.conversation_id))).fetchone()
+    if not allowed: raise NotFound('NOT_FOUND')
+    query='SELECT * FROM niusha_v3.mock_bank_snapshots WHERE customer_id=%s'+(' FOR UPDATE' if lock else '')
+    row=await (await conn.execute(query,(context.customer_id,))).fetchone()
+    if row is None:
+        from psycopg.types.json import Jsonb
+        as_of=datetime.now(timezone.utc).date()
+        await conn.execute('''INSERT INTO niusha_v3.mock_bank_snapshots(customer_id,fixture_version,as_of,data)
+            VALUES (%s,1,%s,%s) ON CONFLICT(customer_id) DO NOTHING''',(context.customer_id,as_of,Jsonb(make_snapshot(context,as_of))))
+        row=await (await conn.execute(query,(context.customer_id,))).fetchone()
+    authorize(context)
+    try:
+        if not row or row['fixture_version']!=1: raise ValueError('Invalid fixture')
+        seed=make_snapshot(context,row['as_of'])
+        if row.get('bank_revision',0)==0:
+            if row['data']!=seed or row.get('workflow_data',{}): raise ValueError('Invalid seed')
+        else:
+            from ..data_access.fixture_view import semantic_view
+            data=row['data']; metadata=row['workflow_data']
+            semantic_view(data,context.customer_id,metadata=metadata)
+            # Identity, labels, links, original installment amounts, due dates,
+            # and customer/cards are immutable within one generation.
+            for entity,mutable in {'accounts':{'balance_rial','balance_toman'},'loans':{'remaining_debt_rial','remaining_debt_toman'},'installments':{'status'},'cards':set(),'customer':set()}.items():
+                def project(items): return [{k:v for k,v in x.items() if k not in mutable} for x in items]
+                if project(data[entity]['items'])!=project(seed[entity]['items']): raise ValueError('Identity drift')
+            if any(r['date']>data['transactions']['as_of'] for r in data['transactions']['items']): raise ValueError('Invalid transaction date')
+            if not set(metadata.get('payment_dates',{})) <= {r['installment_id'] for r in data['installments']['items'] if r['status']=='PAID'}: raise ValueError('Invalid payment history')
+        return row
+    except (ValueError,KeyError,TypeError,AttributeError):
+        raise StorageUnavailable('MOCK_BANK_SNAPSHOT_INVALID') from None
 
 
 class PostgresBankingReader:
     def __init__(self,repository):
         self.repository=repository
 
-    async def snapshot(self,context):
-        authorize(context)
+    async def snapshot_with_metadata(self,context):
         async with self.repository.connection() as conn:
-            # Recheck both the real demo identity and the active conversation at
-            # the bank boundary, not just at initial HTTP/model admission.
-            allowed=await (await conn.execute('''SELECT 1 FROM niusha_v3.conversations c
-                JOIN niusha_v3.demo_identities d ON d.customer_id=c.customer_id
-                WHERE c.customer_id=%s AND c.conversation_id=%s AND c.status='ACTIVE' AND d.expires_at>now()''',
-                (context.customer_id,context.conversation_id))).fetchone()
-            if not allowed:
-                raise NotFound('NOT_FOUND')
-            row=await (await conn.execute('''SELECT fixture_version,as_of,data FROM niusha_v3.mock_bank_snapshots
-                WHERE customer_id=%s''',(context.customer_id,))).fetchone()
-            if row is None:
-                from psycopg.types.json import Jsonb
-                as_of=datetime.now(timezone.utc).date()
-                data=make_snapshot(context,as_of)
-                # Safe for parallel first reads and separate conversations of
-                # the same owner. No duplicate state and no overwrite/reset.
-                await conn.execute('''INSERT INTO niusha_v3.mock_bank_snapshots(customer_id,fixture_version,as_of,data)
-                    VALUES (%s,1,%s,%s) ON CONFLICT(customer_id) DO NOTHING''',(context.customer_id,as_of,Jsonb(data)))
-                row=await (await conn.execute('''SELECT fixture_version,as_of,data FROM niusha_v3.mock_bank_snapshots
-                    WHERE customer_id=%s''',(context.customer_id,))).fetchone()
-            authorize(context)
-            # M04 seed is immutable by design. Reject corrupt/foreign or
-            # incompatible payloads rather than regenerating over stored data.
-            if not row or row['fixture_version']!=1 or row['data']!=make_snapshot(context,row['as_of']):
-                raise StorageUnavailable('MOCK_BANK_SNAPSHOT_INVALID')
-            return row['data']
+            row=await load_bank(conn,context)
+            return row['data'],{**row.get('workflow_data',{}),
+                'financial_enabled':bool(getattr(self.repository.settings,'financial_workflows_enabled',False)),
+                'generation':row.get('generation',1),'bank_revision':row.get('bank_revision',0)}
+
+    async def snapshot(self,context):
+        return (await self.snapshot_with_metadata(context))[0]
 
     async def read(self,context,entity,*,account_id=None,loan_id=None):
         return select_entity(context,await self.snapshot(context),entity,account_id=account_id,loan_id=loan_id)

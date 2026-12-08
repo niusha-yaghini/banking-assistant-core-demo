@@ -17,8 +17,11 @@ def subtract_months(day: date, months: int) -> date:
     return date(year,month+1,min(day.day,monthrange(year,month+1)[1]))
 
 
-def semantic_view(snapshot, customer_id):
+def semantic_view(snapshot, customer_id, *, metadata=None):
     try:
+        metadata = metadata or {}
+        if not isinstance(metadata,dict) or set(metadata)-{'destinations','payment_dates','transaction_categories','financial_enabled','generation','bank_revision'}:
+            raise ValueError('Invalid workflow metadata')
         data={e:validate_result(e,r) for e,r in snapshot.items()}
         if set(data)!={'customer','accounts','cards','transactions','loans','installments'}:
             raise ValueError('Snapshot entities')
@@ -37,8 +40,14 @@ def semantic_view(snapshot, customer_id):
             **{f'{kind}_balance_{unit}':a['balance_'+unit] for kind in ('ledger','available') for unit in ('rial','toman')}}
             for a in rows['accounts']]
         categories={'CREDIT':('SALARY','DEPOSIT','TRANSFER'),'DEBIT':('PURCHASE','BILL','TRANSFER')}
+        actual_categories=metadata.get('transaction_categories',{})
+        if not isinstance(actual_categories,dict) or not set(actual_categories)<={r['transaction_id'] for r in rows['transactions']}:
+            raise ValueError('Invalid transaction category metadata')
         for i,r in enumerate(rows['transactions']):
-            r['category']=categories[r['direction']][i%3]
+            suffix=r['transaction_id'].rsplit('-',1)[-1]
+            # Preserve original seed category even after actual MOCK entries are prepended.
+            seed_index=ord(suffix)-ord('a') if len(suffix)==1 and 'a'<=suffix<='l' else i
+            r['category']=actual_categories.get(r['transaction_id'],categories[r['direction']][seed_index%3])
         # Fill older days of the approved three-calendar-month window. The
         # first twelve rows, amounts, dates and IDs remain exactly M04 data.
         oldest=min((date.fromisoformat(r['date']) for r in rows['transactions']),default=day)
@@ -56,12 +65,20 @@ def semantic_view(snapshot, customer_id):
         rows['destinations']=[{'destination_id':ref('destination',f'sample-{i}'),'recipient_id':r['recipient_id'],
             'alias':'مقصد آزمایشی '+('الف' if i==0 else 'ب'),'kind':('SYNTHETIC_ACCOUNT' if i==0 else 'SYNTHETIC_CARD'),
             'masked_reference':f'SYN-****-{i+11:02d}'} for i,r in enumerate(rows['recipients'])]
-        rows['transfer_methods']=[{'method_id':ref('method',k),'alias':a,'execution_enabled':False}
+        registered=metadata.get('destinations',[])
+        if not isinstance(registered,list) or len(registered)>100: raise ValueError('Destination budget')
+        for item in registered:
+            if (not isinstance(item,dict) or not item['destination_id'].startswith(f'destination-{prefix}-reg-')
+                    or not item['recipient_id'].startswith(f'recipient-{prefix}-reg-')): raise ValueError('Foreign destination')
+            rows['destinations'].append(dict(item))
+            rows['recipients'].append({'recipient_id':item['recipient_id'],'alias':item['alias']})
+        enabled=metadata.get('financial_enabled',False)
+        rows['transfer_methods']=[{'method_id':ref('method',k),'alias':a,'execution_enabled':bool(enabled and k=='internal')}
             for k,a in [('internal','انتقال داخلی'),('card','کارت به کارت'),('interbank','انتقال بین بانکی')]]
         rows['banking_policies']=[{'policy_id':ref('policy','read-only'),'alias':'سیاست محیط آزمایشی',
-            'description':'فقط استعلام داده ساختگی مجاز است؛ عملیات مالی فعال نیست.'}]
+            'description':('فقط عملیات ساختگی با تأیید صریح و اعتبارسنجی مستقل مجاز است.' if enabled else 'فقط استعلام داده ساختگی مجاز است؛ عملیات مالی فعال نیست.')}]
         rows['payment_records']=[{'payment_id':ref('payment',f'paid-{i}'),'installment_id':r['installment_id'],
-            'amount_rial':r['amount_rial'],'amount_toman':r['amount_toman'],'paid_date':r['due_date'],'status':'PAID'}
+            'amount_rial':r['amount_rial'],'amount_toman':r['amount_toman'],'paid_date':metadata.get('payment_dates',{}).get(r['installment_id'],r['due_date']),'status':'PAID'}
             for i,r in enumerate(rows['installments']) if r['status']=='PAID']
         for name,spec in CATALOG.items():
             records=rows[name]

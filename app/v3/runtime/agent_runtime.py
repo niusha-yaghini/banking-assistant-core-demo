@@ -8,7 +8,7 @@ from ..contracts import ExecutionEvent, RunStatus, Response, ResponseOrigin
 from ..storage.ports import VersionConflict, StorageUnavailable
 from ..intelligence.provider import OllamaProvider, MockProvider, ProviderError
 from ..agent.loop import execute
-from ..agent.registry import banking_registry
+from ..agent.registry import banking_registry, CapabilityRegistry
 from ..agent.capabilities import initial_capabilities
 from ..banking.postgres import PostgresBankingReader
 from ..data_access.service import SemanticBankingService
@@ -27,7 +27,11 @@ class AgentRuntime:
         self.bank = (bank if bank is not None else PostgresBankingReader(repository)) if settings.mock_banking_enabled else None
         self.semantic = SemanticBankingService(self.bank, settings=settings) if self.bank is not None else None
         self.computation = ComputationService(self.semantic) if self.semantic is not None else None
+        from ..workflows.service import FinancialWorkflowService
+        self.financial = FinancialWorkflowService(repository) if settings.financial_workflows_enabled and isinstance(self.bank,PostgresBankingReader) else None
         self.capabilities = banking_registry(self.bank, service=self.semantic,computation=self.computation) if self.bank else initial_capabilities()
+        if self.financial is not None:
+            self.capabilities=CapabilityRegistry([*self.capabilities.values(),self.financial.directory_capability()])
         self.slots = asyncio.Semaphore(settings.max_concurrent_inferences)
         self.admission = asyncio.Lock()
         self.tasks = {}
@@ -123,12 +127,20 @@ class AgentRuntime:
             memory = MemorySession(context,run,await self.repo.state(context))
             async def process():
                 history = await self.repo.messages(context, 100)
+                # The agent has no execution/confirmation permission, even when
+                # a trusted HTTP principal can confirm a synthetic operation.
+                agent_context=context.model_copy(update={'permissions':context.permissions-{'mock_banking.confirm','mock_banking.reset'}})
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True)
+                    lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None)
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
             response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
                 created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
             changes = {'memory':memory.accepted} if memory.accepted is not None else {}
+            if rendered.financial_plan is not None:
+                if self.financial is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+                await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content,
+                    assistant_response=response, termination_reason='FINANCIAL_PREPARATION', financial_plan=rendered.financial_plan)
+                return
             await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
             await self._transition(context, run, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
@@ -138,7 +150,7 @@ class AgentRuntime:
                 str(exc) if isinstance(exc, ProviderError) and str(exc) in {
                     'INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS',
                     'PROVIDER_UNAVAILABLE_OR_INVALID','CONTEXT_BUDGET','UNSAFE_OR_EMPTY_RESPONSE','EMPTY_RESPONSE','SENSITIVE_CONTENT_DETECTED','UNVERIFIED_NUMERIC_VALUE','RESPONSE_LENGTH_EXCEEDED','INVALID_RESPONSE_FORMAT','INVALID_RESPONSE_BINDING','RESPONSE_REPAIR_FAILED',
-                    'COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE','TOOL_BUDGET','REPEATED_TOOL_CALL','REDUNDANT_CAPABILITY_CALL','INVALID_REFERENCE','ACCESS_DENIED','TOOL_TIMEOUT','INVALID_TOOL_RESULT','TOOL_RESULT_BUDGET','TOOL_FAILED','STORAGE_UNAVAILABLE','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH'} else 'RUN_FAILED')
+                    'COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE','TOOL_BUDGET','REPEATED_TOOL_CALL','REDUNDANT_CAPABILITY_CALL','INVALID_REFERENCE','ACCESS_DENIED','TOOL_TIMEOUT','INVALID_TOOL_RESULT','TOOL_RESULT_BUDGET','TOOL_FAILED','STORAGE_UNAVAILABLE','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH','INVALID_FINANCIAL_PROPOSAL'} else 'RUN_FAILED')
             # Never include exception content or raw model output in diagnostics.
             await self._transition(context, run, RunStatus.FAILED, termination_reason=reason)
         finally:

@@ -43,7 +43,7 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
             redis_status = await runtime.storage.cache.health() if ready else "disabled"
             response.status_code = 200 if persistence else 503
             if runtime.agent:
-                return AgentHealth(milestone="M10", interaction_available=persistence and runtime.agent.ready, response_engine_available=persistence and runtime.agent.ready, context_profile=runtime.settings.context_profile, tool_catalog_mode=runtime.settings.tool_catalog_mode, memory_available=persistence and runtime.agent.ready,
+                return AgentHealth(milestone="M11" if runtime.settings.financial_workflows_enabled else "M10", financial_workflows_available=persistence and runtime.agent.ready and runtime.agent.financial is not None, interaction_available=persistence and runtime.agent.ready, response_engine_available=persistence and runtime.agent.ready, context_profile=runtime.settings.context_profile, tool_catalog_mode=runtime.settings.tool_catalog_mode, memory_available=persistence and runtime.agent.ready,
                     computation_available=persistence and runtime.agent.ready and runtime.agent.computation is not None,
                     semantic_query_available=persistence and runtime.agent.ready and runtime.agent.semantic is not None, status=status if persistence or not ready else FoundationStatus.STORAGE_UNAVAILABLE,
                     ready=persistence, environment=runtime.settings.environment, persistence_available=persistence,

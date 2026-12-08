@@ -158,6 +158,7 @@ class OperationStatus(StrEnum):
     CANCELLED = "CANCELLED"
     UNKNOWN = "UNKNOWN"
     EXPIRED = "EXPIRED"
+    INVALIDATED = "INVALIDATED"
 
 
 class Operation(ScopedContract):
@@ -620,7 +621,24 @@ class InteractionBlock(Contract):
         return self
 
 
-ResponseBlock = Annotated[TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock | InteractionBlock,
+class FinancialBlock(Contract):
+    """Historical backend-issued operation pointer; never contains a challenge."""
+    type: Literal['operation_summary','receipt','execution_status'] = 'operation_summary'
+    operation_id: Identifier
+    revision: NonNegativeInt
+    status: Literal['WAITING_INPUT','AWAITING_CONFIRMATION','SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED']
+    # Snapshot is backend-rendered, not an executable callback or live grant.
+    content: Annotated[Text, Field(max_length=2000)]
+    synthetic: Literal[True] = True
+
+    @model_validator(mode='after')
+    def lifecycle(self):
+        if (self.type=='receipt') != (self.status=='SUCCEEDED') or (self.type=='operation_summary') != (self.status in ('WAITING_INPUT','AWAITING_CONFIRMATION')):
+            raise ValueError('Financial block status mismatch')
+        return self
+
+
+ResponseBlock = Annotated[TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock | InteractionBlock | FinancialBlock,
                           Field(discriminator="type")]
 
 
@@ -644,6 +662,9 @@ class Response(ScopedContract):
                 or any(b.expires_at <= self.created_at for b in interactions)
                 or (interactions and self.binding_refs)):
             raise ValueError("Invalid interaction binding")
+        financial=tuple(b for b in self.blocks if isinstance(b,FinancialBlock))
+        if len(financial)>1 or (financial and (interactions or self.binding_refs or self.origin not in (ResponseOrigin.WORKFLOW,ResponseOrigin.BACKEND))):
+            raise ValueError("Invalid financial snapshot")
         from .security.synthetic_text import structural_error
         # Defense in depth for stored backend components, even when reconstructed
         # from history. Binding validation and units remain the renderer's job.
@@ -651,7 +672,7 @@ class Response(ScopedContract):
         for block in self.blocks:
             if isinstance(block,InteractionBlock):
                 visible.extend((block.prompt, *(o.label for o in block.options), *(f.label for f in block.fields)))
-            elif isinstance(block,TextBlock): visible.append(block.content)
+            elif isinstance(block,(TextBlock,FinancialBlock)): visible.append(block.content)
             elif isinstance(block,(MetricBlock,ProgressBlock)): visible.extend((block.label,block.value))
             elif isinstance(block,CollectionBlock):
                 visible.extend(block.headers)

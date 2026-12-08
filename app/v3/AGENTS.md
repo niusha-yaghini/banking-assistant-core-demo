@@ -165,3 +165,17 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
 - M10 proposals precede banking reads. Do not replace bound banking evidence
   with unbound option labels; evidence-bound financial selection/confirmation
   remains outside this stage. Keep M09 financial response validation intact.
+
+## M11 synthetic financial workflow boundary
+- Opt-in MOCK only, PostgreSQL schema v3. Agents propose plans or sparse draft
+  revisions; the independent trusted UI confirmation endpoint alone may execute.
+  Text, model output, an interaction option or an observation is never approval.
+- Lock conversation then owner snapshot; revalidate scoped identifiers, exact
+  amount/unit, policy, expiry, revision, state version and dataset generation.
+  Bind the challenge to the exact quote. No implicit requote or confirmation.
+- Update synthetic balances, ledger/event, receipt and terminal history in one
+  transaction. Deduplicate event IDs with request digests; recover unknown results
+  by scoped read, never automatic execution retry. Preserve historical receipts
+  across reset. Do not expose challenges in traces or historical snapshots.
+- No real payment rail, credential capture, real OTP, external destination data,
+  batch/conditional operations, or V2 changes. A mock button is not bank auth.
