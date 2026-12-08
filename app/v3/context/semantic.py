@@ -1,7 +1,7 @@
 """M05 inline semantic previews; full observations remain immutable and scoped."""
 import json
 from .initial import context_bytes
-from ..data_access.catalog import QUERY_SOURCE
+from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE
 
 
 def compact_catalog(data):
@@ -22,9 +22,12 @@ def compact_catalog(data):
 def model_data(data,settings):
     source=data.get('source')
     if source=='semantic-catalog-v1': return compact_catalog(data)
-    if source!=QUERY_SOURCE: return data
+    if source not in (QUERY_SOURCE,COMPUTE_SOURCE): return data
     preview=data['items'][:settings.query_inline_rows]
-    return {**data,'items':preview,'inline_count':len(preview),
+    # Exact ratio fractions stay in authoritative observations; the model sees
+    # presentation values and references, never has to do rational arithmetic.
+    visible={k:v for k,v in data.items() if k!='exact_ratios'}
+    return {**visible,'items':preview,'inline_count':len(preview),
             'page_rows_omitted':len(data['items'])-len(preview)}
 
 
@@ -38,9 +41,9 @@ def fit_previews(messages,tools,limit):
     if context_bytes(messages,tools)<=limit: return 0
     candidates=[]
     for message in messages:
-        if message.get('role')!='tool' or message.get('tool_name')!='query_banking': continue
+        if message.get('role')!='tool' or message.get('tool_name') not in ('query_banking','compute_banking','compute_values'): continue
         envelope=json.loads(message['content']); data=envelope.get('data',{})
-        if data.get('source')==QUERY_SOURCE and 'inline_count' in data:
+        if data.get('source') in (QUERY_SOURCE,COMPUTE_SOURCE) and 'inline_count' in data:
             candidates.append((message,envelope))
     trimmed=0
     for i,(message,envelope) in enumerate(candidates):

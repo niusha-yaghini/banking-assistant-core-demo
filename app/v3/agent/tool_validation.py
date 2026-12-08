@@ -22,6 +22,11 @@ class ToolArgumentError(ProviderError):
         # explicit allowlist to stable codes, never serialize exception text.
         reasons = {
             'Invalid include': 'INVALID_INCLUDE',
+            'Invalid computation unit': 'INVALID_COMPUTATION_UNIT',
+            'Analysis cannot aggregate a page; omit limit/cursor': 'ANALYSIS_PAGE_NOT_ALLOWED',
+            'Numeric field required': 'NUMERIC_FIELD_REQUIRED',
+            'Metric must be a numeric base-entity field': 'INVALID_METRIC_FIELD',
+            'RATIO requires other_field': 'RATIO_FIELD_REQUIRED',
             'Period is only for transactions': 'PERIOD_NOT_SUPPORTED',
             'Unknown query field': 'UNKNOWN_QUERY_FIELD',
             'Duplicate fields': 'DUPLICATE_FIELDS',
@@ -59,7 +64,9 @@ def repair_feedback(name, details):
             '{"field":"balance_toman","op":"GT","value":1000000}. '
             'For combined filters use {"op":"AND","children":[...]} or OR. '
             'Do not quote the object, omit a requested filter, or copy example amounts unless requested.'
-            if name == 'query_banking' else '')
+            if name == 'query_banking' else
+            ' compute_banking uses query:{entity,filter,include,period,sort}, operation, field/group_by as appropriate. Omit limit/cursor. For ALLOCATE ground target_rial in allocation_target_phrase exactly from the user; constraints are hypothetical only.' if name=='compute_banking' else
+            ' compute_values needs left observation_id/path and right another reference or exact user phrase/unit; use compatible units.' if name=='compute_values' else '')
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
             'Replan the original user request using the provided tool schemas and existing observations. '
             'Submit a complete corrected batch, not just the failed call. Omit unused optional arguments. '

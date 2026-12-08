@@ -13,7 +13,8 @@ from ..security.synthetic_text import safe_text
 
 CATALOG_VERSION = 1
 QUERY_SOURCE = 'mock-banking-query-v1'
-BANK_DATA_SOURCES = frozenset({'mock-banking-v1', QUERY_SOURCE})
+COMPUTE_SOURCE = 'mock-banking-compute-v1'
+BANK_DATA_SOURCES = frozenset({'mock-banking-v1', QUERY_SOURCE, COMPUTE_SOURCE})
 EntityName = Literal['customer', 'accounts', 'balances', 'cards', 'transactions',
                      'loans', 'installments', 'recipients', 'destinations',
                      'transfer_methods', 'banking_policies', 'payment_records']

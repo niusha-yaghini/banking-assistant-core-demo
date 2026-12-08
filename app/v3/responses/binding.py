@@ -17,8 +17,9 @@ from pydantic import Field, ValidationError, model_validator
 
 from .operands import monetary_operand
 from ..banking.contracts import validate_result
-from ..data_access.catalog import QUERY_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label
+from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label
 from ..data_access.contracts import validate_query_result
+from ..computation.contracts import validate_result as validate_compute_result, METRIC_FIELDS
 from ..banking.fixtures import PERMISSION
 from ..contracts import Contract, ValueReference
 from ..intelligence.provider import ProviderError
@@ -95,11 +96,16 @@ _QUERY_PAGE_FIELDS = {'limit', 'offset', 'total_matches', 'has_more'}
 _QUERY_PERIODS = {'requested', 'accessible', 'effective'}
 
 def row_fields(data):
+    if data.get('source') == COMPUTE_SOURCE:
+        return set(data['fields'])
     if data.get('source') == QUERY_SOURCE:
         return visible_fields(data['entity'], data['fields'])
     return _ROW_FIELDS[data['entity']]
 
 def header(data, field):
+    if data.get('source') == COMPUTE_SOURCE:
+        labels={'result_rial':'نتیجه (ریال)','result_toman':'نتیجه (تومان)','result_count':'نتیجه عددی','result_ratio':'نسبت','result_comparison':'مقایسه','capacity_rial':'ظرفیت (ریال)','fee_rial':'کارمزد فرضی (ریال)'}
+        return labels[field] if field in labels else field_label(data['entity'],field)
     return field_label(data['entity'],field) if data.get('source')==QUERY_SOURCE else _HEADERS[field]
 
 _LABELS = {'ACTIVE': 'فعال', 'PAID': 'پرداخت‌شده', 'OVERDUE': 'معوق',
@@ -180,6 +186,8 @@ def _presentation_parts(parts):
 
 def _value(data, path):
     entity = data['entity']
+    if data.get('source')==COMPUTE_SOURCE and len(path)==1 and path[0]=='input_count':
+        return path[0],data[path[0]]
     if len(path) == 1 and path[0] in ('count', 'as_of'):
         return path[0], data[path[0]]
     if len(path) == 2 and path[0] == 'summary' and entity == 'accounts' and path[1] in _SUMMARY_FIELDS:
@@ -222,6 +230,20 @@ def _format(field, value):
     return value
 
 
+def _format_data(data,field,value):
+    if data.get('source')!=COMPUTE_SOURCE: return _format(field,value)
+    if field=='input_count': return _format('count',value)
+    if field in ('result_rial','result_toman','capacity_rial','fee_rial','result_count','result_ratio'):
+        if value is None and field=='result_ratio': return 'تعریف‌نشده (مخرج صفر)'
+        raw=str(value); whole,sep,frac=raw.partition('.')
+        n=f'{int(whole):,}'.replace(',', '٬')
+        if whole.startswith('-') and int(whole)==0: n='-0'
+        suffix=' ریال' if field.endswith('_rial') else ' تومان' if field.endswith('_toman') else ''
+        return (n+('٫'+frac if sep else '')).translate(_FA_DIGITS)+suffix
+    if field=='result_comparison': return {'LT':'کمتر','EQ':'برابر','GT':'بیشتر'}[value]
+    return _format(field,value)
+
+
 _HEADERS = {'name':'نام','alias':'عنوان','status':'وضعیت','masked_reference':'شناسه ماسک‌شده',
             'date':'تاریخ میلادی','due_date':'سررسید میلادی','direction':'نوع',
             'balance_rial':'موجودی','balance_toman':'موجودی',
@@ -236,7 +258,8 @@ def _collection(data, part, request):
     fields = selection.fields
     allowed = row_fields(data)
     semantic=data.get('source')==QUERY_SOURCE
-    if semantic and (selection.where is not None or selection.sort_by is not None):
+    computed=data.get('source')==COMPUTE_SOURCE
+    if (semantic or computed) and (selection.where is not None or selection.sort_by is not None):
         # Query filtering/sorting precedes pagination. Never silently treat
         # a page-local comparison as a global query result.
         raise _invalid()
@@ -260,12 +283,12 @@ def _collection(data, part, request):
         rows.sort(key=lambda r:r[selection.sort_by], reverse=selection.descending)
     rows = rows[:selection.limit]
     coverage = ('\nنمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
-                if not semantic and data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
-    if semantic and len(rows)<data['count']:
+                if not semantic and not computed and data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
+    if (semantic or computed) and len(rows)<data['count']:
         coverage+='\nتنها بخشی از رکوردهای صفحه نمایش داده شده است.'
     if not rows:
         return '\n' + condition + 'رکوردی مطابق شرایط در داده‌های موجود یافت نشد.' + coverage + '\n'
-    cells = [[_format(f, r[f]) for f in fields] for r in rows]
+    cells = [[_format_data(data,f, r[f]) for f in fields] for r in rows]
     # Reject embedded table delimiters and controls in typed row text.
     if any(any(c in v for c in ('|','\n','\r','\t')) for row in cells for v in row):
         raise _invalid()
@@ -289,6 +312,8 @@ def render_response(text, observations, context, run, *, banking_enabled):
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     proposal = _parse(text)
     if proposal is None:
+        if banking_enabled and any(o.source==COMPUTE_SOURCE for o in observations.values()):
+            raise _invalid()
         error = response_error(text, observations.values() if banking_enabled else ())
         if error:
             raise ProviderError(error)
@@ -319,13 +344,13 @@ def render_response(text, observations, context, run, *, banking_enabled):
                     or obs.created_at < run.created_at or obs.created_at > datetime.now(timezone.utc)):
                 raise _invalid()
             if ref.observation_id not in data_cache:
-                data_cache[ref.observation_id] = (validate_query_result(obs.data) if obs.source==QUERY_SOURCE
-                    else validate_result(obs.data['entity'], obs.data))
+                data_cache[ref.observation_id] = (validate_compute_result(obs.data) if obs.source==COMPUTE_SOURCE else
+                    validate_query_result(obs.data) if obs.source==QUERY_SOURCE else validate_result(obs.data['entity'], obs.data))
             if isinstance(part, CollectionPart):
                 pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request))
             else:
                 field, value = _value(data_cache[ref.observation_id], ref.path)
-                pieces.append(_format(field, value))
+                pieces.append(_format_data(data_cache[ref.observation_id],field,value))
             if obs.producer_node_id not in parents:
                 parents.append(obs.producer_node_id)
             count += 1
@@ -339,6 +364,24 @@ def render_response(text, observations, context, run, *, banking_enabled):
     # the model to disclose that data are historical, partial or paginated.
     notes=[]
     for data in data_cache.values():
+        if data.get('source')==COMPUTE_SOURCE:
+            note='محاسبه روی داده آزمایشی؛ تاریخ قدیمی‌ترین داده (میلادی UTC): '+data['as_of']+'.'
+            if data['operation'] not in ('ADD','SUBTRACT','MULTIPLY','DIVIDE','COMPARE'):
+                note+=' تعداد رکوردهای ورودی: '+_format('count',data['input_count'])+'.'
+            for ev in data['evidence']:
+                if ev['entity']=='transactions':
+                    note+=' محاسبه فقط روی نمونه محدود تراکنش‌هاست، نه صورت‌حساب کامل.'
+                    if ev.get('effective'): note+=' بازه داده: '+ev['effective']['from']+' تا '+ev['effective']['to']+'.'
+                    if ev['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه خارج از دسترسی است.'
+                    if ev['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه خارج از دسترسی است؛ نبود داده معادل صفر واقعی نیست.'
+                if ev['page_partial']: note+=' یکی از ورودی‌ها از صفحه محدود داده آمده است.'
+            if data['rounded']: note+=' گرد کردن نیم به زوج اعمال شده (مبلغ به نزدیک‌ترین ریال و نسبت تا شش رقم اعشار).'
+            if data['status']=='UNDEFINED': note+=' نتیجه تقسیم بر صفر تعریف‌نشده است.'
+            if data.get('allocation'):
+                a=data['allocation']; money=lambda k:_format_data(data,'result_rial',a[k])
+                note+=' طرح فرضی تخصیص، نه مجوز یا اجرای انتقال. هدف: '+money('target_rial')+'؛ تخصیص: '+money('total_allocated_rial')+'؛ کسری: '+money('shortfall_rial')+'؛ کارمزد فرضی کل: '+money('total_fee_rial')+'. فرض کارمزد هر منبع: '+money('fee_per_source_rial')+'؛ ذخیره هر منبع: '+money('reserve_per_source_rial')+'؛ سقف هر منبع: '+money('max_per_source_rial')+'؛ حداکثر منابع: '+_format('count',a['max_sources'])+'.'
+            if note not in notes: notes.append(note)
+            continue
         if data.get('source')!=QUERY_SOURCE: continue
         page=data['page']; c=data['coverage']
         note='تاریخ داده آزمایشی (میلادی UTC): '+data['as_of']+'.'

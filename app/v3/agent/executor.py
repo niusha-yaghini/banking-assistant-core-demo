@@ -68,6 +68,7 @@ class ReadExecutor:
         self.cache={}; self.reused=set(); self.seen=set()
         self.slots=asyncio.Semaphore(settings.max_parallel_read_tools)
         self.timeout=settings.read_tool_timeout_seconds
+        self.compute_timeout=settings.compute_timeout_seconds
 
     def validate(self,cap,raw):
         if cap.effect!='READ_ONLY':
@@ -88,11 +89,13 @@ class ReadExecutor:
             proposed=cap.arguments.model_validate(raw).model_dump(mode='json',by_alias=True,exclude_none=True)
         except ValidationError as exc:
             raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'PROPOSED_ARGUMENTS',changes) from None
-        resolved=resolve(proposed,self.observations,self.context,self.run.run_id,parents)
+        resolved=(cap.reference_adapter(proposed,self.observations,self.context,self.run,parents)
+                  if cap.reference_adapter else resolve(proposed,self.observations,self.context,self.run.run_id,parents))
+        resolved_model=cap.resolved_arguments or cap.arguments
         try:
-            args=cap.arguments.model_validate(resolved)
+            args=resolved_model.model_validate(resolved)
         except ValidationError as exc:
-            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'RESOLVED_ARGUMENTS',changes) from None
+            raise ToolArgumentError(resolved_model.model_json_schema(),exc,'RESOLVED_ARGUMENTS',changes) from None
         normalized=args.model_dump(mode='json',by_alias=True,exclude_none=True)
         if contains_reference(normalized):
             raise ProviderError('INVALID_REFERENCE')
@@ -128,13 +131,13 @@ class ReadExecutor:
                 if key in self.reused: raise ProviderError('REPEATED_TOOL_CALL')
                 self.reused.add(key)
                 deps=list(dict.fromkeys(dependencies+[previous.producer_node_id]))
-                await self.trace.emit('TOOL_REUSED',{'node_id':node,'node_type':'DATA_QUERY','parents':deps,
+                await self.trace.emit('TOOL_REUSED',{'node_id':node,'node_type':cap.node_type,'parents':deps,
                     'data_parents':list(dict.fromkeys(data_parents+[previous.producer_node_id])),
                     'name':cap.name,'status':'REUSED','observation_id':previous.observation_id,
                     'tool_call':self.public_call(call,node,inference_node,ToolCallStatus.REUSED,created,previous),
                     **({'argument_normalization':list(call.normalization)} if call.normalization else {})})
                 return previous,node
-            await self.trace.emit('TOOL_STARTED',{'node_id':node,'node_type':'DATA_QUERY','parents':dependencies,
+            await self.trace.emit('TOOL_STARTED',{'node_id':node,'node_type':cap.node_type,'parents':dependencies,
                 'data_parents':data_parents,'name':cap.name,'tool_version':cap.version,
                 'argument_fields':sorted(call.normalized),'status':'RUNNING',
                 **({'argument_normalization':list(call.normalization)} if call.normalization else {})})
@@ -145,7 +148,7 @@ class ReadExecutor:
                     # external I/O adapters are asynchronous. Never model code.
                     result=cap.execute(self.context,args)
                     return await result if inspect.isawaitable(result) else result
-                result=await asyncio.wait_for(invoke_handler(),self.timeout)
+                result=await asyncio.wait_for(invoke_handler(),self.compute_timeout if cap.node_type=='COMPUTATION' else self.timeout)
                 if cap.result_schema is not None:
                     result=cap.result_schema.model_validate(result).model_dump(mode='json',by_alias=True,exclude_none=True)
                 result=TypeAdapter(JsonObject).validate_python(result)
@@ -156,7 +159,7 @@ class ReadExecutor:
                 cancelled=isinstance(exc,asyncio.CancelledError)
                 code=('ACCESS_DENIED' if isinstance(exc,(AccessDenied,NotFound)) else 'STORAGE_UNAVAILABLE' if isinstance(exc,StorageUnavailable) else 'TOOL_TIMEOUT' if isinstance(exc,TimeoutError)
                       else 'TOOL_CANCELLED' if cancelled else 'INVALID_TOOL_RESULT' if isinstance(exc,ValidationError)
-                      else 'TOOL_RESULT_BUDGET' if isinstance(exc,ProviderError) and str(exc)=='TOOL_RESULT_BUDGET'
+                      else str(exc) if isinstance(exc,ProviderError) and str(exc) in {'TOOL_RESULT_BUDGET','COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE'}
                       else 'TOOL_FAILED')
                 await self.trace.emit('TOOL_CANCELLED' if cancelled else 'TOOL_FAILED',{'node_id':node,
                     'status':'CANCELLED' if cancelled else 'FAILED','error_code':code,

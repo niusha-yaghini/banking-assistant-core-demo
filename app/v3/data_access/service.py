@@ -71,7 +71,7 @@ class SemanticBankingService:
             # Same generic denial for changed query, wrong chat, stale/tampered cursor.
             raise AccessDenied('ACCESS_DENIED') from None
 
-    async def query(self,context: SecurityContext,args: QueryArguments):
+    async def _prepare(self,context: SecurityContext,args: QueryArguments):
         authorize(context)
         # Revalidate at the service boundary even for calls outside the agent.
         args=QueryArguments.model_validate(args.model_dump(mode='json',by_alias=True,exclude_none=True))
@@ -122,6 +122,18 @@ class SemanticBankingService:
         if spec.key: joined.sort(key=lambda r:r[spec.key])
         order=[(s.field,s.direction) for s in args.sort] or list(spec.default_sort)
         for field,direction in reversed(order): joined.sort(key=lambda r:r[field],reverse=direction=='DESC')
+        authorize(context)
+        return args,day,joined,fields,order,coverage,snapshot,limit
+
+    async def analysis_rows(self,context: SecurityContext,args: QueryArguments):
+        """Full bounded matched set before projection and pagination. Never use a page as the whole set."""
+        if args.limit is not None or args.cursor is not None:
+            raise ValueError('Analysis cannot use a page limit or cursor')
+        args,day,joined,fields,order,coverage,_,_=await self._prepare(context,args)
+        return args,day,joined,fields,order,coverage
+
+    async def query(self,context: SecurityContext,args: QueryArguments):
+        args,day,joined,fields,order,coverage,snapshot,limit=await self._prepare(context,args)
         identity=args.model_dump(mode='json',by_alias=True,exclude_none=True,exclude={'cursor','limit','fields','sort'})
         identity.update(fields=fields,limit=limit,sort=order)
         fingerprint=hashlib.sha256(canonical({'scope':context.scope.model_dump(), 'session':context.session_id,

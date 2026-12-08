@@ -33,6 +33,10 @@ class Capability:
     model_schema_adapter: Callable[[dict], dict] | None = None
     argument_normalizer: Callable[[dict, list], dict] | None = None
 
+    resolved_arguments: type[Contract] | None = None
+    reference_adapter: Callable | None = None
+    node_type: Literal['DATA_QUERY','COMPUTATION'] = 'DATA_QUERY'
+
     def native_schema(self):
         def compact(value):
             # Keep validation, defaults, descriptions and property names; drop

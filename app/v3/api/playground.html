@@ -130,8 +130,8 @@
         <div id="v3-mock-data" class="mock-data"></div>
         <details id="v3-semantic-lab" hidden class="semantic-lab">
           <summary>Semantic Query Lab</summary>
-          <p class="muted">Read-only query, no LLM inference. Synthetic data only.</p>
-          <label for="v3-semantic-input">Query JSON</label>
+          <p class="muted">Read-only query or computation, no LLM inference. Synthetic data only.</p>
+          <label for="v3-semantic-input">Query / computation JSON</label>
           <textarea id="v3-semantic-input" rows="8" dir="ltr" spellcheck="false" maxlength="16000">{
   "entity": "transactions",
   "fields": ["date", "direction", "amount_toman"],
@@ -140,6 +140,8 @@
           <div class="trace-actions">
             <button type="button" id="v3-semantic-query" disabled>Run query</button>
             <button type="button" id="v3-semantic-next" disabled>Next page</button>
+            <button type="button" id="v3-compute-run" disabled>Run computation</button>
+            <button type="button" id="v3-compute-example" disabled>Computation example</button>
             <button type="button" id="v3-semantic-catalog" disabled>Describe entity</button>
           </div>
           <p id="v3-semantic-status" role="status" class="muted">Select a conversation.</p>

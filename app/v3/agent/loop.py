@@ -136,7 +136,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                        and iteration<max_iterations and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
                        and callable(getattr(provider,'repair_tools',None)))
                 node=uuid4().hex
-                await trace.emit('TOOL_REJECTED',{'node_id':node,'node_type':'DATA_QUERY','parents':[inference],
+                await trace.emit('TOOL_REJECTED',{'node_id':node,'node_type':catalog[name].node_type if name in catalog else 'DATA_QUERY','parents':[inference],
                     'name':name,'status':'FAILED','error_code':code,'tool_diagnostics':details,'repair_scheduled':retry})
                 if settings.capture:
                     capture=output_capture(reply,error=code)
@@ -158,7 +158,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             code='REPEATED_TOOL_CALL' if repeated else 'REDUNDANT_CAPABILITY_CALL'
             retry=not validated and can_repair(provider,settings,executor.observations,iteration,run,code)
             for name in repeated+redundant:
-                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':'DATA_QUERY','parents':[inference],
+                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':catalog[name].node_type if name in catalog else 'DATA_QUERY','parents':[inference],
                     'name':name,'status':'FAILED','error_code':code})
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=code)})

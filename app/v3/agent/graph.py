@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import Field
 from ..contracts import Contract, Identifier, JsonObject
 
-NodeType = Literal['USER_INTERACTION','INFERENCE','DATA_QUERY','OBSERVATION','RESPONSE']
+NodeType = Literal['USER_INTERACTION','INFERENCE','DATA_QUERY','COMPUTATION','OBSERVATION','RESPONSE']
 NodeStatus = Literal['PENDING','RUNNING','SUCCESS','FAILED','REUSED','CANCELLED']
 
 class GraphIntegrityError(ValueError):

@@ -39,6 +39,7 @@ class V3Settings(BaseModel):
     max_tool_calls: int = Field(default=20, ge=1, le=1000)
     max_concurrent_inferences: int = Field(default=1, ge=1, le=32)
     max_parallel_read_tools: int = Field(default=4, ge=1, le=32)
+    compute_timeout_seconds: int = Field(default=5, ge=1, le=30)
     read_tool_timeout_seconds: int = Field(default=10, ge=1, le=120)
     inference_timeout_seconds: int = Field(default=180, ge=1, le=3600)
     run_timeout_seconds: int = Field(default=300, ge=1, le=86400)

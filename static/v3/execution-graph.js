@@ -10,8 +10,8 @@
   let llmTab='input', llmIteration=null, llmJson=null, llmManual=false;
   let selected=null, viewport=null, bounds={width:300,height:180}, autoFit=true, drag=null;
   const statuses=new Set(['PENDING','RUNNING','SUCCESS','FAILED','REUSED','CANCELLED']);
-  const nodeTypes=new Set(['USER_INTERACTION','INFERENCE','DATA_QUERY','OBSERVATION','RESPONSE']);
-  const kinds={USER_INTERACTION:'User request',INFERENCE:'Inference',DATA_QUERY:'Tool',OBSERVATION:'Observation',RESPONSE:'Response'};
+  const nodeTypes=new Set(['USER_INTERACTION','INFERENCE','DATA_QUERY','COMPUTATION','OBSERVATION','RESPONSE']);
+  const kinds={USER_INTERACTION:'User request',INFERENCE:'Inference',DATA_QUERY:'Tool',COMPUTATION:'Computation',OBSERVATION:'Observation',RESPONSE:'Response'};
   const elem=(tag,attrs={},text=null)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(text!==null)el.textContent=text;return el;};
   function title(node){return node.node_type==='USER_INTERACTION'?'User request':node.node_type==='RESPONSE'?(node.name.startsWith('response-attempt-')?'Rejected response':'Final response'):node.node_type==='INFERENCE'?(node.details.phase==='TOOL_CALL_REPAIR'?'Tool call repair #'+node.details.iteration:node.details.phase==='RESPONSE_REPAIR'?'Response repair #'+node.details.iteration:node.name.replace('inference-','Inference #')):node.node_type==='OBSERVATION'?'Obs: '+node.name:node.name;}
   function applyViewport(){if(viewport)svg.setAttribute('viewBox',`${viewport.x} ${viewport.y} ${viewport.w} ${viewport.h}`);}
@@ -62,7 +62,7 @@
     const observations=new Map();
     for(const n of nodes.values())if(n.node_type==='OBSERVATION'&&n.details.observation?.observation_id)observations.set(n.details.observation.observation_id,n.details.observation);
     for(const node of nodes.values()){
-      if(node.node_type!=='DATA_QUERY')continue;count++;
+      if(!['DATA_QUERY','COMPUTATION'].includes(node.node_type))continue;count++;
       const details=document.createElement('details'),heading=document.createElement('summary');details.className='tool-record';
       heading.textContent=title(node)+' · '+node.status+(typeof node.details.duration_ms==='number'?' · '+node.details.duration_ms+' ms':'');
       details.open=openTools.has(node.node_id);details.append(heading);
@@ -92,7 +92,7 @@
     const node=inferences.find(n=>Number(n.details.iteration??n.node_id.replace('inference-',''))===llmIteration);
     const capture=captures.get(llmIteration)??{};
     const outcome=[...nodes.values()].find(n=>n.node_type==='RESPONSE'&&n.parents.includes(node?.node_id));
-    const toolRejection=[...nodes.values()].find(n=>n.node_type==='DATA_QUERY'&&n.parents.includes(node?.node_id)&&n.status==='FAILED');
+    const toolRejection=[...nodes.values()].find(n=>['DATA_QUERY','COMPUTATION'].includes(n.node_type)&&n.parents.includes(node?.node_id)&&n.status==='FAILED');
     const capturedValidation=capture.output?.validation;
     status.textContent=!node?'Select a run. Enable NIUSHA_V3_CAPTURE=true for new MOCK runs.':capture.input?.capture_status==='DISABLED'||capture.output?.capture_status==='DISABLED'?'Capture disabled by server configuration.':capture.input?.capture_status==='OMITTED_SIZE_LIMIT'||capture.output?.capture_status==='OMITTED_SIZE_LIMIT'?'A capture exceeded the size limit.':(capture.input||capture.output)?'Sanitized capture · Inference #'+llmIteration:'No payload captured for this inference. Enable NIUSHA_V3_CAPTURE=true and send a new message.';
     if(llmTab==='input')llmJson=capture.input??null;

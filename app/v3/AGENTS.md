@@ -105,3 +105,13 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
 - Only approved fields may be rendered in responses; IDs and cursors are not
   displayable. Model previews are bounded; full observations remain immutable.
 - M06 owns general computation and aggregation; M09 owns the full response engine.
+
+## M06 computation boundary
+- `computation` owns finite typed analytical plans, integer IRR calculations,
+  explicit rounding and exact ratio composition. Aggregate the authorized full
+  matched set before paging, never a partial page. Preserve evidence and scope.
+- `compute_banking` and `compute_values` are read-only capabilities. Resolve
+  operands from authorized, fresh same-run observations or exact current-user
+  spans; no arbitrary expressions, external code or model-generated results.
+- Allocation is a hypothetical capacity plan with explicit fee/reserve/limit
+  assumptions. No actual payment, account debit, authorization or receipt.

@@ -12,29 +12,30 @@ INTEGER = re.compile(r'(?:0|[1-9][0-9]{0,18})\Z', re.ASCII)
 
 
 def query_native_schema(schema):
-    """One visible filter object instead of an opaque Predicate|Group union.
+    """Compact model-only schema; backend validation is unchanged.
 
-    This is guidance, not authority: the original typed query model enforces
-    mutually exclusive predicate/group shapes, semantics and depth.
+    M06 adds computation capabilities, so avoid repeating generated bounds and
+    deeply nested unions in the model prompt. Keep the actual shapes, enums and
+    reference locations. Every real call still uses QueryArguments.
     """
-    schema = deepcopy(schema)
-    defs = schema['$defs']
-    predicate = defs.pop('Predicate')['properties']
-    group = defs.pop('Group')['properties']
-    node = {'type': 'object', 'additionalProperties': False, 'required': ['op'],
-            'description': 'Predicate: field/op/value. Group: AND or OR with children.',
-            'properties': {
-                'field': predicate['field'],
-                'op': {'type': 'string', 'enum': [*PREDICATE_OPS, *GROUP_OPS]},
-                'value': predicate['value'],
-                'children': {**group['children'], 'items': {'$ref': '#/properties/filter'}},
-            }}
-    schema['properties']['filter'] = node
-    # Inlining the small object schemas makes their structure visible to native
-    # tool templates without making the internal validation model less strict.
-    schema['properties']['sort']['items'] = deepcopy(defs.pop('SortKey'))
-    schema['properties']['period'] = defs.pop('Period')
-    return schema
+    s={'type':'string'}; integer={'type':'integer'}; ref={'$ref':'#/$defs/ValueReference'}
+    primitives=[integer,s,{'type':'boolean'},ref]
+    return {'type':'object','additionalProperties':False,'required':['entity'],
+        '$defs':{'Operand':{'anyOf':primitives},'ValueReference':{'type':'object','required':['observation_id'],'additionalProperties':False,
+            'properties':{'observation_id':s,'path':{'type':'array','items':{'anyOf':[s,integer]}}}}},
+        'properties':{
+            'entity':schema['properties']['entity'],
+            'fields':{'type':'array','items':s,'maxItems':12},
+            'include':{'type':'array','items':s,'maxItems':2},
+            'filter':{'type':'object','required':['op'],'additionalProperties':False,
+                'properties':{'field':s,'op':{'enum':[*PREDICATE_OPS,*GROUP_OPS]},
+                    'value':{'anyOf':[{'$ref':'#/$defs/Operand'},{'type':'array','items':{'$ref':'#/$defs/Operand'}},{'type':'null'}]},
+                    'children':{'type':'array','maxItems':8,'items':{'$ref':'#/properties/filter'}}}},
+            'sort':{'type':'array','maxItems':3,'items':{'type':'object','required':['field'],
+                'additionalProperties':False,'properties':{'field':s,'direction':{'enum':['ASC','DESC']}}}},
+            'period':{'type':'object','required':['from','to'],'additionalProperties':False,'properties':{'from':s,'to':s}},
+            'limit':{'type':'integer','minimum':1,'maximum':100},
+            'cursor':{'anyOf':[s,ref]}}}
 
 
 def normalize_query_arguments(raw, changes):

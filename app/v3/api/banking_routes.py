@@ -2,11 +2,14 @@
 
 No network round-trip to the same FastAPI process, no V2 dependency, no writes.
 """
+import asyncio
 from fastapi import APIRouter, HTTPException, Request, Response, Query
 from pydantic import ValidationError
 from ..banking.fixtures import ENTITIES
 from ..data_access.contracts import DescribeArguments, DescribeResult, QueryArguments, QueryResult
 from .agent_routes import RouteID, NO_STORE
+from ..computation.contracts import AnalysisArguments, ComputationResult
+from ..intelligence.provider import ProviderError
 
 
 def install_banking_routes(router: APIRouter, runtime, service, principal, safe):
@@ -60,3 +63,21 @@ def install_banking_routes(router: APIRouter, runtime, service, principal, safe)
             return await safe(runtime.agent.semantic.query(context,body))
         except (ValueError,ValidationError):
             raise HTTPException(422,'Invalid semantic query',headers=NO_STORE) from None
+
+    @router.post('/conversations/{conversation_id}/semantic-banking/compute', response_model=ComputationResult,
+                 response_model_exclude_none=True, summary='Read-only deterministic computation over authorized rows')
+    async def compute(request:Request,response:Response,conversation_id:RouteID,body:AnalysisArguments):
+        context,_=await bound(request,response,conversation_id)
+        if request.query_params or runtime.agent.computation is None:
+            raise HTTPException(422,'Invalid computation request',headers=NO_STORE)
+        try:
+            return await safe(asyncio.wait_for(runtime.agent.computation.compute(context,body),runtime.settings.compute_timeout_seconds))
+        except (ValueError,ValidationError):
+            raise HTTPException(422,'Invalid computation plan',headers=NO_STORE) from None
+        except TimeoutError:
+            raise HTTPException(503,'Computation unavailable',headers=NO_STORE) from None
+        except ProviderError as exc:
+            code=str(exc)
+            if code not in {'COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE'}:
+                code='COMPUTATION_REJECTED'
+            raise HTTPException(422,code,headers=NO_STORE) from None

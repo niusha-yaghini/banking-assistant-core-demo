@@ -10,7 +10,7 @@ from time import monotonic
 
 from .binding import BoundResponse, TextPart, _parse, render_response, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS, row_fields, _QUERY_PAGE_FIELDS, _QUERY_PERIODS
 from ..security.synthetic_text import _decimal_text
-from ..data_access.catalog import BANK_DATA_SOURCES, QUERY_SOURCE
+from ..data_access.catalog import BANK_DATA_SOURCES, QUERY_SOURCE, COMPUTE_SOURCE
 from ..intelligence.provider import ProviderError
 from ..security.context import AccessDenied
 from ..observability.llm_capture import input_capture, output_capture
@@ -81,6 +81,7 @@ def response_schema(observations, context, run):
     fields = {'items','summary','coverage','count','as_of'} | _SUMMARY_FIELDS | _COVERAGE_FIELDS | allowed_fields
     if any(obs.source==QUERY_SOURCE for obs in observations.values()):
         fields |= {'page'} | _QUERY_PAGE_FIELDS | _QUERY_PERIODS
+    if any(obs.source==COMPUTE_SOURCE for obs in observations.values()): fields.add('input_count')
     selection = schema['$defs']['RowSelection']['properties']
     selection['fields']['items'] = {'type':'string','enum':sorted(allowed_fields)}
     legacy_fields=set().union(*(row_fields(o.data) for o in observations.values() if o.source=='mock-banking-v1'))

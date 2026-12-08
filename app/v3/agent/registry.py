@@ -12,13 +12,26 @@ class TransactionArguments(Contract):
 class InstallmentArguments(Contract):
     loan_id: LoanID | ValueReference | None = Field(default=None, description="Authorized loan_id from list_loans, or an observation_id and field path. Omit for all loans.")
 
+def _linked_native_schema(schema):
+    # Model-facing only. Strict native ID patterns, reference depth and scope
+    # remain enforced by the registered argument model and executor.
+    name=next(iter(schema['properties']))
+    s={'type':'string'}
+    return {'type':'object','additionalProperties':False,'properties':{name:{
+        'anyOf':[s,{'type':'object','required':['observation_id'],'additionalProperties':False,
+        'properties':{'observation_id':s,'path':{'type':'array','items':{'anyOf':[s,{'type':'integer'}]}}}}, {'type':'null'}],
+        'description':'Observed ID or observation_id/path; omit for all.'}}}
+
 class CapabilityRegistry(Mapping):
     def __init__(self, capabilities):
         self._items = {}
         for cap in capabilities:
             if (cap.name in self._items or cap.effect != 'READ_ONLY' or cap.version < 1
                     or not 0 <= cap.reuse_seconds <= 300 or not cap.permissions
-                    or not callable(cap.execute) or not isinstance(cap.result_schema, type)
+                    or not callable(cap.execute) or cap.node_type not in ('DATA_QUERY','COMPUTATION')
+                    or (cap.reference_adapter is None)!=(cap.resolved_arguments is None)
+                    or (cap.resolved_arguments is not None and (not callable(cap.reference_adapter) or not isinstance(cap.resolved_arguments,type) or not issubclass(cap.resolved_arguments,Contract)))
+                    or not isinstance(cap.result_schema, type)
                     or not issubclass(cap.result_schema, Contract)):
                 raise ValueError('Invalid or duplicate capability')
             self._items[cap.name] = cap
@@ -27,10 +40,11 @@ class CapabilityRegistry(Mapping):
     def __len__(self): return len(self._items)
 
 
-def banking_registry(reader=None, *, service=None, settings=None):
+def banking_registry(reader=None, *, service=None, settings=None, computation=None):
     reader = reader or MockBankingReader()
     from ..data_access.service import SemanticBankingService
     from ..data_access.tools import semantic_capabilities
+    from ..computation.tools import computation_capabilities
     service = service or SemanticBankingService(reader, settings=settings)
     def handler(entity):
         async def read(context,args):
@@ -46,5 +60,5 @@ def banking_registry(reader=None, *, service=None, settings=None):
         return {'banking_available':PERMISSION.issubset(context.permissions),'mode':'MOCK','read_only':True,'financial_execution':False}
     return CapabilityRegistry([Capability('available_capabilities','Read current supported synthetic capabilities',EmptyArguments,available,result_schema=CapabilityMetadata),
         *(Capability(name,description,model,handler(entity),permissions=PERMISSION, source='mock-banking-v1', result_schema=RESULT_MODELS[entity],
-                     reuse_seconds=30, trace_arguments=True) for name,description,entity,model in definitions),
-        *semantic_capabilities(service)])
+                     reuse_seconds=30, trace_arguments=True,model_schema_adapter=_linked_native_schema if model in (TransactionArguments,InstallmentArguments) else None) for name,description,entity,model in definitions),
+        *semantic_capabilities(service), *computation_capabilities(service,computation)])
