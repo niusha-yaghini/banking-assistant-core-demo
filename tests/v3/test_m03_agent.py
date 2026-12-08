@@ -139,7 +139,7 @@ def test_provider_origin_restricted(url):
 
 class AgentRepository(FakeRepository):
     """Explicit in-memory fake for HTTP routing and scheduler tests, not DB proof."""
-    def __init__(self):super().__init__();self.runs={};self.ids={};self.audit={}
+    def __init__(self):super().__init__();self.runs={};self.ids={};self.audit={};self.interaction_ids={}
     @asynccontextmanager
     async def agent_ownership(self):
         yield None
@@ -163,7 +163,7 @@ class AgentRepository(FakeRepository):
         return state
     async def advance(self,ctx,run,kind,terminal=False,memory=None,memory_diff=None,assistant_response=None):
         state=await self.state(ctx)
-        new=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1,'active_run_ref':None if terminal else run.run_id,'execution_owner':None if terminal else ExecutionOwner.AGENT, **({'memory':memory,'open_task_refs':memory.open_refs} if memory is not None else {})})
+        new=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1,'active_run_ref':None if terminal else run.run_id,'execution_owner':None if terminal else ExecutionOwner.AGENT,'pending_interaction_refs':assistant_response.interaction_refs if assistant_response else () if kind=='RUN_QUEUED' or terminal else state.pending_interaction_refs, **({'memory':memory,'open_task_refs':memory.open_refs} if memory is not None else {})})
         await self.update_state(ctx,state.version,new,ExecutionEvent(**ctx.scope.model_dump(),event_id=uuid4().hex,sequence=new.last_event_sequence,type=kind,run_id=run.run_id,timestamp=self.tick(),payload={**({'memory_diff':memory_diff} if memory_diff else {}),**({'response':assistant_response.model_dump(mode='json')} if assistant_response else {})}))
     async def accept_message(self,ctx,client_id,content,version):
         k=self.key(ctx);prior=self.ids.get((*k,client_id))
@@ -186,9 +186,51 @@ class AgentRepository(FakeRepository):
             assert status==RunStatus.COMPLETED
             checkpoint,memory_diff=validate_commit(state,run,memory)
             validate_evidence(state,run,memory,[e.payload['observation'] for e in self.audit.get(k,[]) if e.run_id==run_id and e.type=='OBSERVATION_CREATED'])
+        if assistant_response and assistant_response.interaction_refs:
+            checkpoint=assistant_response.interaction_refs[0]
         run=run.model_copy(update={'status':status,'version':run.version+1,'termination_reason':termination_reason,'checkpoint_ref':checkpoint});self.runs[(*k,run_id)]=run
         if assistant_content:self.rows[k].append(Message(**ctx.scope.model_dump(),message_id=uuid4().hex,role='assistant',content=assistant_content,created_at=self.tick(),run_id=run_id,response_id=assistant_response.response_id if assistant_response else None,response=assistant_response))
         await self.advance(ctx,run,'RUN_'+status.value,status in (RunStatus.COMPLETED,RunStatus.FAILED,RunStatus.CANCELLED),memory=memory,memory_diff=memory_diff,assistant_response=assistant_response);return run
+
+    async def accept_interaction(self,ctx,interaction_id,body):
+        # Fake for API/runtime tests only. Real transaction exercised separately.
+        from app.v3.interactions.service import fingerprint,resolve
+        from app.v3.contracts import Response,TextBlock
+        ctx.require_access(ctx.scope,permissions=frozenset({'conversation.write'}))
+        k=self.key(ctx);digest=fingerprint(interaction_id,body);key=(*k,body.client_event_id)
+        if key in self.interaction_ids:
+            old_digest,run_id=self.interaction_ids[key]
+            if old_digest!=digest:raise VersionConflict()
+            return await self.get_run(ctx,run_id)
+        state=await self.state(ctx)
+        if state.version!=body.expected_version or state.active_run_ref or state.pending_interaction_refs!=(interaction_id,):raise VersionConflict()
+        snapshot=next(m.response for m in self.rows[k] if m.response and m.response.interaction_refs==(interaction_id,))
+        source=await self.get_run(ctx,snapshot.run_id)
+        block=next(b for b in snapshot.blocks if b.type=='interaction')
+        continuation=resolve(block,body,source.original_request,NOW())
+        deterministic=continuation.owner==ExecutionOwner.BACKEND
+        reason='INTERACTION_REVISED' if continuation.next_block else 'INTERACTION_CANCELLED' if body.action=='cancel' else 'INTERACTION_COLLECTED'
+        run=Run(**ctx.scope.model_dump(),run_id=uuid4().hex,message_id=uuid4().hex,original_request=continuation.request,created_at=self.tick(),
+            execution_owner=continuation.owner,interaction_ref=interaction_id,checkpoint_ref=continuation.next_block.interaction_id if continuation.next_block else None,status=RunStatus.COMPLETED if deterministic else RunStatus.QUEUED,
+            version=int(deterministic),termination_reason=reason if deterministic else None)
+        self.runs[(*k,run.run_id)]=run;self.interaction_ids[key]=(digest,run.run_id)
+        self.rows[k].append(Message(**ctx.scope.model_dump(),message_id=run.message_id,role='user',content=continuation.display,created_at=self.tick(),run_id=run.run_id))
+        state=state.model_copy(update={'pending_interaction_refs':(continuation.next_block.interaction_id,) if continuation.next_block else (),'active_run_ref':None if deterministic else run.run_id,
+            'execution_owner':None if deterministic else ExecutionOwner.AGENT,'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
+        payload={'interaction_id':interaction_id,'source_run_id':source.run_id,'revision':block.revision,'action':body.action,
+            'owner':continuation.owner.value,'client_event_id':body.client_event_id,'event_fingerprint':digest}
+        if deterministic:payload.update(node_id='request',node_type='USER_INTERACTION',name='structured_event',parents=[],status='SUCCESS')
+        await self.update_state(ctx,state.version-1,state,ExecutionEvent(**ctx.scope.model_dump(),event_id=uuid4().hex,sequence=state.last_event_sequence,
+            type='INTERACTION_ACCEPTED',run_id=run.run_id,timestamp=self.tick(),payload=payload))
+        if deterministic:
+            blocks=(TextBlock(content=continuation.acknowledgement),)
+            if continuation.next_block: blocks=(*blocks,continuation.next_block)
+            response=Response(**ctx.scope.model_dump(),response_id=uuid4().hex,run_id=run.run_id,origin='BACKEND',created_at=self.tick(),blocks=blocks,interaction_refs=(continuation.next_block.interaction_id,) if continuation.next_block else ())
+            self.rows[k].append(Message(**ctx.scope.model_dump(),message_id=uuid4().hex,role='assistant',content=continuation.acknowledgement,created_at=self.tick(),run_id=run.run_id,response_id=response.response_id,response=response))
+            state=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
+            await self.update_state(ctx,state.version-1,state,ExecutionEvent(**ctx.scope.model_dump(),event_id=uuid4().hex,sequence=state.last_event_sequence,type='RESPONSE_VALIDATED',run_id=run.run_id,timestamp=self.tick(),payload={'node_id':'response','node_type':'RESPONSE','name':'response','parents':['request'],'status':'PENDING','inference_count':0}))
+            await self.advance(ctx,run,'RUN_COMPLETED',True,assistant_response=response)
+        return run
 
 
 @pytest.fixture
@@ -201,7 +243,7 @@ def agent_app(monkeypatch):return app_for(monkeypatch,env={**ENV,'NIUSHA_V3_AGEN
 
 def test_http_run_sse_history_and_idempotency(monkeypatch,agent_repo):
     with client(agent_app(monkeypatch)) as c:
-        h=c.get('/api/v3/health').json();assert h['milestone']=='M09' and h['memory_available'] and h['agent_available'] and h['provider']=='mock'
+        h=c.get('/api/v3/health').json();assert h['milestone']=='M10' and h['memory_available'] and h['agent_available'] and h['provider']=='mock'
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         body={'content':'سلام نیوشا','client_message_id':'client-a','expected_version':0}
         r=c.post(path+'/messages',json=body);assert r.status_code==202,r.text

@@ -10,6 +10,7 @@ const graph=window.NiushaGraph;
 const mockData=$('v3-mock-data'), mockStatus=$('v3-mock-status'), mockRefresh=$('v3-mock-refresh');
 const semanticLab=$('v3-semantic-lab'),semanticInput=$('v3-semantic-input'),semanticStatus=$('v3-semantic-status'),semanticJSON=$('v3-semantic-json');
 let memoryReady=false,memorySerial=0;
+let interactionReady=false,pendingInteractions=new Set(),interactionExpiryTimer=null;
 const memoryPanel=$('v3-memory-panel'),memoryJSON=$('v3-memory-json'),memoryStatus=$('v3-memory-status'),memoryRefresh=$('v3-memory-refresh');
 let computationReady=false,semanticReady=false,semanticBusy=false,semanticSerial=0,semanticPage=null;
 const deleteChat=$('v3-delete-chat');
@@ -37,6 +38,16 @@ function setControls() {
   send.disabled=composer.disabled||!composer.value.trim();
   for(const button of chatList.querySelectorAll('button'))button.disabled=busy;
   for(const button of messageList.querySelectorAll('.inspect-run-button'))button.disabled=busy||runPending;
+  if(interactionExpiryTimer!==null){clearTimeout(interactionExpiryTimer);interactionExpiryTimer=null;}
+  let nextExpiry=Infinity;
+  for(const fieldset of messageList.querySelectorAll('.interaction-fields')){
+    const expiry=Date.parse(fieldset.dataset.expiresAt),expired=expiry<=Date.now();
+    if(!expired&&pendingInteractions.has(fieldset.dataset.interactionId))nextExpiry=Math.min(nextExpiry,expiry);
+    fieldset.disabled=!interactionReady||!active||busy||runPending||!pendingInteractions.has(fieldset.dataset.interactionId)||expired;
+    const status=fieldset.parentElement.querySelector('.interaction-status');
+    if(status)status.textContent=expired?'زمان این تعامل گذشته است.':!pendingInteractions.has(fieldset.dataset.interactionId)?'این تعامل دیگر فعال نیست.':'فقط ورودی آزمایشی؛ بدون اجرای مالی.';
+  }
+  if(Number.isFinite(nextExpiry))interactionExpiryTimer=setTimeout(setControls,Math.min(2147483647,Math.max(50,nextExpiry-Date.now()+20)));
   mockRefresh.disabled=!bankingReady||!active||!sessionReady;
   memoryPanel.hidden=!memoryReady;memoryRefresh.disabled=!memoryReady||!active||!sessionReady;
   semanticLab.hidden=!semanticReady;
@@ -61,7 +72,7 @@ function clearSelection(){
   resetMemory();resetSemantic();
   closeWatch();runPending=false;inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
-  generation++;listGeneration++;active=null;conversations=[];nextCursor=null;olderCursor=null;
+  generation++;listGeneration++;active=null;pendingInteractions.clear();conversations=[];nextCursor=null;olderCursor=null;
   rename.hidden=true;messageList.replaceChildren();older.hidden=true;
   $('chat-heading').textContent='گفت‌وگو با نیوشا'; $('v3-history').hidden=true; $('v3-empty').hidden=false;
   renderList();
@@ -113,6 +124,105 @@ function renderAssistantContent(el, content){
   }
   if(plain.length)el.append(document.createTextNode(plain.join('\n')));
 }
+// M10: every action is a fixed, same-origin typed event. Never execute a
+// component callback or read endpoint/handler/financial authority from the model.
+function renderInteraction(b, response){
+  const kinds=['single_select','multi_select','action_buttons','form','text_input','amount_input','date_input','date_range_input'];
+  const identifier=v=>typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
+  if(!identifier(b.interaction_id)||!Array.isArray(response.interaction_refs)||response.interaction_refs.length!==1||response.interaction_refs[0]!==b.interaction_id||
+     !Number.isSafeInteger(b.revision)||b.revision<0||!kinds.includes(b.kind)||!['collect','agent'].includes(b.continuation)||typeof b.prompt!=='string'||
+     typeof b.expires_at!=='string'||!Number.isFinite(Date.parse(b.expires_at))||!Array.isArray(b.options)||!Array.isArray(b.fields)||b.options.length>12||b.fields.length>6)throw new Error('Invalid interaction');
+  const selection=['single_select','multi_select','action_buttons'].includes(b.kind);
+  if(selection?(!b.options.length||b.fields.length):(!b.fields.length||b.options.length))throw new Error('Invalid interaction shape');
+  if(!selection&&b.kind!=='form'&&(b.fields.length!==1||b.fields[0].kind+'_input'!==b.kind))throw new Error('Invalid input shape');
+  const draftValues=b.draft_values??{};
+  if(!draftValues||typeof draftValues!=='object'||Array.isArray(draftValues)||Object.keys(draftValues).some(k=>!b.fields.some(f=>f.field_id===k)))throw new Error('Invalid draft');
+  const ids=new Set([b.interaction_id]);
+  const validateId=id=>{if(!identifier(id)||ids.has(id))throw new Error('Duplicate interaction ID');ids.add(id);};
+  const wrap=document.createElement('section');wrap.className='response-interaction';
+  const form=document.createElement('form'),fieldset=document.createElement('fieldset'),legend=document.createElement('legend');
+  legend.textContent=b.prompt;fieldset.className='interaction-fields';fieldset.dataset.interactionId=b.interaction_id;fieldset.dataset.expiresAt=b.expires_at;
+  fieldset.disabled=true;fieldset.append(legend);form.append(fieldset);
+  const status=document.createElement('small');status.className='interaction-status';status.textContent='در انتظار بررسی وضعیت تعامل…';
+  const error=document.createElement('div');error.className='interaction-error';error.setAttribute('role','status');
+  const actionRow=document.createElement('div');actionRow.className='interaction-actions';
+  const choices=[],inputs=[];let draft=null;
+  const submit=async(action,selected=[],values={},clear_fields=[])=>{
+    if(fieldset.disabled||!active||busy||runPending||Date.parse(b.expires_at)<=Date.now())return;
+    const event={action,selected,values,clear_fields,revision:b.revision};const key=JSON.stringify(event);
+    if(!draft||draft.key!==key)draft={key,id:clientId()};
+    error.textContent='';
+    try{await submitInteraction(b,{...event,client_event_id:draft.id});}
+    catch(e){error.textContent=e.status===422?'ورودی معتبر نیست؛ نوع، مقدار و فیلدهای ضروری را بررسی کنید.':e.status===409?'این تعامل تغییر کرده یا دیگر فعال نیست.':'ثبت ورودی ناموفق بود؛ دوباره تلاش کنید.';}
+  };
+  if(selection){
+    for(const option of b.options){
+      if(!option||typeof option.label!=='string')throw new Error('Invalid option');validateId(option.option_id);
+      if(b.kind==='action_buttons'){
+        const button=document.createElement('button');button.type='button';button.textContent=option.label;button.addEventListener('click',()=>void submit('submit',[option.option_id]));fieldset.append(button);
+      }else{
+        const label=document.createElement('label'),input=document.createElement('input');label.className='interaction-option';
+        input.type=b.kind==='multi_select'?'checkbox':'radio';input.name=b.interaction_id;input.value=option.option_id;input.required=b.kind==='single_select';
+        label.append(input,document.createTextNode(option.label));fieldset.append(label);choices.push(input);
+      }
+    }
+  }else{
+    for(const field of b.fields){
+      if(!field||typeof field.label!=='string'||typeof field.required!=='boolean'||!['text','amount','date','date_range'].includes(field.kind)||
+        (field.kind==='amount'?!['IRR','TOMAN'].includes(field.unit):field.unit!==null))throw new Error('Invalid field');validateId(field.field_id);
+      const label=document.createElement('label');label.className='interaction-input-label';label.textContent=field.label+(field.kind==='amount'?' ('+(field.unit==='IRR'?'ریال':'تومان')+')':'')+(field.required?' *':'');
+      const makeInput=(type)=>{const input=document.createElement('input');input.type=type;input.required=field.required;if(type==='date'){input.min='1900-01-01';input.max='2100-12-31';}else if(type==='number'){input.min='1';input.max='1000000000000';input.step='1';input.inputMode='numeric';}else input.maxLength=480;return input;};
+      const input=makeInput(field.kind==='amount'?'number':field.kind==='text'?'text':'date');
+      if(field.kind==='date_range'){
+        const start=document.createElement('label'),end=document.createElement('label'),second=makeInput('date');start.textContent='از';end.textContent='تا';start.append(input);end.append(second);const pair=document.createElement('div');pair.className='interaction-date-range';pair.append(start,end);fieldset.append(label,pair);
+        if(Object.hasOwn(draftValues,field.field_id)){const v=draftValues[field.field_id];if(!v||typeof v.start!=='string'||typeof v.end!=='string')throw new Error('Invalid date range draft');input.value=v.start;second.value=v.end;}
+        inputs.push({field,input,second});
+      }else{
+        if(Object.hasOwn(draftValues,field.field_id)){const v=draftValues[field.field_id];if(field.kind==='amount'?!Number.isSafeInteger(v):typeof v!=='string')throw new Error('Invalid draft value');input.value=String(v);}
+        label.append(input);fieldset.append(label);inputs.push({field,input});
+      }
+    }
+  }
+  const gather=(action)=>{
+    if(fieldset.disabled||(action==='submit'&&!form.reportValidity()))return;
+    const selected=choices.filter(c=>c.checked).map(c=>c.value),values={},clearFields=[];
+    if(selection&&!selected.length){error.textContent='حداقل یک گزینه انتخاب کنید.';return;}
+    for(const {field,input,second} of inputs){
+      if(!input.value&&!second?.value){if(Object.hasOwn(draftValues,field.field_id))clearFields.push(field.field_id);continue;}
+      if(field.kind==='date_range'){
+        if(!input.value||!second.value||input.value>second.value){error.textContent='بازه تاریخ معتبر نیست.';return;}values[field.field_id]={start:input.value,end:second.value};
+      }else if(field.kind==='amount'){
+        const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){error.textContent='مبلغ صحیح و معتبر وارد کنید.';return;}values[field.field_id]=amount;
+      }else values[field.field_id]=input.value;
+    }
+    if(!selected.length&&!Object.keys(values).length&&!clearFields.length){error.textContent='حداقل یک مقدار وارد کنید.';return;}
+    void submit(action,selected,values,clearFields);
+  };
+  if(b.kind!=='action_buttons'){
+    const send=document.createElement('button');send.type='submit';send.textContent=b.continuation==='agent'?'ثبت و ادامه':'ثبت ورودی';actionRow.append(send);
+  }
+  if(!selection&&b.revision<24){const save=document.createElement('button');save.type='button';save.textContent='ذخیره پیش‌نویس';save.addEventListener('click',()=>gather('revise'));actionRow.append(save);}
+  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='لغو';cancel.addEventListener('click',()=>void submit('cancel'));actionRow.append(cancel);fieldset.append(actionRow);
+  form.addEventListener('submit',event=>{event.preventDefault();gather('submit');});
+  wrap.append(form,status,error);return wrap;
+}
+
+async function submitInteraction(block,event){
+  if(!active||busy||runPending||!pendingInteractions.has(block.interaction_id))return;
+  const chat=active;busy=true;setControls();
+  try{
+    const path='/conversations/'+encodeURIComponent(chat.conversation_id)+'/interactions/'+encodeURIComponent(block.interaction_id)+'/events';
+    const run=await api(path,json('POST',{...event,expected_version:chat.state_version}));
+    await openChat(chat.conversation_id);
+    if(!watcher&&active?.conversation_id===chat.conversation_id)watchRun(chat.conversation_id,run.run_id,runPending);
+    await loadChats();
+  }catch(e){
+    if(e.status===409){await openChat(chat.conversation_id);chatStatus.textContent='تعامل دیگر فعال نیست یا وضعیت مکالمه تغییر کرده است.';}
+    else showError(e,chatStatus);
+    throw e;
+  }finally{busy=false;setControls();}
+}
+
 // M09: render only versioned backend-owned informational snapshots. Never
 // interpret model text, component values or labels as HTML, scripts or events.
 function renderResponseSnapshot(el, response){
@@ -131,6 +241,7 @@ function renderResponseSnapshot(el, response){
       if(!b||typeof b.type!=='string')throw new Error('Invalid response block');
       if(['text','heading','summary'].includes(b.type))frag.append(textNode(b.type==='heading'?'h3':'div',b.content,'response-'+b.type));
       else if(b.type==='divider')frag.append(document.createElement('hr'));
+      else if(b.type==='interaction')frag.append(renderInteraction(b,response));
       else if(b.type==='metric'||b.type==='progress'){
         const box=document.createElement('div');box.className='response-metric';box.append(textNode('div',b.label,'response-metric-label'),textNode('strong',b.value));
         if(b.type==='progress'){
@@ -186,6 +297,7 @@ function renderMessages(items,prepend=false){
   });
   if(prepend){messageList.prepend(...nodes);scroll.scrollTop=beforeTop+scroll.scrollHeight-beforeHeight;}
   else{messageList.replaceChildren(...nodes);scroll.scrollTop=scroll.scrollHeight;requestAnimationFrame(()=>{scroll.scrollTop=scroll.scrollHeight;});}
+  setControls();
 }
 function renderMock(snapshot){
   mockData.replaceChildren();
@@ -213,7 +325,7 @@ async function loadBankData(id,current=generation){
   catch{if(current===generation&&active?.conversation_id===id)mockStatus.textContent='Mock data unavailable. Refresh to retry.';}
 }
 async function openChat(id,inspect=true){
-  resetMemory();closeWatch();runPending=false;
+  resetMemory();closeWatch();runPending=false;pendingInteractions.clear();
   if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
   resetSemantic();
@@ -227,8 +339,10 @@ async function openChat(id,inspect=true){
     const [chat,data]=await Promise.all([api(path),api(path+'/messages?limit=30')]);
     if(current!==generation)return;
     active=chat; $('chat-heading').textContent=chat.title; titleInput.value=chat.title; rename.hidden=false;
-    renderMessages(data.items); olderCursor=data.next_cursor; older.hidden=!olderCursor;
+    // State and chat versions must agree before controls become enabled.
+    pendingInteractions=new Set(state.version===chat.state_version&&Array.isArray(state.pending_interaction_refs)?state.pending_interaction_refs:[]);
     runPending=Boolean(state.active_run_ref);
+    renderMessages(data.items); olderCursor=data.next_cursor; older.hidden=!olderCursor;
     chatStatus.textContent=runPending?'در حال پردازش درخواست…':agentReady?(data.items.length?'':'این مکالمه هنوز پیامی ندارد.'):'Agent فعال نیست.';
     if(agentReady && (inspect || state.active_run_ref)){
       const lastRun=state.active_run_ref||data.items.at(-1)?.run_id;
@@ -246,8 +360,8 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
-    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;interactionReady=data.interaction_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
     $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';

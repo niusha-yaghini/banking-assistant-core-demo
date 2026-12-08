@@ -149,3 +149,19 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   this stage; structured interactions are M10.
 - Keep capture and exports scoped/sanitized. No raw rejected response, new
   banking execution, database migration or V2 change is needed for M09.
+
+## M10 structured user interaction boundary
+- Model proposals are declarative nonfinancial questions and forms; backend issues
+  opaque IDs, scopes them to a durable response/checkpoint, and validates expiry,
+  revision, optimistic state version, input type and option membership.
+- The registered collect handler, draft revisions and cancellation do not invoke
+  the model; agent continuation re-enters with the original request and validated
+  input as untrusted user data. No model-selected callback, arbitrary endpoint,
+  HTML/JS, credential input, financial confirmation or financial execution.
+- Pending interaction consumption, deduplication, message/response snapshots,
+  run admission and state changes are atomic. New free text supersedes pending
+  interactions. Draft SET/KEEP/CLEAR creates a new immutable checkpoint; expiry
+  is not extended. Prior snapshots remain historical and non-actionable.
+- M10 proposals precede banking reads. Do not replace bound banking evidence
+  with unbound option labels; evidence-bound financial selection/confirmation
+  remains outside this stage. Keep M09 financial response validation intact.

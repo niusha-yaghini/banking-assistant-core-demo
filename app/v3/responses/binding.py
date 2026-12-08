@@ -91,6 +91,10 @@ class RenderedResponse:
     fallback: bool = False
 
     @property
+    def interaction_refs(self):
+        return tuple(b.interaction_id for b in self.blocks if b.type == "interaction")
+
+    @property
     def binding_refs(self):
         if self.proposal is None: return ()
         return tuple(ValueReference.model_validate(part['ref']) for part in self.proposal['parts'] if 'ref' in part)
@@ -99,6 +103,8 @@ class RenderedResponse:
     def mode(self):
         if self.fallback:
             return 'VERIFIED_EVIDENCE_FALLBACK'
+        if self.interaction_refs:
+            return 'INTERACTION'
         if self.proposal is None:
             return 'TEXT'
         return 'INSUFFICIENT_DATA' if self.proposal['kind']=='insufficient_data' else 'DATA_BINDING'

@@ -32,7 +32,7 @@ class Graph:
     def propose(self,payload):
         key=payload['node_id']
         previous=self.nodes.get(key)
-        details={k:deepcopy(v) for k,v in payload.items() if k not in ('node_id','node_type','parents','data_parents','name','status')}
+        details={k:deepcopy(v) for k,v in payload.items() if k not in ('node_id','node_type','parents','data_parents','name','status','event_fingerprint','client_event_id')}
         if previous is None:
             candidate=GraphNode(node_id=key,node_type=payload['node_type'],name=payload['name'],
                 parents=payload.get('parents',()),data_parents=payload.get('data_parents',()),

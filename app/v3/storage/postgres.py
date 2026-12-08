@@ -10,7 +10,7 @@ import hashlib
 import secrets
 
 from ..contracts import (Conversation, ConversationScope, ConversationState, ExecutionEvent,
-                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier, MemorySnapshot, Response, Observation)
+                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier, MemorySnapshot, Response, Observation, InteractionBlock, TextBlock)
 from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
@@ -277,9 +277,103 @@ class PostgresRepository:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",(scope.customer_id,scope.conversation_id,run.run_id,run.message_id,run.status.value,run.version,stamp,
                 json_data(run,("customer_id","conversation_id","run_id","message_id","status","version","created_at"))))
             state=ConversationState.model_validate({**current.model_dump(),"version":current.version+1,
-                "last_event_sequence":current.last_event_sequence+1,"active_run_ref":run.run_id,"execution_owner":ExecutionOwner.AGENT})
-            event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=state.last_event_sequence,type="RUN_QUEUED",run_id=run.run_id,timestamp=stamp)
+                "last_event_sequence":current.last_event_sequence+1,"active_run_ref":run.run_id,"execution_owner":ExecutionOwner.AGENT,
+                "pending_interaction_refs":()})
+            event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=state.last_event_sequence,type="RUN_QUEUED",run_id=run.run_id,timestamp=stamp,
+                payload={"superseded_interaction_refs":list(current.pending_interaction_refs)} if current.pending_interaction_refs else {})
             await self._write_state(conn,current,state,event,message_added=True)
+            return run
+
+    async def accept_interaction(self, context, interaction_id, body):
+        """Lock scope, validate issued block, consume once and admit continuation atomically.
+
+        The terminal response event is the immutable definition; pending refs are
+        the live checkpoint. An accepted-event digest provides durable retry
+        identity without storing rejected payloads or duplicating raw form data.
+        """
+        from ..interactions.service import EventBody, fingerprint, resolve, historical_text
+        scope=context.scope
+        scoped(context,'conversation.write')
+        TypeAdapter(Identifier).validate_python(interaction_id)
+        body=EventBody.model_validate(body.model_dump())
+        digest=fingerprint(interaction_id,body)
+        args=(scope.customer_id,scope.conversation_id)
+        async with self.connection() as conn:
+            await self._get(conn,scope,lock=True)
+            prior=await (await conn.execute("""SELECT run_id,payload FROM niusha_v3.events
+                WHERE customer_id=%s AND conversation_id=%s AND type='INTERACTION_ACCEPTED'
+                AND payload->>'client_event_id'=%s LIMIT 1""",(*args,body.client_event_id))).fetchone()
+            if prior:
+                if prior['payload']['event_fingerprint']!=digest:
+                    raise VersionConflict('CLIENT_EVENT_ID_CONFLICT')
+                return await self._get_run(conn,scope,prior['run_id'])
+            current=await self._state(conn,scope)
+            if (current.version!=body.expected_version or current.active_run_ref
+                    or current.pending_interaction_refs!=(interaction_id,)):
+                raise VersionConflict('STALE_INTERACTION')
+            row=await (await conn.execute("""SELECT run_id,payload->'response' AS response FROM niusha_v3.events
+                WHERE customer_id=%s AND conversation_id=%s AND type='RUN_COMPLETED'
+                AND payload->'response'->'interaction_refs'->>0=%s LIMIT 1""",(*args,interaction_id))).fetchone()
+            if row is None: raise VersionConflict('INTERACTION_NOT_ISSUED')
+            response=Response.model_validate(row['response'])
+            source=await self._get_run(conn,scope,row['run_id'])
+            if (response.scope!=scope or response.run_id!=source.run_id or source.status!=RunStatus.COMPLETED
+                    or source.checkpoint_ref!=interaction_id):
+                raise VersionConflict('INTERACTION_CHECKPOINT_MISMATCH')
+            block=next((b for b in response.blocks if isinstance(b,InteractionBlock) and b.interaction_id==interaction_id),None)
+            if block is None: raise VersionConflict('INTERACTION_NOT_ISSUED')
+            stamp=now()
+            continuation=resolve(block,body,source.original_request,stamp)
+            if continuation.next_block and continuation.next_block.expires_at<=stamp+timedelta(microseconds=1):
+                raise VersionConflict('STALE_INTERACTION')
+            deterministic=continuation.owner==ExecutionOwner.BACKEND
+            reason='INTERACTION_REVISED' if continuation.next_block else 'INTERACTION_CANCELLED' if body.action=='cancel' else 'INTERACTION_COLLECTED'
+            run=Run(**scope.model_dump(),run_id=new_id(),message_id=new_id(),original_request=continuation.request,
+                created_at=stamp,execution_owner=continuation.owner,interaction_ref=interaction_id,
+                checkpoint_ref=continuation.next_block.interaction_id if continuation.next_block else None,
+                status=RunStatus.COMPLETED if deterministic else RunStatus.QUEUED,
+                version=1 if deterministic else 0,termination_reason=reason if deterministic else None,
+                budget=ExecutionBudget(max_iterations=self.settings.max_iterations,max_tool_calls=self.settings.max_tool_calls))
+            await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id)
+                VALUES (%s,%s,%s,'user',%s,%s,%s)""",(*args,run.message_id,continuation.display,stamp,run.run_id))
+            await conn.execute("""INSERT INTO niusha_v3.runs(customer_id,conversation_id,run_id,message_id,status,version,created_at,data)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",(*args,run.run_id,run.message_id,run.status.value,run.version,stamp,
+                json_data(run,("customer_id","conversation_id","run_id","message_id","status","version","created_at"))))
+            state=ConversationState.model_validate({**current.model_dump(),'version':current.version+1,
+                'last_event_sequence':current.last_event_sequence+1,
+                'pending_interaction_refs':(continuation.next_block.interaction_id,) if continuation.next_block else (),
+                'active_run_ref':None if deterministic else run.run_id,
+                'execution_owner':None if deterministic else ExecutionOwner.AGENT})
+            payload={'interaction_id':interaction_id,'source_run_id':source.run_id,'revision':block.revision,
+                'action':body.action,'handler':block.continuation if body.action=='submit' else body.action,
+                'owner':continuation.owner.value,'client_event_id':body.client_event_id,'event_fingerprint':digest}
+            if continuation.next_block:
+                payload.update(reissued_interaction_id=continuation.next_block.interaction_id,reissued_revision=continuation.next_block.revision)
+            if deterministic:
+                payload.update(node_id='request',node_type='USER_INTERACTION',name='structured_event',parents=[],status='SUCCESS')
+            event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=state.last_event_sequence,
+                type='INTERACTION_ACCEPTED',run_id=run.run_id,timestamp=stamp,payload=payload)
+            await self._write_state(conn,current,state,event,message_added=True)
+            if deterministic:
+                # No provider, task scheduler, or banking access on this path.
+                stamp=stamp+timedelta(microseconds=1)
+                blocks=(TextBlock(content=continuation.acknowledgement),)
+                if continuation.next_block: blocks=(*blocks,continuation.next_block)
+                snapshot=Response(**scope.model_dump(),response_id=new_id(),run_id=run.run_id,origin='BACKEND',
+                    created_at=stamp,blocks=blocks,interaction_refs=(continuation.next_block.interaction_id,) if continuation.next_block else ())
+                assistant_content=continuation.acknowledgement+('\n'+historical_text(continuation.next_block) if continuation.next_block else '')
+                await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id)
+                    VALUES (%s,%s,%s,'assistant',%s,%s,%s,%s)""",(*args,new_id(),assistant_content,stamp,run.run_id,snapshot.response_id))
+                # Separate graph and terminal events keep response data out of graph details.
+                next_state=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
+                graph_event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=next_state.last_event_sequence,
+                    type='RESPONSE_VALIDATED',run_id=run.run_id,timestamp=stamp,payload={'node_id':'response',
+                        'node_type':'RESPONSE','name':'response','parents':['request'],'status':'PENDING','inference_count':0})
+                await self._write_state(conn,state,next_state,graph_event)
+                final=next_state.model_copy(update={'version':next_state.version+1,'last_event_sequence':next_state.last_event_sequence+1})
+                terminal=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=final.last_event_sequence,
+                    type='RUN_COMPLETED',run_id=run.run_id,timestamp=stamp,payload={'reason':reason,'response':snapshot.model_dump(mode='json')})
+                await self._write_state(conn,next_state,final,terminal,message_added=True)
             return run
 
     async def rename(self,context,title,expected_version):
@@ -308,14 +402,14 @@ class PostgresRepository:
         async with self.connection() as conn:
             conv = await self._get(conn, scope, lock=True)
             current = await self._state(conn, scope)
-            if (current.version != expected_version or current.active_run_ref
-                    or current.pending_interaction_refs):
+            if current.version != expected_version or current.active_run_ref:
                 raise VersionConflict("STATE_VERSION_CONFLICT_OR_PENDING_WORK")
             state = ConversationState.model_validate({**current.model_dump(),
                 "version": current.version + 1,
-                "last_event_sequence": current.last_event_sequence + 1})
+                "last_event_sequence": current.last_event_sequence + 1, "pending_interaction_refs":()})
             event = ExecutionEvent(**scope.model_dump(), event_id=new_id(),
-                sequence=state.last_event_sequence, type="CONVERSATION_DELETED", timestamp=now())
+                sequence=state.last_event_sequence, type="CONVERSATION_DELETED", timestamp=now(),
+                payload={"invalidated_interaction_refs":list(current.pending_interaction_refs)} if current.pending_interaction_refs else {})
             await self._write_state(conn, current, state, event)
             await conn.execute("""UPDATE niusha_v3.conversations SET status='DELETED'
                 WHERE customer_id=%s AND conversation_id=%s""", (scope.customer_id, scope.conversation_id))
@@ -386,7 +480,8 @@ class PostgresRepository:
                     WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND type='OBSERVATION_CREATED' ORDER BY sequence""",
                     (scope.customer_id,scope.conversation_id,run_id))).fetchall()
                 observations=[r['observation'] for r in rows]
-                typed=[Observation.model_validate(o) for o in observations]
+                # Durable trace payloads omit scope; restore it from the scoped SQL row.
+                typed=[Observation.model_validate({**o,**scope.model_dump()}) for o in observations]
                 valid={o.observation_id for o in typed if o.scope==scope and o.run_id==run_id}
                 if not {ref.observation_id for ref in assistant_response.binding_refs} <= valid:
                     raise ValueError("Response evidence does not belong to run")
@@ -405,6 +500,14 @@ class PostgresRepository:
                         observations=[r['observation'] for r in rows]
                     validate_evidence(current,run,memory,observations)
                 memory_update = {'memory':memory, 'open_task_refs':memory.open_refs}
+            pending_refs=assistant_response.interaction_refs if assistant_response is not None else ()
+            if pending_refs:
+                if current.pending_interaction_refs or memory is not None or termination_reason!='PENDING_INTERACTION':
+                    raise VersionConflict('INVALID_INTERACTION_TRANSITION')
+                interaction=next(b for b in assistant_response.blocks if isinstance(b,InteractionBlock))
+                if interaction.expires_at<=now() or interaction.revision!=0:
+                    raise VersionConflict('INVALID_INTERACTION_CHECKPOINT')
+                checkpoint_ref=interaction.interaction_id
             updated = Run.model_validate({**run.model_dump(), "status": status, "version": run.version+1,
                                           "termination_reason": termination_reason, "checkpoint_ref":checkpoint_ref})
             result = await conn.execute("""UPDATE niusha_v3.runs SET status=%s,version=%s,data=%s
@@ -424,7 +527,8 @@ class PostgresRepository:
             state = ConversationState.model_validate({**current.model_dump(), "version": current.version+1,
                 "last_event_sequence": current.last_event_sequence+1,
                 "active_run_ref": None if terminal else run_id,
-                "execution_owner": None if terminal else ExecutionOwner.AGENT, **memory_update})
+                "execution_owner": None if terminal else ExecutionOwner.AGENT,
+                "pending_interaction_refs":pending_refs if terminal else current.pending_interaction_refs, **memory_update})
             event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=state.last_event_sequence,
                 type="RUN_"+status.value, run_id=run_id, timestamp=stamp,
                 payload={**({"reason": termination_reason} if termination_reason else {}),

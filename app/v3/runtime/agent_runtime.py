@@ -69,6 +69,17 @@ class AgentRuntime:
                 task.add_done_callback(lambda t: self._done(run.run_id, t))
             return run
 
+    async def submit_interaction(self, context, interaction_id, body):
+        async with self.admission:
+            if not self.ready or len(self.tasks) >= 32:
+                raise StorageUnavailable('AGENT_UNAVAILABLE_OR_QUEUE_FULL')
+            run = await self.repo.accept_interaction(context,interaction_id,body)
+            if run.status == RunStatus.QUEUED and run.run_id not in self.tasks:
+                task=asyncio.create_task(self._run(context,run))
+                self.tasks[run.run_id]=task
+                task.add_done_callback(lambda t: self._done(run.run_id,t))
+            return run
+
     def _done(self, run_id, task):
         self.tasks.pop(run_id, None)
         if not task.cancelled() and task.exception() is not None:
@@ -113,12 +124,12 @@ class AgentRuntime:
             async def process():
                 history = await self.repo.messages(context, 100)
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities, memory=memory, return_rendered=True)
+                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True)
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
             response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
-                created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback else ResponseOrigin.HYBRID if rendered.proposal else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs)
+                created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
             changes = {'memory':memory.accepted} if memory.accepted is not None else {}
-            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "FINAL_RESPONSE_ACCEPTED", **changes)
+            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
             await self._transition(context, run, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
             raise

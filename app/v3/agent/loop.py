@@ -20,7 +20,7 @@ from .tool_validation import repair_feedback
 from .graph import ExecutionTrace
 
 
-async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False):
+async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False):
     run_started=monotonic()
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
@@ -37,17 +37,27 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         system_extra += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
         system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
+    interaction_prompt=''
+    if allow_interactions:
+        from ..interactions.service import PROMPT
+        interaction_prompt=PROMPT
+        # Insert before optional memory hint so fallback still removes only the hint.
+        system_extra=system_extra.removesuffix(hint)+PROMPT+hint if hint and system_extra.endswith(hint) else system_extra+PROMPT
     directory=discovery.directory()
     history=list(history)
     # Full catalog remains the approved comparison baseline. The optional
     # memory index must never crowd out the original request or safety policy.
-    try:
-        messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory)
-    except ProviderError as exc:
-        if str(exc)!='CONTEXT_BUDGET' or not hint or not system_extra.endswith(hint):
-            raise
-        system_extra=system_extra.removesuffix(hint)
-        messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory)
+    while True:
+        try:
+            messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory)
+            break
+        except ProviderError as exc:
+            if str(exc)!='CONTEXT_BUDGET': raise
+            if hint and system_extra.endswith(hint):
+                system_extra=system_extra.removesuffix(hint)
+            elif interaction_prompt and interaction_prompt in system_extra:
+                system_extra=system_extra.replace(interaction_prompt,'',1)
+            else: raise
     original_system=messages[0]['content'].removesuffix(directory) if directory else messages[0]['content']
     trace=ExecutionTrace(record)
     executor=ReadExecutor(context,run,settings,trace)
@@ -62,25 +72,33 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # Capability metadata is already known; do not advertise it again once
         # bank evidence is available. The approved catalog remains the authority.
         bank_evidence = settings.mock_banking_enabled and any(o.source in BANK_DATA_SOURCES for o in executor.observations.values())
+        if bank_evidence and interaction_prompt and interaction_prompt in original_system:
+            original_system=original_system.replace(interaction_prompt,'',1)
+            system_extra=system_extra.replace(interaction_prompt,'',1)
         omit=('available_capabilities',) if bank_evidence and callable(getattr(provider,'finalize',None)) else ()
         tools=discovery.tools(omit=omit)
         exposed={tool['function']['name'] for tool in tools}
         reuse_hint=('\nThe previous tool batch reused an unchanged observation. Use existing evidence; call a different tool only for missing evidence, otherwise finalize.'
                     if previous_batch_reused and settings.tool_catalog_mode=='hybrid' else '')
         messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
-        try:
-            optional_history, metrics=fit_context(messages,tools,settings,optional_history,iteration)
-        except ProviderError as exc:
-            # fit_context mutates optional history/previews before reporting a
-            # budget miss. Recover only the optional memory index, never policy,
-            # discovery directory, original request, or validated role groups.
-            if str(exc)!='CONTEXT_BUDGET' or not hint or not original_system.endswith(hint):
-                raise
-            original_system=original_system.removesuffix(hint)
-            system_extra=system_extra.removesuffix(hint)
-            messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
-            current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
-            optional_history, metrics=fit_context(messages,tools,settings,current_index-1,iteration)
+        while True:
+            try:
+                optional_history, metrics=fit_context(messages,tools,settings,optional_history,iteration)
+                break
+            except ProviderError as exc:
+                # Only optional index/syntax hint can be removed; policy and
+                # original request, authorized schemas and role groups remain.
+                if str(exc)!='CONTEXT_BUDGET': raise
+                if hint and original_system.endswith(hint):
+                    original_system=original_system.removesuffix(hint)
+                    system_extra=system_extra.removesuffix(hint)
+                elif interaction_prompt and interaction_prompt in original_system:
+                    original_system=original_system.replace(interaction_prompt,'',1)
+                    system_extra=system_extra.replace(interaction_prompt,'',1)
+                else: raise
+                messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
+                current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
+                optional_history=current_index-1
         inference=f'inference-{iteration}'
         repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':1, 'repair_of':pending_repair} if pending_repair else {}
         if schema_recovery:
@@ -97,6 +115,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'discovered_tool_names':sorted(discovery.discovered),'discovery_fallback_used':discovery.fallback_used,
             'history_available':history_available,'history_selected':optional_history,
             'memory_index_included':bool(hint and system_extra.endswith(hint)),
+            'interaction_prompt_included':bool(interaction_prompt and interaction_prompt in original_system),
             'observation_count':len(executor.observations),'reuse_count':reuse_count,'tool_proposals_consumed':count,
             'agent_elapsed_ms':int((monotonic()-run_started)*1000),
             **repair_metadata})
@@ -122,8 +141,15 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'output_tokens':reply.output_tokens,'tool_calls':len(reply.calls)})
         if not reply.calls:
             try:
-                rendered=render_response(reply.content,executor.observations,context,run,
-                                         banking_enabled=settings.mock_banking_enabled)
+                from ..interactions.service import proposal, NOTICE, historical_text
+                interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run)
+                if interaction is not None:
+                    from ..responses.binding import RenderedResponse
+                    from ..contracts import TextBlock
+                    rendered=RenderedResponse(historical_text(interaction),blocks=(TextBlock(content=NOTICE),interaction))
+                else:
+                    rendered=render_response(reply.content,executor.observations,context,run,
+                                             banking_enabled=settings.mock_banking_enabled)
             except (ProviderError,AccessDenied) as exc:
                 error=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
                 if settings.capture:
@@ -141,13 +167,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
             payload={'node_id':'response','node_type':'RESPONSE','name':'response',
                 'parents':[inference,*rendered.observation_nodes],'status':'PENDING',
-                'stop_reason':'FINAL_RESPONSE_ACCEPTED','tool_proposals_consumed':count,'reuse_count':reuse_count,
+                'stop_reason':'PENDING_INTERACTION' if rendered.interaction_refs else 'FINAL_RESPONSE_ACCEPTED','tool_proposals_consumed':count,'reuse_count':reuse_count,
                 'agent_elapsed_ms':int((monotonic()-run_started)*1000)}
             if rendered.proposal is not None:
                 payload.update(data_parents=list(rendered.observation_nodes),response_mode=rendered.mode,
                                binding_count=rendered.binding_count,component_count=len(rendered.blocks),component_version=1)
+            if rendered.interaction_refs: payload.update(interaction_count=len(rendered.interaction_refs),response_mode='INTERACTION',component_count=len(rendered.blocks),component_version=1)
             await trace.emit('RESPONSE_VALIDATED',payload)
-            if memory is not None: memory.accept(rendered,executor.observations)
+            if memory is not None: memory.accept(rendered,executor.observations,commit_proposals=not rendered.interaction_refs)
             return rendered if return_rendered else rendered.content
         if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
             if settings.capture:

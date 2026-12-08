@@ -29,6 +29,7 @@ def public_run(run):
     # No original prompt, customer identity, raw provider output or thinking.
     return {'run_id': run.run_id, 'message_id': run.message_id, 'status': run.status.value,
             'version': run.version, 'termination_reason': run.termination_reason, 'checkpoint_ref':run.checkpoint_ref,
+            'execution_owner':run.execution_owner.value,'interaction_ref':run.interaction_ref,
             'created_at': run.created_at.isoformat()}
 
 
@@ -52,6 +53,25 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
         except (ValueError, ValidationError, UnicodeError):
             raise HTTPException(422, 'Invalid or sensitive synthetic message', headers=NO_STORE) from None
         run = await safe(runtime.agent.submit(context, body.client_message_id, body.content, body.expected_version))
+        return public_run(run)
+
+    @router.post('/conversations/{conversation_id}/interactions/{interaction_id}/events')
+    async def interaction_event(request: Request, response: Response, conversation_id: RouteID, interaction_id: RouteID):
+        from ..interactions.service import EventBody, InvalidInteraction, _strict_json
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        try:
+            if request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json':
+                raise ValueError()
+            raw=bytearray()
+            async for chunk in request.stream():
+                raw.extend(chunk)
+                if len(raw)>16000: raise ValueError()
+            body=EventBody.model_validate(_strict_json(raw))
+            run=await safe(runtime.agent.submit_interaction(context,interaction_id,body))
+        except (ValueError,ValidationError,UnicodeError,RecursionError,InvalidInteraction):
+            raise HTTPException(422,'Invalid structured event',headers=NO_STORE) from None
+        response.status_code=202 if run.execution_owner.value=='AGENT' else 200
         return public_run(run)
 
     @router.get('/conversations/{conversation_id}/runs/{run_id}')
@@ -83,10 +103,14 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
 
     def event_view(event, *, progress_only=False):
         payload=event.payload
+        if event.type=='INTERACTION_ACCEPTED':
+            payload={k:v for k,v in payload.items() if k not in ('event_fingerprint','client_event_id')}
         if event.type=='RUN_COMPLETED' and 'response' in payload:
             payload={k:v for k,v in payload.items() if k!='response'}
             if not progress_only:
-                payload['response']={k:v for k,v in event.payload['response'].items() if k not in ('customer_id','conversation_id')}
+                snapshot={k:v for k,v in event.payload['response'].items() if k not in ('customer_id','conversation_id')}
+                snapshot['blocks']=[{k:v for k,v in block.items() if k!='draft_values'} for block in snapshot.get('blocks',[])]
+                payload['response']=snapshot
         if event.type in CAPTURE_EVENTS and not runtime.settings.capture:
             payload={'iteration':payload.get('iteration'),'capture':{'capture_status':'DISABLED'}}
         return {'sequence':event.sequence,'type':event.type,'timestamp':event.timestamp.isoformat(),

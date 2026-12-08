@@ -122,6 +122,7 @@ class Run(ScopedContract):
     execution_owner: ExecutionOwner = ExecutionOwner.AGENT
     budget: ExecutionBudget = Field(default_factory=ExecutionBudget)
     checkpoint_ref: Identifier | None = None
+    interaction_ref: Identifier | None = None
     termination_reason: Identifier | None = None
     created_at: AwareDatetime
 
@@ -530,7 +531,96 @@ class DividerBlock(Contract):
     type: Literal["divider"] = "divider"
 
 
-ResponseBlock = Annotated[TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock,
+# M10: model proposals carry labels and types only; backend issues every ID.
+InteractionKind = Literal["single_select", "multi_select", "action_buttons", "form",
+                          "text_input", "amount_input", "date_input", "date_range_input"]
+InteractionLabel = Annotated[Text, Field(max_length=160)]
+
+
+class InteractionFieldSpec(Contract):
+    label: InteractionLabel
+    kind: Literal["text", "amount", "date", "date_range"]
+    required: Annotated[bool, Field(strict=True)] = True
+    unit: Literal["IRR", "TOMAN"] | None = None
+
+    @model_validator(mode="after")
+    def validate_unit(self):
+        if (self.kind == "amount") != (self.unit is not None):
+            raise ValueError("Amount needs an explicit unit")
+        return self
+
+
+class InteractionSpec(Contract):
+    kind: InteractionKind
+    prompt: Annotated[Text, Field(max_length=480)]
+    options: Annotated[tuple[InteractionLabel, ...], Field(max_length=12)] = ()
+    fields: Annotated[tuple[InteractionFieldSpec, ...], Field(max_length=6)] = ()
+    continuation: Literal["collect", "agent"] = "agent"
+
+    @model_validator(mode="after")
+    def shape(self):
+        from .security.synthetic_text import safe_text, _decimal_text
+        import re
+        # Conservative form-label DLP: never solicit credentials or identifiers.
+        # This is a security constraint, not intent routing.
+        sensitive = re.compile(r'\b(?:otp|pin|cvv2?|password|passwd|secret|token|iban|card number|account number)\b|رمز|کد\s*(?:ملی|ت[اأ]یید)|شماره\s*(?:کارت|حساب|شبا)', re.I)
+        labels = [*self.options, *(f.label for f in self.fields)]
+        if not all(safe_text(v) and v == v.strip() and not sensitive.search(_decimal_text(v)) for v in [self.prompt, *labels]):
+            raise ValueError("Unsafe interaction text")
+        import unicodedata
+        normalized = [unicodedata.normalize('NFKC', v).casefold() for v in labels]
+        if len(normalized) != len(set(normalized)):
+            raise ValueError("Duplicate labels")
+        if self.kind in ("single_select", "multi_select", "action_buttons"):
+            if not self.options or self.fields:
+                raise ValueError("Selection needs options only")
+        elif self.kind == "form":
+            if self.options or not self.fields:
+                raise ValueError("Form needs fields only")
+        elif self.options or len(self.fields) != 1 or self.fields[0].kind + "_input" != self.kind:
+            raise ValueError("Input kind mismatch")
+        return self
+
+
+class InteractionOption(Contract):
+    option_id: Identifier
+    label: InteractionLabel
+
+
+class InteractionField(InteractionFieldSpec):
+    field_id: Identifier
+
+
+class InteractionBlock(Contract):
+    type: Literal["interaction"] = "interaction"
+    interaction_id: Identifier
+    revision: NonNegativeInt = 0
+    kind: InteractionKind
+    prompt: Annotated[Text, Field(max_length=480)]
+    options: Annotated[tuple[InteractionOption, ...], Field(max_length=12)] = ()
+    fields: Annotated[tuple[InteractionField, ...], Field(max_length=6)] = ()
+    continuation: Literal["collect", "agent"]
+    expires_at: AwareDatetime
+    draft_values: Annotated[JsonObject, Field(max_length=6)] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_block(self):
+        InteractionSpec(kind=self.kind, prompt=self.prompt, options=tuple(o.label for o in self.options),
+                        fields=tuple(InteractionFieldSpec.model_validate(f.model_dump(exclude={'field_id'})) for f in self.fields),
+                        continuation=self.continuation)
+        ids = [self.interaction_id, *(o.option_id for o in self.options), *(f.field_id for f in self.fields)]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate interaction IDs")
+        if self.draft_values:
+            from .interactions.values import validate_field_value
+            fields = {f.field_id:f for f in self.fields}
+            if not set(self.draft_values) <= fields.keys() or self.revision==0:
+                raise ValueError("Invalid draft binding")
+            for key,value in self.draft_values.items(): validate_field_value(fields[key],value)
+        return self
+
+
+ResponseBlock = Annotated[TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock | InteractionBlock,
                           Field(discriminator="type")]
 
 
@@ -548,15 +638,20 @@ class Response(ScopedContract):
 
     @model_validator(mode="after")
     def informational_only(self):
-        # M10 owns interactions. M11 owns trusted financial blocks.
-        if self.interaction_refs:
-            raise ValueError("Interactions not available in M09")
+        # Only backend-issued nonfinancial interaction blocks in M10.
+        interactions = tuple(b for b in self.blocks if isinstance(b, InteractionBlock))
+        if (len(interactions) > 1 or self.interaction_refs != tuple(b.interaction_id for b in interactions)
+                or any(b.expires_at <= self.created_at for b in interactions)
+                or (interactions and self.binding_refs)):
+            raise ValueError("Invalid interaction binding")
         from .security.synthetic_text import structural_error
         # Defense in depth for stored backend components, even when reconstructed
         # from history. Binding validation and units remain the renderer's job.
         visible=[]
         for block in self.blocks:
-            if isinstance(block,TextBlock): visible.append(block.content)
+            if isinstance(block,InteractionBlock):
+                visible.extend((block.prompt, *(o.label for o in block.options), *(f.label for f in block.fields)))
+            elif isinstance(block,TextBlock): visible.append(block.content)
             elif isinstance(block,(MetricBlock,ProgressBlock)): visible.extend((block.label,block.value))
             elif isinstance(block,CollectionBlock):
                 visible.extend(block.headers)

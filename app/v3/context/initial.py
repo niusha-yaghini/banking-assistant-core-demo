@@ -3,7 +3,7 @@ import json
 from ..intelligence.provider import ProviderError
 from ..security.synthetic_text import safe_text, safe_stored_assistant
 
-PROMPT_VERSION = 'm09-v1-response-engine'
+PROMPT_VERSION = 'm10-v1-structured-interactions'
 SYSTEM = ('شما نیوشا، دستیار بانکی آزمایشی هستید. به زبان کاربر پاسخ بده. '
           'گفتگوی اجتماعی مجاز است. درخواست نامرتبط را محترمانه به حوزه بانکی هدایت کن. '
           'در این مرحله هیچ داده، حساب، عملیات یا دسترسی واقعی بانکی وجود ندارد. '
@@ -33,7 +33,7 @@ def context_messages(history, run, settings, tools, *, system_extra=""):
     from .adaptive import HISTORY_LIMITS, prioritize_turns
     # Conservative UTF-8 byte proxy; not actual provider token usage.
     limit = settings.num_ctx - settings.max_output_tokens
-    if not safe_text(run.original_request):
+    if not (safe_stored_assistant(run.original_request) if run.interaction_ref else safe_text(run.original_request)):
         raise ProviderError('UNSAFE_INPUT')
     current = {'role': 'user', 'content': run.original_request}
     prefix = [{'role': 'system', 'content': (SYSTEM_BANKING if settings.mock_banking_enabled else SYSTEM) + system_extra}]
