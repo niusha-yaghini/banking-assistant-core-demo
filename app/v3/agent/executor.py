@@ -14,6 +14,7 @@ from ..storage.ports import StorageUnavailable, NotFound
 from ..intelligence.provider import ProviderError
 from .capabilities import Capability
 from .tool_validation import ToolArgumentError
+from .argument_normalization import normalize_envelope, check_budget, ArgumentNormalizationError
 
 
 def resolve(value, observations, context, run_id, parents):
@@ -57,6 +58,7 @@ class ValidatedCall:
     normalized: JsonObject
     parents: frozenset[str]
     fingerprint: tuple
+    normalization: tuple = ()
 
 
 class ReadExecutor:
@@ -72,15 +74,25 @@ class ReadExecutor:
             raise ProviderError('INVALID_TOOL_CALL')
         cap.authorize(self.context,self.run.scope)
         parents=set()
+        changes=[]
+        try:
+            raw,changes=normalize_envelope(raw)
+            if cap.argument_normalizer is not None:
+                raw=cap.argument_normalizer(raw,changes)
+            check_budget(raw)
+        except ArgumentNormalizationError as exc:
+            if changes:
+                exc.details['argument_normalization']=changes[:24]
+            raise
         try:
             proposed=cap.arguments.model_validate(raw).model_dump(mode='json',by_alias=True,exclude_none=True)
         except ValidationError as exc:
-            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'PROPOSED_ARGUMENTS') from None
+            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'PROPOSED_ARGUMENTS',changes) from None
         resolved=resolve(proposed,self.observations,self.context,self.run.run_id,parents)
         try:
             args=cap.arguments.model_validate(resolved)
         except ValidationError as exc:
-            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'RESOLVED_ARGUMENTS') from None
+            raise ToolArgumentError(cap.arguments.model_json_schema(),exc,'RESOLVED_ARGUMENTS',changes) from None
         normalized=args.model_dump(mode='json',by_alias=True,exclude_none=True)
         if contains_reference(normalized):
             raise ProviderError('INVALID_REFERENCE')
@@ -88,7 +100,7 @@ class ReadExecutor:
                      json.dumps(normalized,sort_keys=True))
         if fingerprint in self.seen and (not cap.reuse_seconds or fingerprint in self.reused):
             raise ProviderError('REPEATED_TOOL_CALL')
-        return ValidatedCall(cap,args,proposed,normalized,frozenset(parents),fingerprint)
+        return ValidatedCall(cap,args,proposed,normalized,frozenset(parents),fingerprint,tuple(changes[:24]))
 
     def public_call(self,call,node,inference_node,status,created_at,observation=None):
         cap=call.capability
@@ -119,11 +131,13 @@ class ReadExecutor:
                 await self.trace.emit('TOOL_REUSED',{'node_id':node,'node_type':'DATA_QUERY','parents':deps,
                     'data_parents':list(dict.fromkeys(data_parents+[previous.producer_node_id])),
                     'name':cap.name,'status':'REUSED','observation_id':previous.observation_id,
-                    'tool_call':self.public_call(call,node,inference_node,ToolCallStatus.REUSED,created,previous)})
+                    'tool_call':self.public_call(call,node,inference_node,ToolCallStatus.REUSED,created,previous),
+                    **({'argument_normalization':list(call.normalization)} if call.normalization else {})})
                 return previous,node
             await self.trace.emit('TOOL_STARTED',{'node_id':node,'node_type':'DATA_QUERY','parents':dependencies,
                 'data_parents':data_parents,'name':cap.name,'tool_version':cap.version,
-                'argument_fields':sorted(call.normalized),'status':'RUNNING'})
+                'argument_fields':sorted(call.normalized),'status':'RUNNING',
+                **({'argument_normalization':list(call.normalization)} if call.normalization else {})})
             started=monotonic()
             try:
                 async def invoke_handler():

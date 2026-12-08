@@ -116,10 +116,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if capability is None: raise ProviderError('INVALID_TOOL_CALL')
                 name=capability.name
                 capability.authorize(context,run.scope)
-                if not isinstance(function.get('arguments'),dict):
-                    raise ProviderError('INVALID_TOOL_CALL')
                 try:
-                    item=executor.validate(capability,function['arguments'])
+                    item=executor.validate(capability,function.get('arguments'))
                 except ProviderError as exc:
                     if str(exc) != 'REPEATED_TOOL_CALL': raise
                     repeated.append(name)

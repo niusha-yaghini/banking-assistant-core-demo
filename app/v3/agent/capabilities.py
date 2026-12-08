@@ -30,6 +30,8 @@ class Capability:
     result_schema: type[Contract] | None = None
     reuse_seconds: int = 0
     trace_arguments: bool = False
+    model_schema_adapter: Callable[[dict], dict] | None = None
+    argument_normalizer: Callable[[dict, list], dict] | None = None
 
     def native_schema(self):
         def compact(value):
@@ -41,8 +43,11 @@ class Capability:
                         for k,v in value.items() if k != 'title'}
             if isinstance(value, list): return [compact(v) for v in value]
             return value
+        schema = self.arguments.model_json_schema()
+        if self.model_schema_adapter is not None:
+            schema = self.model_schema_adapter(schema)
         return {'type': 'function', 'function': {'name': self.name, 'description': self.description,
-                                                 'parameters': compact(self.arguments.model_json_schema())}}
+                                                 'parameters': compact(schema)}}
 
     def authorize(self, context, scope):
         context.require_access(scope, permissions=self.permissions)

@@ -1,9 +1,10 @@
 """Bounded diagnostics for rejected calls. Never retain model-supplied values."""
 from ..intelligence.provider import ProviderError
+from .argument_normalization import shape
 
 
 class ToolArgumentError(ProviderError):
-    def __init__(self, schema, error, stage):
+    def __init__(self, schema, error, stage, normalization=()):
         super().__init__('INVALID_TOOL_CALL')
         # Only names from backend-owned schema and bounded numeric indices.
         names = set()
@@ -37,22 +38,31 @@ class ToolArgumentError(ProviderError):
             'Invalid scalar operand': 'INVALID_SCALAR_OPERAND',
         }
         issues = []
-        for issue in error.errors(include_input=False, include_context=True, include_url=False)[:8]:
+        for issue in error.errors(include_input=True, include_context=True, include_url=False)[:8]:
             item = {'path': [p if (isinstance(p, str) and p in names) or (type(p) is int and 0 <= p <= 100) else '[unknown]' for p in issue['loc'][:12]],
                     'type': issue['type']}
+            if issue['type'] in {'model_type','model_attributes_type','dict_type','list_type','int_type','string_type','bool_type'}:
+                item['received_type'] = shape(issue.get('input'))
             reason = reasons.get(str(issue.get('ctx', {}).get('error', '')))
             if reason:
                 item['reason'] = reason
             issues.append(item)
         self.details = {'stage': stage, 'issues': issues}
+        if normalization:
+            self.details['argument_normalization'] = list(normalization[:24])
 
 
 
 def repair_feedback(name, details):
     import json
+    hint = (' For query_banking use filter as an object, e.g. '
+            '{"field":"balance_toman","op":"GT","value":1000000}. '
+            'For combined filters use {"op":"AND","children":[...]} or OR. '
+            'Do not quote the object, omit a requested filter, or copy example amounts unless requested.'
+            if name == 'query_banking' else '')
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
             'Replan the original user request using the provided tool schemas and existing observations. '
             'Submit a complete corrected batch, not just the failed call. Omit unused optional arguments. '
             'Do not invent fields, identifiers, filters or values. For unknown banking fields use describe_banking_catalog first. '
             'If no valid query is possible, ask for clarification or state the limitation. '
-            'Validation diagnostics (no argument values): ' + json.dumps({'tool':name, **details}, ensure_ascii=True))
+            'Validation diagnostics (no argument values): ' + json.dumps({'tool':name, **details}, ensure_ascii=True) + hint)
