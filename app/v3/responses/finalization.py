@@ -123,7 +123,7 @@ def can_repair(provider, settings, observations, iteration, run, error):
 
 
 async def repair(provider, settings, run, messages, observations, context, trace, record,
-                 iteration, previous, error):
+                 iteration, previous, error, *, memory=None):
     """One extra inference within the existing iteration and outer run budget."""
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     schema = response_schema(observations, context, run)
@@ -190,4 +190,5 @@ async def repair(provider, settings, run, messages, observations, context, trace
     await trace.emit('RESPONSE_VALIDATED', {'node_id':'response','node_type':'RESPONSE','name':'response',
         'parents':[node,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
         'status':'PENDING','response_mode':rendered.mode,'binding_count':rendered.binding_count,'repair_attempt':1})
+    if memory is not None: memory.accept(rendered,observations)
     return rendered.content

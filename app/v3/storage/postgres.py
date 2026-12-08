@@ -10,7 +10,7 @@ import hashlib
 import secrets
 
 from ..contracts import (Conversation, ConversationScope, ConversationState, ExecutionEvent,
-                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier)
+                         ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier, MemorySnapshot)
 from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
@@ -225,8 +225,8 @@ class PostgresRepository:
                 raise VersionConflict("USE_RUN_TRANSITION")
             if state.active_run_ref:
                 await self._get_run(conn,context.scope,state.active_run_ref)
-            if state.open_task_refs or state.pending_interaction_refs:
-                raise ValueError("Task and interaction stores are not implemented in M02")
+            if state.open_task_refs != current.open_task_refs or state.memory != current.memory or state.pending_interaction_refs != current.pending_interaction_refs:
+                raise VersionConflict("USE_RUN_TRANSITION_FOR_MEMORY")
             return await self._write_state(conn,current,state,event)
 
     async def _get_run(self, conn, scope, run_id):
@@ -302,7 +302,7 @@ class PostgresRepository:
             conv = await self._get(conn, scope, lock=True)
             current = await self._state(conn, scope)
             if (current.version != expected_version or current.active_run_ref
-                    or current.open_task_refs or current.pending_interaction_refs):
+                    or current.pending_interaction_refs):
                 raise VersionConflict("STATE_VERSION_CONFLICT_OR_PENDING_WORK")
             state = ConversationState.model_validate({**current.model_dump(),
                 "version": current.version + 1,
@@ -333,7 +333,7 @@ class PostgresRepository:
 
     async def transition_run(self, context, run_id, *, expected_run_version,
                              expected_state_version, status, assistant_content=None,
-                             termination_reason=None):
+                             termination_reason=None, memory=None):
         """Persist a basic run transition and optional terminal text together.
 
         M03 uses these primitives; actual scheduling and inference are not here.
@@ -350,6 +350,8 @@ class PostgresRepository:
             raise ValueError("Completed run needs an assistant message")
         if termination_reason is not None:
             TypeAdapter(Identifier).validate_python(termination_reason)
+        if memory is not None and status != RunStatus.COMPLETED:
+            raise ValueError("Memory can only commit with an accepted response")
         if not terminal and termination_reason is not None:
             raise ValueError("Nonterminal run cannot have a termination reason")
         async with self.connection() as conn:
@@ -363,8 +365,21 @@ class PostgresRepository:
                        RunStatus.RUNNING: {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}}
             if status not in allowed.get(run.status, set()):
                 raise VersionConflict("INVALID_RUN_TRANSITION")
+            memory_update = {}
+            checkpoint_ref = run.checkpoint_ref
+            memory_diff = None
+            if memory is not None:
+                memory = MemorySnapshot.model_validate(memory.model_dump())
+                from ..state.persistence import validate_commit, validate_evidence
+                checkpoint_ref, memory_diff = validate_commit(current, run, memory)
+                if memory.facts != current.memory.facts or memory.presentations != current.memory.presentations or memory.selection != current.memory.selection:
+                    rows=await (await conn.execute("""SELECT payload->'observation' AS observation FROM niusha_v3.events
+                        WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND type='OBSERVATION_CREATED' ORDER BY sequence""",
+                        (scope.customer_id,scope.conversation_id,run_id))).fetchall()
+                    validate_evidence(current,run,memory,[r['observation'] for r in rows])
+                memory_update = {'memory':memory, 'open_task_refs':memory.open_refs}
             updated = Run.model_validate({**run.model_dump(), "status": status, "version": run.version+1,
-                                          "termination_reason": termination_reason})
+                                          "termination_reason": termination_reason, "checkpoint_ref":checkpoint_ref})
             result = await conn.execute("""UPDATE niusha_v3.runs SET status=%s,version=%s,data=%s
                 WHERE customer_id=%s AND conversation_id=%s AND run_id=%s AND version=%s""",
                 (status.value, updated.version, json_data(updated, ("customer_id", "conversation_id", "run_id",
@@ -381,10 +396,11 @@ class PostgresRepository:
             state = ConversationState.model_validate({**current.model_dump(), "version": current.version+1,
                 "last_event_sequence": current.last_event_sequence+1,
                 "active_run_ref": None if terminal else run_id,
-                "execution_owner": None if terminal else ExecutionOwner.AGENT})
+                "execution_owner": None if terminal else ExecutionOwner.AGENT, **memory_update})
             event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=state.last_event_sequence,
                 type="RUN_"+status.value, run_id=run_id, timestamp=stamp,
-                payload={"reason": termination_reason} if termination_reason else {})
+                payload={**({"reason": termination_reason} if termination_reason else {}),
+                         **({"memory_diff":memory_diff} if memory_diff else {})})
             await self._write_state(conn, current, state, event, message_added=assistant_content is not None)
             return updated
 

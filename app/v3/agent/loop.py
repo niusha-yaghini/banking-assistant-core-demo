@@ -18,16 +18,19 @@ from .tool_validation import repair_feedback
 from .graph import ExecutionTrace
 
 
-async def execute(provider, settings, run, history, record, context, capabilities=None):
+async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None):
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
         raise ProviderError('CONTEXT_SCOPE_MISMATCH')
     available=capabilities if capabilities is not None else (banking_registry(settings=settings) if settings.mock_banking_enabled else initial_capabilities())
-    catalog=CapabilityRegistry(cap for cap in available.values() if cap.permissions.issubset(context.permissions))
+    extra=memory.capabilities() if memory is not None else []
+    catalog=CapabilityRegistry(cap for cap in [*available.values(), *extra] if cap.permissions.issubset(context.permissions))
     tools=[cap.native_schema() for cap in catalog.values()]
     messages=context_messages(history,run,settings,tools)
     if settings.mock_banking_enabled:
         messages[0]['content'] += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in catalog).lower()
+    if memory is not None:
+        messages[0]['content'] += '\nHistorical memory is not live evidence. Use recall_conversation for ordinal/relative references to displayed rows or explicit task retrieval. Use fresh authorized reads. Stage task changes only for explicit persistent multi-turn goals, never for ordinary one-shot inquiries; preserve omitted fields. Notes only when explicitly requested.'
     trace=ExecutionTrace(record)
     executor=ReadExecutor(context,run,settings,trace)
     await trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_request','status':'SUCCESS','parents':[]})
@@ -89,7 +92,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     'parents':[inference],'status':'FAILED','error_code':error,'repair_scheduled':retry})
                 if retry:
                     return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
-                                        iteration+1,inference,error)
+                                        iteration+1,inference,error,memory=memory)
                 raise ProviderError(error) from None
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
@@ -99,6 +102,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 payload.update(data_parents=list(rendered.observation_nodes),response_mode=rendered.mode,
                                binding_count=rendered.binding_count)
             await trace.emit('RESPONSE_VALIDATED',payload)
+            if memory is not None: memory.accept(rendered,executor.observations)
             return rendered.content
         if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
             if settings.capture:
@@ -116,6 +120,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if capability is None: raise ProviderError('INVALID_TOOL_CALL')
                 name=capability.name
                 capability.authorize(context,run.scope)
+                if name in ('propose_task_change','propose_memory_note') and (len(reply.calls)!=1 or memory is None or memory.proposal is not None or memory.note_proposal):
+                    raise ProviderError('INVALID_TOOL_CALL')
                 try:
                     item=executor.validate(capability,function.get('arguments'))
                 except ProviderError as exc:
@@ -166,7 +172,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
                     'name':f'response-attempt-{iteration}','parents':[inference],'status':'FAILED','error_code':code,'repair_scheduled':True})
                 return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
-                                    iteration+1,inference,code)
+                                    iteration+1,inference,code,memory=memory)
             raise ProviderError(code)
         if settings.capture:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})

@@ -1,7 +1,7 @@
 """Typed, bounded semantic query DSL and result envelopes."""
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
-from ..contracts import Contract, ValueReference, JsonObject
+from ..contracts import Contract, ValueReference, JsonObject, Identifier
 from .catalog import CATALOG, EntityName, field_spec, valid_value
 
 FieldName = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$')]
@@ -150,6 +150,7 @@ class QueryResult(Contract):
     count: Annotated[int,Field(strict=True,ge=0,le=100)]
     coverage: QueryCoverage
     page: Page
+    row_identity_refs: Annotated[list[Identifier],Field(max_length=100)] | None = None
 
     @model_validator(mode='after')
     def consistency(self):
@@ -164,6 +165,12 @@ class QueryResult(Contract):
         for row in self.items:
             if set(row)!=set(specs) or any(not valid_value(specs[f],v) for f,v in row.items()):
                 raise ValueError('Invalid result row')
+        if self.row_identity_refs is not None:
+            key=CATALOG[self.entity].key
+            if (key is None or len(self.row_identity_refs)!=len(self.items)
+                    or len(set(self.row_identity_refs))!=len(self.row_identity_refs)
+                    or any(key in row and row[key]!=ref for row,ref in zip(self.items,self.row_identity_refs))):
+                raise ValueError('Invalid row identity provenance')
         page=self.page
         if (self.count!=len(self.items) or (self.status=='EMPTY')!=(self.count==0)
                 or page.offset>page.total_matches or self.count!=min(page.limit,page.total_matches-page.offset)

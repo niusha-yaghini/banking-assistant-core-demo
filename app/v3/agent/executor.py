@@ -29,6 +29,14 @@ def resolve(value, observations, context, run_id, parents):
                 context.require_access(obs.scope)
                 if obs.run_id!=run_id or not obs.valid_until or obs.valid_until<=datetime.now(timezone.utc):
                     raise ValueError()
+                if obs.source == 'conversation-memory-v1':
+                    from ..banking.fixtures import PERMISSION
+                    context.require_access(obs.scope, permissions=PERMISSION)
+                    if (len(ref.path)!=3 or ref.path[0]!='entities' or type(ref.path[1]) is not int
+                            or ref.path[2] not in ('entity_id','alias')):
+                        raise ValueError()
+                if obs.source in ('conversation-task-proposal-v1','conversation-note-proposal-v1'):
+                    raise ValueError()
                 data=obs.data
                 for part in ref.path:
                     if isinstance(part,int) and isinstance(data,list): data=data[part]

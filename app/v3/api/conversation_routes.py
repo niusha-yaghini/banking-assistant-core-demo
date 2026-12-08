@@ -2,7 +2,7 @@
 from typing import Annotated
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from ..contracts import Identifier, Conversation, ConversationState, Message
+from ..contracts import Identifier, Conversation, ConversationState, MemorySnapshot, Message
 from ..conversations.service import ConversationService, COOKIE
 from ..security.context import AccessDenied
 from ..storage.ports import Cursor, NotFound, StorageUnavailable, VersionConflict
@@ -102,11 +102,21 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         conv,_=await safe(service.bind(session,conversation_id))
         return conv
 
-    @router.get('/conversations/{conversation_id}/state',response_model=ConversationState)
+    @router.get('/conversations/{conversation_id}/state',response_model=ConversationState,response_model_exclude={'memory'})
     async def state(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
         return await safe(service.repo.state(context))
+
+    @router.get('/conversations/{conversation_id}/memory', response_model=MemorySnapshot)
+    async def memory(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        snapshot=(await safe(service.repo.state(context))).memory
+        from ..banking.fixtures import PERMISSION
+        if not PERMISSION.issubset(context.permissions):
+            snapshot=MemorySnapshot.model_validate({**snapshot.model_dump(),'facts':[],'presentations':[],'selection':None})
+        return snapshot
 
     @router.get('/conversations/{conversation_id}/messages',response_model=MessagePage)
     async def messages(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)],limit:int=Query(30,ge=1,le=100),cursor:str|None=Query(None,max_length=256)):

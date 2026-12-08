@@ -16,6 +16,6 @@ def semantic_capabilities(service):
         'Filter object example: {"field":"balance_toman","op":"GT","value":1000000} (example only). '
         'Use catalog field names; money is integer in the named field unit. Dotted fields require include. '
         'Page total_matches is only within coverage. For next page repeat query with page.next_cursor.',
-        QueryArguments,service.query,permissions=PERMISSION,source=QUERY_SOURCE,
+        QueryArguments,service.query_for_agent,permissions=PERMISSION,source=QUERY_SOURCE,
         result_schema=QueryResult,reuse_seconds=30,trace_arguments=True,
         model_schema_adapter=query_native_schema,argument_normalizer=normalize_query_arguments)]

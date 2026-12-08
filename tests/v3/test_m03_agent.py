@@ -161,10 +161,10 @@ class AgentRepository(FakeRepository):
         self.states[k]=state;self.audit.setdefault(k,[]).append(event)
         self.convs[k]=self.convs[k].model_copy(update={'state_version':state.version,'updated_at':self.tick(),'message_count':len(self.rows[k])})
         return state
-    async def advance(self,ctx,run,kind,terminal=False):
+    async def advance(self,ctx,run,kind,terminal=False,memory=None,memory_diff=None):
         state=await self.state(ctx)
-        new=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1,'active_run_ref':None if terminal else run.run_id,'execution_owner':None if terminal else ExecutionOwner.AGENT})
-        await self.update_state(ctx,state.version,new,ExecutionEvent(**ctx.scope.model_dump(),event_id=uuid4().hex,sequence=new.last_event_sequence,type=kind,run_id=run.run_id,timestamp=self.tick()))
+        new=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1,'active_run_ref':None if terminal else run.run_id,'execution_owner':None if terminal else ExecutionOwner.AGENT, **({'memory':memory,'open_task_refs':memory.open_refs} if memory is not None else {})})
+        await self.update_state(ctx,state.version,new,ExecutionEvent(**ctx.scope.model_dump(),event_id=uuid4().hex,sequence=new.last_event_sequence,type=kind,run_id=run.run_id,timestamp=self.tick(),payload={'memory_diff':memory_diff} if memory_diff else {}))
     async def accept_message(self,ctx,client_id,content,version):
         k=self.key(ctx);prior=self.ids.get((*k,client_id))
         if prior:
@@ -177,12 +177,18 @@ class AgentRepository(FakeRepository):
         self.runs[(*k,run.run_id)]=run;self.ids[(*k,client_id)]=run.run_id
         self.rows[k].append(Message(**ctx.scope.model_dump(),message_id=run.message_id,role='user',content=content,created_at=self.tick(),run_id=run.run_id))
         await self.advance(ctx,run,'RUN_QUEUED');return run
-    async def transition_run(self,ctx,run_id,*,expected_run_version,expected_state_version,status,assistant_content=None,termination_reason=None):
+    async def transition_run(self,ctx,run_id,*,expected_run_version,expected_state_version,status,assistant_content=None,termination_reason=None,memory=None):
         k=self.key(ctx);run=await self.get_run(ctx,run_id);state=await self.state(ctx)
         if state.version!=expected_state_version or run.version!=expected_run_version or state.active_run_ref!=run_id:raise VersionConflict()
-        run=run.model_copy(update={'status':status,'version':run.version+1,'termination_reason':termination_reason});self.runs[(*k,run_id)]=run
+        checkpoint=None; memory_diff=None
+        if memory is not None:
+            from app.v3.state.persistence import validate_commit,validate_evidence
+            assert status==RunStatus.COMPLETED
+            checkpoint,memory_diff=validate_commit(state,run,memory)
+            validate_evidence(state,run,memory,[e.payload['observation'] for e in self.audit.get(k,[]) if e.run_id==run_id and e.type=='OBSERVATION_CREATED'])
+        run=run.model_copy(update={'status':status,'version':run.version+1,'termination_reason':termination_reason,'checkpoint_ref':checkpoint});self.runs[(*k,run_id)]=run
         if assistant_content:self.rows[k].append(Message(**ctx.scope.model_dump(),message_id=uuid4().hex,role='assistant',content=assistant_content,created_at=self.tick(),run_id=run_id))
-        await self.advance(ctx,run,'RUN_'+status.value,status in (RunStatus.COMPLETED,RunStatus.FAILED,RunStatus.CANCELLED));return run
+        await self.advance(ctx,run,'RUN_'+status.value,status in (RunStatus.COMPLETED,RunStatus.FAILED,RunStatus.CANCELLED),memory=memory,memory_diff=memory_diff);return run
 
 
 @pytest.fixture
@@ -195,7 +201,7 @@ def agent_app(monkeypatch):return app_for(monkeypatch,env={**ENV,'NIUSHA_V3_AGEN
 
 def test_http_run_sse_history_and_idempotency(monkeypatch,agent_repo):
     with client(agent_app(monkeypatch)) as c:
-        h=c.get('/api/v3/health').json();assert h['milestone']=='M04' and h['agent_available'] and h['provider']=='mock'
+        h=c.get('/api/v3/health').json();assert h['milestone']=='M07' and h['memory_available'] and h['agent_available'] and h['provider']=='mock'
         establish(c);a,b=create(c),create(c);path='/api/v3/conversations/'+a['conversation_id'];other='/api/v3/conversations/'+b['conversation_id']
         body={'content':'سلام نیوشا','client_message_id':'client-a','expected_version':0}
         r=c.post(path+'/messages',json=body);assert r.status_code==202,r.text

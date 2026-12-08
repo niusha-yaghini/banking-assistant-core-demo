@@ -34,6 +34,13 @@
         <button id="v3-refresh" type="button">Refresh health</button>
         <p><a href="/api/v3/health">Health JSON</a></p>
       </details>
+      <details id="v3-memory-panel" hidden>
+        <summary>Conversation State &amp; Memory</summary>
+        <p class="muted" id="v3-memory-status" role="status">Select a conversation.</p>
+        <button type="button" id="v3-memory-refresh" disabled>Refresh state</button>
+        <pre id="v3-memory-json" class="inspector-json">No state selected.</pre>
+        <p class="muted">Historical references only. No live balances or financial authorization.</p>
+      </details>
       <details open>
         <summary>Run Inspector</summary>
         <p id="v3-run-status" role="status">No run selected.</p>

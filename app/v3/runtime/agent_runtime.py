@@ -14,6 +14,7 @@ from ..banking.postgres import PostgresBankingReader
 from ..data_access.service import SemanticBankingService
 from ..computation.engine import ComputationService
 from ..security.synthetic_text import safe_text
+from ..state.memory import MemorySession
 
 TERMINAL = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
 
@@ -108,12 +109,14 @@ class AgentRuntime:
             await asyncio.wait_for(self.slots.acquire(), self.settings.queue_timeout_seconds)
             acquired = True
             run = await self._transition(context, run, RunStatus.RUNNING)
+            memory = MemorySession(context,run,await self.repo.state(context))
             async def process():
                 history = await self.repo.messages(context, 100)
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities)
+                    lambda kind, payload: self._record(context, run, kind, payload), context, self.capabilities, memory=memory)
             content = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
-            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content, termination_reason="FINAL_RESPONSE_ACCEPTED")
+            changes = {'memory':memory.accepted} if memory.accepted is not None else {}
+            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content, termination_reason="FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
             await self._transition(context, run, RunStatus.CANCELLED, termination_reason='SERVER_SHUTDOWN')
             raise

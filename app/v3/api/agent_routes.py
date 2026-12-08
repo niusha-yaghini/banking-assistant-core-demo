@@ -28,7 +28,7 @@ NO_STORE = {'Cache-Control': 'no-store'}
 def public_run(run):
     # No original prompt, customer identity, raw provider output or thinking.
     return {'run_id': run.run_id, 'message_id': run.message_id, 'status': run.status.value,
-            'version': run.version, 'termination_reason': run.termination_reason,
+            'version': run.version, 'termination_reason': run.termination_reason, 'checkpoint_ref':run.checkpoint_ref,
             'created_at': run.created_at.isoformat()}
 
 

@@ -22,11 +22,19 @@ def compact_catalog(data):
 def model_data(data,settings):
     source=data.get('source')
     if source=='semantic-catalog-v1': return compact_catalog(data)
+    if source=='conversation-memory-v1':
+        # Preserve reference paths and selection semantics; provenance remains in
+        # the immutable observation, not duplicated in the model's inline view.
+        visible={k:v for k,v in data.items() if v is not None and v!=[]}
+        if 'entities' in visible:
+            visible['entities']=[{k:v for k,v in row.items() if k not in
+                ('source_run_id','source_message_id','observation_id')} for row in visible['entities']]
+        return visible
     if source not in (QUERY_SOURCE,COMPUTE_SOURCE): return data
     preview=data['items'][:settings.query_inline_rows]
     # Exact ratio fractions stay in authoritative observations; the model sees
     # presentation values and references, never has to do rational arithmetic.
-    visible={k:v for k,v in data.items() if k!='exact_ratios'}
+    visible={k:v for k,v in data.items() if k not in ('exact_ratios','row_identity_refs')}
     return {**visible,'items':preview,'inline_count':len(preview),
             'page_rows_omitted':len(data['items'])-len(preview)}
 

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Protocol, AsyncContextManager
 from dataclasses import dataclass
 
-from ..contracts import Conversation, ConversationState, ExecutionEvent, Message, Run, RunStatus
+from ..contracts import Conversation, ConversationState, ExecutionEvent, Message, Run, RunStatus, MemorySnapshot
 from ..security.context import SecurityContext, Session
 
 class StorageUnavailable(RuntimeError):
@@ -40,7 +40,8 @@ class ConversationRepository(Protocol):
     async def events(self, context: SecurityContext, *, after: int = 0, limit: int = 100, run_id: str | None = None) -> list[ExecutionEvent]: ...
     async def transition_run(self, context: SecurityContext, run_id: str, *, expected_run_version: int,
                              expected_state_version: int, status: RunStatus,
-                             assistant_content: str | None = None, termination_reason: str | None = None) -> Run: ...
+                             assistant_content: str | None = None, termination_reason: str | None = None,
+                             memory: MemorySnapshot | None = None) -> Run: ...
 
 class DemoIdentityRepository(Protocol):
     async def resolve_identity(self, token: str) -> dict | None: ...

@@ -1,5 +1,5 @@
 'use strict';
-// M05: persistent chat, scoped graph and read-only semantic query lab.
+// M07: persistent chat, scoped graph, semantic lab and read-only memory inspector.
 const $ = id => document.getElementById(id);
 const statusNode=$('v3-status'), environmentNode=$('v3-environment'), feedbackNode=$('v3-feedback'), refreshButton=$('v3-refresh');
 const historyStatus=$('v3-history-status'), newChat=$('v3-new-chat'), chatList=$('v3-chat-list'), moreChats=$('v3-more-chats');
@@ -9,6 +9,8 @@ let agentReady=false, bankingReady=false, runPending=false, watcher=null, pendin
 const graph=window.NiushaGraph;
 const mockData=$('v3-mock-data'), mockStatus=$('v3-mock-status'), mockRefresh=$('v3-mock-refresh');
 const semanticLab=$('v3-semantic-lab'),semanticInput=$('v3-semantic-input'),semanticStatus=$('v3-semantic-status'),semanticJSON=$('v3-semantic-json');
+let memoryReady=false,memorySerial=0;
+const memoryPanel=$('v3-memory-panel'),memoryJSON=$('v3-memory-json'),memoryStatus=$('v3-memory-status'),memoryRefresh=$('v3-memory-refresh');
 let computationReady=false,semanticReady=false,semanticBusy=false,semanticSerial=0,semanticPage=null;
 const deleteChat=$('v3-delete-chat');
 const messageList=$('v3-message-list'), older=$('v3-older'), chatStatus=$('v3-chat-status');
@@ -36,6 +38,7 @@ function setControls() {
   for(const button of chatList.querySelectorAll('button'))button.disabled=busy;
   for(const button of messageList.querySelectorAll('.inspect-run-button'))button.disabled=busy||runPending;
   mockRefresh.disabled=!bankingReady||!active||!sessionReady;
+  memoryPanel.hidden=!memoryReady;memoryRefresh.disabled=!memoryReady||!active||!sessionReady;
   semanticLab.hidden=!semanticReady;
   const semanticDisabled=!semanticReady||!active||!sessionReady||busy||semanticBusy;
   $('v3-semantic-query').disabled=semanticDisabled;
@@ -55,7 +58,7 @@ function resetSemantic(){
   semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
 }
 function clearSelection(){
-  resetSemantic();
+  resetMemory();resetSemantic();
   closeWatch();runPending=false;inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
   generation++;listGeneration++;active=null;conversations=[];nextCursor=null;olderCursor=null;
@@ -149,7 +152,7 @@ async function loadBankData(id,current=generation){
   catch{if(current===generation&&active?.conversation_id===id)mockStatus.textContent='Mock data unavailable. Refresh to retry.';}
 }
 async function openChat(id,inspect=true){
-  closeWatch();runPending=false;
+  resetMemory();closeWatch();runPending=false;
   if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
   resetSemantic();
@@ -172,6 +175,7 @@ async function openChat(id,inspect=true){
     }
     renderList();
     void loadBankData(id,current);
+    if(memoryPanel.open)void loadMemory();
   }catch(error){if(current===generation){$('chat-heading').textContent='گفت‌وگو با نیوشا';showError(error,chatStatus);}}
 }
 async function refreshHealth(){
@@ -181,8 +185,8 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
-    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;$('v3-banking').textContent=bankingReady?'MOCK · read only':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
@@ -335,4 +339,19 @@ for(const button of document.querySelectorAll('[data-mobile-view]'))button.addEv
   document.querySelector('.workspace').dataset.mobilePanel=button.dataset.mobileView;
   for(const item of document.querySelectorAll('[data-mobile-view]'))item.setAttribute('aria-pressed',String(item===button));
 });
+function resetMemory(){memorySerial++;memoryStatus.textContent='Select a conversation.';memoryJSON.textContent='No state selected.';}
+async function loadMemory(){
+  const id=active?.conversation_id,serial=++memorySerial,current=generation;
+  if(!id||!memoryReady||!sessionReady)return;
+  memoryStatus.textContent='Loading durable memory…';
+  const valid=()=>serial===memorySerial&&current===generation&&active?.conversation_id===id;
+  try{
+    const data=await api('/conversations/'+encodeURIComponent(id)+'/memory');
+    if(!valid())return;
+    memoryJSON.textContent=JSON.stringify(data,null,2);
+    memoryStatus.textContent='Version '+data.version+' · '+data.task_records.length+' tasks · '+data.presentations.length+' presentations · '+data.facts.length+' entity facts · '+data.notes.length+' notes';
+  }catch(error){if(valid()){memoryJSON.textContent='No result.';memoryStatus.textContent='Memory unavailable ('+(error.status??'network')+').';}}
+}
+memoryRefresh.addEventListener('click',()=>void loadMemory());
+memoryPanel.addEventListener('toggle',()=>{if(memoryPanel.open)void loadMemory();});
 refreshButton.addEventListener('click',refreshHealth);refreshHealth();

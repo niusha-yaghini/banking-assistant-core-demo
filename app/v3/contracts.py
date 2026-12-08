@@ -118,20 +118,10 @@ class Run(ScopedContract):
     created_at: AwareDatetime
 
 
-class ConversationState(ScopedContract):
-    """Compact reference-based state, deliberately without embedded history."""
-
-    version: NonNegativeInt = 0
-    active_run_ref: Identifier | None = None
-    open_task_refs: tuple[Identifier, ...] = ()
-    pending_interaction_refs: tuple[Identifier, ...] = ()
-    execution_owner: ExecutionOwner | None = None
-    last_event_sequence: NonNegativeInt = 0
-
-
 class TaskStatus(StrEnum):
     OPEN = "OPEN"
     WAITING_FOR_INPUT = "WAITING_FOR_INPUT"
+    SUSPENDED = "SUSPENDED"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -170,6 +160,175 @@ class Operation(ScopedContract):
     canonical_parameters: JsonObject = Field(default_factory=dict)
     derived_parameters: JsonObject = Field(default_factory=dict)
     created_at: AwareDatetime
+
+
+# M07 bounded durable memory; historical identifiers are not grants or live values.
+class HistoricalEntity(ScopedContract):
+    entity: Identifier
+    entity_id: Identifier | None = None
+    alias: Annotated[str, Field(strict=True, max_length=160)] | None = None
+    source_run_id: Identifier
+    source_message_id: Identifier
+    observation_id: Identifier
+    row_index: NonNegativeInt
+
+    @model_validator(mode="after")
+    def safe_alias(self):
+        from .security.synthetic_text import safe_text
+        if self.alias is not None and not safe_text(self.alias):
+            raise ValueError("Unsafe historical alias")
+        return self
+
+
+class PresentedCollection(ScopedContract):
+    presentation_id: Identifier
+    source_run_id: Identifier
+    source_message_id: Identifier
+    observation_id: Identifier
+    entity: Identifier
+    rows: Annotated[tuple[HistoricalEntity, ...], Field(max_length=100)]
+    fields: Annotated[tuple[Identifier, ...], Field(max_length=6)]
+    version: PositiveInt
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def provenance(self):
+        if any(r.scope != self.scope or r.source_run_id != self.source_run_id
+               or r.source_message_id != self.source_message_id or r.observation_id != self.observation_id
+               or r.entity != self.entity for r in self.rows):
+            raise ValueError("Presentation scope or provenance mismatch")
+        if len({r.row_index for r in self.rows}) != len(self.rows):
+            raise ValueError("Duplicate presentation row")
+        return self
+
+
+class TaskCheckpoint(ScopedContract):
+    checkpoint_id: Identifier
+    run_id: Identifier
+    message_id: Identifier
+    task_id: Identifier
+    operation_id: Identifier
+    task_version: NonNegativeInt
+    operation_revision: NonNegativeInt
+    execution_owner: Literal[ExecutionOwner.AGENT] = ExecutionOwner.AGENT
+    created_at: AwareDatetime
+
+
+class TaskRecord(Contract):
+    task: Task
+    operation: Operation
+    dependencies: Annotated[tuple[Identifier, ...], Field(max_length=8)] = ()
+    source_message_id: Identifier
+    updated_at: AwareDatetime
+    checkpoint: TaskCheckpoint
+    execution_owner: Literal[ExecutionOwner.AGENT] = ExecutionOwner.AGENT
+
+    @model_validator(mode="after")
+    def consistent(self):
+        t, o, c = self.task, self.operation, self.checkpoint
+        if (t.scope != o.scope or t.scope != c.scope or t.operation_refs != (o.operation_id,)
+                or o.task_id != t.task_id or o.kind != "read_only_task" or c.task_id != t.task_id
+                or c.operation_id != o.operation_id or c.task_version != t.version
+                or c.operation_revision != o.revision or t.task_id in self.dependencies
+                or len(set(self.dependencies)) != len(self.dependencies)):
+            raise ValueError("Inconsistent task record")
+        if o.status not in (OperationStatus.DRAFT, OperationStatus.WAITING_INPUT,
+                            OperationStatus.SUCCEEDED, OperationStatus.CANCELLED):
+            raise ValueError("Invalid read-only operation lifecycle")
+        from .security.synthetic_text import safe_text
+        keys = {'subject','scope','period','amount','unit','filter','sort','limit','constraint','method','destination'}
+        if (len(t.goal)>256 or not safe_text(t.goal) or not set(o.canonical_parameters)<=keys
+                or any(not isinstance(v,str) or not 1<=len(v)<=256 or not safe_text(v)
+                       for v in o.canonical_parameters.values())):
+            raise ValueError("Unsafe or untyped task parameter")
+        expected = {TaskStatus.OPEN:OperationStatus.DRAFT, TaskStatus.WAITING_FOR_INPUT:OperationStatus.WAITING_INPUT,
+                    TaskStatus.SUSPENDED:OperationStatus.WAITING_INPUT,TaskStatus.COMPLETED:OperationStatus.SUCCEEDED,
+                    TaskStatus.CANCELLED:OperationStatus.CANCELLED}
+        if expected.get(t.status)!=o.status or o.derived_parameters:
+            raise ValueError("M07 stores only read-only task lifecycle; no derived financial parameters")
+        return self
+
+
+class ConversationNote(ScopedContract):
+    note_id: Identifier
+    kind: Literal['PREFERENCE','CONSTRAINT','USER_NOTE']
+    text: Annotated[str, Field(strict=True, min_length=1, max_length=256)]
+    source_run_id: Identifier
+    source_message_id: Identifier
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def safe_note(self):
+        from .security.synthetic_text import safe_text
+        if not safe_text(self.text): raise ValueError("Unsafe conversation note")
+        return self
+
+
+class PresentationSelection(ScopedContract):
+    presentation_id: Identifier
+    ordinal: Annotated[int, Field(strict=True, ge=1, le=100)]
+    source_run_id: Identifier
+    source_message_id: Identifier
+
+
+class MemorySnapshot(VersionedContract):
+    version: NonNegativeInt = 0
+    facts: Annotated[tuple[HistoricalEntity, ...], Field(max_length=64)] = ()
+    notes: Annotated[tuple[ConversationNote, ...], Field(max_length=24)] = ()
+    presentations: Annotated[tuple[PresentedCollection, ...], Field(max_length=12)] = ()
+    task_records: Annotated[tuple[TaskRecord, ...], Field(max_length=24)] = ()
+    selection: PresentationSelection | None = None
+
+    @property
+    def open_refs(self):
+        return tuple(r.task.task_id for r in self.task_records if r.task.status in
+                     (TaskStatus.OPEN, TaskStatus.WAITING_FOR_INPUT, TaskStatus.SUSPENDED))
+
+    @model_validator(mode="after")
+    def dependency_graph(self):
+        tasks = {r.task.task_id:r for r in self.task_records}
+        if (len(tasks) != len(self.task_records) or len({p.presentation_id for p in self.presentations}) != len(self.presentations)
+                or len({n.note_id for n in self.notes}) != len(self.notes)):
+            raise ValueError("Duplicate memory record")
+        if self.selection is not None and not any(p.presentation_id==self.selection.presentation_id and
+                p.scope==self.selection.scope and self.selection.ordinal<=len(p.rows) for p in self.presentations):
+            raise ValueError("Invalid presentation selection")
+        if sum(len(p.rows) for p in self.presentations)>300:
+            raise ValueError("Presentation row retention budget exceeded")
+        if any(p.version > self.version for p in self.presentations):
+            raise ValueError("Invalid presentation version")
+        visited=set(); visiting=set()
+        def visit(key):
+            if key not in tasks or key in visiting:
+                raise ValueError("Invalid task dependency")
+            if key in visited: return
+            visiting.add(key)
+            for parent in tasks[key].dependencies: visit(parent)
+            visiting.remove(key); visited.add(key)
+        for key in tasks: visit(key)
+        return self
+
+class ConversationState(ScopedContract):
+    """Compact reference-based state, deliberately without embedded history."""
+
+    version: NonNegativeInt = 0
+    active_run_ref: Identifier | None = None
+    open_task_refs: tuple[Identifier, ...] = ()
+    pending_interaction_refs: tuple[Identifier, ...] = ()
+    execution_owner: ExecutionOwner | None = None
+    last_event_sequence: NonNegativeInt = 0
+    memory: MemorySnapshot = Field(default_factory=MemorySnapshot)
+
+    @model_validator(mode="after")
+    def scoped_memory(self):
+        if (any(f.scope != self.scope for f in self.memory.facts)
+                or any(n.scope != self.scope for n in self.memory.notes)
+                or (self.memory.selection is not None and self.memory.selection.scope != self.scope)
+                or any(p.scope != self.scope for p in self.memory.presentations)
+                or any(r.task.scope != self.scope for r in self.memory.task_records)
+                or self.open_task_refs != self.memory.open_refs):
+            raise ValueError("Memory scope or task references mismatch")
+        return self
 
 
 class ErrorCategory(StrEnum):

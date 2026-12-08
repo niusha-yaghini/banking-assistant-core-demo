@@ -3,7 +3,7 @@ import json
 from ..intelligence.provider import ProviderError
 from ..security.synthetic_text import safe_text, safe_stored_assistant
 
-PROMPT_VERSION = 'm06-v1-computation'
+PROMPT_VERSION = 'm07-v1-state-memory'
 SYSTEM = ('شما نیوشا، دستیار بانکی آزمایشی هستید. به زبان کاربر پاسخ بده. '
           'گفتگوی اجتماعی مجاز است. درخواست نامرتبط را محترمانه به حوزه بانکی هدایت کن. '
           'در این مرحله هیچ داده، حساب، عملیات یا دسترسی واقعی بانکی وجود ندارد. '

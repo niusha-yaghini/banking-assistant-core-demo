@@ -132,7 +132,10 @@ class SemanticBankingService:
         args,day,joined,fields,order,coverage,_,_=await self._prepare(context,args)
         return args,day,joined,fields,order,coverage
 
-    async def query(self,context: SecurityContext,args: QueryArguments):
+    async def query_for_agent(self,context: SecurityContext,args: QueryArguments):
+        return await self.query(context,args,retain_identity=True)
+
+    async def query(self,context: SecurityContext,args: QueryArguments, *, retain_identity=False):
         args,day,joined,fields,order,coverage,snapshot,limit=await self._prepare(context,args)
         identity=args.model_dump(mode='json',by_alias=True,exclude_none=True,exclude={'cursor','limit','fields','sort'})
         identity.update(fields=fields,limit=limit,sort=order)
@@ -147,5 +150,7 @@ class SemanticBankingService:
                 'fields':fields,'items':items,'count':len(items),'coverage':coverage,
                 'page':{'limit':limit,'offset':offset,'total_matches':len(joined),'has_more':more,
                         'next_cursor':self._cursor(fingerprint,offset+len(items)) if more else None}}
+        if retain_identity and CATALOG[args.entity].key is not None:
+            result['row_identity_refs']=[r[CATALOG[args.entity].key] for r in joined[offset:offset+limit]]
         authorize(context)
         return QueryResult.model_validate(result).model_dump(mode='json',by_alias=True,exclude_none=True)

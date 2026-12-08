@@ -16,6 +16,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError, model_validator
 
 from .operands import monetary_operand
+from ..state.memory import DisplayedRows
 from ..banking.contracts import validate_result
 from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label
 from ..data_access.contracts import validate_query_result
@@ -72,6 +73,7 @@ class RenderedResponse:
     proposal: dict | None = None
     observation_nodes: tuple[str, ...] = ()
     binding_count: int = 0
+    displayed_rows: tuple[DisplayedRows, ...] = ()
 
     @property
     def mode(self):
@@ -251,7 +253,7 @@ _HEADERS = {'name':'نام','alias':'عنوان','status':'وضعیت','masked_r
             'remaining_debt_rial':'مانده بدهی','remaining_debt_toman':'مانده بدهی'}
 
 
-def _collection(data, part, request):
+def _collection(data, part, request, displayed=None):
     if part.ref.path != ('items',):
         raise _invalid()
     selection = part.select
@@ -282,6 +284,9 @@ def _collection(data, part, request):
             raise _invalid()
         rows.sort(key=lambda r:r[selection.sort_by], reverse=selection.descending)
     rows = rows[:selection.limit]
+    if displayed is not None:
+        indices = {id(row): i for i, row in enumerate(data['items'])}
+        displayed.append(DisplayedRows(part.ref.observation_id, tuple(indices[id(row)] for row in rows), tuple(fields), True))
     coverage = ('\nنمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
                 if not semantic and not computed and data['entity'] == 'transactions' and not data['coverage']['complete'] else '')
     if (semantic or computed) and len(rows)<data['count']:
@@ -314,7 +319,7 @@ def render_response(text, observations, context, run, *, banking_enabled):
     if proposal is None:
         if banking_enabled and any(o.source==COMPUTE_SOURCE for o in observations.values()):
             raise _invalid()
-        error = response_error(text, observations.values() if banking_enabled else ())
+        error = response_error(text, (o for o in observations.values() if o.source in BANK_DATA_SOURCES) if banking_enabled else ())
         if error:
             raise ProviderError(error)
         return RenderedResponse(text)
@@ -332,6 +337,7 @@ def render_response(text, observations, context, run, *, banking_enabled):
     data_cache = {}
     parents = []
     count = 0
+    displayed = []
     for part in parts:
         if isinstance(part, TextPart):
             pieces.append(part.text)
@@ -347,10 +353,12 @@ def render_response(text, observations, context, run, *, banking_enabled):
                 data_cache[ref.observation_id] = (validate_compute_result(obs.data) if obs.source==COMPUTE_SOURCE else
                     validate_query_result(obs.data) if obs.source==QUERY_SOURCE else validate_result(obs.data['entity'], obs.data))
             if isinstance(part, CollectionPart):
-                pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request))
+                pieces.append(_collection(data_cache[ref.observation_id], part, run.original_request, displayed))
             else:
                 field, value = _value(data_cache[ref.observation_id], ref.path)
                 pieces.append(_format_data(data_cache[ref.observation_id],field,value))
+                if len(ref.path)==3 and ref.path[0]=='items':
+                    displayed.append(DisplayedRows(ref.observation_id, (ref.path[1],), (field,), False))
             if obs.producer_node_id not in parents:
                 parents.append(obs.producer_node_id)
             count += 1
@@ -401,4 +409,4 @@ def render_response(text, observations, context, run, *, banking_enabled):
     error = structural_error(content)
     if error:
         raise ProviderError(error)
-    return RenderedResponse(content, proposal.model_dump(mode='json'), tuple(parents), count)
+    return RenderedResponse(content, proposal.model_dump(mode='json'), tuple(parents), count, tuple(displayed))

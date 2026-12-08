@@ -331,7 +331,7 @@ def test_scoped_http_catalog_query_pagination_no_inference(monkeypatch,agent_rep
     monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
-        h=c.get('/api/v3/health').json();assert h['milestone']=='M06' and h['semantic_query_available']
+        h=c.get('/api/v3/health').json();assert h['milestone']=='M07' and h['semantic_query_available']
         establish(c);a,b=create(c),create(c)
         path='/api/v3/conversations/'+a['conversation_id']+'/semantic-banking';other='/api/v3/conversations/'+b['conversation_id']+'/semantic-banking'
         catalog=c.get(path+'/catalog?entity=cards');assert catalog.status_code==200,catalog.text
