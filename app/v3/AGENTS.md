@@ -115,3 +115,20 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   spans; no arbitrary expressions, external code or model-generated results.
 - Allocation is a hypothetical capacity plan with explicit fee/reserve/limit
   assumptions. No actual payment, account debit, authorization or receipt.
+
+## M08 adaptive context and discovery boundary
+- `context` owns versioned context profiles, conservative UTF-8 byte-budget
+  projection and run-local progressive discovery. Preserve the exact user
+  request, policy, authorized scope and native assistant/tool role groups.
+  Never mistake estimated context size for actual provider token counts.
+- `full` is the comparison baseline; `hybrid` discovers missing native schemas
+  through the approved registry. Schema exposure is not authorization. Validate
+  all calls before dispatch, bound schema recovery, and never execute siblings
+  from a rejected batch. Do not use natural-language scenario/keyword routing.
+- Memory projection is scoped historical metadata; retrieve details on demand.
+  Use fresh authorized banking reads and preserve immutable full observations.
+  Canonicalize only proven result-invariant arguments; preserve filters,
+  coverage, cursor identity, grouping, allocation priority and reference lineage.
+- M08 does not relax response validation or implement financial execution.
+  See `docs/architecture/v3/m08-implementation.md` for activation, evidence and
+  remaining real-environment acceptance requirements.

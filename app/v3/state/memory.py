@@ -441,7 +441,7 @@ class MemorySession:
             argument_normalizer=normalize_note,model_schema_adapter=note_schema))
         if self.base.facts or self.base.presentations or self.records or self.notes:
             result.append(Capability('recall_conversation','Same-chat history only. Page via next_offset; task_id for detail. RESOLVE: 1-based ordinal or relative to accepted selection/anchor. Fresh banking reads required.',RecallArguments,recall,
-                source=MEMORY_SOURCE,result_schema=RecallResult,argument_normalizer=normalize_recall,model_schema_adapter=recall_schema))
+                source=MEMORY_SOURCE,result_schema=RecallResult,eager_schema=True,argument_normalizer=normalize_recall,model_schema_adapter=recall_schema))
         return result
 
 

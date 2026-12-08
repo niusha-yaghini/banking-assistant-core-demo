@@ -3,7 +3,7 @@ import json
 from ..intelligence.provider import ProviderError
 from ..security.synthetic_text import safe_text, safe_stored_assistant
 
-PROMPT_VERSION = 'm07-v1-state-memory'
+PROMPT_VERSION = 'm08-v1-hybrid-context'
 SYSTEM = ('شما نیوشا، دستیار بانکی آزمایشی هستید. به زبان کاربر پاسخ بده. '
           'گفتگوی اجتماعی مجاز است. درخواست نامرتبط را محترمانه به حوزه بانکی هدایت کن. '
           'در این مرحله هیچ داده، حساب، عملیات یا دسترسی واقعی بانکی وجود ندارد. '
@@ -28,26 +28,44 @@ def context_bytes(messages, tools):
     return len(json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False,separators=(',',':')).encode())
 
 
-def context_messages(history, run, settings, tools):
-    # Conservative UTF-8 byte budget; actual token estimation/profiles are M08.
+def context_messages(history, run, settings, tools, *, system_extra=""):
+    from .adaptive import HISTORY_LIMITS, prioritize_turns
+    # Conservative UTF-8 byte proxy; not actual provider token usage.
     limit = settings.num_ctx - settings.max_output_tokens
     if not safe_text(run.original_request):
         raise ProviderError('UNSAFE_INPUT')
     current = {'role': 'user', 'content': run.original_request}
-    prefix = [{'role': 'system', 'content': SYSTEM_BANKING if settings.mock_banking_enabled else SYSTEM}]
+    prefix = [{'role': 'system', 'content': (SYSTEM_BANKING if settings.mock_banking_enabled else SYSTEM) + system_extra}]
     if context_bytes(prefix + [current], tools) > limit:
         raise ProviderError('CONTEXT_BUDGET')
-    selected = []
-    for message in history:  # newest first
-        if message.scope != run.scope:
-            raise ProviderError('CONTEXT_SCOPE_MISMATCH')
+    history = list(history)
+    if any(message.scope != run.scope for message in history):
+        raise ProviderError('CONTEXT_SCOPE_MISMATCH')
+    # Validate all scopes before selecting. Group historical user+assistant
+    # turns so relevance selection cannot manufacture a conversation pairing.
+    turns=[]
+    for message in reversed(history):
         if message.message_id == run.message_id:
+            continue
+        if message.role=='user':
+            turns.append([])
+        elif not turns or not turns[-1]:
             continue
         guard = safe_stored_assistant if settings.mock_banking_enabled and message.role=='assistant' else safe_text
         if not guard(message.content):
             continue
-        candidate = {'role': message.role, 'content': message.content}
-        if context_bytes(prefix + [candidate] + selected + [current], tools) > limit:
-            break
-        selected.insert(0, candidate)
-    return prefix + selected + [current]
+        turns[-1].append({'role':message.role,'content':message.content})
+    turns=[turn for turn in turns if turn and turn[0]['role']=='user']
+    selected={}
+    cap=HISTORY_LIMITS[settings.context_profile][0]
+    for index in prioritize_turns(turns,run.original_request,settings.context_profile):
+        if sum(map(len,selected.values()))+len(turns[index])>cap:
+            continue
+        candidate={**selected,index:turns[index]}
+        flat=[m for i in sorted(candidate) for m in candidate[i]]
+        if context_bytes(prefix + flat + [current], tools)>limit:
+            if settings.context_profile!='goal_first':
+                break
+            continue
+        selected=candidate
+    return prefix + [m for i in sorted(selected) for m in selected[i]] + [current]

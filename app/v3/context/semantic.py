@@ -30,6 +30,9 @@ def model_data(data,settings):
             visible['entities']=[{k:v for k,v in row.items() if k not in
                 ('source_run_id','source_message_id','observation_id')} for row in visible['entities']]
         return visible
+    if source=='mock-banking-v1' and settings.tool_catalog_mode=='hybrid':
+        preview=data['items'][:settings.query_inline_rows]
+        return {**data,'items':preview,'inline_count':len(preview),'page_rows_omitted':len(data['items'])-len(preview)}
     if source not in (QUERY_SOURCE,COMPUTE_SOURCE): return data
     preview=data['items'][:settings.query_inline_rows]
     # Exact ratio fractions stay in authoritative observations; the model sees
@@ -49,9 +52,9 @@ def fit_previews(messages,tools,limit):
     if context_bytes(messages,tools)<=limit: return 0
     candidates=[]
     for message in messages:
-        if message.get('role')!='tool' or message.get('tool_name') not in ('query_banking','compute_banking','compute_values'): continue
+        if message.get('role')!='tool': continue
         envelope=json.loads(message['content']); data=envelope.get('data',{})
-        if data.get('source') in (QUERY_SOURCE,COMPUTE_SOURCE) and 'inline_count' in data:
+        if data.get('source') in (QUERY_SOURCE,COMPUTE_SOURCE,'mock-banking-v1') and 'inline_count' in data:
             candidates.append((message,envelope))
     trimmed=0
     for i,(message,envelope) in enumerate(candidates):

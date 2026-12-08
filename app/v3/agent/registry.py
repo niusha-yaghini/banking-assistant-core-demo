@@ -28,7 +28,8 @@ class CapabilityRegistry(Mapping):
         for cap in capabilities:
             if (cap.name in self._items or cap.effect != 'READ_ONLY' or cap.version < 1
                     or not 0 <= cap.reuse_seconds <= 300 or not cap.permissions
-                    or not callable(cap.execute) or cap.node_type not in ('DATA_QUERY','COMPUTATION')
+                    or not callable(cap.execute) or type(cap.eager_schema) is not bool
+                    or (cap.fingerprint_adapter is not None and not callable(cap.fingerprint_adapter)) or cap.node_type not in ('DATA_QUERY','COMPUTATION')
                     or (cap.reference_adapter is None)!=(cap.resolved_arguments is None)
                     or (cap.resolved_arguments is not None and (not callable(cap.reference_adapter) or not isinstance(cap.resolved_arguments,type) or not issubclass(cap.resolved_arguments,Contract)))
                     or not isinstance(cap.result_schema, type)
@@ -58,7 +59,7 @@ def banking_registry(reader=None, *, service=None, settings=None, computation=No
         ('list_installments','Read synthetic installments; optional loan_id from list_loans','installments',InstallmentArguments)]
     async def available(context,args):
         return {'banking_available':PERMISSION.issubset(context.permissions),'mode':'MOCK','read_only':True,'financial_execution':False}
-    return CapabilityRegistry([Capability('available_capabilities','Read current supported synthetic capabilities',EmptyArguments,available,result_schema=CapabilityMetadata),
+    return CapabilityRegistry([Capability('available_capabilities','Read current supported synthetic capabilities',EmptyArguments,available,result_schema=CapabilityMetadata,eager_schema=True),
         *(Capability(name,description,model,handler(entity),permissions=PERMISSION, source='mock-banking-v1', result_schema=RESULT_MODELS[entity],
-                     reuse_seconds=30, trace_arguments=True,model_schema_adapter=_linked_native_schema if model in (TransactionArguments,InstallmentArguments) else None) for name,description,entity,model in definitions),
+                     reuse_seconds=30, trace_arguments=True,eager_schema=name=='list_accounts',model_schema_adapter=_linked_native_schema if model in (TransactionArguments,InstallmentArguments) else None) for name,description,entity,model in definitions),
         *semantic_capabilities(service), *computation_capabilities(service,computation)])

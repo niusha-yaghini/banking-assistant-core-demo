@@ -107,10 +107,14 @@ class ReadExecutor:
         normalized=args.model_dump(mode='json',by_alias=True,exclude_none=True)
         if contains_reference(normalized):
             raise ProviderError('INVALID_REFERENCE')
+        identity=cap.fingerprint_adapter(deepcopy(normalized)) if cap.fingerprint_adapter else normalized
         fingerprint=(self.context.customer_id,self.context.conversation_id,cap.name,cap.version,cap.source,
-                     json.dumps(normalized,sort_keys=True))
-        if fingerprint in self.seen and (not cap.reuse_seconds or fingerprint in self.reused):
-            raise ProviderError('REPEATED_TOOL_CALL')
+                     json.dumps(identity,sort_keys=True),tuple(sorted(parents)))
+        if fingerprint in self.seen:
+            previous=self.cache.get(fingerprint)
+            if not cap.reuse_seconds or (fingerprint in self.reused and previous and
+                    previous.valid_until and previous.valid_until>datetime.now(timezone.utc)):
+                raise ProviderError('REPEATED_TOOL_CALL')
         return ValidatedCall(cap,args,proposed,normalized,frozenset(parents),fingerprint,tuple(changes[:24]))
 
     def public_call(self,call,node,inference_node,status,created_at,observation=None):
@@ -131,6 +135,8 @@ class ReadExecutor:
         data_parents=[self.observations[p].producer_node_id for p in sorted(call.parents)]
         dependencies=list(dict.fromkeys([inference_node]+data_parents))
         previous=self.cache.get(key)
+        if previous and (previous.scope!=self.run.scope or previous.run_id!=self.run.run_id):
+            raise ProviderError('INVALID_REFERENCE')
         async with self.slots:
             cap.authorize(self.context,self.run.scope)
             self.seen.add(key)
@@ -142,6 +148,7 @@ class ReadExecutor:
                 await self.trace.emit('TOOL_REUSED',{'node_id':node,'node_type':cap.node_type,'parents':deps,
                     'data_parents':list(dict.fromkeys(data_parents+[previous.producer_node_id])),
                     'name':cap.name,'status':'REUSED','observation_id':previous.observation_id,
+                    'fingerprint_policy':'CANONICAL' if cap.fingerprint_adapter else 'EXACT',
                     'tool_call':self.public_call(call,node,inference_node,ToolCallStatus.REUSED,created,previous),
                     **({'argument_normalization':list(call.normalization)} if call.normalization else {})})
                 return previous,node
@@ -187,6 +194,7 @@ class ReadExecutor:
                 'observation':obs.model_dump(mode='json',exclude={'customer_id','conversation_id'})})
             # Index only after the immutable observation has been persisted.
             self.observations[obs.observation_id]=obs; self.cache[key]=obs
+            self.reused.discard(key)
             return obs,obs_node
 
     async def batch(self,validated,inference_node):

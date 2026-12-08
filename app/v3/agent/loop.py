@@ -8,7 +8,9 @@ from ..context.initial import context_messages, context_bytes, PROMPT_VERSION
 from ..security.context import AccessDenied
 from ..responses.binding import render_response
 from ..data_access.catalog import BANK_DATA_SOURCES
-from ..context.semantic import model_data, fit_previews
+from ..context.semantic import model_data
+from ..context.adaptive import fit_context, memory_hint
+from ..context.discovery import DiscoverySession, DISCOVERY_NAME, DISCOVERY_VERSION
 from ..responses.finalization import can_repair, repair, diagnostics
 from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
@@ -19,53 +21,93 @@ from .graph import ExecutionTrace
 
 
 async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None):
+    run_started=monotonic()
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
         raise ProviderError('CONTEXT_SCOPE_MISMATCH')
     available=capabilities if capabilities is not None else (banking_registry(settings=settings) if settings.mock_banking_enabled else initial_capabilities())
+    hint=memory_hint(memory,context,run)
     extra=memory.capabilities() if memory is not None else []
-    catalog=CapabilityRegistry(cap for cap in [*available.values(), *extra] if cap.permissions.issubset(context.permissions))
-    tools=[cap.native_schema() for cap in catalog.values()]
-    messages=context_messages(history,run,settings,tools)
+    approved=CapabilityRegistry(cap for cap in [*available.values(), *extra] if cap.permissions.issubset(context.permissions))
+    discovery=DiscoverySession(approved,context,run,settings.tool_catalog_mode)
+    catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
+    tools=discovery.tools()
+    system_extra=''
     if settings.mock_banking_enabled:
-        messages[0]['content'] += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in catalog).lower()
+        system_extra += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
-        messages[0]['content'] += '\nHistorical memory is not live evidence. Use recall_conversation for ordinal/relative references to displayed rows or explicit task retrieval. Use fresh authorized reads. Stage task changes only for explicit persistent multi-turn goals, never for ordinary one-shot inquiries; preserve omitted fields. Notes only when explicitly requested.'
+        system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
+    directory=discovery.directory()
+    history=list(history)
+    # Full catalog remains the approved comparison baseline. The optional
+    # memory index must never crowd out the original request or safety policy.
+    try:
+        messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory)
+    except ProviderError as exc:
+        if str(exc)!='CONTEXT_BUDGET' or not hint or not system_extra.endswith(hint):
+            raise
+        system_extra=system_extra.removesuffix(hint)
+        messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory)
+    original_system=messages[0]['content'].removesuffix(directory) if directory else messages[0]['content']
     trace=ExecutionTrace(record)
     executor=ReadExecutor(context,run,settings,trace)
     await trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_request','status':'SUCCESS','parents':[]})
     dependencies=['request']; data_parents=[]; count=0; optional_history=len(messages)-2
     max_iterations=min(settings.max_iterations,run.budget.max_iterations)
-    tool_repair_used=False; pending_repair=None; original_system=messages[0]['content']
+    tool_repair_used=False; pending_repair=None; pending_feedback=''; schema_recovery=False
+    reuse_count=0; previous_batch_reused=False
+    history_available=sum(m.message_id!=run.message_id for m in history)
     for iteration in range(1,max_iterations+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
         # Capability metadata is already known; do not advertise it again once
         # bank evidence is available. The approved catalog remains the authority.
         bank_evidence = settings.mock_banking_enabled and any(o.source in BANK_DATA_SOURCES for o in executor.observations.values())
-        if bank_evidence and callable(getattr(provider,'finalize',None)):
-            tools=[t for t in tools if t['function']['name']!='available_capabilities']
-        # Trim only optional history; never cut current request or tool messages.
-        dropped=0
-        while optional_history and context_bytes(messages,tools)>settings.num_ctx-settings.max_output_tokens:
-            messages.pop(1); optional_history-=1; dropped+=1
-        preview_trimmed=fit_previews(messages,tools,settings.num_ctx-settings.max_output_tokens)
-        size=context_bytes(messages,tools)
-        if size>settings.num_ctx-settings.max_output_tokens:
-            raise ProviderError('CONTEXT_BUDGET')
+        omit=('available_capabilities',) if bank_evidence and callable(getattr(provider,'finalize',None)) else ()
+        tools=discovery.tools(omit=omit)
+        exposed={tool['function']['name'] for tool in tools}
+        reuse_hint=('\nThe previous tool batch reused an unchanged observation. Use existing evidence; call a different tool only for missing evidence, otherwise finalize.'
+                    if previous_batch_reused and settings.tool_catalog_mode=='hybrid' else '')
+        messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
+        try:
+            optional_history, metrics=fit_context(messages,tools,settings,optional_history,iteration)
+        except ProviderError as exc:
+            # fit_context mutates optional history/previews before reporting a
+            # budget miss. Recover only the optional memory index, never policy,
+            # discovery directory, original request, or validated role groups.
+            if str(exc)!='CONTEXT_BUDGET' or not hint or not original_system.endswith(hint):
+                raise
+            original_system=original_system.removesuffix(hint)
+            system_extra=system_extra.removesuffix(hint)
+            messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
+            current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
+            optional_history, metrics=fit_context(messages,tools,settings,current_index-1,iteration)
         inference=f'inference-{iteration}'
         repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':1, 'repair_of':pending_repair} if pending_repair else {}
+        if schema_recovery:
+            repair_metadata={'phase':'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
-            'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,'context_bytes':size,
-            'context_messages':len(messages),'history_trimmed':dropped,'preview_rows_trimmed':preview_trimmed,'prompt_version':PROMPT_VERSION,**repair_metadata})
+            'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
+            **metrics,'prompt_version':PROMPT_VERSION,'tool_catalog_mode':settings.tool_catalog_mode,
+            'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
+            'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
+            'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
+            'provider':settings.intelligence_provider,'model_tag':settings.model if settings.intelligence_provider=='ollama' else 'mock',
+            'native_tool_schema_bytes':context_bytes([],tools)-context_bytes([],[]),
+            'full_tool_schema_bytes':context_bytes([],list(discovery.schemas.values()))-context_bytes([],[]),
+            'discovered_tool_names':sorted(discovery.discovered),'discovery_fallback_used':discovery.fallback_used,
+            'history_available':history_available,'history_selected':optional_history,
+            'memory_index_included':bool(hint and system_extra.endswith(hint)),
+            'observation_count':len(executor.observations),'reuse_count':reuse_count,'tool_proposals_consumed':count,
+            'agent_elapsed_ms':int((monotonic()-run_started)*1000),
+            **repair_metadata})
         if settings.capture:
             await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":input_capture(settings,messages,tools)})
         started=monotonic()
         try:
             method=provider.repair_tools if pending_repair else provider.infer
             reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
-            if pending_repair:
-                messages[0]['content']=original_system
-            pending_repair=None
+            messages[0]['content']=original_system+discovery.directory()
+            pending_repair=None; pending_feedback=''; schema_recovery=False
         except (Exception,asyncio.CancelledError) as exc:
             cancelled=isinstance(exc,asyncio.CancelledError)
             error_code=('INFERENCE_CANCELLED' if cancelled else 'INFERENCE_OR_RUN_TIMEOUT' if isinstance(exc,TimeoutError) else
@@ -91,13 +133,16 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await trace.emit('RESPONSE_REJECTED',{'node_id':rejected_id,'node_type':'RESPONSE','name':rejected_id,
                     'parents':[inference],'status':'FAILED','error_code':error,'repair_scheduled':retry})
                 if retry:
+                    messages[0]['content']=original_system
                     return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
                                         iteration+1,inference,error,memory=memory)
                 raise ProviderError(error) from None
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
             payload={'node_id':'response','node_type':'RESPONSE','name':'response',
-                'parents':[inference,*rendered.observation_nodes],'status':'PENDING'}
+                'parents':[inference,*rendered.observation_nodes],'status':'PENDING',
+                'stop_reason':'FINAL_RESPONSE_ACCEPTED','tool_proposals_consumed':count,'reuse_count':reuse_count,
+                'agent_elapsed_ms':int((monotonic()-run_started)*1000)}
             if rendered.proposal is not None:
                 payload.update(data_parents=list(rendered.observation_nodes),response_mode=rendered.mode,
                                binding_count=rendered.binding_count)
@@ -117,7 +162,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if not isinstance(function,dict) or not isinstance(function.get('name'),str):
                     raise ProviderError('INVALID_TOOL_CALL')
                 capability=catalog.get(function['name'])
-                if capability is None: raise ProviderError('INVALID_TOOL_CALL')
+                if capability is None or (function['name']==DISCOVERY_NAME and DISCOVERY_NAME not in exposed): raise ProviderError('INVALID_TOOL_CALL')
                 name=capability.name
                 capability.authorize(context,run.scope)
                 if name in ('propose_task_change','propose_memory_note') and (len(reply.calls)!=1 or memory is None or memory.proposal is not None or memory.note_proposal):
@@ -153,7 +198,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 rejected=node
                 tool_repair_used=True
                 count+=len(reply.calls)  # rejected proposals consume budget too
-                messages[0]['content']+='\n'+repair_feedback(name,details)
+                pending_feedback='\n'+repair_feedback(name,details)
                 dependencies=[inference]; data_parents=[]; pending_repair=node
                 break
         if rejected:
@@ -171,15 +216,38 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             if retry:
                 await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
                     'name':f'response-attempt-{iteration}','parents':[inference],'status':'FAILED','error_code':code,'repair_scheduled':True})
+                messages[0]['content']=original_system
                 return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
                                     iteration+1,inference,code,memory=memory)
             raise ProviderError(code)
+        # A hidden known tool is not executable until its native schema has
+        # been exposed. All calls above were validated; no sibling is dispatched.
+        hidden=sorted({v.capability.name for v in validated if v.capability.name not in exposed})
+        if settings.tool_catalog_mode=='hybrid' and hidden:
+            allowed=(DISCOVERY_NAME not in hidden and iteration<max_iterations
+                     and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
+                     and discovery.expand_once(hidden))
+            for name in hidden:
+                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':catalog[name].node_type,
+                    'parents':[inference],'name':name,'status':'FAILED','error_code':'TOOL_SCHEMA_REQUIRED','repair_scheduled':allowed})
+            if settings.capture:
+                await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_SCHEMA_REQUIRED')})
+            if not allowed:
+                raise ProviderError('INVALID_TOOL_CALL')
+            count+=len(reply.calls)
+            pending_feedback='\nPreviously proposed calls were not executed. Newly exposed schemas are available; replan and call only needed tools.'
+            schema_recovery=True; dependencies=[inference]; data_parents=[]
+            continue
         if settings.capture:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
         count+=len(validated)
         messages.append({'role':'assistant','content':'','tool_calls':[
             {'function':{'name':item.capability.name,'arguments':item.proposed}} for item in validated]})
+        prior_ids=set(executor.observations)
         results=await executor.batch(validated,inference)
+        reused=sum(obs.observation_id in prior_ids for obs,_ in results)
+        reuse_count+=reused; previous_batch_reused=bool(reused)
+        discovery.accept(results)
         # Keep native tool results in the exact original call order, even when
         # their completion order differs. No partial tool role groups.
         for item,(observation,_) in zip(validated,results):

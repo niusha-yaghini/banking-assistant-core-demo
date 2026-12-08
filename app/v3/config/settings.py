@@ -49,7 +49,7 @@ class V3Settings(BaseModel):
     query_default_page_size: int = Field(default=20, ge=1, le=100)
     query_max_page_size: int = Field(default=100, ge=1, le=100)
     query_inline_rows: int = Field(default=10, ge=1, le=10)
-    # Full catalog is the approved early baseline; hybrid implementation is M08.
+    # Full is the comparison baseline; hybrid enables progressive discovery.
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
     observability_level: Literal["MINIMAL", "STANDARD", "DEBUG"] = "DEBUG"
 
@@ -117,8 +117,6 @@ class V3Settings(BaseModel):
             raise ValueError("V3 storage requires an explicit PostgreSQL DSN")
         if self.redis_url and not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
             raise ValueError("Invalid Redis DSN")
-        if self.agent_enabled and (self.context_profile != "chronological_adaptive" or self.tool_catalog_mode != "full"):
-            raise ValueError("M03 supports only chronological_adaptive and full catalog")
         if self.mock_banking_enabled and not self.agent_enabled:
             raise ValueError("Mock banking requires the V3 agent")
         if self.agent_enabled and not self.storage_enabled:

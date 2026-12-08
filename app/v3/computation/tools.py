@@ -55,12 +55,23 @@ def normalize_arithmetic(raw,changes):
     return out
 
 
+def analysis_fingerprint(normalized):
+    """Only remove proven result-invariant ordering from scalar aggregates.
+
+    Grouped output order, cumulative order and allocation priority are observable
+    and therefore never collapsed. Preserve all filters, units, fields and scope.
+    """
+    if normalized['operation'] in ('COUNT','SUM','MIN','MAX','AVG','RATIO') and not normalized.get('group_by'):
+        normalized['query']['sort']=[]
+    return normalized
+
+
 def computation_capabilities(semantic,service=None):
     service=service or ComputationService(semantic)
     return [Capability('compute_banking',
         'All matching rows before paging. Query like query_banking, no limit/cursor. RATIO=sum(field)/sum(other_field); sign applies enum polarity. ALLOCATE on balances with exact user allocation_target_phrase and hypothetical constraints. IRR exact; never execute.',
         AnalysisArguments,service.compute,permissions=PERMISSION,source=SOURCE,result_schema=ComputationResult,
-        reuse_seconds=30,trace_arguments=True,model_schema_adapter=analysis_native_schema,argument_normalizer=normalize_analysis,resolved_arguments=AnalysisArguments,reference_adapter=resolve_analysis,node_type='COMPUTATION'),
+        reuse_seconds=30,trace_arguments=True,eager_schema=True,fingerprint_adapter=analysis_fingerprint,model_schema_adapter=analysis_native_schema,argument_normalizer=normalize_analysis,resolved_arguments=AnalysisArguments,reference_adapter=resolve_analysis,node_type='COMPUTATION'),
         Capability('compute_values',
         'Typed arithmetic: left/right observation refs, or right exact user phrase+unit. Use authoritative rial. ADD/SUBTRACT/COMPARE same units; MULTIPLY/DIVIDE compatible dimensions.',
         ArithmeticArguments,calculate,permissions=PERMISSION,source=SOURCE,result_schema=ComputationResult,reuse_seconds=30,

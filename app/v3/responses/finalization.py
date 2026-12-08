@@ -147,7 +147,10 @@ async def repair(provider, settings, run, messages, observations, context, trace
         'name':node, 'parents':[previous], 'status':'RUNNING', 'iteration':iteration,
         'phase':'RESPONSE_REPAIR', 'repair_attempt':1, 'repair_reason':error,
         'repair_of':f'response-attempt-{iteration-1}', 'context_bytes':size,
-        'context_messages':len(request), 'history_trimmed':dropped, 'preview_rows_trimmed':preview_trimmed, 'prompt_version':PROMPT_VERSION})
+        'context_messages':len(request), 'history_trimmed':dropped, 'preview_rows_trimmed':preview_trimmed, 'prompt_version':PROMPT_VERSION,
+        'context_profile':settings.context_profile,'tool_catalog_mode':settings.tool_catalog_mode,
+        'context_budget_unit':'UTF8_BYTES_PROXY','context_budget_bytes_proxy':limit,
+        'output_reserved_tokens':settings.max_output_tokens,'native_tool_schema_count':0})
     if settings.capture:
         await record('LLM_INPUT_CAPTURED', {'iteration':iteration,
             'capture':input_capture(settings, request, [], response_schema=schema)})
@@ -189,6 +192,6 @@ async def repair(provider, settings, run, messages, observations, context, trace
             reply,rendered=rendered,diagnostics=diagnostics(reply.content,attempt=1))})
     await trace.emit('RESPONSE_VALIDATED', {'node_id':'response','node_type':'RESPONSE','name':'response',
         'parents':[node,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
-        'status':'PENDING','response_mode':rendered.mode,'binding_count':rendered.binding_count,'repair_attempt':1})
+        'status':'PENDING','response_mode':rendered.mode,'binding_count':rendered.binding_count,'repair_attempt':1,'stop_reason':'FINAL_RESPONSE_ACCEPTED'})
     if memory is not None: memory.accept(rendered,observations)
     return rendered.content

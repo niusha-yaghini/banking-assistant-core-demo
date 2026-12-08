@@ -101,8 +101,11 @@ class MockProvider:
         names={tool['function']['name'] for tool in tools}
         def call(name,arguments=None):
             return {'function':{'name':name,'arguments':arguments or {}}}
-        if {'list_accounts','list_loans','list_installments'}.issubset(names):
-            if messages[-1]['role']!='tool':
+        required={'list_accounts','list_loans','list_installments'}
+        if 'discover_capabilities' in names and 'list_accounts' in names and not required.issubset(names):
+            return Reply('',(call('discover_capabilities',{'names':sorted(required-names)}),))
+        if required.issubset(names):
+            if messages[-1]['role']!='tool' or messages[-1].get('tool_name')=='discover_capabilities':
                 return Reply('',(call('list_accounts'),call('list_loans')))
             if messages[-1].get('tool_name')=='list_loans':
                 data=json.loads(messages[-1]['content'])

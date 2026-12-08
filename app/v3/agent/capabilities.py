@@ -36,6 +36,8 @@ class Capability:
     resolved_arguments: type[Contract] | None = None
     reference_adapter: Callable | None = None
     node_type: Literal['DATA_QUERY','COMPUTATION'] = 'DATA_QUERY'
+    fingerprint_adapter: Callable[[dict], dict] | None = None
+    eager_schema: bool = False  # registry-owned initial hybrid profile metadata
 
     def native_schema(self):
         def compact(value):
@@ -67,5 +69,5 @@ def available_capabilities(context, arguments):
 
 def initial_capabilities():
     capability = Capability('available_capabilities', 'Return current supported non-financial assistant capabilities.',
-                            EmptyArguments, available_capabilities, result_schema=CapabilityMetadata)
+                            EmptyArguments, available_capabilities, result_schema=CapabilityMetadata, eager_schema=True)
     return {capability.name: capability}
