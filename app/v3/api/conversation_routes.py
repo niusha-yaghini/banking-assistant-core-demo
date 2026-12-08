@@ -130,4 +130,12 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         await runtime.storage.cache.signal_version(conv.scope, conv.state_version)
         return conv
 
+    @router.delete('/conversations/{conversation_id}',response_model=Conversation)
+    async def delete(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)],expected_version:int=Query(...,ge=0)):
+        session=await principal(request,response)
+        _,context=await safe(service.bind(session,conversation_id))
+        conv=await safe(service.repo.delete(context,expected_version))
+        await runtime.storage.cache.signal_version(conv.scope,conv.state_version)
+        return conv
+
     app.include_router(router)

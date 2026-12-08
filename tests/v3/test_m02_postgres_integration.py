@@ -179,3 +179,31 @@ def test_real_redis_hint_loss_does_not_change_postgres(settings):
         finally:
             await cache.close()
     run(scenario())
+
+
+def test_real_soft_delete_retains_history_and_audit(settings):
+    async def scenario():
+        await migrate(settings);repo=PostgresRepository(settings);_,owner=await principal(repo);_,other=await principal(repo)
+        a,ctx=await make_chat(repo,owner);b,ctx_b=await make_chat(repo,owner)
+        foreign=other.bind_conversation(ConversationScope(customer_id=other.customer_id,conversation_id=a.conversation_id))
+        with pytest.raises(NotFound):await repo.delete(foreign,0)
+        with pytest.raises(VersionConflict):await repo.delete(ctx,1)
+        admitted=await repo.accept_message(ctx,'delete-test','پیام آزمایشی',0)
+        with pytest.raises(VersionConflict):await repo.delete(ctx,1)
+        await repo.transition_run(ctx,admitted.run_id,expected_run_version=0,expected_state_version=1,status=RunStatus.CANCELLED)
+        deleted=await repo.delete(ctx,2)
+        assert deleted.status=='DELETED' and deleted.state_version==3
+        reopened=PostgresRepository(settings)
+        assert [x.conversation_id for x in await reopened.list(owner,100)]==[b.conversation_id]
+        for operation in (lambda:reopened.get(owner,a.conversation_id),lambda:reopened.state(ctx),lambda:reopened.messages(ctx,100),lambda:reopened.get_run(ctx,admitted.run_id),lambda:reopened.events(ctx),lambda:reopened.rename(ctx,'again',3),lambda:reopened.delete(ctx,3)):
+            with pytest.raises(NotFound):await operation()
+        assert (await reopened.state(ctx_b)).version==0
+        async with reopened.connection() as conn:
+            key=(ctx.customer_id,ctx.conversation_id)
+            row=await (await conn.execute('SELECT status,state_version,message_count FROM niusha_v3.conversations WHERE customer_id=%s AND conversation_id=%s',key)).fetchone()
+            assert row=={'status':'DELETED','state_version':3,'message_count':1}
+            messages=await (await conn.execute('SELECT count(*) AS n FROM niusha_v3.messages WHERE customer_id=%s AND conversation_id=%s',key)).fetchone()
+            assert messages['n']==1
+            events=await (await conn.execute('SELECT e.type,o.event_id FROM niusha_v3.events e JOIN niusha_v3.outbox_events o USING(event_id) WHERE e.customer_id=%s AND e.conversation_id=%s ORDER BY e.sequence',key)).fetchall()
+            assert [e['type'] for e in events]==['CONVERSATION_CREATED','RUN_QUEUED','RUN_CANCELLED','CONVERSATION_DELETED']
+    run(scenario())

@@ -12,7 +12,7 @@ Status: implementation prepared; owner acceptance and real database integration 
 - Demo browser credential: high-entropy server-issued token, SHA-256 hash stored in PostgreSQL, separate `niusha_v3_demo` HttpOnly, SameSite=Strict cookie limited to `/api/v3`. No raw token is stored in the database or emitted in telemetry. It grants only synthetic conversation read/write, never banking permissions. LAN HTTP is permitted solely for authorized MOCK development; cookie is Secure only under HTTPS. Real customer identity/session renewal, revocation and reauthentication are future bank-integration work. The default 30-day demo credential expires independently of stored chat rows. Deleting/expiring the cookie or switching browser/host (e.g. LAN IP vs localhost) yields a new demo identity; old chats remain stored but cannot be recovered via the new demo credential. Use the same browser and hostname during PoC tests. Do not use this mechanism for real/private customer data.
 - Optional Redis client, namespaced 60-second version hints after successful UI create/rename, short best-effort write budget, health and shutdown. Hints are not used to authorize reads, derive current state or coordinate critical writes. PostgreSQL remains the authority even if Redis is stopped or cleared. Distributed locks/fencing and actual outbox delivery remain later milestone work.
 - M02 health reports PostgreSQL readiness and optional Redis readiness. PostgreSQL failure is a V3 503, not a V2 failure. With storage opt-in disabled, M01 health shape and disabled storage behavior remain backward compatible. V3 local/LAN guards remain in place.
-- V3 Playground right-side Chat History supports New Chat, listing, switching, renaming and older pages. The center displays stored messages or empty history; the left Foundation Inspector shows storage and Redis status. Text uses textContent, not HTML injection. Composer stays disabled; no model, fake reply, banking or financial effect. Refresh opens latest saved chat; complete navigation/deletion/resume/SSE UX comes in M13.
+- V3 Playground right-side Chat History supports New Chat, listing, switching, renaming, soft deletion and older pages. The center displays stored messages or empty history; the left Foundation Inspector shows storage and Redis status. Text uses textContent, not HTML injection. Composer stays disabled; no model, fake reply, banking or financial effect. Refresh opens latest saved chat; complete navigation/resume/SSE UX comes in M13.
 
 ## Database setup (Windows PowerShell, from project root)
 
@@ -92,7 +92,7 @@ $env:NIUSHA_V3_TEST_REDIS_URL='redis://127.0.0.1:6380/0'
 .\.venv\Scripts\python.exe -m pytest -q tests/v3/test_m02_postgres_integration.py
 ```
 
-Use the actual local password. The test database name must be `niusha_v3_test`; if already created, skip `createdb`. Tests insert randomly scoped synthetic records without dropping tables or flushing Redis; the Redis test deletes only its exact test key. Remove environment variables afterward if desired. Five real integration tests cover migration/reopen, message and Run atomic lifecycle, duplicate admission, concurrent revisions, event/outbox rollback, HTTP cookie isolation and Redis hint deletion. Without a real PostgreSQL service and driver, these must be skipped, not marked passed. Real Redis test additionally needs the Redis URL.
+Use the actual local password. The test database name must be `niusha_v3_test`; if already created, skip `createdb`. Tests insert randomly scoped synthetic records without dropping tables or flushing Redis; the Redis test deletes only its exact test key. Remove environment variables afterward if desired. Six real integration tests cover migration/reopen, message and Run atomic lifecycle, duplicate admission, concurrent revisions, event/outbox rollback, HTTP cookie isolation Redis hint deletion, and durable soft deletion. Without a real PostgreSQL service and driver, these must be skipped, not marked passed. Real Redis test additionally needs the Redis URL.
 
 Manual UI acceptance:
 1. V2 still opens and its ordinary mock balance inquiry works.
@@ -108,3 +108,11 @@ Manual UI acceptance:
 See the delivery report for actual executed tests. This environment did not contain PostgreSQL, Redis, Docker or their Python drivers, and package installation was unavailable. Real SQL migration and persistence/recovery, actual Redis, Windows loop and browser visual acceptance have not been verified here. No claim of production readiness. No model or bank capability is introduced. User must run the explicit real integration tests before M02 approval.
 
 Suggested commit after acceptance: `feat(v3): introduce persistent conversation storage and repositories`.
+
+
+## M02 maintenance: ordering and soft deletion
+- Fake Repository uses a deterministic increasing clock for chronological tests; equal timestamps have their own test asserting descending conversation ID tie-breaking. Production ordering and keyset cursor remain unchanged.
+- `DELETE /api/v3/conversations/{id}?expected_version=N` uses the existing owner/session guard, conversation lock and revision check. The atomic transaction advances state/event sequence, inserts a deletion event/outbox entry and sets status DELETED. No schema migration is required. Deleted chats are excluded from normal reads and mutations; stored messages and audit are retained, not erased.
+- Pending work (active run, task or interaction references) prevents deletion with 409 until later lifecycle cancellation/invalidation support is implemented. No banking records are changed.
+- Select a chat and use Delete selected chat, then confirm. The next available chat opens, or the welcome screen appears. Cancel leaves the chat untouched. Verify after reload and restart.
+- For actual PostgreSQL tests use only the separate niusha_v3_test database. Redis remains optional; the Redis test is skipped if its test URL is unset.

@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const statusNode=$('v3-status'), environmentNode=$('v3-environment'), feedbackNode=$('v3-feedback'), refreshButton=$('v3-refresh');
 const historyStatus=$('v3-history-status'), newChat=$('v3-new-chat'), chatList=$('v3-chat-list'), moreChats=$('v3-more-chats');
 const rename=$('v3-rename'), titleInput=$('v3-title'), saveTitle=$('v3-save-title');
+const deleteChat=$('v3-delete-chat');
 const messageList=$('v3-message-list'), older=$('v3-older'), chatStatus=$('v3-chat-status');
 let active=null, conversations=[], nextCursor=null, olderCursor=null, generation=0, listGeneration=0, storageReady=false, sessionReady=false, busy=false;
 const messages=Object.freeze({
@@ -22,6 +23,8 @@ function json(method,body) { return {method,headers:{'Content-Type':'application
 function setControls() {
   newChat.disabled=!storageReady||!sessionReady||busy;
   saveTitle.disabled=!storageReady||!sessionReady||busy||!active;
+  deleteChat.disabled=!storageReady||!sessionReady||busy||!active;
+  for(const button of chatList.querySelectorAll('button'))button.disabled=busy;
   moreChats.hidden=!nextCursor;
   moreChats.disabled=!storageReady||busy;
 }
@@ -42,7 +45,7 @@ function renderList() {
     button.setAttribute('aria-current',String(active?.conversation_id===chat.conversation_id));
     const title=document.createElement('span'); title.textContent=chat.title;
     const stamp=document.createElement('small'); stamp.textContent=new Date(chat.updated_at).toLocaleString('fa-IR');
-    button.append(title,stamp); button.addEventListener('click',()=>openChat(chat.conversation_id)); chatList.append(button);
+    button.append(title,stamp); button.addEventListener('click',()=>{if(!busy)openChat(chat.conversation_id);}); chatList.append(button);
   }
   setControls();
 }
@@ -74,6 +77,7 @@ async function openChat(id){
   }catch(error){if(current===generation){$('chat-heading').textContent='گفت‌وگو با نیوشا';showError(error,chatStatus);}}
 }
 async function refreshHealth(){
+  if(busy)return;
   refreshButton.disabled=true; statusNode.textContent='Checking…';
   try{
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
@@ -100,6 +104,20 @@ saveTitle.addEventListener('click',async()=>{
   if(busy||!active)return;const chat=active;const current=generation;busy=true;setControls();
   try{const updated=await api('/conversations/'+encodeURIComponent(chat.conversation_id),json('PATCH',{title:titleInput.value,expected_version:chat.state_version}));await loadChats();if(current===generation)await openChat(updated.conversation_id);}
   catch(error){showError(error);}finally{busy=false;setControls();}
+});
+deleteChat.addEventListener('click',async()=>{
+  if(busy||!active||!sessionReady||!storageReady)return;
+  const chat=active;
+  if(!window.confirm('این مکالمه از تاریخچه حذف شود؟'))return;
+  busy=true;setControls();
+  try{
+    await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'?expected_version='+encodeURIComponent(chat.state_version),{method:'DELETE'});
+    clearSelection();
+    await loadChats();
+    if(conversations.length)await openChat(conversations[0].conversation_id);
+    historyStatus.textContent='Conversation deleted.';
+  }catch(error){showError(error);}
+  finally{busy=false;setControls();}
 });
 older.addEventListener('click',async()=>{
   if(!active||!olderCursor)return;const current=generation;const id=active.conversation_id;older.disabled=true;

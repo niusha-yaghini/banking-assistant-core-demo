@@ -24,6 +24,10 @@ ENV={"NIUSHA_V3_ENABLED":"true","NIUSHA_V3_STORAGE_ENABLED":"true",
 class FakeRepository:
     def __init__(self):
         self.identities={};self.convs={};self.states={};self.rows={};self.available=True
+        self.clock=NOW()
+    def tick(self):
+        self.clock+=timedelta(microseconds=1)
+        return self.clock
     async def health(self):
         if not self.available: raise StorageUnavailable('OFFLINE')
     async def resolve_identity(self,token):
@@ -37,20 +41,21 @@ class FakeRepository:
         self.identities[token]=row
         return token,row
     async def create(self,session):
-        await self.health(); owner=session_owner(session,'conversation.write'); stamp=NOW()
+        await self.health(); owner=session_owner(session,'conversation.write'); stamp=self.tick()
         conv=Conversation(customer_id=owner,conversation_id=uuid4().hex,title='گفت‌وگوی جدید',created_at=stamp,updated_at=stamp)
         key=(owner,conv.conversation_id)
         self.convs[key]=conv;self.states[key]=ConversationState(customer_id=owner,conversation_id=conv.conversation_id,last_event_sequence=1);self.rows[key]=[]
         return conv
     async def list(self,session,limit,cursor=None):
         await self.health();owner=session_owner(session,'conversation.read')
-        rows=sorted((v for (o,_),v in self.convs.items() if o==owner),key=lambda x:(x.updated_at,x.conversation_id),reverse=True)
+        rows=sorted((v for (o,_),v in self.convs.items() if o==owner and v.status=='ACTIVE'),key=lambda x:(x.updated_at,x.conversation_id),reverse=True)
         if cursor: rows=[x for x in rows if (x.updated_at,x.conversation_id)<(cursor.timestamp,cursor.identifier)]
         return rows[:limit]
     async def get(self,session,conversation_id):
         await self.health();owner=session_owner(session,'conversation.read')
-        try:return self.convs[owner,conversation_id]
-        except KeyError:raise NotFound() from None
+        conv=self.convs.get((owner,conversation_id))
+        if conv is None or conv.status!='ACTIVE':raise NotFound()
+        return conv
     async def state(self,context):
         context.require_access(context.scope,permissions=frozenset({'conversation.read'}))
         return self.states[context.customer_id,context.conversation_id]
@@ -64,7 +69,18 @@ class FakeRepository:
         key=(context.customer_id,context.conversation_id);state=self.states[key];conv=self.convs[key]
         if state.version!=expected_version:raise VersionConflict()
         self.states[key]=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
-        self.convs[key]=conv.model_copy(update={'title':title,'updated_at':NOW(),'state_version':state.version+1})
+        self.convs[key]=conv.model_copy(update={'title':title,'updated_at':self.tick(),'state_version':state.version+1})
+        return self.convs[key]
+
+    async def delete(self,context,expected_version):
+        context.require_access(context.scope,permissions=frozenset({'conversation.write'}))
+        key=(context.customer_id,context.conversation_id)
+        state=self.states[key];conv=self.convs[key]
+        if conv.status!='ACTIVE':raise NotFound()
+        if state.version!=expected_version or state.active_run_ref or state.open_task_refs or state.pending_interaction_refs:
+            raise VersionConflict()
+        self.states[key]=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
+        self.convs[key]=Conversation.model_validate({**conv.model_dump(),'status':'DELETED','updated_at':self.tick(),'state_version':state.version+1})
         return self.convs[key]
 
 @pytest.fixture
@@ -229,3 +245,46 @@ def test_html_keeps_three_panel_layout_and_disabled_composer():
     assert 'grid-template-areas: "inspector chat banking"' in css
     assert 'id="v3-message"' in html and 'placeholder="ارسال پیام از مرحله M03 فعال خواهد شد…" disabled' in html
     assert 'innerHTML' not in js and 'textContent=item.content' in js
+
+
+def test_equal_timestamp_keyset_order(monkeypatch,fake):
+    with client(app_for(monkeypatch)) as c:
+        establish(c)
+        chats=[create(c) for _ in range(3)]
+        stamp=NOW()
+        for chat in chats:
+            key=(chat['customer_id'],chat['conversation_id'])
+            fake.convs[key]=fake.convs[key].model_copy(update={'updated_at':stamp})
+        first=c.get('/api/v3/conversations?limit=2').json()
+        second=c.get('/api/v3/conversations',params={'limit':2,'cursor':first['next_cursor']}).json()
+        assert [x['conversation_id'] for x in first['items']+second['items']]==sorted([x['conversation_id'] for x in chats],reverse=True)
+        assert second['next_cursor'] is None
+
+
+def test_delete_owned_chat_and_keep_other(monkeypatch,fake):
+    app=app_for(monkeypatch)
+    with client(app) as c,client(app) as other:
+        establish(c);establish(other);a,b=create(c),create(c)
+        path='/api/v3/conversations/'+a['conversation_id']
+        assert other.delete(path,params={'expected_version':0}).status_code==404
+        assert c.delete(path).status_code==422
+        assert c.delete(path,params={'expected_version':1}).status_code==409
+        assert c.get(path).status_code==200
+        r=c.delete(path,params={'expected_version':0});assert r.status_code==200
+        assert r.json()['status']=='DELETED' and r.json()['state_version']==1
+        assert r.headers['cache-control']=='no-store'
+        assert [x['conversation_id'] for x in c.get('/api/v3/conversations').json()['items']]==[b['conversation_id']]
+        for suffix in ('','/state','/messages'):
+            assert c.get(path+suffix).status_code==404
+        assert c.patch(path,json={'title':'again','expected_version':1}).status_code==404
+        assert c.delete(path,params={'expected_version':1}).status_code==404
+        assert fake.convs[a['customer_id'],a['conversation_id']].status=='DELETED'
+        assert c.get('/api/v3/conversations/'+b['conversation_id']).status_code==200
+
+
+def test_delete_rejects_pending_run(monkeypatch,fake):
+    with client(app_for(monkeypatch)) as c:
+        establish(c);a=create(c);key=(a['customer_id'],a['conversation_id'])
+        fake.states[key]=fake.states[key].model_copy(update={'active_run_ref':'run-1'})
+        assert c.delete('/api/v3/conversations/'+a['conversation_id'],params={'expected_version':0}).status_code==409
+        assert fake.convs[key].status=='ACTIVE'

@@ -289,6 +289,27 @@ class PostgresRepository:
             return await self._get(conn,context.scope)
 
 
+    async def delete(self, context, expected_version):
+        """Hide a chat atomically; retain historical rows and audit. No active work deletion."""
+        scoped(context, "conversation.write")
+        scope = context.scope
+        async with self.connection() as conn:
+            conv = await self._get(conn, scope, lock=True)
+            current = await self._state(conn, scope)
+            if (current.version != expected_version or current.active_run_ref
+                    or current.open_task_refs or current.pending_interaction_refs):
+                raise VersionConflict("STATE_VERSION_CONFLICT_OR_PENDING_WORK")
+            state = ConversationState.model_validate({**current.model_dump(),
+                "version": current.version + 1,
+                "last_event_sequence": current.last_event_sequence + 1})
+            event = ExecutionEvent(**scope.model_dump(), event_id=new_id(),
+                sequence=state.last_event_sequence, type="CONVERSATION_DELETED", timestamp=now())
+            await self._write_state(conn, current, state, event)
+            await conn.execute("""UPDATE niusha_v3.conversations SET status='DELETED'
+                WHERE customer_id=%s AND conversation_id=%s""", (scope.customer_id, scope.conversation_id))
+            return Conversation.model_validate({**conv.model_dump(), "status": "DELETED",
+                "state_version": state.version, "updated_at": event.timestamp})
+
     async def events(self, context, *, after=0, limit=100):
         scoped(context, "conversation.read")
         self._limit(limit)

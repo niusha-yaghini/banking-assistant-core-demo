@@ -53,3 +53,6 @@ footer { text-align: center; padding: 8px 16px 20px; font-size: 12px; }
 .history-messages { flex: 1; min-height: 350px; padding: 18px; overflow-y: auto; }
 .history-message { padding: 12px; margin: 12px 0; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f6f7; }
 .history-message.user { background: #e8f4f3; }
+
+.danger-action { color: #a12626; border-color: #e7c7c7; }
+.danger-action:not(:disabled):hover { background: #fff3f3; }
