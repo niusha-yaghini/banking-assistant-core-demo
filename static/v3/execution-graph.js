@@ -13,7 +13,7 @@
   const nodeTypes=new Set(['USER_INTERACTION','INFERENCE','DATA_QUERY','OBSERVATION','RESPONSE']);
   const kinds={USER_INTERACTION:'User request',INFERENCE:'Inference',DATA_QUERY:'Tool',OBSERVATION:'Observation',RESPONSE:'Response'};
   const elem=(tag,attrs={},text=null)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));if(text!==null)el.textContent=text;return el;};
-  function title(node){return node.node_type==='USER_INTERACTION'?'User request':node.node_type==='RESPONSE'?'Final response':node.node_type==='INFERENCE'?node.name.replace('inference-','Inference #'):node.node_type==='OBSERVATION'?'Obs: '+node.name:node.name;}
+  function title(node){return node.node_type==='USER_INTERACTION'?'User request':node.node_type==='RESPONSE'?(node.name.startsWith('response-attempt-')?'Rejected response':'Final response'):node.node_type==='INFERENCE'?(node.details.phase==='RESPONSE_REPAIR'?'Response repair #'+node.details.iteration:node.name.replace('inference-','Inference #')):node.node_type==='OBSERVATION'?'Obs: '+node.name:node.name;}
   function applyViewport(){if(viewport)svg.setAttribute('viewBox',`${viewport.x} ${viewport.y} ${viewport.w} ${viewport.h}`);}
   function fit(){autoFit=true;viewport={x:0,y:0,w:bounds.width,h:bounds.height};applyViewport();}
   function zoom(factor,centerX=null,centerY=null){
@@ -97,7 +97,8 @@
     status.textContent=!node?'Select a run. Enable NIUSHA_V3_CAPTURE=true for new MOCK runs.':capture.input?.capture_status==='DISABLED'||capture.output?.capture_status==='DISABLED'?'Capture disabled by server configuration.':capture.input?.capture_status==='OMITTED_SIZE_LIMIT'||capture.output?.capture_status==='OMITTED_SIZE_LIMIT'?'A capture exceeded the size limit.':(capture.input||capture.output)?'Sanitized capture · Inference #'+llmIteration:'No payload captured for this inference. Enable NIUSHA_V3_CAPTURE=true and send a new message.';
     if(llmTab==='input')llmJson=capture.input??null;
     else if(llmTab==='output')llmJson=capture.output??null;
-    else if(llmTab==='validation')llmJson=node?{inference_status:node.status,output_validation:capturedValidation??null,response_status:outcome?.status??null,error_code:outcome?.details.error_code??toolRejection?.details.error_code??capturedValidation?.error_code??null}:null;
+    else if(llmTab==='rendered')llmJson=capture.output?.response_binding?{response_mode:'DATA_BINDING',rendered_content:capture.output.response_binding.rendered_content,binding_count:capture.output.response_binding.binding_count}:null;
+    else if(llmTab==='validation')llmJson=node?{inference_status:node.status,output_validation:capturedValidation??null,response_diagnostics:capture.output?.response_diagnostics??null,response_status:outcome?.status??null,response_mode:outcome?.details.response_mode??null,binding_count:outcome?.details.binding_count??null,error_code:outcome?.details.error_code??toolRejection?.details.error_code??capturedValidation?.error_code??null}:null;
     else llmJson=node?{...node.details,status:node.status}:null;
     pre.textContent=llmJson?JSON.stringify(llmJson,null,2):'No capture available for this view.';copy.disabled=!llmJson;
     for(const button of document.querySelectorAll('[data-llm-tab]'))button.setAttribute('aria-pressed',String(button.dataset.llmTab===llmTab));

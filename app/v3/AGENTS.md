@@ -76,3 +76,18 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   conversation; project stored events for historical inspection and live SSE.
 - The synthetic banking snapshot is independent of V2 and persists per demo
   identity. No financial operation, full query DSL or real bank access in M04.
+
+## M04 response data binding follow-up
+- For banking facts prefer the `bound_response` final JSON protocol described in
+  `docs/architecture/v3/m04-response-binding.md`. The model selects approved
+  fields and writes connective prose; the backend renders values and units.
+- Resolve references only against current-run, same-scope, authorized, typed
+  MOCK observations. Never expose raw identifiers or arbitrary object paths in
+  rendered text. Literal numeric values and units are forbidden in bound prose.
+- Rendering an immutable same-run read snapshot is distinct from reusing a
+  cached observation for a new tool call. Do not relax tool-reference expiry,
+  scope checks or financial execution rules for presentation.
+- Keep the existing guarded plain-text compatibility path until full M09
+  response contracts are implemented. It is not complete semantic fact checking.
+- Capture only validated binding proposals and their rendered text when opt-in
+  capture is enabled; never persist unvalidated binding JSON or private reasoning.

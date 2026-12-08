@@ -1,0 +1,157 @@
+"""Bounded structured repair of a rejected final proposal, never tool execution.
+
+Only backend-owned instructions and already scoped native tool results are
+resent. Rejected output, arbitrary model identifiers, and reasoning are not.
+"""
+import asyncio
+import json
+from copy import deepcopy
+from time import monotonic
+
+from .binding import BoundResponse, TextPart, _parse, render_response, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS
+from ..security.synthetic_text import _decimal_text
+from ..intelligence.provider import ProviderError
+from ..security.context import AccessDenied
+from ..observability.llm_capture import input_capture, output_capture
+from ..context.initial import context_bytes, PROMPT_VERSION
+
+REPAIRABLE = frozenset({'UNVERIFIED_NUMERIC_VALUE', 'INVALID_RESPONSE_BINDING',
+                        'INVALID_RESPONSE_FORMAT', 'EMPTY_RESPONSE', 'RESPONSE_LENGTH_EXCEEDED'})
+
+
+def diagnostics(content, error=None, *, attempt=0):
+    """Shape-only diagnostics: don't persist rejected text, IDs or arbitrary keys."""
+    raw = content.strip() if isinstance(content, str) else ''
+    shape = ('EMPTY' if not raw else 'JSON_CANDIDATE' if raw.startswith(('{', '[', '```'))
+             else 'TEXT_OR_MIXED')
+    valid = None
+    count = None
+    literal_digits = None
+    literal_currency = None
+    if shape == 'JSON_CANDIDATE':
+        try:
+            parsed = _parse(raw)
+            valid = parsed is not None
+            if valid:
+                count = sum(hasattr(part, 'ref') for part in parsed.parts)
+                literal = ' '.join(part.text for part in parsed.parts if isinstance(part, TextPart))
+                normalized = _decimal_text(literal).replace('*', '').replace('`', '').replace('_', '')
+                literal_digits = any(c.isdecimal() for c in normalized)
+                literal_currency = bool(_CURRENCY.search(normalized))
+        except ProviderError:
+            valid = False
+    stage = ('SCHEMA' if valid is False else 'LITERAL_POLICY' if valid and error=='UNVERIFIED_NUMERIC_VALUE'
+             else 'BINDING_OR_LITERAL_POLICY' if valid else 'TEXT_VALIDATION') if error else 'ACCEPTED'
+    return {'response_format':shape, 'schema_valid':valid, 'binding_count':count,
+            'validation_stage':stage, 'error_code':error, 'repair_attempt':attempt,
+            'literal_digits_present':literal_digits, 'literal_currency_present':literal_currency,
+            'rejected_content_retained':False if error else None}
+
+
+def response_schema(observations, context, run):
+    """Narrow the native JSON schema to actual same-run evidence identifiers.
+
+    The constrained decoder is a convenience, never an authorization boundary.
+    All paths and values still pass the existing deterministic renderer.
+    """
+    from ..banking.fixtures import PERMISSION
+    ids = []
+    for obs in observations.values():
+        if obs.source != 'mock-banking-v1':
+            continue
+        context.require_access(obs.scope, permissions=PERMISSION)
+        if obs.scope != run.scope or obs.run_id != run.run_id:
+            raise ProviderError('INVALID_RESPONSE_BINDING')
+        ids.append(obs.observation_id)
+    if not ids:
+        raise ProviderError('INVALID_RESPONSE_BINDING')
+    schema = BoundResponse.model_json_schema()
+    definition = schema['$defs']['ValueReference']
+    definition['properties']['observation_id'] = {'type':'string','enum':sorted(set(ids))}
+    fields = {'items','summary','coverage','count','as_of'} | _SUMMARY_FIELDS | _COVERAGE_FIELDS
+    for row_fields in _ROW_FIELDS.values():
+        fields |= row_fields
+    definition['properties']['path'] = {'type':'array','minItems':1,'maxItems':3,
+        'items':{'anyOf':[{'type':'string','enum':sorted(fields)}, {'type':'integer','minimum':0,'maximum':99}]}}
+    definition['required'] = ['observation_id','path']
+    return schema
+
+
+def repair_messages(messages):
+    result = deepcopy(messages)
+    result[0]['content'] += (
+        '\nاکنون فقط پاسخ نهایی ساختاریافته را تولید کن. '
+        'پاسخ قبلی پذیرفته نشد. هیچ ابزاری در این مرحله قابل اجرا نیست. '
+        'فقط از داده‌های معتبر پیام‌های tool همین اجرا برای پاسخ به درخواست اصلی استفاده کن. '
+        'یک شیء JSON مطابق schema با kind برابر bound_response و parts تولید کن. '
+        'حداقل یک ref معتبر لازم است. در text هیچ رقم، مبلغ یا واحد پول ننویس. '
+        'شناسه observation_id را دقیقاً از نتیجه ابزار بردار؛ مسیر را از فیلد واقعی انتخاب کن. '
+        'هیچ متن یا Markdown بیرون JSON ننویس. داده ناموجود را حدس نزن.')
+    return result
+
+
+def can_repair(provider, settings, observations, iteration, run, error):
+    return (settings.mock_banking_enabled and error in REPAIRABLE
+            and callable(getattr(provider, 'finalize', None))
+            and any(obs.source == 'mock-banking-v1' for obs in observations.values())
+            and iteration < min(settings.max_iterations, run.budget.max_iterations))
+
+
+async def repair(provider, settings, run, messages, observations, context, trace, record,
+                 iteration, previous, error):
+    """One extra inference within the existing iteration and outer run budget."""
+    context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
+    schema = response_schema(observations, context, run)
+    request = repair_messages(messages)
+    size = context_bytes(request, []) + len(json.dumps(schema, ensure_ascii=False).encode())
+    if size > settings.num_ctx - settings.max_output_tokens:
+        raise ProviderError('CONTEXT_BUDGET')
+    node = f'inference-{iteration}'
+    await trace.emit('INFERENCE_STARTED', {'node_id':node, 'node_type':'INFERENCE',
+        'name':node, 'parents':[previous], 'status':'RUNNING', 'iteration':iteration,
+        'phase':'RESPONSE_REPAIR', 'repair_attempt':1, 'repair_reason':error,
+        'repair_of':f'response-attempt-{iteration-1}', 'context_bytes':size,
+        'context_messages':len(request), 'history_trimmed':0, 'prompt_version':PROMPT_VERSION})
+    if settings.capture:
+        await record('LLM_INPUT_CAPTURED', {'iteration':iteration,
+            'capture':input_capture(settings, request, [], response_schema=schema)})
+    started = monotonic()
+    try:
+        reply = await asyncio.wait_for(provider.finalize(request, schema), settings.inference_timeout_seconds)
+    except (Exception, asyncio.CancelledError) as exc:
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        code = ('INFERENCE_CANCELLED' if cancelled else 'INFERENCE_OR_RUN_TIMEOUT'
+                if isinstance(exc, TimeoutError) else 'RESPONSE_REPAIR_FAILED')
+        await trace.emit('INFERENCE_FAILED', {'node_id':node, 'status':'CANCELLED' if cancelled else 'FAILED',
+            'iteration':iteration, 'duration_ms':int((monotonic()-started)*1000), 'error_code':code})
+        if settings.capture:
+            await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration, 'capture':{
+                'validation':{'status':'REJECTED','error_code':code},
+                'response_diagnostics':{'repair_attempt':1,'validation_stage':'PROVIDER'}}})
+        if cancelled or isinstance(exc, TimeoutError):
+            raise
+        raise ProviderError(code) from None
+    await trace.emit('INFERENCE_COMPLETED', {'node_id':node, 'status':'SUCCESS', 'iteration':iteration,
+        'duration_ms':int((monotonic()-started)*1000), 'input_tokens':reply.input_tokens,
+        'output_tokens':reply.output_tokens, 'tool_calls':len(reply.calls)})
+    try:
+        if reply.calls or _parse(reply.content) is None:
+            raise ProviderError('INVALID_RESPONSE_BINDING')
+        rendered = render_response(reply.content, observations, context, run, banking_enabled=True)
+        if rendered.proposal is None:
+            raise ProviderError('INVALID_RESPONSE_BINDING')
+    except (ProviderError, AccessDenied) as exc:
+        code = str(exc) if isinstance(exc, ProviderError) else 'ACCESS_DENIED'
+        if settings.capture:
+            await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(
+                reply,error=code,diagnostics=diagnostics(reply.content,code,attempt=1))})
+        await trace.emit('RESPONSE_REJECTED', {'node_id':'response','node_type':'RESPONSE','name':'response',
+            'parents':[node],'status':'FAILED','error_code':code,'repair_attempt':1})
+        raise ProviderError(code) from None
+    if settings.capture:
+        await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(
+            reply,rendered=rendered,diagnostics=diagnostics(reply.content,attempt=1))})
+    await trace.emit('RESPONSE_VALIDATED', {'node_id':'response','node_type':'RESPONSE','name':'response',
+        'parents':[node,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
+        'status':'PENDING','response_mode':'DATA_BINDING','binding_count':rendered.binding_count,'repair_attempt':1})
+    return rendered.content

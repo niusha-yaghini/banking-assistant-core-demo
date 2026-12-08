@@ -15,13 +15,13 @@ def bounded(value):
     return value
 
 
-def input_capture(settings,messages,tools):
+def input_capture(settings,messages,tools, *, response_schema=None):
     # System prompt and tool schemas are backend-owned. Tool turns are constructed
     # exclusively from authorized validated results/calls. Historical free text
     # is redacted conservatively; never copy arbitrary provider metadata.
-    body=deepcopy(chat_body(settings,messages,tools))
+    body=deepcopy(chat_body(settings,messages,tools,response_schema=response_schema))
     if settings.intelligence_provider!='ollama':
-        body={'messages':body['messages'],'tools':body['tools']}
+        body={k:body[k] for k in ('messages','tools','format') if k in body}
     for message in body['messages']:
         if message['role'] in ('user','assistant') and message.get('content'):
             content=message['content']
@@ -30,7 +30,7 @@ def input_capture(settings,messages,tools):
     return bounded({'provider':settings.intelligence_provider,'request':body,'sanitized':True})
 
 
-def output_capture(reply, *, error=None, validated_calls=()):
+def output_capture(reply, *, error=None, validated_calls=(), rendered=None, diagnostics=None):
     # Never persist arbitrary rejected tool args, thinking, or sensitive text.
     # Accepted final text passed the response policy; mixed/tool-turn free text
     # is deliberately omitted because it is not used by the runtime.
@@ -38,7 +38,8 @@ def output_capture(reply, *, error=None, validated_calls=()):
     if reply.calls:
         content='[OMITTED_TOOL_TURN_TEXT]' if reply.content else ''
         if reply.content: content_status='OMITTED_TOOL_TURN_TEXT'
-    elif error=='UNVERIFIED_NUMERIC_VALUE' and isinstance(reply.content,str) and not structural_error(reply.content):
+    elif (error=='UNVERIFIED_NUMERIC_VALUE' and isinstance(reply.content,str)
+          and not reply.content.lstrip().startswith(('{','[','```')) and not structural_error(reply.content)):
         content=re.sub(r'\d+', '[NUMBER]', _decimal_text(reply.content))
         content_status='REDACTED_NUMERIC'
     elif error:
@@ -46,8 +47,15 @@ def output_capture(reply, *, error=None, validated_calls=()):
         if reply.content: content_status='REDACTED_REJECTED_RESPONSE'
     else:
         content=reply.content
-    return bounded({'message':{'role':'assistant','content':content,'tool_calls':list(validated_calls)},
+    result={'message':{'role':'assistant','content':content,'tool_calls':list(validated_calls)},
         'input_tokens':reply.input_tokens,'output_tokens':reply.output_tokens,'tool_call_count':len(reply.calls),
         'finish_reason':reply.finish_reason if reply.finish_reason in ('stop',None) else None,
         'content_status':content_status,'reasoning_present':reply.reasoning_present,'visible_content_present':isinstance(reply.content,str) and bool(reply.content.strip()),
-        'validation':{'status':'REJECTED' if error else 'ACCEPTED','error_code':error},'sanitized':True})
+        'validation':{'status':'REJECTED' if error else 'ACCEPTED','error_code':error},'sanitized':True}
+    if not error and rendered is not None and rendered.proposal is not None:
+        # Only the already validated proposal and deterministic display text.
+        result['response_binding']={'proposal':rendered.proposal,'rendered_content':rendered.content,
+                                    'binding_count':rendered.binding_count}
+    if diagnostics is not None:
+        result['response_diagnostics']=diagnostics
+    return bounded(result)

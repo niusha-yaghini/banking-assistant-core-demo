@@ -6,7 +6,8 @@ from uuid import uuid4
 from ..intelligence.provider import ProviderError
 from ..context.initial import context_messages, context_bytes, PROMPT_VERSION
 from ..security.context import AccessDenied
-from ..security.synthetic_text import response_error
+from ..responses.binding import render_response
+from ..responses.finalization import can_repair, repair, diagnostics
 from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
 from .registry import CapabilityRegistry, banking_registry
@@ -57,16 +58,30 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'duration_ms':int((monotonic()-started)*1000),'input_tokens':reply.input_tokens,
             'output_tokens':reply.output_tokens,'tool_calls':len(reply.calls)})
         if not reply.calls:
-            error=response_error(reply.content,executor.observations.values() if settings.mock_banking_enabled else ())
+            try:
+                rendered=render_response(reply.content,executor.observations,context,run,
+                                         banking_enabled=settings.mock_banking_enabled)
+            except (ProviderError,AccessDenied) as exc:
+                error=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
+                if settings.capture:
+                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=error,diagnostics=diagnostics(reply.content,error))})
+                retry=can_repair(provider,settings,executor.observations,iteration,run,error)
+                rejected_id=f'response-attempt-{iteration}' if retry else 'response'
+                await trace.emit('RESPONSE_REJECTED',{'node_id':rejected_id,'node_type':'RESPONSE','name':rejected_id,
+                    'parents':[inference],'status':'FAILED','error_code':error,'repair_scheduled':retry})
+                if retry:
+                    return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
+                                        iteration+1,inference,error)
+                raise ProviderError(error) from None
             if settings.capture:
-                await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=error)})
-            if error:
-                await trace.emit('RESPONSE_REJECTED',{'node_id':'response','node_type':'RESPONSE','name':'response',
-                    'parents':[inference],'status':'FAILED','error_code':error})
-                raise ProviderError(error)
-            await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
-                'parents':[inference],'status':'PENDING'})
-            return reply.content
+                await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
+            payload={'node_id':'response','node_type':'RESPONSE','name':'response',
+                'parents':[inference,*rendered.observation_nodes],'status':'PENDING'}
+            if rendered.proposal is not None:
+                payload.update(data_parents=list(rendered.observation_nodes),response_mode='DATA_BINDING',
+                               binding_count=rendered.binding_count)
+            await trace.emit('RESPONSE_VALIDATED',payload)
+            return rendered.content
         if count+len(reply.calls)>min(settings.max_tool_calls,run.budget.max_tool_calls):
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_BUDGET')})

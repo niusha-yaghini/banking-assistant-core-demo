@@ -24,11 +24,16 @@ class Provider(Protocol):
     async def infer(self, messages: list[dict], tools: list[dict]) -> Reply: ...
 
 
-def chat_body(s, messages, tools):
+def chat_body(s, messages, tools, *, response_schema=None):
     """Shared exact request shape for provider and sanitized capture."""
-    return {'model': s.model, 'messages': messages, 'tools': tools, 'stream': False,
+    body = {'model': s.model, 'messages': messages, 'tools': tools, 'stream': False,
             'keep_alive': '30m', 'options': {'num_ctx': s.num_ctx, 'num_predict': s.max_output_tokens,
             'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
+    if response_schema is not None:
+        if tools:
+            raise ProviderError('INVALID_RESPONSE_FORMAT')
+        body['format'] = response_schema
+    return body
 
 
 class OllamaProvider:
@@ -38,8 +43,15 @@ class OllamaProvider:
         self._verified = False
 
     async def infer(self, messages, tools):
+        return await self._request(messages, tools)
+
+    async def finalize(self, messages, response_schema):
+        """Separate structured generation; native tools are never offered here."""
+        return await self._request(messages, [], response_schema=response_schema)
+
+    async def _request(self, messages, tools, *, response_schema=None):
         s = self.settings
-        body = chat_body(s, messages, tools)
+        body = chat_body(s, messages, tools, response_schema=response_schema)
         try:
             async with httpx.AsyncClient(timeout=s.inference_timeout_seconds, trust_env=False,
                                          transport=self.transport) as client:
@@ -90,6 +102,16 @@ class MockProvider:
             if messages[-1].get('tool_name')=='list_loans':
                 data=json.loads(messages[-1]['content'])
                 return Reply('',(call('list_installments',{'loan_id':{'observation_id':data['observation_id'],'path':['items',0,'loan_id']}}),))
+            # Exercise the actual final-response renderer using the observed ID,
+            # not a literal balance or a question-specific production route.
+            accounts=next((json.loads(m['content']) for m in messages
+                           if m['role']=='tool' and m.get('tool_name')=='list_accounts'),None)
+            if accounts:
+                return Reply(json.dumps({'kind':'bound_response','parts':[
+                    {'text':'این اجرای آزمایشی Mock Provider است. مجموع موجودی حساب‌ها '},
+                    {'ref':{'observation_id':accounts['observation_id'],'path':['summary','total_balance_toman']}},
+                    {'text':' است. ابزارهای خواندنی و گراف وابستگی بررسی شدند. هیچ عملیات مالی انجام نشده است.'}
+                ]},ensure_ascii=False))
             return Reply('این اجرای آزمایشی Mock Provider است. ابزارهای خواندنی و گراف وابستگی بررسی شدند. هیچ عملیات مالی انجام نشده است.')
         if messages[-1]['role']=='tool':
             return Reply('این پاسخ آزمایشی Mock Provider است؛ عملیات مالی انجام نمی‌شود.')
