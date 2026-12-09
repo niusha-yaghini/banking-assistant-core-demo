@@ -6,7 +6,7 @@ import json
 from ..banking.contracts import validate_result
 from ..security.context import AccessDenied
 from ..data_access.fixture_view import semantic_view
-from .contracts import Plan
+from .contracts import Plan, amount_in_rial
 
 POLICY_VERSION = 'm11-mock-v1'
 PERMISSION = frozenset({'mock_banking.read','mock_banking.prepare','conversation.write'})
@@ -40,7 +40,7 @@ def prefix_for(customer_id):
 
 def directory(snapshot, metadata, customer_id):
     _, rows=semantic_view(snapshot,customer_id,metadata=metadata)
-    return {k:rows[k] for k in ('accounts','installments','loans','destinations')}
+    return {k:rows[k] for k in ('accounts','cards','installments','loans','destinations','transfer_methods')}
 
 def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     """Validate even supplied partial identifiers before reporting missing fields."""
@@ -53,14 +53,24 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     source=find(rows['accounts'],'account_id',plan.source_account_id)
     dest_account=find(rows['accounts'],'account_id',plan.destination_account_id)
     dest=find(rows['destinations'],'destination_id',plan.destination_id)
+    source_card=find(rows['cards'],'card_id',plan.source_card_id)
+    target_card=find(rows['cards'],'card_id',plan.destination_card_id)
+    for card,account in ((source_card,source),(target_card,dest_account)):
+        if card and (not account or card['account_id']!=account['account_id'] or card['status']!='ACTIVE'):
+            raise Rejected('INVALID_CARD_ACCOUNT')
     inst=find(rows['installments'],'installment_id',plan.installment_id)
     if source and dest_account and source['account_id']==dest_account['account_id']:
         raise Rejected('SAME_ACCOUNT')
+    loan_hint=find(rows['loans'],'loan_id',plan.loan_id)
+    if inst and loan_hint and inst['loan_id']!=loan_hint['loan_id']:
+        raise Rejected('INSTALLMENT_LOAN_MISMATCH')
+    if plan.kind=='TRANSFER' and plan.transfer_method=='CARD_TO_CARD' and dest and dest['kind']!='SYNTHETIC_CARD':
+        raise Rejected('CARD_DESTINATION_REQUIRED')
     missing=plan.missing()
     if missing: return {'missing':missing},'WAITING_INPUT'
     amount=0; label=None; target=None; loan=None
     if plan.kind=='TRANSFER':
-        amount=plan.amount*(10 if plan.unit=='TOMAN' else 1)
+        amount=amount_in_rial(plan.amount,plan.unit,plan.scale)
         label=(dest_account or dest)['alias']
         target='OWN_ACCOUNT' if dest_account else dest['kind']
     elif plan.kind=='PAY_INSTALLMENT':
@@ -77,7 +87,12 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     fee=0  # explicit Stage A fixed policy, not a real fee schedule
     if check_eligibility and source and source['balance_rial']<amount+fee: raise Rejected('INSUFFICIENT_FUNDS')
     if check_eligibility and dest_account and dest_account['balance_rial']+amount>10**15: raise Rejected('BALANCE_LIMIT')
-    return {'missing':[], 'kind':plan.kind, 'source_label':source['alias'] if source else None,
+    method_details={}
+    if plan.kind=='TRANSFER' and plan.transfer_method in ('INTERNAL','CARD_TO_CARD'):
+        method_details={'transfer_method':plan.transfer_method}
+        if source_card: method_details['source_card_label']=source_card['alias']
+        if target_card: method_details['target_card_label']=target_card['alias']
+    return {**method_details,'missing':[], 'kind':plan.kind, 'source_label':source['alias'] if source else None,
             'target_label':label,'target_type':target,'amount_rial':amount,'fee_rial':fee,
             'total_debit_rial':amount+fee,'policy_version':POLICY_VERSION,
             'installment_due_date':inst['due_date'] if inst else None,

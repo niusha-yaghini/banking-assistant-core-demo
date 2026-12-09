@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def now():
@@ -81,7 +81,7 @@ class PostgresRepository:
             # M04 banking requires the additive v2 migration.
             if (not versions or versions != list(range(1,len(versions)+1)) or len(versions)>SCHEMA_VERSION
                     or (self.settings.mock_banking_enabled and len(versions)<2)
-                    or (self.settings.financial_workflows_enabled and len(versions)<5)):
+                    or (self.settings.financial_workflows_enabled and len(versions)<6)):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
             required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
             if len(versions)>=2:
@@ -511,6 +511,7 @@ class PostgresRepository:
             from ..contracts import FinancialBlock
             if assistant_response is not None and any(isinstance(b,FinancialBlock) for b in assistant_response.blocks):
                 raise ValueError('Financial blocks must be issued by backend preparation')
+            financial_slots=None
             if financial_plan is not None:
                 from ..workflows.service import FinancialWorkflowService, historical_summary
                 from ..contracts import FinancialBlock, ResponseOrigin
@@ -522,6 +523,13 @@ class PostgresRepository:
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
                     'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
                 checkpoint_ref=row['operation_id']
+                if row['plan']['kind']=='TRANSFER':
+                    draft=row['plan']
+                    financial_slots={'source_resolved':bool(draft.get('source_account_id')),
+                        'destination_resolved':bool(draft.get('destination_account_id') or draft.get('destination_id')),
+                        'amount_known':draft.get('amount') is not None,'unit_known':draft.get('unit') is not None,
+                        'method_selected':draft.get('transfer_method') not in (None,'UNSELECTED'),
+                        'missing_slots':list(row['quote'].get('missing',[])),'queued_steps':len(row.get('sequence_tail',[]))}
             pending_refs=assistant_response.interaction_refs if assistant_response is not None else ()
             if pending_refs:
                 if current.pending_interaction_refs or memory is not None or termination_reason!='PENDING_INTERACTION':
@@ -555,6 +563,7 @@ class PostgresRepository:
                 type="RUN_"+status.value, run_id=run_id, timestamp=stamp,
                 payload={**({"reason": termination_reason} if termination_reason else {}),
                          **({"memory_diff":memory_diff} if memory_diff else {}),
+                         **({"financial_slots":financial_slots} if financial_slots is not None else {}),
                          **({"response":assistant_response.model_dump(mode="json")} if assistant_response else {})})
             await self._write_state(conn, current, state, event, message_added=assistant_content is not None)
             return updated

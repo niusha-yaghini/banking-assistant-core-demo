@@ -112,6 +112,33 @@ function isoFromJalali(value){
 function displayDates(value){
   return typeof value==='string'?value.replace(/\b(?:19|20|21)\d{2}-\d{2}-\d{2}\b/g,jalaliDate).replaceAll('میلادی','شمسی'):value;
 }
+// Display policy only: exact decimal shift, no Number rounding and no mutation
+// of evidence, filters, transfer input units, or persisted response snapshots.
+function displayRial(value){
+  if(typeof value!=='string')return value;
+  return value.replace(/(-?[0-9۰-۹٠-٩][0-9۰-۹٠-٩,٬]*(?:[.٫][0-9۰-۹٠-٩]+)?)\s+تومان/g,(_,raw)=>{
+    const ascii=raw.replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.includes(c)?'۰۱۲۳۴۵۶۷۸۹'.indexOf(c):'٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/[,٬]/g,'').replace('٫','.');
+    if(!/^-?\d+(?:\.\d+)?$/.test(ascii))return _;
+    const negative=ascii.startsWith('-'),[whole,fraction='']=ascii.replace(/^-/,'').split('.');
+    const digits=(whole+(fraction||'0')).replace(/^0+(?=\d)/,'');
+    const places=Math.max(0,fraction.length-1),padded=digits.padStart(places+1,'0');
+    const main=places?padded.slice(0,-places):padded;
+    const tail=places?padded.slice(-places).replace(/0+$/,''):'';
+    const grouped=main.replace(/\B(?=(\d{3})+(?!\d))/g,'٬');
+    return ((negative?'-':'')+grouped+(tail?'٫'+tail:'')).replace(/\d/g,d=>'۰۱۲۳۴۵۶۷۸۹'[Number(d)])+' ریال';
+  }).replace(/\(تومان\)/g,'(ریال)');
+}
+function displayCollection(headers,rows){
+  // Historical snapshots may contain both unit columns. Only collapse a pair
+  // when the headers and every verified, explicitly unit-tagged value agree.
+  const drop=new Set();
+  for(let j=0;j<headers.length;j++)for(let i=0;i<j;i++){
+    if(headers[i]!==headers[j]||drop.has(i)||drop.has(j))continue;
+    if(rows.every(r=>typeof r[i]==='string'&&typeof r[j]==='string'&&
+       ((r[i].endsWith(' ریال')&&r[j].endsWith(' تومان'))||(r[j].endsWith(' ریال')&&r[i].endsWith(' تومان')))&&displayRial(r[i])===displayRial(r[j])))drop.add(j);
+  }
+  return {headers:headers.filter((_,i)=>!drop.has(i)),rows:rows.map(r=>r.filter((_,i)=>!drop.has(i)))};
+}
 function renderList() {
   chatList.replaceChildren();
   for(const chat of conversations){
@@ -135,7 +162,7 @@ async function loadChats(append=false) {
 // Render the backend's bounded pipe-table presentation as DOM text nodes only.
 // Arbitrary Markdown/HTML remains plain text; never interpret it as markup.
 function renderAssistantContent(el, content){
-  const lines=displayDates(content).split('\n');
+  const lines=displayDates(content).replace(/\*\*([^*\n]+)\*\*/g,'$1').replaceAll('**','').split('\n');
   const cells=line=>{const t=line.trim();return t.startsWith('|')&&t.endsWith('|')?t.slice(1,-1).split('|').map(v=>v.trim()):null;};
   let i=0, plain=[];
   const flush=()=>{if(plain.length){el.append(document.createTextNode(plain.join('\n')+'\n'));plain=[];}};
@@ -147,8 +174,8 @@ function renderAssistantContent(el, content){
       if(rows.length){
         flush();const wrap=document.createElement('div'),table=document.createElement('table');wrap.className='response-table-wrap';table.className='response-table';
         const thead=document.createElement('thead'),tbody=document.createElement('tbody');
-        const rowNode=(values,header)=>{const tr=document.createElement('tr');for(const value of values){const td=document.createElement(header?'th':'td');if(header)td.scope='col';td.textContent=value;tr.append(td);}return tr;};
-        thead.append(rowNode(head,true));for(const row of rows)tbody.append(rowNode(row,false));table.append(thead,tbody);wrap.append(table);el.append(wrap);i=end;continue;
+        const rowNode=(values,header)=>{const tr=document.createElement('tr');for(const value of values){const td=document.createElement(header?'th':'td');if(header)td.scope='col';td.textContent=displayRial(value);tr.append(td);}return tr;};
+        const presentation=displayCollection(head,rows);thead.append(rowNode(['ردیف',...presentation.headers],true));for(const [i,row] of presentation.rows.entries())tbody.append(rowNode([(i+1).toLocaleString('fa-IR'),...row],false));table.append(thead,tbody);wrap.append(table);el.append(wrap);i=end;continue;
       }
     }
     plain.push(lines[i++]);
@@ -259,18 +286,19 @@ async function submitInteraction(block,event){
 function renderResponseSnapshot(el, response){
   if(!response||response.schema_version!==1||response.component_version!==1||!Array.isArray(response.blocks)||!response.blocks.length||response.blocks.length>256)return false;
   const frag=document.createDocumentFragment();
-  const textNode=(tag,value,cls)=>{if(typeof value!=='string')throw new Error('Invalid response text');const e=document.createElement(tag);if(cls)e.className=cls;e.textContent=displayDates(value);return e;};
+  const textNode=(tag,value,cls,convert=true)=>{if(typeof value!=='string')throw new Error('Invalid response text');const e=document.createElement(tag);if(cls)e.className=cls;e.textContent=displayDates(convert?displayRial(value):value);return e;};
   const table=(headers,rows)=>{
     if(!Array.isArray(headers)||!headers.length||headers.length>6||!Array.isArray(rows)||!rows.length||rows.length>100||!rows.every(r=>Array.isArray(r)&&r.length===headers.length))throw new Error('Invalid response collection');
+    ({headers,rows}=displayCollection(headers,rows));
     const wrap=document.createElement('div'),t=document.createElement('table'),head=document.createElement('thead'),body=document.createElement('tbody');wrap.className='response-table-wrap';t.className='response-table';
     const row=(values,isHeader)=>{const tr=document.createElement('tr');for(const v of values){const td=textNode(isHeader?'th':'td',v);if(isHeader)td.scope='col';tr.append(td);}return tr;};
-    head.append(row(headers,true));for(const r of rows)body.append(row(r,false));t.append(head,body);wrap.append(t);return wrap;
+    head.append(row(['ردیف',...headers],true));for(const [i,r] of rows.entries())body.append(row([(i+1).toLocaleString('fa-IR'),...r],false));t.append(head,body);wrap.append(t);return wrap;
   };
-  const svgNode=(tag,attrs={},value)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(value!==undefined)e.textContent=displayDates(value);return e;};
+  const svgNode=(tag,attrs={},value)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(value!==undefined)e.textContent=displayDates(displayRial(value));return e;};
   try{
     for(const b of response.blocks){
       if(!b||typeof b.type!=='string')throw new Error('Invalid response block');
-      if(['text','heading','summary'].includes(b.type))frag.append(textNode(b.type==='heading'?'h3':'div',b.content,'response-'+b.type));
+      if(['text','heading','summary'].includes(b.type))frag.append(textNode(b.type==='heading'?'h3':'div',b.content.replace(/\*\*([^*\n]+)\*\*/g,'$1').replaceAll('**',''),'response-'+b.type,Boolean(response.binding_refs?.length)||response.origin==='BACKEND'||response.origin==='WORKFLOW'));
       else if(b.type==='divider')frag.append(document.createElement('hr'));
       else if(b.type==='interaction')frag.append(renderInteraction(b,response));
       else if(['operation_summary','receipt','execution_status'].includes(b.type)){
@@ -296,7 +324,7 @@ function renderResponseSnapshot(el, response){
           if(b.headers.length!==2)throw new Error('Invalid key/value');
           const dl=document.createElement('dl');dl.className='response-key-values';for(const r of b.rows)dl.append(textNode('dt',r[0]),textNode('dd',r[1]));frag.append(dl);
         }else{
-          const ul=document.createElement('ul');ul.className='response-list';for(const r of b.rows)ul.append(textNode('li',r.map((v,i)=>b.headers[i]+': '+v).join('؛ ')));frag.append(ul);
+          const ul=document.createElement('ol');ul.className='response-list';const shown=displayCollection(b.headers,b.rows);for(const [index,r] of shown.rows.entries())ul.append(textNode('li',(index+1).toLocaleString('fa-IR')+'. '+r.map((v,i)=>shown.headers[i]+': '+v).join('؛ ')));ul.style.listStyle='none';frag.append(ul);
         }
       }else if(b.type==='chart'){
         if(!['bar','line'].includes(b.chart_type)||!Array.isArray(b.points)||!b.points.length||b.points.length>100)throw new Error('Invalid chart');
@@ -348,10 +376,10 @@ function renderMock(snapshot){
       for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):displayDates(String(value));list.append(dt,dd);}
       block.append(list);section.append(block);
     }
-    if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_toman.toLocaleString('en-US')+' toman';section.append(p);}
+    if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_rial.toLocaleString('en-US')+' IRR';section.append(p);}
     const raw=document.createElement('details'),rawTitle=document.createElement('summary'),pre=document.createElement('pre');rawTitle.textContent='Raw API JSON';pre.textContent=JSON.stringify(result,null,2);raw.append(rawTitle,pre);section.append(raw);mockData.append(section);
   }
-  mockStatus.textContent=financialReady?'Synthetic dataset · MOCK workflows · IRR / toman':'Synthetic dataset · Read only · IRR / toman';
+  mockStatus.textContent=financialReady?'Synthetic dataset · MOCK workflows · IRR':'Synthetic dataset · Read only · IRR';
 }
 async function loadBankData(id,current=generation){
   mockData.replaceChildren();
@@ -570,7 +598,7 @@ async function loadMemory(){
 // M11: trusted UI for synthetic financial operations. No model callbacks.
 const finNames=Object.freeze({TRANSFER:'انتقال وجه',PAY_INSTALLMENT:'پرداخت کامل قسط',REGISTER_DESTINATION:'ثبت مقصد مصنوعی',BATCH:'گروه عملیات'});
 const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی',FAILED_BATCH:'گروه ناموفق'});
-const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
+const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INVALID_CARD_ACCOUNT:'کارت فعال و حساب مرتبط را بررسی کنید.',CARD_DESTINATION_REQUIRED:'برای کارت به کارت، کارت مقصد را انتخاب کنید.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
 function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(text??'');return el;}
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
@@ -589,7 +617,7 @@ function financialFailure(message){financialStatus.textContent=message;$('v3-fin
 function validFin(op){return op&&op.synthetic===true&&typeof op.operation_id==='string'&&Object.hasOwn(finStatuses,op.status)&&Object.hasOwn(finNames,op.plan?.kind)&&Number.isSafeInteger(op.revision)&&Number.isSafeInteger(op.expected_version);}
 function renderBatchSummary(box,op,q){
   if(!Array.isArray(q.items)||q.items.length<1||q.items.length>12||q.policy!=='STOP_ON_FAILURE')throw new Error('Invalid batch quote');
-  const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return (v%10===0?(v/10).toLocaleString('fa-IR')+' تومان':v.toLocaleString('fa-IR')+' ریال');};
+  const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
   box.append(finText('p','ترتیب زیر قطعی است؛ در نخستین شکست، اعضای بعدی اجرا نمی‌شوند.'));
   const funding=op.plan.funding;
   if(funding)box.append(finText('p','تأمین چندحسابی با ترتیب صریح؛ مبلغ هدف '+amount(funding.amount*(funding.unit==='TOMAN'?10:1))+'، ذخیره هر منبع '+amount(funding.reserve_rial)+'، سقف هر منبع '+amount(funding.max_per_source_rial)+'، حداکثر منابع '+funding.max_sources+'؛ ترتیب منابع مجاز: '+(q.funding_sources||[]).join('، ')+'.'));
@@ -617,17 +645,23 @@ function financialSummary(op){
   const box=document.createElement('section');box.className='response-financial';
   box.append(finText('strong',finNames[op.plan.kind]+' — '+finStatuses[op.status]));
   const q=op.receipt?.quote||op.quote;
-  if(q&&q.missing?.length&&op.plan.kind==='TRANSFER'&&op.plan.amount!=null)box.append(finText('p','مبلغ: '+op.plan.amount.toLocaleString('fa-IR')+' '+(op.plan.unit==='IRR'?'ریال':op.plan.unit==='TOMAN'?'تومان':''))); 
+  const scaleFactor=({UNIT:1,THOUSAND:1000,MILLION:1000000,BILLION:1000000000})[op.plan.scale]||1;
+  if(q&&q.missing?.length&&op.plan.kind==='TRANSFER'){
+    if(op.draft_labels?.source_alias)box.append(finText('p','مبدأ: '+op.draft_labels.source_alias));
+    if(op.draft_labels?.target_alias)box.append(finText('p','مقصد: '+op.draft_labels.target_alias));
+    if(op.plan.amount!=null)box.append(finText('p','مبلغ: '+(op.plan.amount*scaleFactor*(op.plan.unit==='TOMAN'?10:1)).toLocaleString('fa-IR')+(op.plan.unit?' ریال':' (واحد هنوز مشخص نشده)')));
+  } 
   if(op.plan.kind==='BATCH'&&q?.synthetic===true){renderBatchSummary(box,op,q);}
   else if(q&&q.synthetic===true){
     const dl=document.createElement('dl');dl.className='response-key-values';
     const pair=(key,v)=>{if(v!==null&&v!==undefined)dl.append(finText('dt',key),finText('dd',v));};
-    const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return (v%10===0?(v/10).toLocaleString('fa-IR')+' تومان':v.toLocaleString('fa-IR')+' ریال');};
-    pair('مبدأ',q.source_label);pair('مقصد',q.target_label);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
+    const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
+    pair('مبدأ',q.source_label);pair('کارت مبدأ',q.source_card_label);pair('مقصد',q.target_label);pair('کارت مقصد',q.target_card_label);pair('روش انتقال',({INTERNAL:'انتقال داخلی',CARD_TO_CARD:'کارت به کارت'})[q.transfer_method]);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
     if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
   }
+  if(op.sequence_remaining&&['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(op.status))box.append(finText('p','ابتدا این عملیات را تکمیل کنید؛ سپس '+op.sequence_remaining.toLocaleString('fa-IR')+' عملیات بعدی.'));
   if(op.error_code)box.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
   if(op.generation_valid===false)box.append(finText('p','این عملیات متعلق به نسل قبلی داده آزمایشی است. رسید تاریخی معتبر است ولی داده فعلی متفاوت است.'));
   if(op.needs_revision)box.append(finText('p','پیش‌نمایش قدیمی شده است؛ برای دریافت تأیید جدید، اصلاح و آماده‌سازی را انجام دهید.'));
@@ -667,9 +701,9 @@ function renderFinancialDetail(op,demoCode=null){
     if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
       box.append(finText('p',step.prompt));
       const choices=finText('div','','financial-step-options');
-      for(const option of step.options){if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')throw new Error('Invalid workflow option');choices.append(finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes})));}
+      for(const option of step.options){if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')throw new Error('Invalid workflow option');choices.append(finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes}),option.disabled===true));}
       if(step.input_kind==='amount'&&step.slot==='amount'){
-        const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount}});}));
+        const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount,scale:null}});}));
       }else if(!step.options.length)choices.append(finText('p','گزینه مناسبی در دسترس نیست.'));
       box.append(choices);
     }
@@ -727,12 +761,12 @@ async function openFinancialForm(op=null){
         gather=()=>{try{const value=JSON.parse(editor.value);if(!value||value.kind!=='BATCH'||value.policy!=='STOP_ON_FAILURE')throw new Error();return value;}catch{financialStatus.textContent='ساختار JSON گروه نامعتبر است.';return null;}};
       }else if(k==='TRANSFER'){
         const [sl,source]=select('حساب مبدأ',accounts,p.source_account_id),[dl,dest]=select('مقصد',[...opts.accounts.map(a=>['account|'+a.account_id,a.alias+' (حساب خودم)']),...opts.destinations.map(a=>['destination|'+a.destination_id,a.alias+' (مصنوعی)'])],p.destination_account_id?'account|'+p.destination_account_id:p.destination_id?'destination|'+p.destination_id:'');
-        const al=finText('label','مبلغ صحیح'),amount=document.createElement('input');amount.type='number';amount.min='1';amount.max='1000000000000';amount.step='1';amount.value=p.amount??'';al.append(amount);
-        const [ul,unit]=select('واحد',[['TOMAN','تومان'],['IRR','ریال']],p.unit);fields.append(sl,dl,al,ul);
-        gather=()=>({kind:k,source_account_id:source.value||null,destination_account_id:dest.value.startsWith('account|')?dest.value.slice(8):null,destination_id:dest.value.startsWith('destination|')?dest.value.slice(12):null,amount:amount.value===''?null:Number(amount.value),unit:unit.value||null});
+        const al=finText('label','مبلغ صحیح'),amount=document.createElement('input');amount.type='number';amount.min='1';amount.max='1000000000000';amount.step='1';amount.value=p.amount==null?'':p.amount*(({UNIT:1,THOUSAND:1000,MILLION:1000000,BILLION:1000000000})[p.scale]||1);al.append(amount);
+        const [ul,unit]=select('واحد',[['TOMAN','تومان'],['IRR','ریال']],p.unit);const [ml,method]=select('روش انتقال',[['INTERNAL','انتقال داخلی'],['CARD_TO_CARD','کارت به کارت']],p.transfer_method);fields.append(sl,dl,al,ul,ml);
+        gather=()=>({kind:k,source_account_id:source.value||null,destination_account_id:dest.value.startsWith('account|')?dest.value.slice(8):null,destination_id:dest.value.startsWith('destination|')?dest.value.slice(12):null,amount:amount.value===''?null:Number(amount.value),unit:unit.value||null,scale:null,transfer_method:method.value||'UNSELECTED',source_card_id:source.value===p.source_account_id?(p.source_card_id??null):null,destination_card_id:dest.value==='account|'+p.destination_account_id?(p.destination_card_id??null):null});
       }else if(k==='PAY_INSTALLMENT'){
         const [sl,source]=select('حساب مبدأ',accounts,p.source_account_id);
-        const loans=new Map(opts.loans.map(l=>[l.loan_id,l.alias]));const [il,inst]=select('قسط کامل',opts.installments.filter(i=>i.status!=='PAID'||i.installment_id===p.installment_id).map(i=>[i.installment_id,loans.get(i.loan_id)+' · '+jalaliDate(i.due_date)+' · '+i.amount_rial.toLocaleString('fa-IR')+' ریال'+(i.status==='PAID'?' (پرداخت شده)':'')]),p.installment_id);fields.append(sl,il);gather=()=>({kind:k,source_account_id:source.value||null,installment_id:inst.value||null});
+        const loans=new Map(opts.loans.map(l=>[l.loan_id,l.alias]));const [il,inst]=select('قسط کامل',opts.installments.filter(i=>i.status!=='PAID'||i.installment_id===p.installment_id).map(i=>[i.installment_id,loans.get(i.loan_id)+' · '+jalaliDate(i.due_date)+' · '+i.amount_rial.toLocaleString('fa-IR')+' ریال'+(i.status==='PAID'?' (پرداخت شده)':'')]),p.installment_id);fields.append(sl,il);gather=()=>({kind:k,source_account_id:source.value||null,installment_id:inst.value||null,loan_id:opts.installments.find(i=>i.installment_id===inst.value)?.loan_id??p.loan_id??null});
       }else if(k==='REGISTER_DESTINATION'){
         const al=finText('label','نام کاملاً ساختگی مقصد'),alias=document.createElement('input');alias.maxLength=80;alias.value=p.alias??'';al.append(alias);const [kl,dk]=select('نوع مقصد',[['SYNTHETIC_ACCOUNT','حساب مصنوعی'],['SYNTHETIC_CARD','کارت مصنوعی']],p.destination_kind);fields.append(al,kl);gather=()=>({kind:k,alias:alias.value.trim()||null,destination_kind:dk.value||null});
       }else gather=()=>null;
@@ -749,6 +783,7 @@ async function submitFinancial(op,action,extra){
   finally{busy=false;setControls();}
   if(active?.conversation_id!==chat)return;
   financialSerial++;
+  if(result&&validFin(result)&&result.next_operation_id&&result.status==='SUCCEEDED'){await openFinancialOperation(result.next_operation_id);return;}
   if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?'وضعیت ثبت‌شده بازیابی شد.':'';}
   else{if(id)attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure('نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
 }

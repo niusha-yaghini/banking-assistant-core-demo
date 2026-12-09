@@ -306,6 +306,10 @@ def _collection(data, part, request, displayed=None, blocks=None):
         raise _invalid()
     if len(set(fields)) != len(fields) or not set(fields) <= allowed:
         raise _invalid()
+    # Collapse alternate currency projections of the same field in visible collections.
+    # Keep the exact underlying evidence and typed units unchanged.
+    if part.display in ('table','list','collapsible'):
+        fields=tuple(f for f in fields if not(f.endswith('_toman') and f[:-6]+'_rial' in fields))
     if part.display=='key_value' and len(fields)!=2: raise _invalid()
     if part.display in ('bar','line') and (len(fields)!=2 or not _numeric_field(data,fields[1]) or _numeric_field(data,fields[0])):
         raise _invalid()

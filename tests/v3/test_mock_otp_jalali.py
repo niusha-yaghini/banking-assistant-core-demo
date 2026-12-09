@@ -102,7 +102,7 @@ def test_latest_same_day_transactions_are_first_in_semantic_query():
     asyncio.run(scenario())
 
 
-def test_schema_five_required_for_otp_financial_runtime():
+def test_schema_six_required_for_sequential_financial_runtime():
     from contextlib import asynccontextmanager
     from app.v3.storage.postgres import PostgresRepository
     from app.v3.storage.ports import StorageUnavailable
@@ -116,13 +116,13 @@ def test_schema_five_required_for_otp_financial_runtime():
             assert 'to_regclass' in sql
             return Cursor({'present':len(params[0])})
     class Repo(PostgresRepository):
-        versions=[1,2,3,4,5]
+        versions=[1,2,3,4,5,6]
         @asynccontextmanager
         async def connection(self):yield Connection(self.versions)
     async def scenario():
         repo=Repo(CFG.model_copy(update={'financial_workflows_enabled':True}))
         await repo.health()
-        repo.versions=[1,2,3,4]
+        repo.versions=[1,2,3,4,5]
         with pytest.raises(StorageUnavailable,match='SCHEMA_VERSION_MISMATCH'):await repo.health()
         repo.settings=repo.settings.model_copy(update={'financial_workflows_enabled':False})
         await repo.health()

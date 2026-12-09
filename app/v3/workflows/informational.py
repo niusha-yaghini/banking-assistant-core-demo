@@ -10,20 +10,16 @@ from ..intelligence.provider import ProviderError
 
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
-PROMPT = ('\nWORKFLOW-FIRST ROUTING: Decide whether a registered backend workflow completes the entire request. '
-    'Use query_and_present for lists, filters, sorting, charts and top/bottom N (sort+limit); count_and_present for counts (all_of means AND). '
-    'Use aggregate_and_present for SUM/AVG/MIN/MAX/RANGE (max minus min), or complex counts/groups. Use completion=final for the entire goal. '
-    'The backend executes the API, validates evidence, renders the answer and ends the run; do not generate a second answer. '
-    'For compound deterministic goals discover execute_read_plan; use continue or discovery only for unmet goals. '
-    'For independent social requests answer directly; for ambiguity ask a clarification. '
-    'Never use terminal reads for financial actions or task changes. Use visible fields in requested order; for charts use label then numeric field. '
-    'For relative dates use period={kind:LAST_N,amount:3,unit:MONTH} (use actual requested amount/unit); Persian month uses {kind:JALALI_MONTH,month:8} (use requested month/year, omit unspecified year). TODAY/YESTERDAY/PREVIOUS_MONTH/YEAR_TO_DATE need only kind. Never guess Gregorian dates. Do not invent fields or repeat satisfied queries.')
+PROMPT = ('\nWORKFLOW-FIRST ROUTING: query_and_present for list/filter/sort/chart/top N; count_and_present for AND counts; aggregate_and_present for SUM/AVG/MIN/MAX/RANGE/groups. '
+    'completion=final ends run; continue/discovery only for unmet goals. For compound reads discover execute_read_plan. '
+    'Backend renders; never terminal reads for financial actions. Social answer directly. For charts select label then numeric field. '
+    'Relative period={kind:LAST_N,amount:3,unit:MONTH}; Persian month={kind:JALALI_MONTH,month:8} (use requested values, omit unknown year). TODAY/YESTERDAY/PREVIOUS_MONTH/YEAR_TO_DATE use kind. Never guess dates. Exact catalog fields, enums, no repeated reads.')
 
 # Compact, backend-derived field map avoids discovery for common read requests.
 # Full relation/enum metadata remains available through the existing catalog.
 def field_hint():
-    return ' Entity fields (exact names; amounts use named unit): ' + '; '.join(
-        name + ':' + ','.join(field for field, spec in entity.fields.items() if spec.displayable)
+    return ' Fields (money suffix _rial or _toman): ' + '; '.join(
+        name + ':' + ','.join(field for field, spec in entity.fields.items() if spec.displayable and not (field.endswith('_toman') and field[:-6]+'_rial' in entity.fields))
         for name, entity in CATALOG.items()) + '. Enum operands: ' + '; '.join(
         name + '.' + field + '=' + '|'.join(spec.values)
         for name, entity in CATALOG.items() for field, spec in entity.fields.items() if spec.values) + '. Relations: ' + '; '.join(
@@ -38,9 +34,9 @@ class WorkflowSpec:
     eager: bool = True
 
 SPECS = (
-    WorkflowSpec('query_and_present','query_banking','Terminal read-only list/filter/sort. Renders directly; use only for entire goal.'),
-    WorkflowSpec('aggregate_and_present','compute_banking','Terminal all-match calculation, not a page. Renders directly; use only for entire goal.'),
-    WorkflowSpec('count_and_present','compute_banking','Final count of rows matching all supplied predicates (AND). For OR/groups/continued reasoning use aggregate_and_present.'),
+    WorkflowSpec('query_and_present','query_banking','Terminal list/filter/sort; only for full goal.'),
+    WorkflowSpec('aggregate_and_present','compute_banking','Terminal all-match calculation; not paginated.'),
+    WorkflowSpec('count_and_present','compute_banking','Final AND count; use aggregate for OR/groups/continuation.'),
     WorkflowSpec('calculate_and_present','compute_values','Terminal arithmetic of scoped observed values or exact user operands.',False),
 )
 
@@ -49,7 +45,7 @@ def shortcut_schema(name):
     from ..data_access.tool_arguments import period_schema
     s={'type':'string'}
     properties={'entity':{'type':'string','enum':list(CATALOG)},
-        'all_of':{'type':'array','maxItems':8,'description':'All predicates must match; omit for all rows. Use exact field/enum names from query_and_present.',
+        'all_of':{'type':'array','maxItems':8,'description':'AND; omit for all rows. Fields/enums as query_and_present.',
                   'items':{'type':'object','required':['field','op'],'additionalProperties':False,
                            'properties':{'field':s,'op':{'enum':['EQ','NE','GT','GTE','LT','LTE','BETWEEN','IN','IS_NULL']},
                                          'value':{'anyOf':[{'type':'integer'},s,{'type':'boolean'},{'type':'array','items':{'anyOf':[{'type':'integer'},s,{'type':'boolean'}]}}], 'description':'Omit for IS_NULL.'}}}},
@@ -89,9 +85,9 @@ def _wrap(cap, spec):
             # Compact public contracts compile to the same strict primitive.
             value = shortcut_schema(spec.name)
         value['properties']['presentation'] = {'type':'string','enum':['auto','table','list','bar','line','metric'],
-            'description':'auto selects metric for scalar calculation or table for collection.'}
+            'description':'auto: metric for scalar, table for rows.'}
         value['properties']['completion']={'type':'string','enum':['final','continue'],
-            'description':'final ends the run; continue returns evidence for further analysis or parallel reads.'}
+            'description':'final ends run; continue returns evidence.'}
         if spec.name=='count_and_present':
             value['properties'].pop('presentation')
             value['properties'].pop('completion')

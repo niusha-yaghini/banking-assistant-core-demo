@@ -81,7 +81,7 @@ def test_natural_language_continuation_keeps_existing_amount():
     result=asyncio.run(execute(p,CONFIG,r,[],record,ctx,registry,memory=mem,return_rendered=True,allow_interactions=True,allow_financial=True,active_transfer=active))
     assert isinstance(result.financial_plan,TransferContinuation) and len(p.requests)==1
     changes=transfer_changes(result.financial_plan,{'data':seed,'workflow_data':{}},ctx.customer_id)
-    assert changes=={'source_account_id':seed['accounts']['items'][1]['account_id']}
+    assert changes=={'source_account_id':seed['accounts']['items'][1]['account_id'],'source_card_id':None}
 
 
 def test_composed_read_plan():

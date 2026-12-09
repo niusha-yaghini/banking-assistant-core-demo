@@ -86,7 +86,7 @@ def test_same_chat_list_filter_empty_and_sum_all_one_call(monkeypatch,agent_repo
             assert names(tools)==FIRST_TOOLS
             assert 'WORKFLOW-FIRST ROUTING' in messages[0]['content']
             query=next(t for t in tools if t['function']['name']=='query_and_present')
-            assert 'accounts:alias,balance_rial,balance_toman,status' in query['function']['description']
+            assert 'accounts:alias,balance_rial,status' in query['function']['description']
             return call(name,args)
         return choose
     provider=Scenario(*(step(name,args) for _,name,args,_ in plans))

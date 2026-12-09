@@ -663,7 +663,7 @@ class Response(ScopedContract):
                 or (interactions and self.binding_refs)):
             raise ValueError("Invalid interaction binding")
         financial=tuple(b for b in self.blocks if isinstance(b,FinancialBlock))
-        if len(financial)>1 or (financial and (interactions or self.binding_refs or self.origin not in (ResponseOrigin.WORKFLOW,ResponseOrigin.BACKEND))):
+        if (len(financial)>2 or (len(financial)==2 and (financial[0].type!='receipt' or financial[0].status!='SUCCEEDED' or financial[1].type!='operation_summary' or financial[0].operation_id==financial[1].operation_id))) or (financial and (interactions or self.binding_refs or self.origin not in (ResponseOrigin.WORKFLOW,ResponseOrigin.BACKEND))):
             raise ValueError("Invalid financial snapshot")
         from .security.synthetic_text import structural_error
         # Defense in depth for stored backend components, even when reconstructed

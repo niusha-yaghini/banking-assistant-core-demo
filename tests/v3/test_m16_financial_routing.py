@@ -8,7 +8,7 @@ from app.v3.banking.fixtures import MockBankingReader
 from app.v3.contracts import ConversationState, RunStatus
 from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.state.memory import MemorySession
-from app.v3.workflows.contracts import TransferRequest, BatchPlan, OtpRequest, Confirm
+from app.v3.workflows.contracts import TransferRequest, BatchPlan, OtpRequest, Confirm, Revision
 from app.v3.workflows.domain import PERMISSION, CONFIRM_PERMISSION, quote, apply
 from app.v3.workflows.routing import InstallmentRequest, resolve_installment, POLICY
 from app.v3.workflows.service import resolve_transfer
@@ -177,6 +177,8 @@ def test_real_native_transfer_preview_otp_and_history(settings):
             completed=await repo.get_run(ctx,r.run_id)
             assert completed.status==RunStatus.COMPLETED and completed.termination_reason=='FINANCIAL_PREPARATION'
             op=await runtime.financial.get(ctx,completed.checkpoint_ref)
+            assert op['next_step']['slot']=='transfer_method' and not op['confirmable']
+            op=await runtime.financial.change(ctx,op['operation_id'],Revision(client_event_id='select-method',expected_version=op['expected_version'],revision=op['revision'],changes={'transfer_method':'INTERNAL'}),'REVISE')
             assert op['confirmable'] and await bank.snapshot(ctx)==seed
             challenge={k:op[k] for k in ('expected_version','revision','digest','challenge')}
             issued=await runtime.financial.issue_otp(ctx,op['operation_id'],OtpRequest(**challenge))

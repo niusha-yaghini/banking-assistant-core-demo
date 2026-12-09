@@ -60,6 +60,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
         system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
+    if memory is not None and financial_allowed and memory.base.presentations:
+        latest=memory.base.presentations[-1]
+        if latest.entity=='installments':
+            ordinal_hint='\nLatest installment list: '+str(len(latest.rows))+' numbered rows. Pay row N: prepare_installment_payment(row_number=N).'
+            system_extra=system_extra.removesuffix(hint)+ordinal_hint+hint if hint and system_extra.endswith(hint) else system_extra+ordinal_hint
     financial_prompt=(financial_routing.POLICY if workflow_names else financial_routing.LEGACY_POLICY) if financial_allowed else ''
     financial_detail=''
     if financial_allowed:
@@ -172,7 +177,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v1-stateful-workflows' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v3-transfer-slots' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},

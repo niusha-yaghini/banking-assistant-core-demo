@@ -73,7 +73,7 @@ def semantic_view(snapshot, customer_id, *, metadata=None):
             rows['destinations'].append(dict(item))
             rows['recipients'].append({'recipient_id':item['recipient_id'],'alias':item['alias']})
         enabled=metadata.get('financial_enabled',False)
-        rows['transfer_methods']=[{'method_id':ref('method',k),'alias':a,'execution_enabled':bool(enabled and k=='internal')}
+        rows['transfer_methods']=[{'method_id':ref('method',k),'alias':a,'execution_enabled':bool(enabled and k in ('internal','card'))}
             for k,a in [('internal','انتقال داخلی'),('card','کارت به کارت'),('interbank','انتقال بین بانکی')]]
         rows['banking_policies']=[{'policy_id':ref('policy','read-only'),'alias':'سیاست محیط آزمایشی',
             'description':('فقط عملیات ساختگی با تأیید صریح و اعتبارسنجی مستقل مجاز است.' if enabled else 'فقط استعلام داده ساختگی مجاز است؛ عملیات مالی فعال نیست.')}]

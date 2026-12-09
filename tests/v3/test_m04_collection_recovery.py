@@ -294,4 +294,4 @@ def test_table_ui_uses_dom_text_not_html():
     root=Path(__file__).resolve().parents[2]
     source=(root/'static/v3/playground.js').read_text('utf-8')
     assert 'renderAssistantContent(el,item.content)' in source
-    assert 'td.textContent=value' in source and 'innerHTML' not in source
+    assert 'td.textContent=displayRial(value)' in source and 'innerHTML' not in source

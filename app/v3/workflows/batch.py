@@ -6,7 +6,7 @@ persists effects. Never split an installment or silently substitute sources.
 """
 from datetime import date
 from operator import gt, ge, eq, ne, lt, le
-from .contracts import BatchPlan, BatchMember, Plan, CatalogCondition
+from .contracts import persisted_plan, BatchPlan, BatchMember, Plan, CatalogCondition
 from . import domain
 from ..data_access.fixture_view import semantic_view
 from ..data_access.catalog import CATALOG, field_spec
@@ -85,7 +85,7 @@ def quote_batch(plan, snapshot, metadata, owner):
         execute=cond is None or cond['matched']
         q,status=domain.quote(m.plan,data,meta,owner,check_eligibility=execute)
         if status!='AWAITING_CONFIRMATION': raise domain.Rejected('BATCH_MEMBER_INCOMPLETE')
-        items.append({'index':i,'plan':m.plan.model_dump(mode='json'),'condition':cond,'quote':q,
+        items.append({'index':i,'plan':persisted_plan(m.plan),'condition':cond,'quote':q,
                       'decision':'EXECUTE' if execute else 'SKIP_CONDITION'})
         if execute:
             data,meta,_=domain.apply(m.plan,q,data,meta,owner,'preview-'+str(i),day)

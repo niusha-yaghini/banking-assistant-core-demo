@@ -8,6 +8,12 @@ from ..security.synthetic_text import safe_text
 Kind = Literal['TRANSFER', 'PAY_INSTALLMENT', 'REGISTER_DESTINATION']
 Amount = Annotated[int, Field(strict=True, ge=1, le=10**12)]
 Alias = Annotated[str, Field(strict=True, min_length=1, max_length=80)]
+Scale = Literal['UNIT','THOUSAND','MILLION','BILLION']
+TransferMethod = Literal['INTERNAL','CARD_TO_CARD','INTERBANK']
+SCALE_FACTORS = {None: 1, 'UNIT': 1, 'THOUSAND': 1000, 'MILLION': 1000000, 'BILLION': 1000000000}
+
+def amount_in_rial(amount, unit, scale=None):
+    return amount * SCALE_FACTORS[scale] * (10 if unit == 'TOMAN' else 1)
 Digest = Annotated[str, Field(strict=True, pattern=r'^[a-f0-9]{64}$')]
 Nonce = Annotated[str, Field(strict=True, pattern=r'^[a-f0-9]{32}$')]
 
@@ -18,19 +24,26 @@ class Plan(Contract):
     destination_id: Identifier | None = None
     amount: Amount | None = None
     unit: Literal['IRR','TOMAN'] | None = None
+    scale: Scale | None = None
+    transfer_method: Literal['UNSELECTED','INTERNAL','CARD_TO_CARD','INTERBANK'] | None = None
+    source_card_id: Identifier | None = None
+    destination_card_id: Identifier | None = None
     installment_id: Identifier | None = None
+    loan_id: Identifier | None = None
     alias: Alias | None = None
     destination_kind: Literal['SYNTHETIC_ACCOUNT','SYNTHETIC_CARD'] | None = None
 
     @model_validator(mode='after')
     def shape(self):
         allowed = {
-            'TRANSFER': {'source_account_id','destination_account_id','destination_id','amount','unit'},
-            'PAY_INSTALLMENT': {'source_account_id','installment_id'},
+            'TRANSFER': {'source_account_id','destination_account_id','destination_id','amount','unit','scale','transfer_method','source_card_id','destination_card_id'},
+            'PAY_INSTALLMENT': {'source_account_id','installment_id','loan_id'},
             'REGISTER_DESTINATION': {'alias','destination_kind'},
         }[self.kind]
         if any(getattr(self,k) is not None for k in type(self).model_fields if k not in allowed|{'kind'}):
             raise ValueError('Unexpected operation parameter')
+        if self.source_card_id and not self.source_account_id or self.destination_card_id and not self.destination_account_id:
+            raise ValueError('Card must identify its linked account')
         if self.destination_account_id and self.destination_id:
             raise ValueError('Ambiguous destination')
         if self.alias is not None and (not safe_text(self.alias) or self.alias != self.alias.strip() or any(c in self.alias for c in '<>\r\n\t|')):
@@ -42,6 +55,12 @@ class Plan(Contract):
                     'PAY_INSTALLMENT': ('source_account_id','installment_id'),
                     'REGISTER_DESTINATION': ('alias','destination_kind')}[self.kind]
         missing = [k for k in required if getattr(self,k) is None]
+        if self.kind == 'TRANSFER':
+            if self.transfer_method in ('UNSELECTED','INTERBANK') or (self.transfer_method is None and (self.source_card_id or self.destination_card_id)):
+                missing.append('transfer_method')
+            if self.transfer_method=='CARD_TO_CARD':
+                if not self.source_card_id: missing.append('source_card_id')
+                if not self.destination_card_id and not self.destination_id: missing.append('destination_card_id')
         if self.kind == 'TRANSFER' and not (self.destination_account_id or self.destination_id):
             missing.append('destination')
         return missing
@@ -124,7 +143,7 @@ class Prepare(Contract):
     expected_version: NonNegativeInt
     plan: FinancialPlan
 
-Changes = Annotated[dict[Literal['source_account_id','destination_account_id','destination_id','amount','unit','installment_id','alias','destination_kind','members','funding'], StrictStr | StrictInt | list[BatchMember] | Funding | None], Field(max_length=10)]
+Changes = Annotated[dict[Literal['source_account_id','destination_account_id','destination_id','amount','unit','installment_id','loan_id','alias','destination_kind','members','funding','scale','transfer_method','source_card_id','destination_card_id'], StrictStr | StrictInt | list[BatchMember] | Funding | None], Field(max_length=10)]
 
 class Revision(Contract):
     client_event_id: Identifier
@@ -180,10 +199,24 @@ class TransferRequest(Contract):
     target_alias: Alias | None = None
     amount: Amount | None = None
     unit: Literal['IRR','TOMAN'] | None = None
+    scale: Scale | None = None
+    transfer_method: TransferMethod | None = None
+    amount_phrase: Annotated[str, Field(strict=True, min_length=1, max_length=80)] | None = None
 
     @model_validator(mode='after')
     def safe_aliases(self):
-        for value in (self.source_alias,self.target_alias):
+        for value in (self.source_alias,self.target_alias,self.amount_phrase):
             if value is not None and (not safe_text(value) or any(c in value for c in '<>\r\n\t|')):
                 raise ValueError('Invalid synthetic alias')
         return self
+
+
+def persisted_plan(plan):
+    """Keep optional null loan hints out of old digest/quote shapes."""
+    value=plan.model_dump(mode='json')
+    def prune(node):
+        if isinstance(node,dict):
+            return {k:prune(v) for k,v in node.items() if not (k in ('loan_id','scale','transfer_method','source_card_id','destination_card_id') and v is None)}
+        if isinstance(node,list): return [prune(v) for v in node]
+        return node
+    return prune(value)
