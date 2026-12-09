@@ -58,6 +58,16 @@ def install_banking_routes(router: APIRouter, runtime, service, principal, safe)
             raise HTTPException(422,'Invalid mock query',headers=NO_STORE)
         return await safe(inspect_snapshot(bank,context))
 
+    @router.get('/conversations/{conversation_id}/mock-banking/card-details')
+    async def card_details(request:Request,response:Response,conversation_id:RouteID,
+                           alias:str=Query(...,min_length=1,max_length=160)):
+        context,bank=await bound(request,response,conversation_id)
+        if set(request.query_params)!={'alias'} or len(request.query_params.getlist('alias'))!=1:
+            raise HTTPException(422,'Invalid mock query',headers=NO_STORE)
+        from ..banking.mock_card_details import card_details as read_details
+        response.headers.update(NO_STORE)
+        return await safe(read_details(bank,context,alias))
+
     @router.get('/conversations/{conversation_id}/mock-banking/{entity}')
     async def read(request:Request,response:Response,conversation_id:RouteID,entity:str,
                    account_id:str|None=Query(None,max_length=128),loan_id:str|None=Query(None,max_length=128)):

@@ -281,6 +281,35 @@ async function submitInteraction(block,event){
   }finally{busy=false;setControls();}
 }
 
+// Only explicit user interaction fetches current synthetic card display fields.
+// The response snapshot contains aliases, never payment credentials.
+function renderMockCardDetails(aliases){
+  if(!Array.isArray(aliases)||!aliases.length||aliases.length>100||aliases.some(a=>typeof a!=='string'||!a||a.length>160))throw new Error('Invalid card details');
+  const section=document.createElement('section');section.className='response-mock-card-details';
+  const controls=document.createElement('div');controls.className='mock-card-choices';
+  const detail=document.createElement('div');detail.className='mock-card-detail';
+  const id=active?.conversation_id, current=generation;let sequence=0;
+  for(const alias of aliases){
+    const btn=document.createElement('button');btn.type='button';btn.textContent=aliases.length===1?'نمایش جزئیات آزمایشی '+alias:alias;
+    btn.addEventListener('click',async()=>{
+      const attempt=++sequence;detail.textContent='در حال دریافت اطلاعات آزمایشی…';
+      try{
+        if(!id||current!==generation||active?.conversation_id!==id)throw new Error('Expired view');
+        const data=await api('/conversations/'+encodeURIComponent(id)+'/mock-banking/card-details?alias='+encodeURIComponent(alias));
+        if(attempt!==sequence||current!==generation||active?.conversation_id!==id)return;
+        if(data.synthetic!==true||data.alias!==alias)throw new Error('Invalid mock card');
+        const fields=[['نام کارت','alias'],['حساب متصل','account_alias'],['شماره کارت آزمایشی','card_number'],['شماره حساب آزمایشی','account_number'],['شبای آزمایشی','iban'],['CVV2 آزمایشی','cvv2'],['تاریخ انقضا (شمسی)','expiry'],['وضعیت','status']];
+        const list=document.createElement('dl');
+        for(const [label,key] of fields){if(typeof data[key]!=='string')throw new Error('Invalid mock field');const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=data[key];dd.dir=['alias','account_alias'].includes(key)?'auto':'ltr';list.append(dt,dd);}
+        const note=document.createElement('small');note.textContent='فقط داده نمایشی MOCK؛ برای پرداخت واقعی معتبر نیست.';
+        const hide=document.createElement('button');hide.type='button';hide.textContent='پنهان کردن جزئیات';hide.addEventListener('click',()=>{++sequence;detail.replaceChildren();});
+        detail.replaceChildren(list,note,hide);
+      }catch{if(attempt===sequence&&current===generation&&active?.conversation_id===id)detail.textContent='جزئیات کارت در دسترس نیست.';}
+    });controls.append(btn);
+  }
+  section.append(controls,detail);return section;
+}
+
 // M09: render only versioned backend-owned informational snapshots. Never
 // interpret model text, component values or labels as HTML, scripts or events.
 function renderResponseSnapshot(el, response){
@@ -301,6 +330,7 @@ function renderResponseSnapshot(el, response){
       if(['text','heading','summary'].includes(b.type))frag.append(textNode(b.type==='heading'?'h3':'div',b.content.replace(/\*\*([^*\n]+)\*\*/g,'$1').replaceAll('**',''),'response-'+b.type,Boolean(response.binding_refs?.length)||response.origin==='BACKEND'||response.origin==='WORKFLOW'));
       else if(b.type==='divider')frag.append(document.createElement('hr'));
       else if(b.type==='interaction')frag.append(renderInteraction(b,response));
+      else if(b.type==='card_details'){if(b.synthetic!==true)throw new Error('Invalid mock card details');frag.append(renderMockCardDetails(b.card_aliases));}
       else if(['operation_summary','receipt','execution_status'].includes(b.type)){
         if(b.synthetic!==true||typeof b.operation_id!=='string'||! /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(b.operation_id)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new Error('Invalid financial block');
         if((b.type==='receipt')!==(['SUCCEEDED','PARTIAL','FAILED_BATCH'].includes(b.status))||(b.type==='operation_summary')!==['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(b.status))throw new Error('Invalid financial status');
@@ -395,7 +425,7 @@ function renderMock(snapshot){
     if(result.coverage&&!result.coverage.complete){const coverage=document.createElement('p');coverage.className='mock-coverage';coverage.textContent='Partial sample: '+jalaliDate(result.coverage.from)+' — '+jalaliDate(result.coverage.to);section.append(coverage);}
     for(const row of result.items){const block=document.createElement('div');block.className='mock-row';const list=document.createElement('dl');
       for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):displayDates(String(value));list.append(dt,dd);}
-      block.append(list);section.append(block);
+      block.append(list);if(key==='cards'&&typeof renderMockCardDetails==='function')block.append(renderMockCardDetails([row.alias]));section.append(block);
     }
     if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_rial.toLocaleString('en-US')+' IRR';section.append(p);}
     const raw=document.createElement('details'),rawTitle=document.createElement('summary'),pre=document.createElement('pre');rawTitle.textContent='Raw API JSON';pre.textContent=JSON.stringify(result,null,2);raw.append(rawTitle,pre);section.append(raw);mockData.append(section);

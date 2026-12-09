@@ -34,7 +34,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     workflow_names=frozenset()
     if settings.workflow_first_enabled:
         from ..workflows.informational import registry_entries, SPECS, PROMPT as WORKFLOW_PROMPT
-        entries,workflow_names=registry_entries(authorized,run.original_request)
+        entries,workflow_names=registry_entries(authorized,run.original_request,extended_eager=settings.num_ctx>=32768)
         if workflow_names:
             extra=[replace(cap,eager_schema=False) for cap in extra]
     else:
@@ -185,6 +185,12 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     evictable=[name for name in ('aggregate_and_present','account_overview','query_and_present','compare_spending','installment_affordability')
                                if name in exposed and name not in discovery.discovered and name not in used]
                     if not evictable:
+                        # Dormant financial and other eager schemas are optional too.
+                        # Keep explicit discoveries, pending draft continuation and used tools.
+                        evictable=[name for name in sorted(discovery.selected)
+                                   if name in exposed and name not in discovery.discovered and name not in used
+                                   and not (active_transfer is not None and name.startswith(('continue_','revise_','resume_')))]
+                    if not evictable:
                         await record('CONTEXT_BUDGET_REJECTED',{'phase':'AGENT_CONTINUATION','iteration':iteration,
                             'context_bytes':context_bytes(candidate,tools),'native_tool_schema_bytes':context_bytes([],tools)-context_bytes([],[]),
                             'context_budget_bytes_proxy':settings.num_ctx-settings.max_output_tokens,
@@ -214,7 +220,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v9-account-scope' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v11-context-card-details' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},

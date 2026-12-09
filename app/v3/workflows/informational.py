@@ -165,7 +165,7 @@ def account_overview(cap):
         eager_schema=True,node_type='WORKFLOW',fingerprint_adapter=lambda _: {})
 
 
-def registry_entries(available,request=""):
+def registry_entries(available,request="", *, extended_eager=False):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
     if not workflows:
         return list(available.values()), frozenset()
@@ -175,6 +175,9 @@ def registry_entries(available,request=""):
     preferred=preferred_schemas(request)
     for name in NAMES:
         if name in available: workflows[name]=replace(available[name],eager_schema=name in preferred)
+    from .read_extensions import NAMES as EXTENDED_NAMES
+    for name in EXTENDED_NAMES:
+        if name in available: workflows[name]=replace(available[name],eager_schema=extended_eager)
     from .read_plan import capability
     plan=capability(workflows)
     if plan is not None:
@@ -197,6 +200,9 @@ def _default_fields(data, *, explicit=False, rial=False):
 
 def render_terminal(call, observation, observations, context, run):
     """Construct a normal bound response; M09 independently checks all refs."""
+    from .read_extensions import SOURCE as EXTENDED_SOURCE, render as render_extended
+    if call.capability.source==EXTENDED_SOURCE:
+        return render_extended(call,observation,context,run)
     from .analytical import SOURCE as ANALYTICAL_SOURCE, render as render_analytical
     if call.capability.source==ANALYTICAL_SOURCE:
         return render_analytical(call,observation,context,run)

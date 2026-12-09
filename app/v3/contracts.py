@@ -646,7 +646,21 @@ class FinancialBlock(Contract):
         return self
 
 
-ResponseBlock = Annotated[TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock | InteractionBlock | FinancialBlock,
+class CardDetailsBlock(Contract):
+    """Display-only pointer to current scoped MOCK card details; no numbers or secrets."""
+    type: Literal['card_details'] = 'card_details'
+    synthetic: Literal[True] = True
+    card_aliases: Annotated[tuple[Annotated[Text, Field(max_length=160)], ...], Field(min_length=1,max_length=100)]
+
+    @model_validator(mode='after')
+    def safe_aliases(self):
+        from .security.synthetic_text import safe_text
+        if len(set(self.card_aliases))!=len(self.card_aliases) or not all(safe_text(a) for a in self.card_aliases):
+            raise ValueError('Invalid card aliases')
+        return self
+
+
+ResponseBlock = Annotated[CardDetailsBlock | TextBlock | MetricBlock | CollectionBlock | ChartBlock | ProgressBlock | DividerBlock | InteractionBlock | FinancialBlock,
                           Field(discriminator="type")]
 
 
