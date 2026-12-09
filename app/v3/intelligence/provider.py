@@ -18,6 +18,21 @@ class Reply:
     # Technical metadata only; never retain the thinking text itself.
     finish_reason: str | None = field(default=None, compare=False)
     reasoning_present: bool = field(default=False, compare=False)
+    provider_metrics: dict = field(default_factory=dict, compare=False)
+
+
+def ollama_metrics(data):
+    """Only allowlisted, bounded numeric timing metadata; never raw output."""
+    metrics={}
+    for source,target in (('total_duration','provider_total_ms'),('load_duration','provider_load_ms'),
+                          ('prompt_eval_duration','provider_prefill_ms'),('eval_duration','provider_decode_ms')):
+        value=data.get(source)
+        if type(value) is int and 0<=value<=2**63-1:
+            metrics[target]=value//1_000_000
+    reason=data.get('done_reason')
+    if reason in ('stop','length'):
+        metrics['provider_finish_reason']=reason
+    return metrics
 
 
 class Provider(Protocol):
@@ -76,7 +91,9 @@ class OllamaProvider:
             if data.get('remote_host') or data.get('remote_model'):
                 raise ProviderError('REMOTE_MODEL_DENIED')
             if data.get('done') is not True or data.get('done_reason') not in (None, 'stop'):
-                raise ProviderError('INCOMPLETE_RESPONSE')
+                error=ProviderError('INCOMPLETE_RESPONSE')
+                error.provider_metrics=ollama_metrics(data)
+                raise error
             message = data['message']
             if message.get('role') != 'assistant' or not isinstance(message.get('content', ''), str):
                 raise ProviderError('INVALID_RESPONSE')
@@ -88,7 +105,8 @@ class OllamaProvider:
                 raise ProviderError('INVALID_METRICS')
             return Reply(message.get('content', ''), tuple(calls), *counts,
                          finish_reason=data.get('done_reason'),
-                         reasoning_present=isinstance(message.get('thinking'),str) and bool(message['thinking'].strip()))
+                         reasoning_present=isinstance(message.get('thinking'),str) and bool(message['thinking'].strip()),
+                         provider_metrics=ollama_metrics(data))
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             raise ProviderError('PROVIDER_UNAVAILABLE_OR_INVALID') from None
 

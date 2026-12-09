@@ -64,7 +64,7 @@ class DiscoverySession:
             value['properties']['names']['items'] = {'type': 'string', 'enum': sorted(set(self.catalog)-self.selected)}
             return value
 
-        return Capability(DISCOVERY_NAME, 'Load native schemas for named capabilities in the authorized directory. Use only names not yet exposed; schemas appear on the next inference. Discover only tools needed for the goal.',
+        return Capability(DISCOVERY_NAME, 'Load only needed authorized tool schemas by name for the next inference.',
                           DiscoveryArguments, read, source=DISCOVERY_SOURCE, result_schema=DiscoveryResult,
                           argument_normalizer=validate, model_schema_adapter=schema, trace_arguments=False)
 
@@ -74,7 +74,7 @@ class DiscoverySession:
         # Registry-owned metadata only. Never interpolate user or tool text.
         if compact:
             names=sorted(set(self.catalog)-self.selected)
-            return ('\nFor uncovered goals discover only required capabilities: '+', '.join(names)+'.') if names else ''
+            return '\nFor uncovered goals, discover only required names from the discovery tool enum.' if names else ''
         entries = '\n'.join(f'{n} (v{c.version}): {c.description[:120]}' for n,c in self.catalog.items() if n not in self.selected)
         return ('\nAuthorized capability directory (names without native schema):\n' + entries +
                 '\nUse discover_capabilities to load required missing schemas; then call them. '
@@ -87,7 +87,7 @@ class DiscoverySession:
             if name in self.selected and name not in omit:
                 self.catalog[name].authorize(self.context, self.run.scope)
                 tools.append(self.schemas[name])
-        if self.mode == 'hybrid' and set(self.catalog) - self.selected:
+        if self.mode == 'hybrid' and DISCOVERY_NAME not in omit and set(self.catalog) - self.selected:
             tools.append(self.capability().native_schema())
         return tools
 

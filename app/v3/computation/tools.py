@@ -49,6 +49,43 @@ def workflow_analysis_native_schema(_schema):
                       'properties':{k:{'type':'integer'} for k in ('target_rial','fee_per_source_rial','reserve_per_source_rial','max_per_source_rial','max_sources')}}}}
 
 
+# Only the model-facing aggregate wrapper is flattened. API and primitive
+# compute_banking retain their existing typed nested contract.
+_QUERY_KEYS=frozenset(('entity','fields','include','filter','sort','period'))
+
+
+def compact_workflow_analysis_schema():
+    schema=workflow_analysis_native_schema(None)
+    q=schema['properties'].pop('query')['properties']
+    # A compact native grammar advertises the same typed arguments. The shared
+    # backend QueryArguments validator (including nested operands and refs)
+    # is unchanged; the duplicated full recursive schema is not needed here.
+    filt=schema.pop('$defs')['Filter']
+    scalar=[{'type':kind} for kind in ('integer','string','boolean','object')]
+    filt['properties']['value']={'anyOf':[*scalar,{'type':'array','items':{'anyOf':scalar}},{'type':'null'}]}
+    filt['properties']['children']['items']={'$ref':'#/properties/filter'}
+    q['filter']=filt
+    q['entity']={'type':'string','enum':list(CATALOG)}
+    q['period'].pop('description',None)
+    schema['properties']={**q,**schema['properties']}
+    schema['required']=['entity','operation']
+    return schema
+
+
+def normalize_workflow_analysis(raw,changes):
+    from ..agent.argument_normalization import ArgumentNormalizationError
+    out=dict(raw)
+    flat=_QUERY_KEYS & out.keys()
+    if flat and 'query' in out:
+        # Never discard duplicate or conflicting constraints, even if equal.
+        raise ArgumentNormalizationError(('query',),out['query'],'mixed_query_forms')
+    if flat:
+        out['query']={key:out.pop(key) for key in sorted(flat)}
+        changes.append({'path':['query'],'operation':'nest_flat_query_fields',
+                        'received_type':'object','normalized_type':'object'})
+    return out
+
+
 def arithmetic_native_schema(_schema):
     s={'type':'string'}; ref={'observation_id':s,'path':{'type':'array','items':{'anyOf':[s,{'type':'integer'}]}}}
     return {'type':'object','additionalProperties':False,'required':['operation','left','right'],'properties':{

@@ -210,6 +210,8 @@ async def repair(provider, settings, run, messages, observations, context, trace
     preview_trimmed=fit_previews(request,[],limit-schema_bytes)
     size=context_bytes(request,[])+schema_bytes
     if size > limit:
+        await record('CONTEXT_BUDGET_REJECTED',{'phase':'RESPONSE_REPAIR','iteration':iteration,'context_bytes':size,
+            'context_budget_bytes_proxy':limit,'native_tool_schema_bytes':0,'error_code':'CONTEXT_BUDGET'})
         raise ProviderError('CONTEXT_BUDGET')
     node = f'inference-{iteration}'
     await trace.emit('INFERENCE_STARTED', {'node_id':node, 'node_type':'INFERENCE',
@@ -218,7 +220,7 @@ async def repair(provider, settings, run, messages, observations, context, trace
         'repair_of':f'response-attempt-{iteration-1}', 'context_bytes':size,
         'context_messages':len(request), 'history_trimmed':dropped, 'preview_rows_trimmed':preview_trimmed, 'prompt_version':PROMPT_VERSION,
         'context_profile':settings.context_profile,'tool_catalog_mode':settings.tool_catalog_mode,
-        'context_budget_unit':'UTF8_BYTES_PROXY','context_budget_bytes_proxy':limit,
+        'context_budget_unit':'UTF8_BYTES_PROXY','context_budget_bytes_proxy':limit,'context_headroom_bytes_proxy':limit-size,
         'output_reserved_tokens':settings.max_output_tokens,'native_tool_schema_count':0})
     if settings.capture:
         await record('LLM_INPUT_CAPTURED', {'iteration':iteration,
@@ -231,7 +233,8 @@ async def repair(provider, settings, run, messages, observations, context, trace
         code = ('INFERENCE_CANCELLED' if cancelled else 'INFERENCE_OR_RUN_TIMEOUT'
                 if isinstance(exc, TimeoutError) else 'RESPONSE_REPAIR_FAILED')
         await trace.emit('INFERENCE_FAILED', {'node_id':node, 'status':'CANCELLED' if cancelled else 'FAILED',
-            'iteration':iteration, 'duration_ms':int((monotonic()-started)*1000), 'error_code':code})
+            'iteration':iteration, 'duration_ms':int((monotonic()-started)*1000), 'error_code':code,
+            **(getattr(exc,'provider_metrics',{}) if isinstance(exc,ProviderError) else {})})
         if settings.capture:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration, 'capture':{
                 'validation':{'status':'REJECTED','error_code':code},
@@ -241,7 +244,7 @@ async def repair(provider, settings, run, messages, observations, context, trace
         raise ProviderError(code) from None
     await trace.emit('INFERENCE_COMPLETED', {'node_id':node, 'status':'SUCCESS', 'iteration':iteration,
         'duration_ms':int((monotonic()-started)*1000), 'input_tokens':reply.input_tokens,
-        'output_tokens':reply.output_tokens, 'tool_calls':len(reply.calls)})
+        'output_tokens':reply.output_tokens, 'tool_calls':len(reply.calls),**reply.provider_metrics})
     try:
         if reply.calls or _parse(reply.content) is None:
             raise ProviderError('INVALID_RESPONSE_BINDING')

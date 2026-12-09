@@ -47,11 +47,12 @@ def elapsed(start,end):
 # arbitrary payload keys, text, tool arguments or observations from an export.
 METRIC_KEYS=('iteration','duration_ms','input_tokens','output_tokens','context_bytes','context_budget_bytes_proxy',
              'native_tool_schema_count','tool_calls','history_selected','history_trimmed','reuse_count','agent_elapsed_ms',
-             'tool_proposals_consumed','preview_rows_trimmed','member_index')
+             'tool_proposals_consumed','preview_rows_trimmed','member_index','native_tool_schema_bytes','context_headroom_bytes_proxy',
+             'provider_total_ms','provider_load_ms','provider_prefill_ms','provider_decode_ms')
 TYPES=frozenset({'RUN_QUEUED','RUN_RUNNING','RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED','GRAPH_STARTED',
     'INFERENCE_STARTED','INFERENCE_COMPLETED','INFERENCE_FAILED','TOOL_STARTED','TOOL_COMPLETED','TOOL_FAILED',
     'TOOL_REUSED','TOOL_REJECTED','OBSERVATION_CREATED','RESPONSE_VALIDATED','RESPONSE_REJECTED',
-    'INTERACTION_ACCEPTED','FINANCIAL_ACTION_ACCEPTED','FINANCIAL_OUTCOME_RECORDED','BATCH_MEMBER_RECORDED'})
+    'INTERACTION_ACCEPTED','FINANCIAL_ACTION_ACCEPTED','FINANCIAL_OUTCOME_RECORDED','BATCH_MEMBER_RECORDED','CONTEXT_BUDGET_REJECTED'})
 
 
 def project_timeline(events):

@@ -87,7 +87,7 @@ def test_sequence_full_postgres_ledger_and_independent_otp(settings):
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo)
         owner=owner.model_copy(update={'permissions':owner.permissions|CONFIRM_PERMISSION});_,ctx=await make_chat(repo,owner)
         bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx)
-        provider=Scenario(call('prepare_sequence',SEQUENCE));runtime=AgentRuntime(cfg,repo,provider=provider)
+        provider=Scenario(call('prepare_sequence',SEQUENCE),call('account_overview',{'presentation':'table'}));runtime=AgentRuntime(cfg,repo,provider=provider)
         await runtime.start()
         async def revise(op,changes,tag):
             return await runtime.financial.change(ctx,op['operation_id'],Revision(client_event_id=tag,expected_version=op['expected_version'],revision=op['revision'],changes=changes),'REVISE')
@@ -112,13 +112,25 @@ def test_sequence_full_postgres_ledger_and_independent_otp(settings):
             assert next_op['next_step']['slot']=='installment_id' and next_op['next_step']['recovery']
             assert not next_op['confirmable'] and not next_op.get('challenge')
             assert (await bank.snapshot(ctx))['accounts']['items'][0]['balance_rial']==230_000_000
+            # Interrupt blocked payment with an unrelated read. No debit or
+            # implicit financial revision; the same operation is recoverable.
+            before_read=await bank.snapshot(ctx);pending_before=next_op
+            state=await repo.state(ctx)
+            read=await runtime.submit(ctx,'read-after-block','بگو حالا تو حسابام چقد پول دارم',state.version)
+            await asyncio.gather(*list(runtime.tasks.values()))
+            read_result=await repo.get_run(ctx,read.run_id)
+            assert read_result.status==RunStatus.COMPLETED and read_result.termination_reason=='WORKFLOW_FINAL_RESPONSE'
+            assert await bank.snapshot(ctx)==before_read
+            next_op=await runtime.financial.get(ctx,pending_before['operation_id'])
+            assert next_op['revision']==pending_before['revision'] and next_op['plan']==pending_before['plan']
+            assert next_op['next_step']['recovery'] and not next_op['confirmable']
             selected=next(o for o in next_op['next_step']['options'] if '30,000,000 ریال' in o['label'])
             next_op=await revise(next_op,selected['changes'],'select-alternative-installment')
             assert next_op['next_step']['slot']=='source_account_id'
             source=next(o for o in next_op['next_step']['options'] if 'حقوق' in o['label'])
             next_op=await revise(next_op,source['changes'],'select-source')
             second,_=await confirm(next_op,'confirm-second')
-            assert second['status']=='SUCCEEDED' and not second.get('next_operation_id') and len(provider.requests)==1
+            assert second['status']=='SUCCEEDED' and not second.get('next_operation_id') and len(provider.requests)==2
             latest=await bank.snapshot(ctx);assert latest['accounts']['items'][0]['balance_rial']==230_000_000
             assert latest['accounts']['items'][1]['balance_rial']==90_000_000
             assert any(i['installment_id']==second['plan']['installment_id'] and i['status']=='PAID' for i in latest['installments']['items'])

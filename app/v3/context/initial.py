@@ -42,7 +42,7 @@ def banking_system(financial_preparation=False):
         'After banking reads final ONLY JSON', 'For informational answers after banking reads use JSON')
 
 
-def context_messages(history, run, settings, tools, *, system_extra="", workflow_selection=False, financial_preparation=False):
+def context_messages(history, run, settings, tools, *, system_extra="", workflow_selection=False, financial_preparation=False, history_reserve_bytes=0):
     from .adaptive import HISTORY_LIMITS, prioritize_turns
     # Conservative UTF-8 byte proxy; not actual provider token usage.
     limit = settings.num_ctx - settings.max_output_tokens
@@ -76,6 +76,9 @@ def context_messages(history, run, settings, tools, *, system_extra="", workflow
             continue
         turns[-1].append({'role':message.role,'content':message.content})
     turns=[turn for turn in turns if turn and turn[0]['role']=='user']
+    # Reserve optional history headroom without rejecting a mandatory core.
+    core_size=context_bytes(prefix+[current],tools)
+    history_limit=max(core_size,limit-max(0,history_reserve_bytes))
     selected={}
     cap=HISTORY_LIMITS[settings.context_profile][0]
     for index in prioritize_turns(turns,run.original_request,settings.context_profile):
@@ -83,7 +86,7 @@ def context_messages(history, run, settings, tools, *, system_extra="", workflow
             continue
         candidate={**selected,index:turns[index]}
         flat=[m for i in sorted(candidate) for m in candidate[i]]
-        if context_bytes(prefix + flat + [current], tools)>limit:
+        if context_bytes(prefix + flat + [current], tools)>history_limit:
             if settings.context_profile!='goal_first':
                 break
             continue

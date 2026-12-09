@@ -54,7 +54,7 @@ function setControls() {
   if(!financialReady)financialPanel.hidden=true;
   const finDisabled=!financialReady||!active||!sessionReady||busy||runPending;
   for(const node of financialPanel.querySelectorAll('button,input,select,textarea'))node.disabled=finDisabled||node.dataset.finLocked==='true';
-  for(const node of messageList.querySelectorAll('.financial-open'))node.disabled=finDisabled;
+  for(const node of messageList.querySelectorAll('.financial-open,.financial-resume-action'))node.disabled=finDisabled;
   mockRefresh.disabled=!bankingReady||!active||!sessionReady;
   memoryPanel.hidden=!memoryReady;memoryRefresh.disabled=!memoryReady||!active||!sessionReady;
   semanticLab.hidden=!semanticReady;
@@ -667,6 +667,18 @@ function financialSummary(op){
   if(op.needs_revision)box.append(finText('p','پیش‌نمایش قدیمی شده است؛ برای دریافت تأیید جدید، اصلاح و آماده‌سازی را انجام دهید.'));
   return box;
 }
+function renderFinancialResume(anchor,pending){
+  anchor.querySelector('.financial-resume')?.remove();
+  const box=finText('div','','financial-resume');
+  box.append(finText('p',pending.length===1?'عملیات قبلی هنوز تکمیل نشده است. ادامه می‌دهید؟':'عملیات‌های ناتمام؛ کدام را ادامه می‌دهید؟'));
+  const actions=finText('div','','financial-step-options');
+  for(const op of pending){
+    const button=finButton('ادامه '+finNames[op.plan.kind]+(pending.length>1?' — '+(pending.indexOf(op)+1).toLocaleString('fa-IR'):''),()=>{void openFinancialOperation(op.operation_id);box.remove();});
+    button.classList.add('financial-resume-action');actions.append(button);
+  }
+  const later=finButton('فعلاً نه',()=>box.remove());later.classList.add('financial-resume-action');actions.append(later);
+  box.append(actions);anchor.append(box);
+}
 async function loadFinancial(){
   if(!financialReady||!active)return;
   const chat=active.conversation_id,serial=++financialSerial;
@@ -677,6 +689,13 @@ async function loadFinancial(){
     // text and can be opened explicitly. A pending draft can be recovered even
     // when its original message is outside the current page.
     const visible=[...messageList.querySelectorAll('[data-fin-operation]')].map(n=>n.dataset.finOperation);
+    // An unrelated completed answer must not reopen an earlier draft inline.
+    // Resume is explicit and fetches the authoritative scoped operation again.
+    const last=messageList.lastElementChild?.querySelector('.history-message');
+    const pending=result.items.filter(o=>['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid);
+    if(last?.classList.contains('assistant')&&!last.querySelector('[data-fin-operation]')&&pending.length){
+      renderFinancialResume(last,pending);setControls();return;
+    }
     const op=result.items.find(o=>visible.includes(o.operation_id)&&['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid)
       ||result.items.find(o=>visible.includes(o.operation_id))
       ||result.items.find(o=>['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid);
@@ -689,7 +708,7 @@ async function loadFinancial(){
 async function openFinancialOperation(id){
   if(!financialReady||!active||busy||runPending)return;
   const chat=active.conversation_id,serial=++financialSerial;attachFinancial(id);financialSelected=id;financialDetail.replaceChildren();financialStatus.textContent='در حال بازیابی…';
-  try{const op=await api(finPath(chat)+'/'+encodeURIComponent(id));if(serial!==financialSerial||active?.conversation_id!==chat)return;renderFinancialDetail(op);financialStatus.textContent='';}
+  try{const op=await api(finPath(chat)+'/'+encodeURIComponent(id));if(serial!==financialSerial||active?.conversation_id!==chat)return;renderFinancialDetail(op);financialStatus.textContent='';financialPanel.scrollIntoView({block:'nearest',behavior:'smooth'});}
   catch{if(serial===financialSerial&&active?.conversation_id===chat){financialDetail.replaceChildren();financialFailure('نتیجه نامشخص است؛ وضعیت را بازیابی کنید.');}}
 }
 function renderFinancialDetail(op,demoCode=null){
@@ -754,6 +773,10 @@ function renderFinancialDetail(op,demoCode=null){
         inbox.append(btn);box.append(inbox);
       }else box.append(finText('p','رمز منقضی یا مسدود شده است؛ پیش‌نمایش را اصلاح کنید.'));
 
+    }
+    if(!op.confirmable){
+      box.append(finText('p','برای ادامه، اطلاعات و پیش‌نمایش را به‌روز کنید.'));
+      actions.append(finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})));
     }
     actions.append(finButton('ویرایش',()=>void openFinancialForm(op)),finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
     box.append(actions);

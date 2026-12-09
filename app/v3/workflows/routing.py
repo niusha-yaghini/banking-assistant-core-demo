@@ -57,7 +57,7 @@ def continuation_capability(active):
     import json
     summary=json.dumps(active['summary'],ensure_ascii=False,separators=(',',':'))
     return Capability('continue_installment_payment' if installment else 'continue_transfer',
-        'Update ONLY the active draft from user text; omit unchanged values. If new/unrelated goal choose another workflow. Current draft: '+summary,
+        'Update ONLY the active draft from user text; omit unchanged values. For a new goal choose its workflow; reads preserve this draft. Current draft: '+summary,
         InstallmentContinuation if installment else TransferContinuation,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=schema,argument_normalizer=normalize,eager_schema=True)
 

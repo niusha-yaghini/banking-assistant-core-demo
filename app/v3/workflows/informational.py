@@ -1,19 +1,19 @@
 """Model-selected terminal read workflows over existing approved primitives."""
 from dataclasses import dataclass, replace
 from typing import Literal
-from pydantic import create_model
+from pydantic import create_model, model_validator
 from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, field_label, CATALOG
 from ..responses.binding import (BoundResponse, CollectionPart, ReferencePart,
     RowSelection, TextPart, row_fields, render_response, validated_observation)
-from ..contracts import ValueReference
+from ..contracts import ValueReference, Contract
 from ..intelligence.provider import ProviderError
 
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
-PROMPT = ('\nWORKFLOW-FIRST ROUTING: query_and_present for list/filter/sort/chart/top N; count_and_present for AND counts; aggregate_and_present for SUM/AVG/MIN/MAX/RANGE/groups. '
-    'completion=final ends run; continue/discovery only for unmet goals. For compound reads discover execute_read_plan. '
-    'Backend renders; never terminal reads for financial actions. Social answer directly. For charts select label then numeric field. '
-    'Relative period={kind:LAST_N,amount:3,unit:MONTH}; Persian month={kind:JALALI_MONTH,month:8} (use requested values, omit unknown year). TODAY/YESTERDAY/PREVIOUS_MONTH/YEAR_TO_DATE use kind. Never guess dates. Exact catalog fields, enums, no repeated reads.')
+PROMPT = ('\nWORKFLOW-FIRST ROUTING: account_overview for all account balances or total; query_and_present for list/filter/sort/chart/top N; count_and_present for AND counts; aggregate_and_present for calculations (flat entity/filter/operation/field). '
+    'Final ends run; continue/discover for unmet goals. Discover execute_read_plan for compound reads. '
+    'Backend renders; no terminal reads for financial actions. Social: answer directly. Charts: label then numeric field. '
+    'period={kind:LAST_N,amount:3,unit:MONTH} or {kind:JALALI_MONTH,month:8}; use requested values, omit unknown year. Never guess dates. Exact fields/enums. Filter value can be scalar, list or typed observation_id/path ref.')
 
 # Compact, backend-derived field map avoids discovery for common read requests.
 # Full relation/enum metadata remains available through the existing catalog.
@@ -34,7 +34,7 @@ class WorkflowSpec:
     eager: bool = True
 
 SPECS = (
-    WorkflowSpec('query_and_present','query_banking','Terminal list/filter/sort; only for full goal.'),
+    WorkflowSpec('query_and_present','query_banking','List/filter/sort; final only for full goal.'),
     WorkflowSpec('aggregate_and_present','compute_banking','Terminal all-match calculation; not paginated.'),
     WorkflowSpec('count_and_present','compute_banking','Final AND count; use aggregate for OR/groups/continuation.'),
     WorkflowSpec('calculate_and_present','compute_values','Terminal arithmetic of scoped observed values or exact user operands.',False),
@@ -45,12 +45,13 @@ def shortcut_schema(name):
     from ..data_access.tool_arguments import period_schema
     s={'type':'string'}
     properties={'entity':{'type':'string','enum':list(CATALOG)},
-        'all_of':{'type':'array','maxItems':8,'description':'AND; omit for all rows. Fields/enums as query_and_present.',
+        'all_of':{'type':'array','maxItems':8,'description':'AND; omit for all rows.',
                   'items':{'type':'object','required':['field','op'],'additionalProperties':False,
                            'properties':{'field':s,'op':{'enum':['EQ','NE','GT','GTE','LT','LTE','BETWEEN','IN','IS_NULL']},
-                                         'value':{'anyOf':[{'type':'integer'},s,{'type':'boolean'},{'type':'array','items':{'anyOf':[{'type':'integer'},s,{'type':'boolean'}]}}], 'description':'Omit for IS_NULL.'}}}},
+                                         'value':{'anyOf':[{'type':'integer'},s,{'type':'boolean'},{'type':'array','items':{'anyOf':[{'type':'integer'},s,{'type':'boolean'}]}}],'description':'Omit for IS_NULL.'}}}},
         'include':{'type':'array','items':s,'maxItems':2},
         'period':period_schema()}
+    properties['period'].pop('description',None)
     return {'type':'object','additionalProperties':False,'required':['entity'],'properties':properties}
 
 
@@ -78,16 +79,16 @@ def _wrap(cap, spec):
         if spec.name=='query_and_present':
             from ..data_access.tool_arguments import period_schema
             value['properties']['period']=period_schema()
+            value['properties']['period'].pop('description',None)
+            value['properties']['entity']={'type':'string','enum':list(CATALOG)}
         if spec.name=='aggregate_and_present':
-            from ..computation.tools import workflow_analysis_native_schema
-            value = workflow_analysis_native_schema(None)
+            from ..computation.tools import compact_workflow_analysis_schema
+            value = compact_workflow_analysis_schema()
         if spec.name=='count_and_present':
             # Compact public contracts compile to the same strict primitive.
             value = shortcut_schema(spec.name)
-        value['properties']['presentation'] = {'type':'string','enum':['auto','table','list','bar','line','metric'],
-            'description':'auto: metric for scalar, table for rows.'}
-        value['properties']['completion']={'type':'string','enum':['final','continue'],
-            'description':'final ends run; continue returns evidence.'}
+        value['properties']['presentation'] = {'enum':['auto','table','list','bar','line','metric']}
+        value['properties']['completion']={'enum':['final','continue']}
         if spec.name=='count_and_present':
             value['properties'].pop('presentation')
             value['properties'].pop('completion')
@@ -98,6 +99,9 @@ def _wrap(cap, spec):
             if display not in ('auto','metric') or completion!='final':
                 raise ProviderError('INVALID_TOOL_CALL')
             data=compile_shortcut(spec.name,data,changes)
+        if spec.name=='aggregate_and_present':
+            from ..computation.tools import normalize_workflow_analysis
+            data=normalize_workflow_analysis(data,changes)
         if cap.argument_normalizer: data=cap.argument_normalizer(data,changes)
         # An installment table needs its parent loan to be intelligible. Join
         # the authoritative relation before querying, never guess from text or IDs.
@@ -124,18 +128,49 @@ def _wrap(cap, spec):
         model=cap.resolved_arguments or cap.arguments
         return cap.execute(context,model.model_validate(args.model_dump(mode='json',by_alias=True,exclude={'presentation','completion'},exclude_none=True)))
     description = spec.description if spec.name in ('query_and_present','count_and_present') else spec.description+' '+cap.description
+    if spec.name=='aggregate_and_present':
+        description='All matches, never a page. Flat entity/filter/operation/field. RATIO=sum(field)/sum(other_field). ALLOCATE hypothetical; exact allocation_target_phrase.'
     if spec.name=='query_and_present':
-        description+=' Filter={field,op,value} or {op:AND/OR,children:[...]}. Sort ASC/DESC; limit for top N. Dotted fields require include. Preserve coverage and next_cursor.'
+        description+=' Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include. Preserve coverage/cursor.'
     return replace(cap,name=spec.name,description=description+(field_hint() if spec.name=='query_and_present' else ''),
         arguments=arguments,execute=execute,model_schema_adapter=schema,argument_normalizer=normalize,
         resolved_arguments=resolved,reference_adapter=references if resolved else None,
         fingerprint_adapter=fingerprint,eager_schema=spec.eager)
 
 
+class AccountOverviewArguments(Contract):
+    presentation: Literal['table','list','metric'] = 'table'
+    include_total: bool = True
+    completion: Completion = 'final'
+
+    @model_validator(mode='after')
+    def display(self):
+        if self.presentation=='metric' and not self.include_total:
+            raise ValueError('Metric requires total')
+        return self
+
+
+def account_overview(cap):
+    # The same authorized, fresh account snapshot supplies both rows and total.
+    # No cross-run cache or independently reconstructed balance.
+    def execute(context,args):
+        return cap.execute(context,cap.arguments())
+    def schema(_):
+        return {'type':'object','additionalProperties':False,'properties':{
+            'presentation':{'enum':['table','list','metric'],'description':'metric: total only'},
+            'include_total':{'type':'boolean','default':True},
+            'completion':{'enum':['final','continue']}}}
+    return replace(cap,name='account_overview',description='All accounts and current balances in IRR; optional total from the same snapshot. metric for total only.',
+        arguments=AccountOverviewArguments,execute=execute,model_schema_adapter=schema,
+        eager_schema=True,node_type='WORKFLOW',fingerprint_adapter=lambda _: {})
+
+
 def registry_entries(available):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
     if not workflows:
         return list(available.values()), frozenset()
+    if 'list_accounts' in available:
+        workflows['account_overview']=account_overview(available['list_accounts'])
     from .read_plan import capability
     plan=capability(workflows)
     if plan is not None:
@@ -159,10 +194,21 @@ def _default_fields(data, *, explicit=False, rial=False):
 def render_terminal(call, observation, observations, context, run):
     """Construct a normal bound response; M09 independently checks all refs."""
     data=validated_observation(observation,context,run,expected_id=observation.observation_id)
-    if data['source'] not in (QUERY_SOURCE,COMPUTE_SOURCE): raise ProviderError('INVALID_RESPONSE_BINDING')
     args=call.normalized; display=args['presentation']
     def ref(path): return ValueReference(observation_id=observation.observation_id,path=path)
     parts=[]
+    if call.capability.name=='account_overview':
+        if data['source']!='mock-banking-v1' or data['entity']!='accounts':
+            raise ProviderError('INVALID_RESPONSE_BINDING')
+        if display!='metric':
+            parts.append(CollectionPart(ref=ref(('items',)),display=display,
+                select=RowSelection(fields=['alias','balance_rial','status'])))
+        if args['include_total']:
+            parts.append(ReferencePart(ref=ref(('summary','total_balance_rial')),display='metric'))
+        proposal=BoundResponse(kind='bound_response',parts=parts)
+        rendered=render_response(proposal.model_dump_json(),observations,context,run,banking_enabled=True)
+        return replace(rendered,terminal_workflow=call.capability.name)
+    if data['source'] not in (QUERY_SOURCE,COMPUTE_SOURCE): raise ProviderError('INVALID_RESPONSE_BINDING')
     if data['source']==QUERY_SOURCE:
         fields=_default_fields(data,explicit=args.get('fields') is not None)
         if args.get('fields') is not None and any(f not in row_fields(data) for f in args['fields']):
