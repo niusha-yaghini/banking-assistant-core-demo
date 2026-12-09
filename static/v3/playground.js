@@ -380,9 +380,9 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11','M12','M13','M14','M15'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11','M12','M13','M14','M15','M16'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
     $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;interactionReady=data.interaction_available===true;financialReady=data.financial_workflows_available===true;$('v3-banking').textContent=bankingReady?(financialReady?'MOCK · financial workflows':'MOCK · read only'):'Disabled / unavailable';
-    $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';
+    $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';$('v3-workflow-first').textContent=data.workflow_first_available===true?'Available':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
@@ -390,7 +390,7 @@ async function refreshHealth(){
       try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadChats();const preferred=active?.conversation_id||rememberedChat();if(preferred){if(!await openChat(preferred)&&sessionReady&&conversations.length)await openChat(conversations[0].conversation_id);}else if(conversations.length)await openChat(conversations[0].conversation_id);}
       catch(error){sessionReady=false;showError(error);}
     }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
-  }catch{$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
+  }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
   finally{busy=false;refreshButton.disabled=false;setControls();}
 }
 newChat.addEventListener('click',async()=>{

@@ -1,0 +1,126 @@
+"""Regression for the M16 health/Playground activation boundary."""
+import re
+import shutil
+from pathlib import Path
+from typing import get_args
+
+import pytest
+
+from app.v3.api.contracts import AgentHealth
+from app.v3.banking.fixtures import MockBankingReader
+from app.v3.runtime import agent_runtime
+from app.v3.intelligence.provider import Reply
+from test_m02_conversations import ENV, app_for, client, establish, create
+from test_m03_agent import agent_repo
+from test_m04_tools_graph import DAY, native
+from test_m08_hybrid_context import Scenario, names
+
+ROOT = Path(__file__).resolve().parents[2]
+ENV_M16 = {**ENV, 'NIUSHA_V3_AGENT_ENABLED': 'true',
+           'NIUSHA_V3_MOCK_BANKING_ENABLED': 'true',
+           'NIUSHA_V3_INTELLIGENCE_PROVIDER': 'mock',
+           'NIUSHA_V3_TOOL_CATALOG_MODE': 'hybrid',
+           'NIUSHA_V3_WORKFLOW_FIRST_ENABLED': 'true'}
+QUESTION = 'چه حساب‌های بانکی دارم؟'
+
+
+def test_playground_accepts_every_agent_health_milestone():
+    source = (ROOT / 'static/v3/playground.js').read_text('utf-8')
+    supported = re.search(r"\[([^\]]+)\]\.includes\(data\.milestone\)", source)
+    assert supported
+    milestones = set(re.findall(r"'M\d+'", supported[1]))
+    assert {repr(m) for m in get_args(AgentHealth.model_fields['milestone'].annotation)} <= milestones
+
+
+@pytest.fixture
+def workflow_app(monkeypatch, agent_repo):
+    def choose(messages, tools):
+        assert 'query_and_present' in names(tools)
+        assert 'list_accounts' not in names(tools)
+        return Reply('', (native('query_and_present', {
+            'entity': 'accounts', 'fields': ['alias', 'balance_toman'],
+            'presentation': 'table', 'completion': 'final'}),))
+    provider = Scenario(choose)
+    monkeypatch.setattr(agent_runtime, 'PostgresBankingReader', lambda repo: MockBankingReader(DAY))
+    monkeypatch.setattr(agent_runtime, 'MockProvider', lambda: provider)
+    return app_for(monkeypatch, env=ENV_M16), provider
+
+
+def test_enabled_environment_http_run_is_terminal(workflow_app):
+    app, provider = workflow_app
+    with client(app) as c:
+        health = c.get('/api/v3/health')
+        assert health.status_code == 200
+        assert health.json()['milestone'] == 'M16'
+        assert health.json()['workflow_first_available'] is True
+        assert health.json()['agent_available'] is True
+        establish(c)
+        path = '/api/v3/conversations/' + create(c)['conversation_id']
+        submitted = c.post(path + '/messages', json={'client_message_id': 'm16-hotfix', 'content': QUESTION, 'expected_version': 0})
+        assert submitted.status_code == 202, submitted.text
+        run_path = path + '/runs/' + submitted.json()['run_id']
+        assert 'RUN_COMPLETED' in c.get(run_path + '/events').text
+        assert c.get(run_path).json()['termination_reason'] == 'WORKFLOW_FINAL_RESPONSE'
+        messages = c.get(path + '/messages').json()['items']
+        response = messages[-1]['response']
+        assert response['origin'] == 'BACKEND'
+        assert any(b['type'] == 'table' for b in response['blocks'])
+        assert len(provider.requests) == 1
+
+
+def test_chromium_can_submit_with_m16_enabled(workflow_app):
+    """Optional browser dependency; actual app API via TestClient, fake storage/provider."""
+    pw = pytest.importorskip('playwright.sync_api')
+    executable = shutil.which('chromium') or shutil.which('chromium-browser') or shutil.which('google-chrome')
+    app, provider = workflow_app
+    with client(app) as c, pw.sync_playwright() as p:
+        if not executable and not Path(p.chromium.executable_path).is_file():
+            pytest.skip('Chromium unavailable')
+        browser = p.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+        try:
+            page = browser.new_page()
+            # Execute the real HTML and JavaScript in Chromium. Bridge the
+            # browser's fetch/SSE transport to TestClient, so no port, network
+            # access, real database, or Ollama server is needed.
+            def request(path, options):
+                r = c.request(options.get('method', 'GET'), path,
+                              headers=options.get('headers', {}), content=options.get('body'))
+                return {'status': r.status_code, 'body': r.text}
+            page.expose_function('testRequest', request)
+            html = c.get('/v3').text
+            html = re.sub(r'<script[^>]*src="[^"]+"[^>]*></script>', '', html)
+            html = re.sub(r'<link[^>]*rel="stylesheet"[^>]*>', '', html)
+            page.set_content(html)
+            page.evaluate("""() => {
+                window.fetch = async (path, options={}) => {
+                    const r = await window.testRequest(path, options);
+                    return new Response(r.body, {status:r.status});
+                };
+                window.EventSource = class extends EventTarget {
+                    constructor(path) { super(); this.closed=false; this.read(path); }
+                    close() { this.closed=true; }
+                    async read(path) {
+                        const r = await window.testRequest(path, {});
+                        if(this.closed)return;
+                        for(const chunk of r.body.split('\\n\\n')) {
+                            const lines=chunk.split('\\n');
+                            const type=lines.find(l=>l.startsWith('event: '));
+                            const data=lines.find(l=>l.startsWith('data: '));
+                            if(type && data && !this.closed)
+                                this.dispatchEvent(new MessageEvent(type.slice(7),{data:data.slice(6)}));
+                        }
+                    }
+                };
+            }""")
+            page.add_script_tag(content=(ROOT / 'static/v3/execution-graph.js').read_text('utf-8'))
+            page.add_script_tag(content=(ROOT / 'static/v3/playground.js').read_text('utf-8'))
+            page.locator('#v3-new-chat').click(timeout=6000)
+            composer = page.locator('#v3-message')
+            composer.fill(QUESTION, timeout=6000)
+            page.locator('#v3-send').click(timeout=6000)
+            page.wait_for_function("document.getElementById('v3-message-list').textContent.includes('۸۰٬۰۰۰٬۰۰۰')", timeout=10000)
+            assert page.locator('#v3-version').inner_text() == 'V3 · M16'
+            assert page.locator('#v3-workflow-first').text_content() == 'Available'
+            assert len(provider.requests) == 1
+        finally:
+            browser.close()
