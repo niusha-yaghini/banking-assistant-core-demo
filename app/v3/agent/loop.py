@@ -122,10 +122,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
     response_replan_used=False; response_replan=False; goal_review_used=False
+    semantic_recovery_used=False
+    semantic_fallback=None
+    semantic_target=None
     async def partial_or_none(code):
         # No partial success for authorization failures, cancellation, or writes.
-        if not (workflow_names and allow_interactions and code in ('INVALID_TOOL_CALL','INCOMPLETE_RESPONSE','CONTEXT_BUDGET','ITERATION_BUDGET')): return None
-        rendered=partial_reads(executor.observations,context,run)
+        if not (workflow_names and allow_interactions and code in ('INVALID_TOOL_CALL','INCOMPLETE_RESPONSE','CONTEXT_BUDGET','ITERATION_BUDGET','REPEATED_TOOL_CALL')): return None
+        rendered=semantic_fallback or partial_reads(executor.observations,context,run)
         if rendered is None: return None
         await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response','parents':list(rendered.observation_nodes),'data_parents':list(rendered.observation_nodes),'status':'PENDING','stop_reason':'VERIFIED_EVIDENCE_FALLBACK','fallback_reason':code,'component_count':len(rendered.blocks),'binding_count':rendered.binding_count,'response_mode':rendered.mode})
         return rendered if return_rendered else rendered.content
@@ -247,6 +250,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             **repair_metadata})
         if settings.capture:
             await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":input_capture(settings,messages,tools)})
+        active_semantic_target=semantic_target
+        semantic_target=None
         started=monotonic()
         try:
             method=provider.repair_tools if pending_repair else provider.infer
@@ -269,6 +274,12 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'duration_ms':int((monotonic()-started)*1000),'input_tokens':reply.input_tokens,
             'output_tokens':reply.output_tokens,'tool_calls':len(reply.calls),**reply.provider_metrics})
         if not reply.calls:
+            if active_semantic_target:
+                if settings.capture:
+                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='INCOMPLETE_RESPONSE')})
+                partial=await partial_or_none('INCOMPLETE_RESPONSE')
+                if partial is not None: return partial
+                raise ProviderError('INCOMPLETE_RESPONSE')
             try:
                 from ..interactions.service import proposal, NOTICE, historical_text
                 from ..workflows.service import parse_proposal, NOTICE as FINANCIAL_NOTICE
@@ -341,6 +352,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 capability=catalog.get(function['name'])
                 if capability is None or (function['name']==DISCOVERY_NAME and DISCOVERY_NAME not in exposed): raise CallEnvelopeError('UNAVAILABLE_CAPABILITY')
                 name=capability.name
+                if active_semantic_target and name!=active_semantic_target:
+                    raise CallEnvelopeError('SEMANTIC_REPAIR_SCOPE')
                 capability.authorize(context,run.scope)
                 if name in ('propose_task_change','propose_memory_note') and (len(reply.calls)!=1 or memory is None or memory.proposal is not None or memory.note_proposal):
                     raise CallEnvelopeError('MEMORY_PROPOSAL_CONFLICT')
@@ -410,6 +423,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     'name':name,'status':'FAILED','error_code':code})
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=code)})
+            if active_semantic_target and semantic_fallback is not None:
+                partial=await partial_or_none(code)
+                if partial is not None: return partial
             if retry:
                 await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
                     'name':f'response-attempt-{iteration}','parents':[inference],'status':'FAILED','error_code':code,'repair_scheduled':True})
@@ -517,6 +533,28 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     'workflow_name':validated[0].capability.name,'workflow_outcome':'CONTINUE_AGENT'})
                 pending_feedback='\nTerminal presentation was invalid. Use scoped evidence and finalize with a valid bound response or continue only for missing evidence.'
             else:
+                capability=validated[0].capability
+                status=observation.data.get('status')
+                if (status in capability.recoverable_statuses and not semantic_recovery_used
+                        and callable(getattr(provider,'repair_tools',None))
+                        and iteration<max_iterations and count<min(settings.max_tool_calls,run.budget.max_tool_calls)
+                        and tool_repairs<max_repairs):
+                    semantic_recovery_used=True; tool_repairs+=1; tool_repair_used=True
+                    semantic_fallback=rendered
+                    semantic_target=capability.name
+                    pending_repair=observation.producer_node_id
+                    repair_targets=frozenset({capability.name})
+                    pending_feedback=('\nThe previous read ran but did not satisfy the requested scope. '
+                        'Backend result status: '+status+'. Re-extract the original request, preserving every '
+                        'explicit entity, selector and evaluation. Do not substitute another entity or widen scope. '
+                        'Retry the same read with corrected arguments; if uncertain ask for clarification.')
+                    messages.append({'role':'tool','tool_name':capability.name,'content':json.dumps({
+                        'observation_id':observation.observation_id,'data':model_data(observation.data,settings)},ensure_ascii=False)})
+                    dependencies=[observation.producer_node_id]; data_parents=dependencies.copy()
+                    await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
+                        'name':f'response-attempt-{iteration}','parents':[inference,*dependencies],
+                        'status':'FAILED','error_code':status,'workflow_outcome':'CONTINUE_AGENT','repair_scheduled':True})
+                    continue
                 await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
                     'parents':[inference,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
                     'status':'PENDING','stop_reason':'PENDING_INTERACTION' if rendered.interaction_refs else 'WORKFLOW_FINAL_RESPONSE','workflow_name':rendered.terminal_workflow,

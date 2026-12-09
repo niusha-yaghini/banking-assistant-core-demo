@@ -39,6 +39,9 @@ class Capability:
     fingerprint_adapter: Callable[[dict], dict] | None = None
     eager_schema: bool = False  # registry-owned initial hybrid profile metadata
 
+    # Explicit opt-in for read-only semantic failures; never financial preparation.
+    recoverable_statuses: frozenset[str] = frozenset()
+
     def native_schema(self):
         def compact(value):
             # Keep validation, defaults, descriptions and property names; drop

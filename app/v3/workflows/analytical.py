@@ -49,7 +49,13 @@ class AffordabilityArguments(Contract):
             raise ValueError('Invalid ISO due date')
         return self
 
-class ScopedAffordabilityArguments(AffordabilityArguments):
+class ModelAffordabilityArguments(AffordabilityArguments):
+    # Match the native schema: semantic choices must be explicit.
+    selector: Literal['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE']
+    evaluation: Literal['COLLECTIVE','INDIVIDUAL']
+
+
+class ScopedAffordabilityArguments(ModelAffordabilityArguments):
     # Injected only by the backend reference adapter after validating the public
     # arguments. Not a model parameter or a traced argument.
     request_text: str
@@ -354,7 +360,7 @@ def capabilities(reader,settings):
             'months':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['month'],'additionalProperties':False,'properties':{'month':{'type':'integer','minimum':1,'maximum':12},'year':{'type':'integer'}}}},
             'period':period_schema(), 'direction':{'enum':['DEBIT','CREDIT']},
             'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'},'account_scope':{'enum':['EACH_ACCOUNT']}}}
-    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together; INDIVIDUAL=each separately. Sole call.',AffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments),
+    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together; INDIVIDUAL=each separately. Sole call. Copy named loan/account verbatim; never omit a named scope.',ModelAffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments,recoverable_statuses=frozenset({'ACCOUNT_SCOPE_MISMATCH','LOAN_SCOPE_MISMATCH','ACCOUNT_NOT_FOUND','NO_MATCH'})),
             Capability('compare_spending','Expense/inflow DEBIT/CREDIT; months/last_n (Jalali incl current) or period; omit for available window. EACH_ACCOUNT=separate, all_accounts=combined, account_alias=one. Explicit scope only.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,argument_normalizer=normalize_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]
 
 def money(n): return f'{n:,}'.translate(str.maketrans('0123456789,','۰۱۲۳۴۵۶۷۸۹٬'))+' ریال'
