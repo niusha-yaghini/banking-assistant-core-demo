@@ -266,3 +266,11 @@ footer { padding-block: 6px 10px; }
 .financial-resume p{margin:0 0 .5rem}
 .financial-resume .financial-step-options{display:flex;flex-wrap:wrap;gap:.5rem}
 .financial-resume-action{padding:.45rem .75rem;border:1px solid #c9dedb;border-radius:8px;color:var(--accent);background:transparent}
+
+/* Targeted edits are secondary to the current conversational question. */
+.financial-edit-controls{border-top:1px solid #dbe5e4;margin-top:1rem;padding-top:.7rem;}
+.financial-edit-label{color:var(--muted);font-size:.82rem;margin:0 0 .45rem!important;font-weight:400;}
+.financial-edit-actions{display:flex;flex-wrap:wrap;gap:.45rem;}
+.financial-edit-action,.financial-edit-back{background:transparent!important;color:var(--accent);border:1px solid #d4e4e2!important;border-radius:20px!important;padding:5px 12px!important;font-size:.82rem!important;min-height:32px;}
+.financial-edit-action:not(:disabled):hover,.financial-edit-back:not(:disabled):hover{background:#e8f4f3!important;border-color:var(--accent)!important;}
+.financial-edit-question .financial-edit-back{align-self:center;}

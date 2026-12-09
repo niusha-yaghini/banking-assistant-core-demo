@@ -81,6 +81,10 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
         if row['plan']['kind']=='TRANSFER':
             from .stateful import transfer_context
             result['draft_labels']=transfer_context(row,bank,state.customer_id)
+    if (include_step and row['status'] in PENDING and result['generation_valid']
+            and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
+        from .edit_controls import edit_controls
+        result['edit_controls']=edit_controls(row['plan'],bank['data'],bank['workflow_data'],state.customer_id)
     if row.get('sequence_tail'): result['sequence_remaining']=len(row['sequence_tail'])
     if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
     if live and include_challenge:

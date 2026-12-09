@@ -714,6 +714,44 @@ async function openFinancialOperation(id){
 function renderFinancialDetail(op,demoCode=null){
   if(!validFin(op))throw new Error('Invalid operation');
   financialSelected=op.operation_id;
+  // Edit menus are server-scoped projections of this exact draft revision.
+  // Opening one is local UI only; selecting a value uses the trusted revise event.
+  function appendEditControls(parent){
+    if(!op.generation_valid||!['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(op.status)||!Array.isArray(op.edit_controls)||!op.edit_controls.length)return;
+    const group=finText('div','','financial-edit-controls');
+    group.append(finText('p','تغییر اطلاعات انتخاب‌شده','financial-edit-label'));
+    const buttons=finText('div','','financial-edit-actions');
+    for(const control of op.edit_controls){
+      if(typeof control.label!=='string'||typeof control.prompt!=='string'||!Array.isArray(control.options))continue;
+      const button=finButton(control.label,()=>showEditControl(control));
+      button.classList.add('financial-edit-action');button.title=String(control.value??'');buttons.append(button);
+    }
+    if(buttons.childElementCount){group.append(buttons);parent.append(group);}
+  }
+  function showEditControl(control){
+    const question=finText('div','','financial-question financial-edit-question');
+    question.append(finText('p',control.prompt,'financial-question-text'));
+    if(control.value!=null)question.append(finText('p','انتخاب فعلی: '+control.value,'financial-question-context'));
+    const choices=finText('div','','financial-step-options');
+    for(const option of control.options){
+      if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')continue;
+      const button=finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes}),option.disabled===true);
+      button.classList.add('financial-option');choices.append(button);
+    }
+    if(control.slot==='amount'&&control.input_kind==='amount'){
+      const label=finText('label',op.plan.unit==='TOMAN'?'مبلغ (تومان)':op.plan.unit==='IRR'?'مبلغ (ریال)':'مبلغ');
+      const input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';
+      if(Number.isSafeInteger(control.input_value))input.value=String(control.input_value);
+      label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{
+        const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}
+        void submitFinancial(op,'revise',{changes:{amount,scale:null}});
+      }));
+    }else if(!control.options.some(option=>option.disabled!==true)){
+      choices.append(finText('p','در حال حاضر گزینه جایگزین قابل انتخابی وجود ندارد.','financial-question-context'));
+    }
+    const back=finButton('بازگشت',()=>renderFinancialDetail(op,demoCode));back.classList.add('financial-edit-back');choices.append(back);
+    question.append(choices);appendEditControls(question);financialDetail.replaceChildren(question);setControls();
+  }
   // Slot questions are conversational text, NOT an incomplete receipt.
   const step=op.status==='WAITING_INPUT'&&op.generation_valid?op.next_step:null;
   if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
@@ -748,7 +786,7 @@ function renderFinancialDetail(op,demoCode=null){
       const stop=finButton(op.plan.kind==='PAY_INSTALLMENT'?'فعلاً پرداخت نکن':'فعلاً انتقال نده',()=>void submitFinancial(op,'cancel',{}));
       stop.classList.add('financial-option','financial-recovery-stop');choices.append(stop);
     }
-    question.append(choices);financialDetail.replaceChildren(question);setControls();return;
+    question.append(choices);appendEditControls(question);financialDetail.replaceChildren(question);setControls();return;
   }
   // Final, validated preview/receipt is the only place for edit/cancel.
   const box=financialSummary(op);financialDetail.replaceChildren(box);
@@ -756,7 +794,7 @@ function renderFinancialDetail(op,demoCode=null){
     // Legacy/error drafts with no actionable step retain an explicit recovery
     // path; do not pretend they are a confirmable receipt.
     box.classList.remove('financial-receipt');box.classList.add('financial-question');
-    box.append(finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)));setControls();return;
+    box.append(finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)));appendEditControls(box);setControls();return;
   }
   if(op.status==='AWAITING_CONFIRMATION'&&op.generation_valid){
     const actions=document.createElement('div');actions.className='interaction-actions financial-receipt-actions';
@@ -779,7 +817,7 @@ function renderFinancialDetail(op,demoCode=null){
       actions.append(finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})));
     }
     actions.append(finButton('ویرایش',()=>void openFinancialForm(op)),finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
-    box.append(actions);
+    box.append(actions);appendEditControls(box);
   }setControls();
 }
 async function requestMockOtp(op){

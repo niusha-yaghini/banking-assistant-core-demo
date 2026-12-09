@@ -112,7 +112,7 @@ def test_binding_covers_exact_scope_revision_plan_quote_generation_and_version()
 
 @pytest.mark.parametrize('stale',['bank_revision','generation','state_version','expires_at','active_run'])
 def test_confirmation_hidden_on_stale_state(stale):
-    _,ctx,s=fixture();p=transfer(s);q,_=quote(p,s,{},ctx.customer_id);bank={'generation':1,'bank_revision':0}
+    _,ctx,s=fixture();p=transfer(s);q,_=quote(p,s,{},ctx.customer_id);bank={'generation':1,'bank_revision':0,'data':s,'workflow_data':{}}
     state=ConversationState(**ctx.scope.model_dump(),version=4)
     row={'operation_id':'op','revision':0,'status':'AWAITING_CONFIRMATION','plan':p.model_dump(),'quote':q,'expires_at':NOW()+timedelta(minutes=10),'receipt':None,'error_code':None,'challenge':'a'*32,'digest':'b'*64,'generation':1,'bank_revision':0,'state_version':4}
     assert public(row,bank,state)['challenge']=='a'*32 and 'challenge' not in public(row,bank,state,include_challenge=False)
