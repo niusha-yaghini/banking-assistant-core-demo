@@ -527,6 +527,8 @@ class PostgresRepository:
                     draft=row['plan']
                     financial_slots={'source_resolved':bool(draft.get('source_account_id')),
                         'destination_resolved':bool(draft.get('destination_account_id') or draft.get('destination_id')),
+                        'source_card_resolved':bool(draft.get('source_card_id')),
+                        'destination_card_resolved':bool(draft.get('destination_card_id')),
                         'amount_known':draft.get('amount') is not None,'unit_known':draft.get('unit') is not None,
                         'method_selected':draft.get('transfer_method') not in (None,'UNSELECTED'),
                         'missing_slots':list(row['quote'].get('missing',[])),'queued_steps':len(row.get('sequence_tail',[]))}

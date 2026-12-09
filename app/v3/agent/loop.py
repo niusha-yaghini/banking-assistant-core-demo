@@ -177,7 +177,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v3-transfer-slots' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v4-grounded-transfer' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},

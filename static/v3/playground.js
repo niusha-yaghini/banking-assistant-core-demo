@@ -602,13 +602,13 @@ const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌�
 function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(text??'');return el;}
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
-function resetFinancial(){financialSerial++;financialSelected=null;financialDetail.replaceChildren();financialStatus.textContent='';financialPanel.hidden=true;$('v3-financial-refresh').hidden=true;chatStatus.before(financialPanel);}
+function resetFinancial(){financialSerial++;financialPanel.parentElement?.classList.remove('financial-active-anchor');financialSelected=null;financialDetail.replaceChildren();financialStatus.textContent='';financialPanel.hidden=true;$('v3-financial-refresh').hidden=true;chatStatus.before(financialPanel);}
 function attachFinancial(id){
   const old=financialPanel.parentElement;
-  if(old?.dataset.finOperation){for(const child of old.children)if(child!==financialPanel)child.hidden=false;}
+  if(old?.dataset.finOperation){old.classList.remove('financial-active-anchor');for(const child of old.children)if(child!==financialPanel)child.hidden=false;}
   const anchors=[...messageList.querySelectorAll('[data-fin-operation]')].filter(node=>node.dataset.finOperation===id);
   const anchor=anchors.at(-1);
-  if(anchor){for(const child of anchor.children)if(child!==financialPanel)child.hidden=true;anchor.append(financialPanel);}
+  if(anchor){anchor.classList.add('financial-active-anchor');for(const child of anchor.children)if(child!==financialPanel)child.hidden=true;anchor.append(financialPanel);}
   else chatStatus.before(financialPanel);
   financialPanel.hidden=false;$('v3-financial-refresh').hidden=true;
 }
@@ -642,8 +642,8 @@ function renderBatchSummary(box,op,q){
 }
 function financialSummary(op){
   if(!validFin(op))throw new Error('Invalid operation');
-  const box=document.createElement('section');box.className='response-financial';
-  box.append(finText('strong',finNames[op.plan.kind]+' — '+finStatuses[op.status]));
+  const box=document.createElement('section');box.className='response-financial financial-receipt';
+  box.append(finText('strong',(op.status==='AWAITING_CONFIRMATION'?'فیش ':op.status==='SUCCEEDED'?'رسید ':'')+finNames[op.plan.kind]+' — '+finStatuses[op.status],'financial-receipt-title'));
   const q=op.receipt?.quote||op.quote;
   const scaleFactor=({UNIT:1,THOUSAND:1000,MILLION:1000000,BILLION:1000000000})[op.plan.scale]||1;
   if(q&&q.missing?.length&&op.plan.kind==='TRANSFER'){
@@ -661,7 +661,7 @@ function financialSummary(op){
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
   }
-  if(op.sequence_remaining&&['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(op.status))box.append(finText('p','ابتدا این عملیات را تکمیل کنید؛ سپس '+op.sequence_remaining.toLocaleString('fa-IR')+' عملیات بعدی.'));
+  if(op.sequence_remaining&&op.status==='AWAITING_CONFIRMATION')box.append(finText('p','پس از انجام این عملیات، مرحله بعدی را شروع می‌کنیم.','financial-question-context'));
   if(op.error_code)box.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
   if(op.generation_valid===false)box.append(finText('p','این عملیات متعلق به نسل قبلی داده آزمایشی است. رسید تاریخی معتبر است ولی داده فعلی متفاوت است.'));
   if(op.needs_revision)box.append(finText('p','پیش‌نمایش قدیمی شده است؛ برای دریافت تأیید جدید، اصلاح و آماده‌سازی را انجام دهید.'));
@@ -693,24 +693,54 @@ async function openFinancialOperation(id){
   catch{if(serial===financialSerial&&active?.conversation_id===chat){financialDetail.replaceChildren();financialFailure('نتیجه نامشخص است؛ وضعیت را بازیابی کنید.');}}
 }
 function renderFinancialDetail(op,demoCode=null){
-  const box=financialSummary(op);financialDetail.replaceChildren(box);financialSelected=op.operation_id;
-  if(['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(op.status)&&op.generation_valid){
-    const actions=document.createElement('div');actions.className='interaction-actions';
-    actions.append(finButton('ویرایش',()=>void openFinancialForm(op)),finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
-    const step=op.status==='WAITING_INPUT'?op.next_step:null;
-    if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
-      box.append(finText('p',step.prompt));
-      const choices=finText('div','','financial-step-options');
-      for(const option of step.options){if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')throw new Error('Invalid workflow option');choices.append(finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes}),option.disabled===true));}
-      if(step.input_kind==='amount'&&step.slot==='amount'){
-        const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount,scale:null}});}));
-      }else if(!step.options.length)choices.append(finText('p','گزینه مناسبی در دسترس نیست.'));
-      box.append(choices);
+  if(!validFin(op))throw new Error('Invalid operation');
+  financialSelected=op.operation_id;
+  // Slot questions are conversational text, NOT an incomplete receipt.
+  const step=op.status==='WAITING_INPUT'&&op.generation_valid?op.next_step:null;
+  if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
+    const question=finText('div','','financial-question');
+    const parts=[];let prompt=step.prompt;
+    if(op.plan.kind==='TRANSFER'){
+      const a=op.draft_labels?.source_alias,b=op.draft_labels?.target_alias;
+      const route=[a?'از '+a:'',b?'به '+b:''].filter(Boolean).join(' ');
+      if(op.sequence_remaining)parts.push('ابتدا انتقال وجه'+(route?' '+route:'')+' را تکمیل می‌کنیم.');
+      else if(route)parts.push('انتقال وجه '+route+'.');
+      const factor=({UNIT:1,THOUSAND:1000,MILLION:1000000,BILLION:1000000000})[op.plan.scale]||1;
+      const value=op.plan.amount*factor*(op.plan.unit==='TOMAN'?10:1);
+      if(op.plan.amount!=null&&Number.isSafeInteger(value)){
+        const amount=value.toLocaleString('fa-IR');
+        if(step.slot==='unit'&&!op.plan.unit)prompt='منظورتان از مبلغ '+amount+'، ریال است یا تومان؟';
+        else if(op.plan.unit)parts.push('مبلغ انتقال: '+amount+' ریال.');
+      }
+    }else if(op.sequence_remaining)parts.push('ابتدا '+finNames[op.plan.kind]+' را تکمیل می‌کنیم.');
+    if(parts.length)question.append(finText('p',parts.join(' '),'financial-question-context'));
+    if(op.error_code)question.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
+    question.append(finText('p',prompt,'financial-question-text'));
+    const choices=finText('div','','financial-step-options');
+    for(const option of step.options){
+      if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')throw new Error('Invalid workflow option');
+      const button=finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes}),option.disabled===true);
+      button.classList.add('financial-option');choices.append(button);
     }
+    if(step.input_kind==='amount'&&step.slot==='amount'){
+      const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount,scale:null}});}));
+    }else if(!step.options.length)choices.append(finText('p','گزینه مناسبی در دسترس نیست. اطلاعات جدید را در چت وارد کنید.'));
+    question.append(choices);financialDetail.replaceChildren(question);setControls();return;
+  }
+  // Final, validated preview/receipt is the only place for edit/cancel.
+  const box=financialSummary(op);financialDetail.replaceChildren(box);
+  if(op.status==='WAITING_INPUT'&&op.generation_valid){
+    // Legacy/error drafts with no actionable step retain an explicit recovery
+    // path; do not pretend they are a confirmable receipt.
+    box.classList.remove('financial-receipt');box.classList.add('financial-question');
+    box.append(finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)));setControls();return;
+  }
+  if(op.status==='AWAITING_CONFIRMATION'&&op.generation_valid){
+    const actions=document.createElement('div');actions.className='interaction-actions financial-receipt-actions';
     if(op.confirmable===true&&typeof op.challenge==='string'&&typeof op.digest==='string'&&Date.parse(op.expires_at)>Date.now()){
       box.append(finText('p','فقط همین پیش‌نمایش تأیید می‌شود. اعتبار پیش‌نمایش تا: '+new Date(op.expires_at).toLocaleString('fa-IR-u-ca-persian',{timeZone:'UTC'})+' UTC'));
       if(op.otp_status==='NOT_ISSUED'){
-        actions.append(finButton('تأیید',()=>void requestMockOtp(op)));
+        const confirm=finButton('تأیید',()=>void requestMockOtp(op));confirm.classList.add('financial-confirm');actions.append(confirm);
       }else if(op.otp_status==='ISSUED'&&Date.parse(op.otp_expires_at)>Date.now()){
         const inbox=finText('section','', 'response-financial');inbox.append(finText('strong','رمز تأیید'));
         inbox.append(finText('small','کد محیط Mock: 1234'));
@@ -721,6 +751,7 @@ function renderFinancialDetail(op,demoCode=null){
       }else box.append(finText('p','رمز منقضی یا مسدود شده است؛ پیش‌نمایش را اصلاح کنید.'));
 
     }
+    actions.append(finButton('ویرایش',()=>void openFinancialForm(op)),finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
     box.append(actions);
   }setControls();
 }

@@ -19,7 +19,7 @@ SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
 POLICY = ('\nMOCK: prepare, never execute. Explicit transfer/payment: call prepare_transfer/prepare_installment_payment even if incomplete. '
           'Multiple unconditional actions: prepare_sequence in user order; conditional/funding: discover prepare_batch. '
-          'Backend asks missing slots. Omit unknown unit/method; copy exact account/card names and amount phrase. Amount is coefficient if scale supplied, otherwise expanded integer. '
+          'Backend asks missing slots. Extract FROM and TO separately: از حساب/کارت X به حساب/کارت Y => source_alias=X with prefix, target_alias=Y with prefix. Copy names incl. suffixes. Omit absent unit/method; never convert unknown-unit amounts. '
           'Displayed ordinal: row_number. IRR display. Never ask OTP in chat or claim success; UI confirms. Analysis uses reads.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
                  'Propose drafts only for explicit action requests; preserve all constraints, clarify ambiguity, never invent values or ask for OTP in chat. '
@@ -135,7 +135,7 @@ class SequenceRequest(Contract):
 def sequence_schema(_):
     s={'type':'string'}
     item={'type':'object','additionalProperties':False,'required':['kind'],'properties':{
-        'kind':{'enum':['TRANSFER','PAY_INSTALLMENT']},'source_alias':s,'target_alias':s,
+        'kind':{'enum':['TRANSFER','PAY_INSTALLMENT']},'source_alias':{'type':'string','description':'FROM account/card; copy literal name with prefix.'},'target_alias':{'type':'string','description':'TO account/card; copy literal name with prefix.'},
         'amount':{'type':'integer'},'unit':{'enum':['IRR','TOMAN']},'scale':{'enum':['UNIT','THOUSAND','MILLION','BILLION']},
         'transfer_method':{'enum':['INTERNAL','CARD_TO_CARD','INTERBANK']},'amount_phrase':s,
         'source_from_previous':{'enum':['SOURCE','DESTINATION']},'loan_alias':s,
@@ -171,19 +171,21 @@ def _compact_schema(schema):
         # scalar limits while retaining types and enum constraints.
         for attr in ('maxLength','minLength','maximum','minimum','default','title'):
             schema['properties'][key].pop(attr,None)
+    for key,description in (('source_alias','FROM account/card; copy named source.'),('target_alias','TO account/card; copy named destination.')):
+        if key in schema['properties']: schema['properties'][key]['description']=description
     return schema
 
 
 def capabilities():
     return [Capability('prepare_transfer',
-        'Transfer even incomplete. source_alias=FROM account/card, target_alias=TO account/card. Copy amount_phrase; amount=coefficient if scale, else expanded. No guessed unit/method.',
+        'Transfer even incomplete. Copy FROM/TO account/card names verbatim into source_alias/target_alias. Copy amount_phrase; amount=coefficient if scale, else expanded. Omit unknown unit/method.',
         TransferArguments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_installment_payment',
         'Single installment payment, even incomplete. Displayed row: row_number only. Otherwise loan_alias; FIRST_UNPAID or EXACT_DUE_DATE only if requested. Omit unknowns.',
         InstallmentRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
-        Capability('prepare_sequence','2–5 ordered actions even incomplete. source_alias=FROM, target_alias=TO; keep account/card prefix. Copy amount_phrase; no guessed unit/method. source_from_previous only if explicitly requested. Separate confirmation.',
+        Capability('prepare_sequence','2–5 ordered actions; extract all stated slots per step. Copy FROM/TO account/card names verbatim, not IDs. Preserve direction; no guessed unit/method. source_from_previous only if explicit. Separate confirmation.',
         SequenceRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=sequence_schema,eager_schema=True),
         Capability('prepare_batch',

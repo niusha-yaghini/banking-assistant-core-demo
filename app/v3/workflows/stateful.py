@@ -22,12 +22,12 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     def money(rial):
         return f'{rial:,} ریال'
     if 'unit' in missing:
-        return step('unit', 'واحد مبلغ را انتخاب کنید.', (
+        return step('unit', 'منظورتان ریال است یا تومان؟', (
             {'label':'تومان','changes':{'unit':'TOMAN'}}, {'label':'ریال','changes':{'unit':'IRR'}}))
     if 'amount' in missing:
         return step('amount', 'چه مبلغی منتقل کنم؟', input_kind='amount')
     if 'transfer_method' in missing:
-        return step('transfer_method','روش انتقال وجه را انتخاب کنید.', (
+        return step('transfer_method','با کدام روش مبلغ را منتقل کنم؟', (
             {'label':'انتقال داخلی (حساب به حساب)','changes':{'transfer_method':'INTERNAL'}},
             {'label':'کارت به کارت','changes':{'transfer_method':'CARD_TO_CARD'}},
             {'label':'انتقال بین بانکی (در دسترس نیست)','changes':{'transfer_method':'INTERBANK'},'disabled':True}))
@@ -46,7 +46,7 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
              'changes':{'installment_id':r['installment_id'],'loan_id':r['loan_id']}}
             for r in rows['installments'] if r['status'] in ('UNPAID','OVERDUE') and (not plan.loan_id or r['loan_id']==plan.loan_id)))
     if 'source_account_id' in missing:
-        prompt='از کدام حساب پرداخت کنم؟'
+        prompt='از کدام حساب منتقل کنم؟' if plan.kind=='TRANSFER' else 'از کدام حساب پرداخت کنم؟'
         needed=None
         if plan.kind=='PAY_INSTALLMENT' and plan.installment_id:
             inst=next((r for r in rows['installments'] if r['installment_id']==plan.installment_id),None)

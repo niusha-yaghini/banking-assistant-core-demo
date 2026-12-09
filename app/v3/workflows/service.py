@@ -268,7 +268,7 @@ class FinancialWorkflowService:
         if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
         bank=await load_bank(conn,context,lock=True)
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
-        from .transfer_slots import ground_transfer
+        from .transfer_slots import ground_transfer, ground_named_transfer
         if isinstance(plan,SequenceRequest):
             # Freeze ordinal identities now, not after the first operation changes state.
             first,*tail=plan.steps
@@ -278,6 +278,8 @@ class FinancialWorkflowService:
                 req=member.request()
                 if isinstance(req,TransferRequest):
                     req=ground_transfer(req,run.original_request,multiple_transfers=multiple)
+                    req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),
+                                              multiple_transfers=multiple,source_dependency=bool(member.source_from_previous))
                     p=resolve_transfer(req,bank,context.customer_id,require_method=True)
                 else:
                     p=resolve_installment(req,bank,context.customer_id,memory=state.memory)
@@ -294,10 +296,17 @@ class FinancialWorkflowService:
             if (draft['status'] not in PENDING or draft['generation']!=bank['generation']
                     or draft['revision']!=plan.revision or draft['plan']['kind']!=('TRANSFER' if isinstance(plan,TransferContinuation) else 'PAY_INSTALLMENT') or draft['expires_at']<=now()):
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
-            plan=DraftRevision(kind='financial_revision',operation_id=plan.operation_id,revision=plan.revision,
-                               changes=transfer_changes(ground_transfer(plan,run.original_request,continuation=True),bank,context.customer_id) if isinstance(plan,TransferContinuation) else installment_changes(plan,Plan.model_validate(draft['plan']),bank,context.customer_id,state.memory))
+            if isinstance(plan,TransferContinuation):
+                req=ground_transfer(plan,run.original_request,continuation=True)
+                req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
+                changes=transfer_changes(req,bank,context.customer_id)
+            else:
+                changes=installment_changes(plan,Plan.model_validate(draft['plan']),bank,context.customer_id,state.memory)
+            plan=DraftRevision(kind='financial_revision',operation_id=plan.operation_id,revision=plan.revision,changes=changes)
         elif isinstance(plan,TransferRequest):
-            plan=resolve_transfer(ground_transfer(plan,run.original_request),bank,context.customer_id,require_method=True)
+            req=ground_transfer(plan,run.original_request)
+            req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
+            plan=resolve_transfer(req,bank,context.customer_id,require_method=True)
         elif isinstance(plan,Plan) and plan.kind=='TRANSFER':
             # Legacy structured proposals do not bypass the new slot gates.
             req=TransferRequest(kind='financial_transfer_request',amount=plan.amount,scale=plan.scale,unit=plan.unit,
@@ -479,7 +488,7 @@ def historical_summary(row):
         return f"پیش‌نمایش گروه شامل {len(q['items'])} عضو؛ مجموع برداشت برنامه‌ریزی‌شده {q['total_debit_rial']:,} ریال. ترتیب و شروط اعضا را بررسی کنید. هنوز اجرا نشده است."
     label=kinds[row['plan']['kind']]
     if row['status']!='AWAITING_CONFIRMATION':
-        return f'{label}: اطلاعات تکمیلی لازم است.'+(' ابتدا این عملیات را تکمیل کنید؛ سپس عملیات بعدی آماده می‌شود.' if row.get('sequence_tail') else '')
+        return f'ابتدا {label} را تکمیل می‌کنیم.' if row.get('sequence_tail') else f'برای تکمیل {label}، اطلاعات باقی‌مانده را مشخص کنید.'
     amount=f"{q['amount_rial']:,} ریال"; fee=f"{q['fee_rial']:,} ریال"
     source=f"از {q['source_label']} " if q['source_label'] else ''
     due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''

@@ -77,13 +77,99 @@ def ground_transfer(request, text, *, multiple_transfers=False, continuation=Fal
     return request.model_copy(update={'amount':amount,'scale':scale,'unit':unit,'transfer_method':method})
 
 
+def alias_variants(value):
+    from .service import alias_key
+    key=alias_key(value)
+    return {key,key+'م',key+'ام',key+' م',key+' ام',key+' من',key.replace(' ','')}
+
+
 def matching_aliases(items, alias):
     from .service import alias_key
     if not alias: return []
     label=alias_key(alias)
-    def variants(value):
-        key=alias_key(value)
-        # Exact scoped labels and common Persian possessive suffixes. No fuzzy
-        # nearest match. A collision is handled by asking the user.
-        return {key,key+'م',key+'ام',key+' م',key+' ام',key.replace(' ','')}
-    return [item for item in items if label in variants(item['alias']) or label.replace(' ','') in {v.replace(' ','') for v in variants(item['alias'])}]
+    return [item for item in items if label in alias_variants(item['alias']) or label.replace(' ','') in {v.replace(' ','') for v in alias_variants(item['alias'])}]
+
+
+# This is a conservative role/slot grounder over the scoped bank directory,
+# not a keyword intent router. Only runs after a model-selected TRANSFER.
+# Ambiguous alternatives, negation, and multi-transfer text are not guessed.
+_AMBIGUOUS = re.compile(r'(?<!\w)(?:یا|نه|نکن|نکنید|به جز|به غیر از|بجز|غیر از|به جای|بجای|اگر|اگه|مگر)(?!\w)')
+_ROLE = re.compile(r'(?<!\w)(از|به)\s+')
+_ACTION = r'(?:منتقل|انتقال|واریز|کارت به کارت|بفرست|بریز|پرداخت|کن|بده|را|رو|مبلغ)'
+_TAIL = re.compile(r'^\s*(?:$|[،,.؛!?؟]|'+_ACTION+r'(?!\w)|'+_MONEY.pattern+r')')
+
+
+def ground_named_transfer(request, text, rows, *, multiple_transfers=False, allow_partial=False, source_dependency=False):
+    """Recover explicit FROM/TO names and a simple literal between them.
+
+    No extra inference, no fuzzy matching or identity disclosure. Only unique
+    scoped aliases are used. A tightly bounded pair (name + optional literal
+    money + name) prevents borrowing the payer of a later installment. A
+    sequence with multiple transfers needs explicit per-step model slots.
+    """
+    from .service import alias_key
+    if multiple_transfers or source_dependency: return request
+    text=alias_key(text)
+    if _AMBIGUOUS.search(text): return request
+    accounts=rows['accounts']
+    cards=[r for r in rows['cards'] if r['status']=='ACTIVE']
+    tables={'از':[*accounts,*cards], 'به':[*accounts,*cards,*rows['destinations']]}
+    matches=[]
+    for mark in _ROLE.finditer(text):
+        role=mark.group(1); start=mark.end(); rest=text[start:]; candidates=[]
+        for item in tables[role]:
+            for variant in alias_variants(item['alias']):
+                if rest.startswith(variant) and (len(rest)==len(variant) or not re.match(r'\w',rest[len(variant)])):
+                    candidates.append((len(variant),item['alias']))
+        if not candidates: continue
+        longest=max(n for n,_ in candidates)
+        # Also validate collisions using the same scoped resolver as execution.
+        names={alias for n,alias in candidates if n==longest}
+        if len(names)!=1 or len(matching_aliases(tables[role],rest[:longest]))!=1: continue
+        matches.append((role,next(iter(names)),mark.start(),start+longest))
+    pairs=[]
+    for left,right in zip(matches,matches[1:]):
+        if left[0]==right[0]: continue
+        gap=text[left[3]:right[2]].strip()
+        gap=re.sub(r'^مبلغ\s+','',gap)
+        gap=re.sub(r'\s+(?:رو|را)$','',gap)
+        literal=_MONEY.fullmatch(gap) if gap else None
+        if gap and not literal: continue
+        if not _TAIL.match(text[right[3]:]): continue
+        # Never accept a prefix of a longer, unrecognized name (e.g. "اصلی دوم").
+        pairs.append((left,right,literal))
+    if len(pairs)==1:
+        left,right,literal=pairs[0]
+        named={left[0]:left[1],right[0]:right[1]}
+        update={'source_alias':named['از'],'target_alias':named['به']}
+        if not literal:
+            # Also support a single literal immediately before/after the pair.
+            # Require a full preceding amount phrase or an explicit transfer
+            # action after a following amount; never borrow later payment sums.
+            before=re.sub(r'^(?:لطفا|لطفاً)\s+','',text[:left[2]].strip())
+            before=re.sub(r'^مبلغ\s+','',before)
+            preceding=_MONEY.fullmatch(before)
+            after=text[right[3]:].lstrip()
+            following=_MONEY.match(after)
+            if following and not re.match(r'^\s*(?:(?:را|رو)\s+)?(?:منتقل|انتقال|واریز|کارت به کارت|بفرست|بریز)(?!\w)',after[following.end():]):
+                following=None
+            if bool(preceding)!=bool(following): literal=preceding or following
+        if literal:
+            coefficient,scale,expanded,unit=_literal(literal)
+            if 0<expanded<=10**12:
+                # A uniquely scoped exact phrase wins over a model-converted
+                # amount, including an assumed toman-to-rial conversion.
+                # Keep the existing representation when already equivalent.
+                if request.amount is not None and request.amount*SCALE_FACTORS[request.scale]==expanded:
+                    update.update(amount=request.amount,scale=request.scale,unit=unit)
+                else:
+                    update.update(amount=coefficient,scale=scale,unit=unit)
+            else:
+                update.update(amount=None,scale=None,unit=unit)
+        return request.model_copy(update=update)
+    if allow_partial and len(matches)==1:
+        role,alias,_,end=matches[0]
+        if _TAIL.match(text[end:]):
+            return request.model_copy(update={'source_alias' if role=='از' else 'target_alias':alias})
+    return request
+
