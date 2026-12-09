@@ -18,10 +18,11 @@ from .installment_funding import FundingRequest, schema as funding_schema
 
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
-POLICY = ('\nMOCK: prepare only. Explicit transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
-          'Fund installment shortfall then pay: prepare_installment_funding; backend computes amount/unit. Other ordered actions: prepare_sequence; conditional/group/multi-source funding: discover prepare_batch. '
-          'Backend asks missing slots. FROM and TO separately: از حساب/کارت X به حساب/کارت Y => source_alias=X, target_alias=Y, copy prefixes/suffixes. No guessed unit/method. '
-          'Displayed ordinal: row_number. IRR display. Never ask OTP in chat or claim success; UI confirms. Analysis uses reads.')
+POLICY = ('\nMOCK prepare only. Explicit transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
+          'Loan/balance fraction: prepare_transfer with exact amount_phrase; no separate read. Installment shortfall then pay: prepare_installment_funding (computed IRR). '
+          'Ordered actions: prepare_sequence; conditional/group/multi-source: discover prepare_batch. '
+          'Backend asks missing slots. FROM/TO => source_alias/target_alias, copy account/card names incl. prefixes. No guessed unit/method. '
+          'Displayed ordinal: row_number. IRR display. No chat OTP or success claims; UI confirms. Analysis uses reads.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
                  'Propose drafts only for explicit action requests; preserve all constraints, clarify ambiguity, never invent values or ask for OTP in chat. '
                  'Financial proposal formats: financial_transfer_request, financial_proposal, financial_revision. Never report execution success.')
@@ -39,7 +40,7 @@ class TransferContinuation(TransferArguments):
 
     @model_validator(mode='after')
     def nonempty(self):
-        if all(getattr(self,k) is None for k in ('source_alias','target_alias','amount','unit','scale','transfer_method')):
+        if all(getattr(self,k) is None for k in ('source_alias','target_alias','amount','unit','scale','transfer_method','amount_phrase')):
             raise ValueError('Empty transfer update')
         return self
 
@@ -179,7 +180,7 @@ def _compact_schema(schema):
 
 def capabilities():
     return [Capability('prepare_transfer',
-        'Transfer even incomplete. Copy FROM/TO account/card names verbatim into source_alias/target_alias. Copy amount_phrase; amount=coefficient if scale, else expanded. Omit unknown unit/method.',
+        'Transfer even incomplete. FROM/TO names verbatim. Loan debt/account balance fraction or percent: copy exact amount_phrase, omit amount/unit. Literal amount=coefficient if scale, else expanded. Omit unknown unit/method.',
         TransferArguments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_installment_payment',

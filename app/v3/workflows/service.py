@@ -301,6 +301,7 @@ class FinancialWorkflowService:
         bank=await load_bank(conn,context,lock=True)
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
         from .transfer_slots import ground_transfer, ground_named_transfer
+        from .referenced_amount import ground_referenced_amount
         if isinstance(plan,installment_funding.FundingRequest):
             first,tail=installment_funding.resolve(plan,bank,context.customer_id,run.original_request)
             return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
@@ -334,6 +335,7 @@ class FinancialWorkflowService:
             if isinstance(plan,TransferContinuation):
                 req=ground_transfer(plan,run.original_request,continuation=True)
                 req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
+                req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),continuation=True)
                 changes=transfer_changes(req,bank,context.customer_id)
             else:
                 changes=installment_changes(plan,Plan.model_validate(draft['plan']),bank,context.customer_id,state.memory)
@@ -341,12 +343,14 @@ class FinancialWorkflowService:
         elif isinstance(plan,TransferRequest):
             req=ground_transfer(plan,run.original_request)
             req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
+            req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
             plan=resolve_transfer(req,bank,context.customer_id,require_method=True)
         elif isinstance(plan,Plan) and plan.kind=='TRANSFER':
             # Legacy structured proposals do not bypass the new slot gates.
             req=TransferRequest(kind='financial_transfer_request',amount=plan.amount,scale=plan.scale,unit=plan.unit,
                                 transfer_method=None if plan.transfer_method=='UNSELECTED' else plan.transfer_method)
             req=ground_transfer(req,run.original_request)
+            req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
             plan=Plan.model_validate({**plan.model_dump(),'amount':req.amount,'scale':req.scale,'unit':req.unit,
                                      'transfer_method':req.transfer_method or 'UNSELECTED'})
         if isinstance(plan,InstallmentRequest):
