@@ -27,13 +27,14 @@ class StorageHealth(FoundationHealth):
 
 
 class AgentHealth(StorageHealth):
-    milestone: Literal["M04", "M05", "M06", "M07", "M08", "M09", "M10", "M11", "M12", "M13", "M14", "M15"] = "M15"
+    milestone: Literal["M04", "M05", "M06", "M07", "M08", "M09", "M10", "M11", "M12", "M13", "M14", "M15", "M16"] = "M15"
     context_profile: Literal["chronological_adaptive", "state_first", "goal_first", "minimal"] = "chronological_adaptive"
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
     release_status: Literal["acceptance_pending"] = "acceptance_pending"
     batch_operations_available: bool = False
     history_recovery_available: bool = False
     evaluation_available: bool = False
+    workflow_first_available: bool = False
     financial_workflows_available: bool = False
     interaction_available: bool = False
     response_engine_available: bool = False

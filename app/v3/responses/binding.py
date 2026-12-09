@@ -90,6 +90,7 @@ class RenderedResponse:
     blocks: tuple[ResponseBlock, ...] = ()
     fallback: bool = False
     financial_plan: object | None = None
+    terminal_workflow: str | None = None
 
     @property
     def interaction_refs(self):

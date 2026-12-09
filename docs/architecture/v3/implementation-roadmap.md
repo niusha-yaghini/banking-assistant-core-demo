@@ -21,6 +21,8 @@ All milestones initially NOT STARTED; M00 documentation prepared, pending user a
 | M14 | M03–13; full inspector, exports, trace replay, benchmarks, sanitized learning analytics | Real graph, context/metrics, debug export and comparable evaluation | feat(v3): complete execution inspector and evaluation infrastructure |
 | M15 | All prior; regression, security/integration/performance, release review | All release gates pass; stable mock PoC only | release(v3): finalize agentic banking assistant PoC |
 
+| M16 | Post-M15 acceptance optimization; opt-in terminal informational workflows, continuation, progress detection, safe collection fallback and metrics | One inference on valid simple workflow plans; unchanged financial authority; unseen multi-step correctness and real-model A/B pending | feat(v3): introduce workflow-first execution and deterministic finalization |
+
 ## Checkpoints
 A after M04: foundation, registry and graph generality. B after M08: banking intelligence (early agentic checkpoint at M06), unseen queries and multi-turn context. C after M10: generative UI and zero-inference interactions. D after M12: financial correctness, security and recovery. E after M15: mock release readiness. Stop and fix architectural defects before proceeding. Basic UI, security and observability accompany early milestones rather than being deferred to M13/M14. Durable execution ledger and safe financial recovery are M11 requirements, not deferred UX work.
 

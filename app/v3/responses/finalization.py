@@ -140,7 +140,7 @@ def verified_fallback(content, observations, context, run, error):
     """One deterministic fallback; no new query, guessed refs or unsafe prose.
 
     On a literal-policy failure, require a parsed proposal with exactly one
-    reference to the sole computation result, and validate it independently.
+    reference to the sole computation result, or a single collection, and validate it independently.
     For a malformed display selection, permit only a chart->table or
     progress->metric downgrade using the same valid reference and selection.
     Unauthorized/stale/cross-run/unknown refs never become fallback success.
@@ -155,15 +155,26 @@ def verified_fallback(content, observations, context, run, error):
         if len(refs)!=1: return None
         part=refs[0]
         if error=='UNVERIFIED_NUMERIC_VALUE':
-            computations=[o for o in observations.values() if o.source==COMPUTE_SOURCE]
-            if (not isinstance(part,ReferencePart) or len(computations)!=1
-                    or part.ref.observation_id!=computations[0].observation_id): return None
-            data=computations[0].data
-            if (data.get('count')!=1 or data.get('status')!='SUCCESS' or data.get('operation')=='ALLOCATE'
-                    or part.ref.path not in tuple(('items',0,f) for f in ('result_toman','result_rial','result_count','result_ratio','result_comparison'))):
-                return None
-            part=ReferencePart(ref=part.ref,display='metric')
-            label='نتیجه محاسبه ثبت‌شده ('+data['operation']+')'
+            # The rejected prose is never rendered or retained. Refuse sensitive
+            # content even if another caller supplies the literal error code.
+            literal=''.join(p.text if isinstance(p,TextPart) else ' value ' for p in parsed.parts)
+            if structural_error(literal): return None
+            if isinstance(part,CollectionPart):
+                obs=observations.get(part.ref.observation_id)
+                if obs is None or obs.source not in BANK_DATA_SOURCES or part.ref.path!=('items',): return None
+                # Independently verify the original selection, including display,
+                # scope, filters, sorting and allowed fields. Do not guess rows.
+                label='داده‌های معتبر ثبت‌شده'
+            else:
+                computations=[o for o in observations.values() if o.source==COMPUTE_SOURCE]
+                if (not isinstance(part,ReferencePart) or len(computations)!=1
+                        or part.ref.observation_id!=computations[0].observation_id): return None
+                data=computations[0].data
+                if (data.get('count')!=1 or data.get('status')!='SUCCESS' or data.get('operation')=='ALLOCATE'
+                        or part.ref.path not in tuple(('items',0,f) for f in ('result_toman','result_rial','result_count','result_ratio','result_comparison'))):
+                    return None
+                part=ReferencePart(ref=part.ref,display='metric')
+                label='نتیجه محاسبه ثبت‌شده ('+data['operation']+')'
         elif isinstance(part,CollectionPart) and part.display in ('bar','line'):
             part=part.model_copy(update={'display':'table'});label='داده‌های معتبر به شکل جدول'
         elif isinstance(part,ReferencePart) and part.display=='progress':

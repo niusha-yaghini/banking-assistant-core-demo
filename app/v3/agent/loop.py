@@ -28,11 +28,18 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     available=capabilities if capabilities is not None else (banking_registry(settings=settings) if settings.mock_banking_enabled else initial_capabilities())
     hint=memory_hint(memory,context,run)
     extra=memory.capabilities() if memory is not None else []
-    approved=CapabilityRegistry(cap for cap in [*available.values(), *extra] if cap.permissions.issubset(context.permissions))
+    authorized={cap.name:cap for cap in available.values() if cap.permissions.issubset(context.permissions)}
+    workflow_names=frozenset()
+    if settings.workflow_first_enabled:
+        from ..workflows.informational import registry_entries, SPECS, PROMPT as WORKFLOW_PROMPT
+        entries,workflow_names=registry_entries(authorized)
+    else:
+        entries=list(authorized.values())
+    approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
     discovery=DiscoverySession(approved,context,run,settings.tool_catalog_mode)
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
-    system_extra=''
+    system_extra=WORKFLOW_PROMPT if workflow_names else ''
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
@@ -85,6 +92,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             original_system=original_system.replace(interaction_prompt,'',1)
             system_extra=system_extra.replace(interaction_prompt,'',1)
         omit=('available_capabilities',) if bank_evidence and callable(getattr(provider,'finalize',None)) else ()
+        # A discovered primitive replaces its duplicate wrapper schema for this
+        # run. Keep one representation of the same data contract in the budget.
+        if workflow_names:
+            omit+=tuple(spec.name for spec in SPECS if spec.name in workflow_names and spec.primitive in discovery.selected)
         tools=discovery.tools(omit=omit)
         exposed={tool['function']['name'] for tool in tools}
         reuse_hint=('\nThe previous tool batch reused an unchanged observation. Use existing evidence; call a different tool only for missing evidence, otherwise finalize.'
@@ -117,7 +128,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m16-v1-workflow-first' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -219,6 +230,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     if str(exc) != 'REPEATED_TOOL_CALL': raise
                     repeated.append(name)
                     continue
+                if name in workflow_names and item.normalized['completion']=='final' and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
+                    raise ProviderError('INVALID_TOOL_CALL')
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
                 fingerprints.add(item.fingerprint)
                 if (bank_evidence and len(reply.calls)==1 and name=='available_capabilities'
@@ -270,7 +283,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # been exposed. All calls above were validated; no sibling is dispatched.
         hidden=sorted({v.capability.name for v in validated if v.capability.name not in exposed})
         if settings.tool_catalog_mode=='hybrid' and hidden:
-            allowed=(DISCOVERY_NAME not in hidden and iteration<max_iterations
+            allowed=(DISCOVERY_NAME not in hidden and not (set(hidden)&set(omit)) and iteration<max_iterations
                      and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
                      and discovery.expand_once(hidden))
             for name in hidden:
@@ -294,10 +307,45 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         reused=sum(obs.observation_id in prior_ids for obs,_ in results)
         reuse_count+=reused; previous_batch_reused=bool(reused)
         discovery.accept(results)
+        if len(validated)==1 and validated[0].capability.name in workflow_names and validated[0].normalized['completion']=='final':
+            from ..workflows.informational import render_terminal
+            observation,_=results[0]
+            try:
+                rendered=render_terminal(validated[0],observation,executor.observations,context,run)
+            except ProviderError as exc:
+                if str(exc)!='INVALID_RESPONSE_BINDING': raise
+                await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
+                    'name':f'response-attempt-{iteration}','parents':[inference,observation.producer_node_id],
+                    'data_parents':[observation.producer_node_id],'status':'FAILED','error_code':'INVALID_RESPONSE_BINDING',
+                    'workflow_name':validated[0].capability.name,'workflow_outcome':'CONTINUE_AGENT'})
+                pending_feedback='\nTerminal presentation was invalid. Use scoped evidence and finalize with a valid bound response or continue only for missing evidence.'
+            else:
+                await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
+                    'parents':[inference,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
+                    'status':'PENDING','stop_reason':'WORKFLOW_FINAL_RESPONSE','workflow_name':rendered.terminal_workflow,
+                    'response_mode':rendered.mode,'binding_count':rendered.binding_count,'component_count':len(rendered.blocks),
+                    'component_version':1,'tool_proposals_consumed':count,'reuse_count':reuse_count,
+                    'agent_elapsed_ms':int((monotonic()-run_started)*1000)})
+                if memory is not None: memory.accept(rendered,executor.observations)
+                return rendered if return_rendered else rendered.content
         # Keep native tool results in the exact original call order, even when
         # their completion order differs. No partial tool role groups.
         for item,(observation,_) in zip(validated,results):
             messages.append({'role':'tool','tool_name':item.capability.name,'content':json.dumps({
                 'observation_id':observation.observation_id,'data':model_data(observation.data,settings)},ensure_ascii=False,separators=(',',':'))})
         dependencies=[node for _,node in results]; data_parents=dependencies.copy()
+        if (workflow_names and not allow_financial and reused==len(results) and reused
+                and all(item.capability.source in BANK_DATA_SOURCES for item in validated)
+                and (memory is None or (memory.proposal is None and not memory.note_proposal))
+                and can_repair(provider,settings,executor.observations,iteration,run,'REPEATED_TOOL_CALL')):
+            # All calls were reused, so no new evidence was gained. Do not give
+            # the model another unconstrained tool turn. It may explicitly
+            # return insufficient_data if the goal still cannot be completed.
+            code='REPEATED_TOOL_CALL'
+            await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE',
+                'name':f'response-attempt-{iteration}','parents':[inference],'status':'FAILED','error_code':code,
+                'repair_scheduled':True,'progress':'NO_NEW_EVIDENCE'})
+            messages[0]['content']=original_system
+            return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
+                                iteration+1,inference,code,memory=memory,return_rendered=return_rendered)
     raise ProviderError('ITERATION_BUDGET')

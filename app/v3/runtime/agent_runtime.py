@@ -156,14 +156,14 @@ class AgentRuntime:
                     lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None)
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
             response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
-                created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
+                created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback or rendered.terminal_workflow else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
             changes = {'memory':memory.accepted} if memory.accepted is not None else {}
             if rendered.financial_plan is not None:
                 if self.financial is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
                 await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content,
                     assistant_response=response, termination_reason='FINANCIAL_PREPARATION', financial_plan=rendered.financial_plan)
                 return
-            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "FINAL_RESPONSE_ACCEPTED", **changes)
+            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "WORKFLOW_FINAL_RESPONSE" if rendered.terminal_workflow else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
             fresh=await self.repo.get_run(context,run.run_id)
             if fresh.status not in TERMINAL:

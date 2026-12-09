@@ -36,7 +36,11 @@ def context_messages(history, run, settings, tools, *, system_extra=""):
     if not (safe_stored_assistant(run.original_request) if run.interaction_ref else safe_text(run.original_request)):
         raise ProviderError('UNSAFE_INPUT')
     current = {'role': 'user', 'content': run.original_request}
-    prefix = [{'role': 'system', 'content': (SYSTEM_BANKING if settings.mock_banking_enabled else SYSTEM) + system_extra}]
+    system = SYSTEM_BANKING if settings.mock_banking_enabled else SYSTEM
+    if settings.workflow_first_enabled and any(t['function']['name'] in ('query_and_present','aggregate_and_present') for t in tools):
+        system = system.replace('Use list_accounts for account summary; cards are not extra assets. query_banking for filters/sort/relations; discover fields if needed.',
+            'Prefer terminal workflows when sufficient. Cards are not extra assets. Discover fields or primitive tools only when needed.')
+    prefix = [{'role': 'system', 'content': system + system_extra}]
     if context_bytes(prefix + [current], tools) > limit:
         raise ProviderError('CONTEXT_BUDGET')
     history = list(history)

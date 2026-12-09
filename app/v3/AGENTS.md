@@ -201,3 +201,20 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
 - M15: do not release/tag or enable beyond isolated MOCK until all acceptance
   gates pass. V2 is frozen. Read the combined implementation report for real
   database/provider/browser limitations, regression blockers and test evidence.
+
+## M16 workflow-first optimization boundary
+- Opt in with `NIUSHA_V3_WORKFLOW_FIRST_ENABLED=true` and the hybrid catalog.
+  The disabled mode preserves M15 tool exposure and adaptive execution for A/B.
+- The authorized primitive registry supplies generic informational workflows;
+  no keyword/intent routing, arbitrary plans, new data sources, or financial
+  execution authority. Model chooses parameters and completion mode; `final`
+  must be the sole call in its batch, and cannot commit a staged task/note.
+- `continue` returns ordinary scoped evidence; `final` uses existing M09
+  bound rendering and durable atomic response commit without another inference.
+  Never infer semantic goal correctness from valid arguments or a completed run.
+- Reuse is for scoped identical data plans, not cached answers. Preserve paging,
+  coverage, exact units, response refs, memory order and existing authorization.
+  Collection fallback drops rejected prose and independently validates selection.
+- Financial/interaction paths and confirmation boundaries remain unchanged.
+  Keep acceptance pending until real Ollama and PostgreSQL tests and unseen
+  compound requests establish both correctness and performance.

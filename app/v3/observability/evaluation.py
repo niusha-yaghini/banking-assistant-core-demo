@@ -65,6 +65,8 @@ def project_timeline(events):
         p=event.get('payload') or {}
         if not isinstance(p,dict): raise ValueError('Invalid event payload')
         metrics={k:v for k in METRIC_KEYS if (v:=number(p.get(k))) is not None}
+        if kind=='RESPONSE_VALIDATED' and p.get('stop_reason')=='WORKFLOW_FINAL_RESPONSE':
+            metrics['terminal_workflow']=1
         outcome=p.get('business_outcome')
         if outcome in ('SUCCEEDED','SKIPPED','FAILED','NOT_EXECUTED','CANCELLED','EXPIRED','INVALIDATED','PARTIAL','FAILED_BATCH'): metrics['business_outcome']=outcome
         timeline.append({'sequence':seq,'type':kind,'timestamp':event['timestamp'] if timestamp(event.get('timestamp')) else None,
@@ -89,6 +91,7 @@ def summarize(events):
     times=values('duration_ms',completed+failed)
     contexts=values('context_bytes',started)
     return {'event_count':len(events),'terminal_event':terminal['type'] if terminal else None,
+            'workflow_terminal_count':sum(r['metrics'].get('terminal_workflow',0) for r in rows) if terminal and terminal['type']=='RUN_COMPLETED' else 0,
             'inference_count':len(started),'inference_completed':len(completed),'inference_failed':len(failed),
             'input_tokens':token_total('input_tokens'),'output_tokens':token_total('output_tokens'),
             'observed_inference_ms':sum(times),'inference_duration_samples':len(times),
@@ -105,6 +108,8 @@ def compare(samples):
     walls=[s['wall_ms'] for s in samples if s['wall_ms'] is not None]
     return {'run_count':len(samples),'completed_count':sum(s['terminal_event']=='RUN_COMPLETED' for s in samples),
             'zero_inference_count':sum(s['inference_count']==0 for s in samples),
+            'one_inference_count':sum(s['inference_count']==1 for s in samples),
+            'workflow_terminal_count':sum(s.get('workflow_terminal_count',0) for s in samples),
             'wall_samples':len(walls),'wall_p50_ms':percentile(walls,50),'wall_p95_ms':percentile(walls,95),
             'inference_count_total':sum(s['inference_count'] for s in samples),
             'tool_reuses_total':sum(s['tool_reuses'] for s in samples),
