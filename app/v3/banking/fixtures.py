@@ -21,7 +21,7 @@ def authorize(context):
 
 def make_snapshot(context, as_of, *, version=1):
     authorize(context)
-    if version not in (1,2,3): raise ValueError("Unknown fixture version")
+    if version not in (1,2,3,4): raise ValueError("Unknown fixture version")
     prefix=sha256(('m04:'+context.customer_id).encode()).hexdigest()[:16]
     def ref(kind,suffix): return f'{kind}-{prefix}-{suffix}'
     accounts=[{'account_id':ref('acct',suffix),'alias':alias,'balance_rial':balance,
@@ -57,13 +57,15 @@ def make_snapshot(context, as_of, *, version=1):
                     'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
                     'status':'PAID' if i<3 else 'OVERDUE' if due<as_of else 'UNPAID'})
             assert sum(r['amount_rial'] for r in installments if r['loan_id']==loan['loan_id'] and r['status']!='PAID')==loan['remaining_debt_rial']
-    if version==3:
+    if version in (3,4):
         installments=[]
-        schedules=[(30,30,100,200,300,600),(70,70,200,800,1500,2000)]
+        # Keep v3 immutable; v4 adds affordable, borderline and unaffordable examples.
+        schedules=([(30,30,100,200,300,600),(70,70,200,800,1500,2000)] if version==3 else
+                   [(1,8,5,45,250,900),(3,20,15,85,650,3750)])
         for loan,amounts in zip(loans,schedules):
             for i,millions in enumerate(amounts):
                 amount=millions*1_000_000; due=as_of+timedelta(days=(i-3)*30)
-                installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+f'v3{i}'),
+                installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+f'v{version}{i}'),
                     'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
                     'status':'PAID' if i<2 else 'OVERDUE' if due<as_of else 'UNPAID'})
             assert sum(r['amount_rial'] for r in installments if r['loan_id']==loan['loan_id'] and r['status']!='PAID')==loan['remaining_debt_rial']

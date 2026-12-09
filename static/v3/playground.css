@@ -281,3 +281,11 @@ footer { padding-block: 6px 10px; }
 .analytical-account-choice .interaction-fields legend{font-weight:500;padding-bottom:.65rem}
 .analytical-account-choice .interaction-fields button{border-radius:10px}
 .analytical-account-choice .interaction-status:empty{display:none}
+
+/* Read-only, scoped MOCK destination directory. */
+.mock-destination { display:grid; gap:6px; padding:9px; }
+.mock-destination-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.mock-destination-heading strong { font-size:12px; overflow-wrap:anywhere; min-width:0; }
+.mock-destination-kind { font-size:10px; color:#50636c; background:#e7eef0; padding:2px 7px; border-radius:10px; flex-shrink:0; }
+.mock-destination small { font-size:11px; overflow-wrap:anywhere; }
+.mock-destination code { font-size:12px; letter-spacing:.06em; overflow-wrap:anywhere; }

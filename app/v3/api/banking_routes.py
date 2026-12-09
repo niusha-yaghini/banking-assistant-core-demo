@@ -3,14 +3,45 @@
 No network round-trip to the same FastAPI process, no V2 dependency, no writes.
 """
 import asyncio
+import re
 from fastapi import APIRouter, HTTPException, Request, Response, Query
 from pydantic import ValidationError
-from ..banking.fixtures import ENTITIES
+from ..banking.fixtures import ENTITIES, authorize
+from ..data_access.fixture_view import semantic_view
+from ..storage.ports import StorageUnavailable
 from ..data_access.contracts import DescribeArguments, DescribeResult, QueryArguments, QueryResult
 from .agent_routes import RouteID, NO_STORE
 from ..computation.contracts import AnalysisArguments, ComputationResult
 from ..intelligence.provider import ProviderError
 
+
+
+async def inspect_snapshot(bank, context):
+    """Return the legacy snapshot plus a masked directory from the same scoped read.
+
+    The persisted bank contract stays unchanged. Registered destinations live in
+    workflow metadata, not the six base entities. Do not expose opaque tokens or
+    full numbers in the development inspector, and never call the model.
+    """
+    authorize(context)
+    read_with_metadata = getattr(bank, 'snapshot_with_metadata', None)
+    if callable(read_with_metadata):
+        snapshot, metadata = await read_with_metadata(context)
+    else:
+        snapshot, metadata = await bank.snapshot(context), {}
+    authorize(context)
+    day, rows = semantic_view(snapshot, context.customer_id, metadata=metadata)
+    names = {r['recipient_id']: r['alias'] for r in rows['recipients']}
+    items = []
+    for destination in rows['destinations']:
+        masked = destination['masked_reference']
+        if not re.fullmatch(r'SYN-\*{4}-[0-9]{2}', masked):
+            raise StorageUnavailable('MOCK_BANK_SNAPSHOT_INVALID')
+        items.append({'recipient': names[destination['recipient_id']],
+                      'alias': destination['alias'], 'kind': destination['kind'],
+                      'masked_reference': masked})
+    return {'source': 'mock-banking-v1', 'synthetic': True, 'entities': snapshot,
+            'saved_destinations': {'as_of': day.isoformat(), 'count': len(items), 'items': items}}
 
 def install_banking_routes(router: APIRouter, runtime, service, principal, safe):
     async def bound(request,response,conversation_id):
@@ -25,7 +56,7 @@ def install_banking_routes(router: APIRouter, runtime, service, principal, safe)
         context,bank=await bound(request,response,conversation_id)
         if request.query_params:
             raise HTTPException(422,'Invalid mock query',headers=NO_STORE)
-        return {'source':'mock-banking-v1','synthetic':True,'entities':await safe(bank.snapshot(context))}
+        return await safe(inspect_snapshot(bank,context))
 
     @router.get('/conversations/{conversation_id}/mock-banking/{entity}')
     async def read(request:Request,response:Response,conversation_id:RouteID,entity:str,

@@ -368,6 +368,23 @@ function renderMessages(items,prepend=false){
   else{messageList.replaceChildren(...nodes);scroll.scrollTop=scroll.scrollHeight;requestAnimationFrame(()=>{scroll.scrollTop=scroll.scrollHeight;});}
   setControls();
 }
+function renderSavedDestinations(directory){
+  if(!directory||!Array.isArray(directory.items))return null;
+  const section=document.createElement('details');section.className='mock-destinations';
+  const summary=document.createElement('summary');summary.textContent='Saved Destinations · '+directory.items.length;section.append(summary);
+  const note=document.createElement('p');note.className='mock-coverage';note.textContent='Synthetic saved recipients · Masked references only';section.append(note);
+  const labels={SYNTHETIC_CARD:'Card',SYNTHETIC_ACCOUNT:'Account',SYNTHETIC_IBAN:'IBAN'};
+  if(!directory.items.length){const empty=document.createElement('p');empty.textContent='No saved destinations.';section.append(empty);}
+  for(const item of directory.items){
+    const row=document.createElement('div');row.className='mock-row mock-destination';
+    const heading=document.createElement('div');heading.className='mock-destination-heading';
+    const name=document.createElement('strong');name.dir='auto';name.textContent=item.recipient;
+    const kind=document.createElement('span');kind.className='mock-destination-kind';kind.textContent=labels[item.kind]||'Destination';heading.append(name,kind);row.append(heading);
+    if(item.alias!==item.recipient){const alias=document.createElement('small');alias.dir='auto';alias.textContent=item.alias;row.append(alias);}
+    const ref=document.createElement('code');ref.dir='ltr';ref.textContent=item.masked_reference;row.append(ref);section.append(row);
+  }
+  return section;
+}
 function renderMock(snapshot){
   mockData.replaceChildren();
   const labels={customer:'Customer',accounts:'Accounts',cards:'Cards',transactions:'Transactions',loans:'Loans',installments:'Installments'};
@@ -383,6 +400,7 @@ function renderMock(snapshot){
     if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_rial.toLocaleString('en-US')+' IRR';section.append(p);}
     const raw=document.createElement('details'),rawTitle=document.createElement('summary'),pre=document.createElement('pre');rawTitle.textContent='Raw API JSON';pre.textContent=JSON.stringify(result,null,2);raw.append(rawTitle,pre);section.append(raw);mockData.append(section);
   }
+  const destinations=renderSavedDestinations(snapshot.saved_destinations);if(destinations)mockData.append(destinations);
   mockStatus.textContent=financialReady?'Synthetic dataset · MOCK workflows · IRR':'Synthetic dataset · Read only · IRR';
 }
 async function loadBankData(id,current=generation){
