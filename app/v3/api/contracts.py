@@ -43,4 +43,4 @@ class AgentHealth(StorageHealth):
     computation_available: bool = False
     banking_available: bool = False
     agent_available: bool = False
-    provider: Literal["ollama", "mock"]
+    provider: Literal["ollama", "vllm", "mock"]

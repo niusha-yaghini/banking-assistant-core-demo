@@ -3,6 +3,7 @@ import json
 import re
 from copy import deepcopy
 from ..intelligence.provider import chat_body
+from ..intelligence.vllm import vllm_chat_body
 from ..security.synthetic_text import safe_text, structural_error, _LONG, _decimal_text, _guard_text
 
 CAPTURE_EVENTS = frozenset({'LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'})
@@ -19,8 +20,9 @@ def input_capture(settings,messages,tools, *, response_schema=None):
     # System prompt and tool schemas are backend-owned. Tool turns are constructed
     # exclusively from authorized validated results/calls. Historical free text
     # is redacted conservatively; never copy arbitrary provider metadata.
-    body=deepcopy(chat_body(settings,messages,tools,response_schema=response_schema))
-    if settings.intelligence_provider!='ollama':
+    builder=vllm_chat_body if settings.intelligence_provider=='vllm' else chat_body
+    body=deepcopy(builder(settings,messages,tools,response_schema=response_schema))
+    if settings.intelligence_provider=='mock':
         body={k:body[k] for k in ('messages','tools','format') if k in body}
     for message in body['messages']:
         if message['role'] in ('user','assistant') and message.get('content'):
@@ -55,7 +57,7 @@ def output_capture(reply, *, error=None, validated_calls=(), rendered=None, diag
         content=reply.content
     result={'message':{'role':'assistant','content':content,'tool_calls':list(validated_calls)},
         'input_tokens':reply.input_tokens,'output_tokens':reply.output_tokens,'tool_call_count':len(reply.calls),
-        'finish_reason':reply.finish_reason if reply.finish_reason in ('stop',None) else None,
+        'finish_reason':reply.finish_reason if reply.finish_reason in ('stop','tool_calls',None) else None,
         'content_status':content_status,'reasoning_present':reply.reasoning_present,'visible_content_present':isinstance(reply.content,str) and bool(reply.content.strip()),
         'validation':{'status':'REJECTED' if error else 'ACCEPTED','error_code':error},'sanitized':True}
     if not error and rendered is not None and rendered.proposal is not None:

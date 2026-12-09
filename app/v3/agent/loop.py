@@ -218,7 +218,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
-            'provider':settings.intelligence_provider,'model_tag':settings.model if settings.intelligence_provider=='ollama' else 'mock',
+            'provider':settings.intelligence_provider,'model_tag':settings.model if settings.intelligence_provider!='mock' else 'mock',
             'native_tool_schema_bytes':context_bytes([],tools)-context_bytes([],[]),
             'full_tool_schema_bytes':context_bytes([],list(discovery.schemas.values()))-context_bytes([],[]),
             'discovered_tool_names':sorted(discovery.discovered),'discovery_fallback_used':discovery.fallback_used,

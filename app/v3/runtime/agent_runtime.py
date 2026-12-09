@@ -7,6 +7,7 @@ from uuid import uuid4
 from ..contracts import ExecutionEvent, RunStatus, Response, ResponseOrigin
 from ..storage.ports import VersionConflict, StorageUnavailable
 from ..intelligence.provider import OllamaProvider, MockProvider, ProviderError
+from ..intelligence.vllm import VLLMProvider
 from ..agent.loop import execute
 from ..agent.registry import banking_registry, CapabilityRegistry
 from ..agent.capabilities import initial_capabilities
@@ -23,7 +24,7 @@ class AgentRuntime:
     def __init__(self, settings, repository, provider=None, bank=None):
         self.settings = settings
         self.repo = repository
-        self.provider = provider or (MockProvider() if settings.intelligence_provider == 'mock' else OllamaProvider(settings))
+        self.provider = provider if provider is not None else (MockProvider() if settings.intelligence_provider == 'mock' else VLLMProvider(settings) if settings.intelligence_provider == 'vllm' else OllamaProvider(settings))
         self.bank = (bank if bank is not None else PostgresBankingReader(repository)) if settings.mock_banking_enabled else None
         self.semantic = SemanticBankingService(self.bank, settings=settings) if self.bank is not None else None
         self.computation = ComputationService(self.semantic) if self.semantic is not None else None

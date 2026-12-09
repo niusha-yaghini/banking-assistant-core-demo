@@ -25,8 +25,10 @@ class V3Settings(BaseModel):
     financial_workflows_enabled: bool = False
     workflow_first_enabled: bool = False
     capture: bool = False
-    intelligence_provider: Literal["ollama", "mock"] = "ollama"
+    intelligence_provider: Literal["ollama", "vllm", "mock"] = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
+    vllm_url: str | None = None
+    vllm_api_key: SecretStr | None = None
     database_url: SecretStr | None = None
     redis_url: SecretStr | None = None
     redis_namespace: str = Field(default="niusha:v3", pattern=r"^niusha:v3(?::[A-Za-z0-9_-]+)?$")
@@ -55,7 +57,7 @@ class V3Settings(BaseModel):
     tool_catalog_mode: Literal["full", "hybrid"] = "full"
     observability_level: Literal["MINIMAL", "STANDARD", "DEBUG"] = "DEBUG"
 
-    @field_validator("database_url", "redis_url", mode="before")
+    @field_validator("database_url", "redis_url", "vllm_url", "vllm_api_key", mode="before")
     @classmethod
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
@@ -141,6 +143,17 @@ class V3Settings(BaseModel):
                 not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]*", self.model)
                 or re.search(r"(?i)(?:^|[.:-])cloud(?:$|[.:-])", self.model)):
             raise ValueError("Use an explicit locally installed Ollama model tag")
+        if self.intelligence_provider == "vllm":
+            if not self.vllm_url:
+                raise ValueError("vLLM requires an explicit private base URL")
+            url = urlsplit(self.vllm_url)
+            if (url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password
+                    or url.query or url.fragment or url.path not in {"", "/", "/v1", "/v1/"}
+                    or (url.port is not None and not 1 <= url.port <= 65535)):
+                raise ValueError("Invalid vLLM base URL")
+            host = ip_address(url.hostname)
+            if not (host.is_loopback or (isinstance(host, IPv4Address) and any(host in net for net in _PRIVATE_LAN_RANGES))):
+                raise ValueError("vLLM requires a literal loopback or approved private IP")
         if not self.model.strip():
             raise ValueError("Model name must not be blank")
         if self.max_output_tokens >= self.num_ctx:
