@@ -137,7 +137,7 @@ class SequenceRequest(Contract):
 def sequence_schema(_):
     s={'type':'string'}
     item={'type':'object','additionalProperties':False,'required':['kind'],'properties':{
-        'kind':{'enum':['TRANSFER','PAY_INSTALLMENT']},'source_alias':{'type':'string','description':'FROM account/card; copy literal name with prefix.'},'target_alias':{'type':'string','description':'TO account/card; copy literal name with prefix.'},
+        'kind':{'enum':['TRANSFER','PAY_INSTALLMENT']},'source_alias':{'type':'string','description':'FROM account/card; copy literal name with prefix.'},'target_alias':{'type':'string','description':'TO account/card/person; copy name.'},
         'amount':{'type':'integer'},'unit':{'enum':['IRR','TOMAN']},'scale':{'enum':['UNIT','THOUSAND','MILLION','BILLION']},
         'transfer_method':{'enum':['INTERNAL','CARD_TO_CARD','INTERBANK']},'amount_phrase':s,
         'source_from_previous':{'enum':['SOURCE','DESTINATION']},'loan_alias':s,
@@ -147,6 +147,12 @@ def sequence_schema(_):
 
 class BatchArguments(BatchPlan):
     kind: Literal['BATCH'] = 'BATCH'
+
+    @model_validator(mode='after')
+    def trusted_fields(self):
+        if any(m.plan.source_hint or m.plan.target_hint or m.plan.destination_reference for m in self.members or []):
+            raise ValueError('UI-only destination fields')
+        return self
 
 class PreparedProposal(Contract):
     # Only a marker, never a quote, operation ID or proof of execution.
@@ -163,6 +169,8 @@ def _compact_schema(schema):
     # The backend's strict Pydantic contracts remain authoritative. Omission
     # means unknown, not an invented value. Hide constant kind from the model.
     schema['properties'].pop('kind',None)
+    plan=schema.get('$defs',{}).get('Plan',{}).get('properties',{})
+    for key in ('source_hint','target_hint','destination_reference'): plan.pop(key,None)
     for key in list(schema['properties']):
         prop=schema['properties'][key]
         if 'anyOf' in prop:
@@ -173,7 +181,7 @@ def _compact_schema(schema):
         # scalar limits while retaining types and enum constraints.
         for attr in ('maxLength','minLength','maximum','minimum','default','title'):
             schema['properties'][key].pop(attr,None)
-    for key,description in (('source_alias','FROM account/card; copy named source.'),('target_alias','TO account/card; copy named destination.')):
+    for key,description in (('source_alias','FROM account/card.'),('target_alias','TO account/card/person.')):
         if key in schema['properties']: schema['properties'][key]['description']=description
     return schema
 
@@ -190,7 +198,7 @@ def capabilities():
         Capability('prepare_installment_funding','Cover first unpaid installment shortfall from named funding account, then pay from named payment account. Backend computes exact IRR; no amount/unit. Omit unknown method.',
         FundingRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=funding_schema,eager_schema=True),
-        Capability('prepare_sequence','2–5 ordered actions; extract all stated slots per step. Copy FROM/TO account/card names verbatim, not IDs. Preserve direction; no guessed unit/method. source_from_previous only if explicit. Separate confirmation.',
+        Capability('prepare_sequence','2–5 ordered actions; extract all stated slots per step. Copy FROM/TO names, not IDs; no guessed unit/method. source_from_previous only if explicit. Separate confirmation.',
         SequenceRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=sequence_schema,eager_schema=True),
         Capability('prepare_batch',

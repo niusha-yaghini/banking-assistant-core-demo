@@ -10,7 +10,7 @@ from secrets import token_hex, compare_digest
 from ..contracts import ConversationState, ExecutionEvent, FinancialBlock, Response, ResponseOrigin, Run, RunStatus, ExecutionOwner
 from ..storage.ports import NotFound, VersionConflict, StorageUnavailable
 from ..security.context import AccessDenied
-from ..banking.postgres import load_bank
+from ..banking.postgres import load_bank, current_fixture_version
 from ..banking.fixtures import make_snapshot
 from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
 from .domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
@@ -57,7 +57,10 @@ def parse_proposal(raw, *, allowed, context, run, observations=None):
                     found=found or any(item.operation_id==rev.operation_id and item.revision==rev.revision for item in DraftDirectory.model_validate(o.data).items)
             if not found: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
             return rev
-        return Proposal.model_validate(data).plan
+        plan=Proposal.model_validate(data).plan
+        members=[plan] if isinstance(plan,Plan) else [m.plan for m in plan.members or []]
+        if any(m.source_hint or m.target_hint or m.destination_reference for m in members): raise ValueError('UI-only destination fields')
+        return plan
     except (ValidationError,ValueError): raise ProviderError('INVALID_FINANCIAL_PROPOSAL') from None
 
 def now(): return datetime.now(timezone.utc)
@@ -241,10 +244,26 @@ class FinancialWorkflowService:
     def _revision(self,context,state,bank,row,changes):
         rev=row['revision']+1
         if rev>100: raise VersionConflict('REVISION_LIMIT')
+        changes=dict(changes)
+        if 'destination_reference' in changes: raise ValueError('Use structured destination input')
+        if 'destination_input' in changes:
+            from .recipient_resolution import destination_token
+            old=Plan.model_validate(row['plan'])
+            if old.kind!='TRANSFER' or not old.target_hint or old.destination_id or old.destination_account_id or old.destination_reference or set(changes)!={'destination_input'}:
+                raise ValueError('Destination input not expected')
+            changes={'destination_reference':destination_token(changes['destination_input'],old.transfer_method,context.customer_id)}
         values={**row['plan'],**changes}
         if values['kind']=='TRANSFER':
             if row['plan'].get('transfer_method') is not None and values.get('transfer_method') is None:
                 values['transfer_method']='UNSELECTED'
+            if changes.get('source_account_id'):
+                values['source_hint']=None
+            if changes.get('destination_id') or changes.get('destination_account_id'):
+                values.update(target_hint=None,destination_reference=None)
+            if 'target_hint' in changes and 'destination_reference' not in changes:
+                values['destination_reference']=None
+            if 'transfer_method' in changes and changes['transfer_method']!=row['plan'].get('transfer_method') and values.get('destination_reference'):
+                values['destination_reference']=None
             if 'source_account_id' in changes and 'source_card_id' not in changes:
                 values['source_card_id']=None
             if any(k in changes for k in ('destination_account_id','destination_id')) and 'destination_card_id' not in changes:
@@ -253,7 +272,7 @@ class FinancialWorkflowService:
         if payment:
             # Never let a revision silently break the dependency. Recompute the
             # amount under the locked bank snapshot, never reuse model arithmetic.
-            if any(k in changes and changes[k]!=row['plan'].get(k) for k in ('amount','unit','scale','destination_account_id','destination_id')):
+            if any(k in changes and changes[k]!=row['plan'].get(k) for k in ('amount','unit','scale','destination_account_id','destination_id','destination_reference','target_hint')):
                 raise VersionConflict('FUNDING_DEPENDENCY_CHANGED')
             candidate=Plan.model_validate(values)
             info,_=installment_funding.details(candidate,payment,bank,context.customer_id)
@@ -344,6 +363,8 @@ class FinancialWorkflowService:
             req=ground_transfer(plan,run.original_request)
             req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
             req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
+            from .recipient_resolution import unauthorized_source
+            req=unauthorized_source(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
             plan=resolve_transfer(req,bank,context.customer_id,require_method=True)
         elif isinstance(plan,Plan) and plan.kind=='TRANSFER':
             # Legacy structured proposals do not bypass the new slot gates.
@@ -357,6 +378,7 @@ class FinancialWorkflowService:
             plan=resolve_installment(plan,bank,context.customer_id,memory=state.memory)
         if isinstance(plan,DraftRevision):
             from psycopg.types.json import Jsonb
+            if 'destination_input' in plan.changes or 'destination_reference' in plan.changes: raise ValueError('Destination input requires UI')
             proposal=plan; row=await self._operation(conn,context,proposal.operation_id)
             if row['status'] not in PENDING or row['generation']!=bank['generation'] or row['revision']!=proposal.revision:
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
@@ -514,9 +536,9 @@ class FinancialWorkflowService:
         from psycopg.types.json import Jsonb
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context);self._check_state(state,expected_version)
-            today=now().date(); data=make_snapshot(context,today)
-            await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,as_of=%s,workflow_data='{}',generation=generation+1,bank_revision=0
-                WHERE customer_id=%s''',(Jsonb(data),today,context.customer_id))
+            today=now().date(); version=await current_fixture_version(conn); data=make_snapshot(context,today,version=version)
+            await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,as_of=%s,fixture_version=%s,workflow_data='{}',generation=generation+1,bank_revision=0
+                WHERE customer_id=%s''',(Jsonb(data),today,version,context.customer_id))
             await conn.execute('''UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,error_code='DATASET_RESET',updated_at=now()
                 WHERE customer_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')''',(context.customer_id,))
             state=await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')
@@ -534,6 +556,7 @@ def historical_summary(row):
     if installment_funding.payment_for(row.get('sequence_tail')) and row['status']!='AWAITING_CONFIRMATION':
         return 'عملیات اول از دو عملیات: تأمین کسری قسط. مبلغ از موجودی و مبلغ قسط محاسبه شده است؛ هنوز انتقال انجام نشده است.'
     if row['status']!='AWAITING_CONFIRMATION':
+        if row['plan'].get('source_hint'): return 'مبدأ در میان حساب‌ها یا کارت‌های در اختیار شما نیست؛ انتقال از حساب شخص دیگر مجاز نیست.'
         return f'ابتدا {label} را تکمیل می‌کنیم.' if row.get('sequence_tail') else f'برای تکمیل {label}، اطلاعات باقی‌مانده را مشخص کنید.'
     amount=f"{q['amount_rial']:,} ریال"; fee=f"{q['fee_rial']:,} ریال"
     source=f"از {q['source_label']} " if q['source_label'] else ''
@@ -565,6 +588,7 @@ def alias_key(value):
 def resolve_transfer(request,bank,customer_id,*,require_method=False):
     """Resolve a unique account/card reference; cards retain linked account identity."""
     from .transfer_slots import matching_aliases
+    from .recipient_resolution import recipient_matches
     rows=directory(bank['data'],bank['workflow_data'],customer_id)
     accounts=rows['accounts']; cards=[r for r in rows['cards'] if r['status']=='ACTIVE']
     def endpoints(alias, *, source):
@@ -572,11 +596,14 @@ def resolve_transfer(request,bank,customer_id,*,require_method=False):
         found=[{prefix+'_account_id':r['account_id']} for r in matching_aliases(accounts,alias)]
         found.extend({prefix+'_account_id':r['account_id'],prefix+'_card_id':r['card_id']} for r in matching_aliases(cards,alias))
         if not source:
-            found.extend({'destination_id':r['destination_id']} for r in matching_aliases(rows['destinations'],alias))
+            found.extend({'destination_id':r['destination_id']} for r in recipient_matches(rows['destinations'],alias))
         return found[0] if len(found)==1 else {}
+    src=endpoints(request.source_alias,source=True); dst=endpoints(request.target_alias,source=False)
     return Plan(kind='TRANSFER',amount=request.amount,unit=request.unit,scale=request.scale,
                 transfer_method=request.transfer_method or ('UNSELECTED' if require_method else None),
-                **endpoints(request.source_alias,source=True),**endpoints(request.target_alias,source=False))
+                source_hint=request.source_alias if not src else None,
+                target_hint=request.target_alias if not dst else None,
+                **src,**dst)
 
 
 def resolve_queued_step(entry, previous, bank, customer_id):

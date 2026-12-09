@@ -29,7 +29,7 @@ class AgentRuntime:
         self.computation = ComputationService(self.semantic) if self.semantic is not None else None
         from ..workflows.service import FinancialWorkflowService
         self.financial = FinancialWorkflowService(repository) if settings.financial_workflows_enabled and isinstance(self.bank,PostgresBankingReader) else None
-        self.capabilities = banking_registry(self.bank, service=self.semantic,computation=self.computation) if self.bank else initial_capabilities()
+        self.capabilities = banking_registry(self.bank, service=self.semantic,computation=self.computation,settings=settings) if self.bank else initial_capabilities()
         if self.financial is not None:
             self.capabilities=CapabilityRegistry([*self.capabilities.values(),self.financial.directory_capability()])
         self.slots = asyncio.Semaphore(settings.max_concurrent_inferences)

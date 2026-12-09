@@ -34,7 +34,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     workflow_names=frozenset()
     if settings.workflow_first_enabled:
         from ..workflows.informational import registry_entries, SPECS, PROMPT as WORKFLOW_PROMPT
-        entries,workflow_names=registry_entries(authorized)
+        entries,workflow_names=registry_entries(authorized,run.original_request)
         if workflow_names:
             extra=[replace(cap,eager_schema=False) for cap in extra]
     else:
@@ -56,6 +56,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
+    if 'installment_affordability' in discovery.selected: system_extra+=' For ability to pay a first unpaid installment use installment_affordability, not payment preparation.'
+    if 'compare_spending' in discovery.selected: system_extra+=' For monthly expenses/trends use compare_spending, not RATIO or per-category totals.'
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
@@ -180,7 +182,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     # in this run; the evicted wrapper stays
                     # authorized and can be explicitly rediscovered.
                     used={o.tool_name for o in executor.observations.values()}
-                    evictable=[name for name in ('aggregate_and_present','account_overview','query_and_present')
+                    evictable=[name for name in ('aggregate_and_present','account_overview','query_and_present','compare_spending','installment_affordability')
                                if name in exposed and name not in discovery.discovered and name not in used]
                     if not evictable:
                         await record('CONTEXT_BUDGET_REJECTED',{'phase':'AGENT_CONTINUATION','iteration':iteration,
@@ -212,7 +214,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v7-derived-transfer' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v8-analytical' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},

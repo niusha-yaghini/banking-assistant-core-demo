@@ -327,28 +327,32 @@ function renderResponseSnapshot(el, response){
           const ul=document.createElement('ol');ul.className='response-list';const shown=displayCollection(b.headers,b.rows);for(const [index,r] of shown.rows.entries())ul.append(textNode('li',(index+1).toLocaleString('fa-IR')+'. '+r.map((v,i)=>shown.headers[i]+': '+v).join('؛ ')));ul.style.listStyle='none';frag.append(ul);
         }
       }else if(b.type==='chart'){
+        frag.append(renderComparisonChart(b,table,textNode,svgNode,b.chart_type==='bar'&&b.x_label==='ماه'&&b.y_label==='مجموع برداشت‌ها (ریال)'));
+      }else throw new Error('Unsupported response block');
+    }
+  }catch(_){return false;}
+  el.append(frag);return true;
+}
+function renderComparisonChart(b,table,textNode,svgNode,separateTable=false){
         if(!['bar','line'].includes(b.chart_type)||!Array.isArray(b.points)||!b.points.length||b.points.length>100)throw new Error('Invalid chart');
         const points=b.points,rows=points.map(p=>[p.label,p.value]);
         const nums=points.map(p=>{if(typeof p.number!=='string'||! /^-?(?:0|[1-9][0-9]{0,18})(?:\.[0-9]{1,6})?$/.test(p.number))throw new Error('Invalid chart number');const n=Number(p.number);if(!Number.isFinite(n))throw new Error('Invalid chart number');return n;});
         const figure=document.createElement('figure');figure.className='response-chart';figure.append(textNode('figcaption',b.y_label+' — '+b.x_label));
         // Numeric conversion is ONLY for geometry. All displayed values are exact
         // backend-formatted strings; no sums, ratios or currency conversion in JS.
-        const w=Math.max(340,points.length*32+56),h=180,lo=Math.min(0,...nums),hi=Math.max(0,...nums),range=hi-lo||1;
-        const y=n=>14+(hi-n)/range*136,step=(w-48)/points.length,x=i=>24+step*(i+.5);
+        const w=Math.max(360,points.length*(points.length<=12?154:32)+48),h=208,lo=Math.min(0,...nums),hi=Math.max(0,...nums),range=hi-lo||1;
+        const y=n=>32+(hi-n)/range*142,step=(w-48)/points.length,x=i=>24+step*(i+.5);
         const scroll=document.createElement('div');scroll.className='response-chart-scroll';
         const svg=svgNode('svg',{viewBox:`0 0 ${w} ${h}`,width:w,height:h,role:'img','aria-label':b.y_label});
         svg.append(svgNode('line',{x1:20,x2:w-14,y1:y(0),y2:y(0),stroke:'currentColor','stroke-opacity':'.35'}));
         if(b.chart_type==='line')svg.append(svgNode('polyline',{points:nums.map((n,i)=>`${x(i)},${y(n)}`).join(' '),fill:'none',stroke:'#168579','stroke-width':2}));
         nums.forEach((n,i)=>{
-          const mark=b.chart_type==='bar'?svgNode('rect',{x:x(i)-Math.min(step*.32,18),y:Math.min(y(n),y(0)),width:Math.min(step*.64,36),height:Math.abs(y(n)-y(0)),fill:'#168579',rx:2}):svgNode('circle',{cx:x(i),cy:y(n),r:3,fill:'#168579'});
+          const mark=b.chart_type==='bar'?svgNode('rect',{x:x(i)-Math.min(step*.28,32),y:Math.min(y(n),y(0)),width:Math.min(step*.56,64),height:Math.abs(y(n)-y(0)),fill:'#168579',rx:2}):svgNode('circle',{cx:x(i),cy:y(n),r:3,fill:'#168579'});
           mark.append(svgNode('title',{},points[i].label+' — '+points[i].value));svg.append(mark);
-          if(i===0||i===nums.length-1||i%Math.max(1,Math.ceil(nums.length/6))===0)svg.append(svgNode('text',{x:x(i),y:171,'text-anchor':'middle','font-size':9,fill:'currentColor'},points[i].label.length>14?points[i].label.slice(0,13)+'…':points[i].label));
+          if(b.chart_type==='bar'&&points.length<=12)svg.append(svgNode('text',{x:x(i),y:Math.max(13,Math.min(y(n),y(0))-8),'text-anchor':'middle','font-size':11,fill:'currentColor'},points[i].value));
+          if(points.length<=12||i===0||i===nums.length-1||i%Math.max(1,Math.ceil(nums.length/6))===0)svg.append(svgNode('text',{x:x(i),y:195,'text-anchor':'middle','font-size':11,fill:'currentColor'},points[i].label.length>14?points[i].label.slice(0,13)+'…':points[i].label));
         });
-        scroll.append(svg);figure.append(scroll);if(b.chart_type==='line')figure.append(textNode('small','محور افقی ترتیب رکوردها را نشان می‌دهد، نه فاصله زمانی.'));figure.append(table([b.x_label,b.y_label],rows));frag.append(figure);
-      }else throw new Error('Unsupported response block');
-    }
-  }catch(_){return false;}
-  el.append(frag);return true;
+        scroll.append(svg);figure.append(scroll);if(b.chart_type==='line')figure.append(textNode('small','محور افقی ترتیب رکوردها را نشان می‌دهد، نه فاصله زمانی.'));if(!separateTable)figure.append(table([b.x_label,b.y_label],rows));return figure;
 }
 function renderMessages(items,prepend=false){
   const scroll=$('v3-history'),beforeHeight=scroll.scrollHeight,beforeTop=scroll.scrollTop;
@@ -672,7 +676,7 @@ function financialSummary(op){
     const dl=document.createElement('dl');dl.className='response-key-values';
     const pair=(key,v)=>{if(v!==null&&v!==undefined)dl.append(finText('dt',key),finText('dd',v));};
     const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
-    pair('مبدأ',q.source_label);pair('کارت مبدأ',q.source_card_label);pair('مقصد',q.target_label);pair('کارت مقصد',q.target_card_label);pair('روش انتقال',({INTERNAL:'انتقال داخلی',CARD_TO_CARD:'کارت به کارت'})[q.transfer_method]);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
+    pair('مبدأ',q.source_label);pair('کارت مبدأ',q.source_card_label);pair('مقصد',q.target_label);pair('کارت مقصد',q.target_card_label);pair('روش انتقال',({INTERNAL:'انتقال داخلی',CARD_TO_CARD:'کارت به کارت',INTERBANK:'انتقال بین بانکی'})[q.transfer_method]);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',SYNTHETIC_IBAN:'شبای نمونه',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
     if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
@@ -799,6 +803,16 @@ function renderFinancialDetail(op,demoCode=null){
     }
     if(step.input_kind==='amount'&&step.slot==='amount'){
       const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount,scale:null}});}));
+    }else if(step.input_kind==='destination'&&['CARD','ACCOUNT','IBAN'].includes(step.reference_kind)){
+      const label=finText('label',({CARD:'شماره کارت',ACCOUNT:'شماره حساب',IBAN:'شماره شبا'})[step.reference_kind]);
+      const input=document.createElement('input');input.type='text';input.autocomplete='off';input.dir='ltr';input.maxLength=34;
+      const demo=({CARD:'0000000000000123',ACCOUNT:'0000000123',IBAN:'IR000000000000000000000123'})[step.reference_kind];
+      input.placeholder=demo;label.append(input);choices.append(label,finText('small','فقط شناسه نمونه، مانند '+demo+'؛ شماره واقعی وارد نکنید.'),finButton('ثبت مقصد',()=>{
+        const v=input.value.trim().replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/[\s-]/g,'').toUpperCase();
+        const regex=({CARD:/^0000[0-9]{12}$/,ACCOUNT:/^0000[0-9]{6,14}$/,IBAN:/^IR00[0-9]{22}$/})[step.reference_kind];
+        if(!regex.test(v)||!/[1-9]/.test(v.slice(4))){input.setCustomValidity('شناسه نمونه معتبر نیست.');input.reportValidity();return;}
+        input.setCustomValidity('');void submitFinancial(op,'revise',{changes:{destination_input:v}});
+      }));input.addEventListener('input',()=>input.setCustomValidity(''));
     }else if(!step.options.length&&!step.recovery)choices.append(finText('p','گزینه مناسبی در دسترس نیست. اطلاعات جدید را در چت وارد کنید.'));
     if(step.can_stop===true){
       const stop=finButton(op.plan.kind==='PAY_INSTALLMENT'?'فعلاً پرداخت نکن':'فعلاً انتقال نده',()=>void submitFinancial(op,'cancel',{}));

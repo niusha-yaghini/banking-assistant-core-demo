@@ -19,8 +19,9 @@ def authorize(context):
         raise AccessDenied('ACCESS_DENIED')
 
 
-def make_snapshot(context, as_of):
+def make_snapshot(context, as_of, *, version=1):
     authorize(context)
+    if version not in (1,2): raise ValueError("Unknown fixture version")
     prefix=sha256(('m04:'+context.customer_id).encode()).hexdigest()[:16]
     def ref(kind,suffix): return f'{kind}-{prefix}-{suffix}'
     accounts=[{'account_id':ref('acct',suffix),'alias':alias,'balance_rial':balance,
@@ -44,6 +45,18 @@ def make_snapshot(context, as_of):
             installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+chr(97+i)),
                 'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
                 'status':'PAID' if paid else 'OVERDUE' if due<as_of else 'UNPAID'})
+    if version==2:
+        # New generation only: older customer snapshots remain valid and unchanged.
+        installments=[]
+        schedules=[(30,30,60,180,120,100,100,150,150,200,200),
+                   (70,70,100,350,400,500,500,550,600,700,900)]
+        for loan,amounts in zip(loans,schedules):
+            for i,millions in enumerate(amounts):
+                amount=millions*1_000_000; due=as_of+timedelta(days=(i-5)*30)
+                installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+f'v2{i}'),
+                    'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
+                    'status':'PAID' if i<3 else 'OVERDUE' if due<as_of else 'UNPAID'})
+            assert sum(r['amount_rial'] for r in installments if r['loan_id']==loan['loan_id'] and r['status']!='PAID')==loan['remaining_debt_rial']
     data={'customer':[{'name':'مشتری نمونه یک','synthetic':True}],'accounts':accounts,'cards':cards,
           'transactions':transactions,'loans':loans,'installments':installments}
     snapshot={}
@@ -78,11 +91,12 @@ def select_entity(context,snapshot,entity,*,account_id=None,loan_id=None):
 
 class MockBankingReader:
     """Explicit in-memory fixture for deterministic tests; not production fallback."""
-    def __init__(self,as_of=None):
+    def __init__(self,as_of=None, *, version=1):
         self.as_of=as_of or datetime.now(timezone.utc).date()
+        self.version=version
 
     async def snapshot(self,context):
-        return make_snapshot(context,self.as_of)
+        return make_snapshot(context,self.as_of,version=self.version)
 
     async def read(self,context,entity,*,account_id=None,loan_id=None):
         return select_entity(context,await self.snapshot(context),entity,account_id=account_id,loan_id=loan_id)

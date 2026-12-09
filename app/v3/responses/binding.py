@@ -146,7 +146,7 @@ def header(data, field):
 _LABELS = {'ACTIVE': 'فعال', 'PAID': 'پرداخت‌شده', 'OVERDUE': 'معوق',
            'UNPAID': 'پرداخت‌نشده', 'CREDIT': 'واریز', 'DEBIT': 'برداشت',
            'SALARY':'حقوق','DEPOSIT':'سپرده‌گذاری','TRANSFER':'انتقال','PURCHASE':'خرید','BILL':'قبض',
-           'SYNTHETIC_ACCOUNT':'حساب آزمایشی','SYNTHETIC_CARD':'کارت آزمایشی'}
+           'SYNTHETIC_ACCOUNT':'حساب آزمایشی','SYNTHETIC_CARD':'کارت آزمایشی','SYNTHETIC_IBAN':'شبای آزمایشی'}
 _FA_DIGITS = str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹')
 _CURRENCY = re.compile(r'(?<!\w)(?:ریال|تومان|تومن|IRR|IRT)(?!\w)', re.I)
 _INTERNAL_ID = re.compile(r'\b(?:acct|loan|card|txn|inst|recipient|destination|method|policy|payment)-[0-9a-f]{16}-', re.I)

@@ -12,7 +12,7 @@ Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
 PROMPT = ('\nWORKFLOW-FIRST ROUTING: account_overview for all account balances or total; query_and_present for list/filter/sort/chart/top N; count_and_present for AND counts; aggregate_and_present for calculations (flat entity/filter/operation/field). '
     'Final ends run; continue/discover for unmet goals. Discover execute_read_plan for compound reads. '
-    'Backend renders; no terminal reads for financial actions. Social: answer directly. Charts: label then numeric field. '
+    'Backend renders; no terminal reads for financial actions. Charts: label then numeric field. '
     'period={kind:LAST_N,amount:3,unit:MONTH} or {kind:JALALI_MONTH,month:8}; use requested values, omit unknown year. Never guess dates. Exact fields/enums. Filter value can be scalar, list or typed observation_id/path ref.')
 
 # Compact, backend-derived field map avoids discovery for common read requests.
@@ -165,12 +165,16 @@ def account_overview(cap):
         eager_schema=True,node_type='WORKFLOW',fingerprint_adapter=lambda _: {})
 
 
-def registry_entries(available):
+def registry_entries(available,request=""):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
     if not workflows:
         return list(available.values()), frozenset()
     if 'list_accounts' in available:
         workflows['account_overview']=account_overview(available['list_accounts'])
+    from .analytical import NAMES, preferred_schemas
+    preferred=preferred_schemas(request)
+    for name in NAMES:
+        if name in available: workflows[name]=replace(available[name],eager_schema=name in preferred)
     from .read_plan import capability
     plan=capability(workflows)
     if plan is not None:
@@ -178,7 +182,7 @@ def registry_entries(available):
         workflows[plan.name]=plan
     # First inference offers workflows, not competing primitive tools. Explicit
     # discovery is the escape hatch for genuinely unsupported/compound goals.
-    return [replace(cap,eager_schema=False) for cap in available.values()] + list(workflows.values()), frozenset(n for n in workflows if n!='execute_read_plan')
+    return [replace(cap,eager_schema=False) for cap in available.values() if cap.name not in workflows] + list(workflows.values()), frozenset(n for n in workflows if n!='execute_read_plan')
 
 
 def _default_fields(data, *, explicit=False, rial=False):
@@ -193,6 +197,9 @@ def _default_fields(data, *, explicit=False, rial=False):
 
 def render_terminal(call, observation, observations, context, run):
     """Construct a normal bound response; M09 independently checks all refs."""
+    from .analytical import SOURCE as ANALYTICAL_SOURCE, render as render_analytical
+    if call.capability.source==ANALYTICAL_SOURCE:
+        return render_analytical(call,observation,context,run)
     data=validated_observation(observation,context,run,expected_id=observation.observation_id)
     args=call.normalized; display=args['presentation']
     def ref(path): return ValueReference(observation_id=observation.observation_id,path=path)

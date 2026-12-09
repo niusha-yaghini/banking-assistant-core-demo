@@ -28,6 +28,9 @@ class Plan(Contract):
     transfer_method: Literal['UNSELECTED','INTERNAL','CARD_TO_CARD','INTERBANK'] | None = None
     source_card_id: Identifier | None = None
     destination_card_id: Identifier | None = None
+    source_hint: Alias | None = None
+    target_hint: Alias | None = None
+    destination_reference: Annotated[str, Field(strict=True,pattern=r'^MOCK-(CARD|ACCOUNT|IBAN)-[0-9a-f]{32}-[0-9]{2}$')] | None = None
     installment_id: Identifier | None = None
     loan_id: Identifier | None = None
     alias: Alias | None = None
@@ -36,7 +39,7 @@ class Plan(Contract):
     @model_validator(mode='after')
     def shape(self):
         allowed = {
-            'TRANSFER': {'source_account_id','destination_account_id','destination_id','amount','unit','scale','transfer_method','source_card_id','destination_card_id'},
+            'TRANSFER': {'source_account_id','destination_account_id','destination_id','amount','unit','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference'},
             'PAY_INSTALLMENT': {'source_account_id','installment_id','loan_id'},
             'REGISTER_DESTINATION': {'alias','destination_kind'},
         }[self.kind]
@@ -44,10 +47,14 @@ class Plan(Contract):
             raise ValueError('Unexpected operation parameter')
         if self.source_card_id and not self.source_account_id or self.destination_card_id and not self.destination_account_id:
             raise ValueError('Card must identify its linked account')
-        if self.destination_account_id and self.destination_id:
+        if sum(bool(x) for x in (self.destination_account_id,self.destination_id,self.destination_reference))>1:
             raise ValueError('Ambiguous destination')
         if self.alias is not None and (not safe_text(self.alias) or self.alias != self.alias.strip() or any(c in self.alias for c in '<>\r\n\t|')):
             raise ValueError('Invalid synthetic alias')
+        for hint in (self.source_hint,self.target_hint):
+            if hint is not None and (not safe_text(hint) or any(c in hint for c in '<>\r\n\t|')): raise ValueError('Invalid alias hint')
+        if self.source_hint and self.source_account_id: raise ValueError('Unresolved source')
+        if self.destination_reference and not self.target_hint: raise ValueError('Missing destination name')
         return self
 
     def missing(self):
@@ -56,12 +63,12 @@ class Plan(Contract):
                     'REGISTER_DESTINATION': ('alias','destination_kind')}[self.kind]
         missing = [k for k in required if getattr(self,k) is None]
         if self.kind == 'TRANSFER':
-            if self.transfer_method in ('UNSELECTED','INTERBANK') or (self.transfer_method is None and (self.source_card_id or self.destination_card_id)):
+            if self.transfer_method=='UNSELECTED' or (self.transfer_method=='INTERBANK' and not (self.target_hint or self.destination_id or self.destination_reference)) or (self.transfer_method is None and (self.source_card_id or self.destination_card_id)):
                 missing.append('transfer_method')
             if self.transfer_method=='CARD_TO_CARD':
                 if not self.source_card_id: missing.append('source_card_id')
-                if not self.destination_card_id and not self.destination_id: missing.append('destination_card_id')
-        if self.kind == 'TRANSFER' and not (self.destination_account_id or self.destination_id):
+                if not self.destination_card_id and not self.destination_id and not self.destination_reference: missing.append('destination_card_id')
+        if self.kind == 'TRANSFER' and not (self.destination_account_id or self.destination_id or self.destination_reference):
             missing.append('destination')
         return missing
 
@@ -143,7 +150,7 @@ class Prepare(Contract):
     expected_version: NonNegativeInt
     plan: FinancialPlan
 
-Changes = Annotated[dict[Literal['source_account_id','destination_account_id','destination_id','amount','unit','installment_id','loan_id','alias','destination_kind','members','funding','scale','transfer_method','source_card_id','destination_card_id'], StrictStr | StrictInt | list[BatchMember] | Funding | None], Field(max_length=10)]
+Changes = Annotated[dict[Literal['source_account_id','destination_account_id','destination_id','amount','unit','installment_id','loan_id','alias','destination_kind','members','funding','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference','destination_input'], StrictStr | StrictInt | list[BatchMember] | Funding | None], Field(max_length=10)]
 
 class Revision(Contract):
     client_event_id: Identifier
@@ -216,7 +223,7 @@ def persisted_plan(plan):
     value=plan.model_dump(mode='json')
     def prune(node):
         if isinstance(node,dict):
-            return {k:prune(v) for k,v in node.items() if not (k in ('loan_id','scale','transfer_method','source_card_id','destination_card_id') and v is None)}
+            return {k:prune(v) for k,v in node.items() if not (k in ('loan_id','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference') and v is None)}
         if isinstance(node,list): return [prune(v) for v in node]
         return node
     return prune(value)

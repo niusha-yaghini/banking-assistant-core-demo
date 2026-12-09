@@ -9,6 +9,11 @@ from .fixtures import authorize, make_snapshot, select_entity
 from .contracts import validate_result
 
 
+async def current_fixture_version(conn):
+    row=await (await conn.execute('SELECT 1 AS present FROM niusha_v3.schema_migrations WHERE version=7')).fetchone()
+    return 2 if row else 1
+
+
 async def load_bank(conn,context,*,lock=False):
     authorize(context)
     allowed=await (await conn.execute('''SELECT 1 FROM niusha_v3.conversations c
@@ -20,14 +25,14 @@ async def load_bank(conn,context,*,lock=False):
     row=await (await conn.execute(query,(context.customer_id,))).fetchone()
     if row is None:
         from psycopg.types.json import Jsonb
-        as_of=datetime.now(timezone.utc).date()
+        as_of=datetime.now(timezone.utc).date(); version=await current_fixture_version(conn)
         await conn.execute('''INSERT INTO niusha_v3.mock_bank_snapshots(customer_id,fixture_version,as_of,data)
-            VALUES (%s,1,%s,%s) ON CONFLICT(customer_id) DO NOTHING''',(context.customer_id,as_of,Jsonb(make_snapshot(context,as_of))))
+            VALUES (%s,%s,%s,%s) ON CONFLICT(customer_id) DO NOTHING''',(context.customer_id,version,as_of,Jsonb(make_snapshot(context,as_of,version=version))))
         row=await (await conn.execute(query,(context.customer_id,))).fetchone()
     authorize(context)
     try:
-        if not row or row['fixture_version']!=1: raise ValueError('Invalid fixture')
-        seed=make_snapshot(context,row['as_of'])
+        if not row or row['fixture_version'] not in (1,2): raise ValueError('Invalid fixture')
+        seed=make_snapshot(context,row['as_of'],version=row['fixture_version'])
         if row.get('bank_revision',0)==0:
             if row['data']!=seed or row.get('workflow_data',{}): raise ValueError('Invalid seed')
         else:

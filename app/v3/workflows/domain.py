@@ -53,6 +53,15 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     source=find(rows['accounts'],'account_id',plan.source_account_id)
     dest_account=find(rows['accounts'],'account_id',plan.destination_account_id)
     dest=find(rows['destinations'],'destination_id',plan.destination_id)
+    if plan.destination_reference:
+        from .recipient_resolution import token_destination, token_parts, KINDS
+        if KINDS.get(plan.transfer_method)!=token_parts(plan.destination_reference)[0]: raise Rejected('DESTINATION_METHOD_MISMATCH')
+        dest=token_destination(plan,customer_id)
+        saved=next((r for r in rows['destinations'] if r['destination_id']==dest['destination_id']),None)
+        if saved:
+            if saved['alias']!=plan.target_hint: raise Rejected('DESTINATION_ALIAS_EXISTS')
+            dest=saved
+        elif len(metadata.get('destinations',[]))>=MAX_DESTINATIONS: raise Rejected('DESTINATION_LIMIT')
     source_card=find(rows['cards'],'card_id',plan.source_card_id)
     target_card=find(rows['cards'],'card_id',plan.destination_card_id)
     for card,account in ((source_card,source),(target_card,dest_account)):
@@ -66,6 +75,10 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
         raise Rejected('INSTALLMENT_LOAN_MISMATCH')
     if plan.kind=='TRANSFER' and plan.transfer_method=='CARD_TO_CARD' and dest and dest['kind']!='SYNTHETIC_CARD':
         raise Rejected('CARD_DESTINATION_REQUIRED')
+    if plan.kind=='TRANSFER' and plan.transfer_method=='INTERBANK' and dest and dest['kind']!='SYNTHETIC_IBAN':
+        raise Rejected('DESTINATION_METHOD_MISMATCH')
+    if plan.kind=='TRANSFER' and plan.transfer_method=='INTERNAL' and dest and dest['kind']=='SYNTHETIC_IBAN':
+        raise Rejected('DESTINATION_METHOD_MISMATCH')
     missing=plan.missing()
     if missing: return {'missing':missing},'WAITING_INPUT'
     amount=0; label=None; target=None; loan=None
@@ -88,10 +101,11 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     if check_eligibility and source and source['balance_rial']<amount+fee: raise Rejected('INSUFFICIENT_FUNDS')
     if check_eligibility and dest_account and dest_account['balance_rial']+amount>10**15: raise Rejected('BALANCE_LIMIT')
     method_details={}
-    if plan.kind=='TRANSFER' and plan.transfer_method in ('INTERNAL','CARD_TO_CARD'):
+    if plan.kind=='TRANSFER' and plan.transfer_method in ('INTERNAL','CARD_TO_CARD','INTERBANK'):
         method_details={'transfer_method':plan.transfer_method}
         if source_card: method_details['source_card_label']=source_card['alias']
         if target_card: method_details['target_card_label']=target_card['alias']
+        if dest: method_details['target_card_label']=dest['masked_reference']
     return {**method_details,'missing':[], 'kind':plan.kind, 'source_label':source['alias'] if source else None,
             'target_label':label,'target_type':target,'amount_rial':amount,'fee_rial':fee,
             'total_debit_rial':amount+fee,'policy_version':POLICY_VERSION,
@@ -116,6 +130,11 @@ def apply(plan, approved_quote, snapshot, metadata, customer_id, operation_id, t
         meta.setdefault('destinations',[]).append({'destination_id':destination_id,'recipient_id':recipient_id,
             'alias':plan.alias,'kind':plan.destination_kind,'masked_reference':'SYN-****-00'})
     else:
+        if plan.kind=='TRANSFER' and plan.destination_reference:
+            from .recipient_resolution import token_destination
+            dest=token_destination(plan,customer_id)
+            registered=meta.setdefault('destinations',[])
+            if not any(r['destination_id']==dest['destination_id'] for r in registered): registered.append(dest)
         accounts=data['accounts']['items']; source=find(accounts,'account_id',plan.source_account_id)
         def balance(row,delta):
             row['balance_rial']+=delta; row['balance_toman']=row['balance_rial']//10

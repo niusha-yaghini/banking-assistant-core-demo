@@ -14,6 +14,7 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     missing = set(plan.missing())
     if error=='INSUFFICIENT_FUNDS': missing.add('source_account_id')
     if error=='CARD_DESTINATION_REQUIRED': missing.add('destination_card_id')
+    if error=='DESTINATION_METHOD_MISMATCH': missing.add('transfer_method')
     if plan.kind=='PAY_INSTALLMENT' and error in ('INSTALLMENT_ALREADY_PAID','INSTALLMENT_EXCEEDS_DEBT','INVALID_AMOUNT_OR_UNIT'):
         missing.add('installment_id')
     if plan.kind=='TRANSFER' and error=='INVALID_AMOUNT_OR_UNIT': missing.add('amount')
@@ -77,16 +78,34 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
                 reason=(f"{loan['alias']}، سررسید {jalali_display(inst['due_date'])}، مبلغ {money(inst['amount_rial'])}. "
                         + ('این قسط در حال حاضر قابل پرداخت نیست.' if error in ('INSTALLMENT_EXCEEDS_DEBT','INVALID_AMOUNT_OR_UNIT') else 'هیچ حساب فعالی امکان پرداخت این قسط را ندارد.'))
                 return recover_installment(inst,reason)
-    if 'unit' in missing:
+    if plan.kind=='TRANSFER' and plan.source_hint:
+        return step('source_account_id','مبدأ گفته‌شده در اختیار شما نیست. فقط از حساب یا کارت خودتان می‌توانید پول منتقل کنید. اگر قصد تغییر مبدأ را دارید، یکی از حساب‌های خود را انتخاب کنید.',
+            ({'label':a['alias'],'changes':{'source_account_id':a['account_id'],'source_card_id':None,'source_hint':None}} for a in rows['accounts'] if a['status']=='ACTIVE' and a['account_id']!=plan.destination_account_id),recovery=True,can_stop=True)
+    if 'unit' in missing and plan.amount is not None:
         return step('unit', 'منظورتان ریال است یا تومان؟', (
             {'label':'تومان','changes':{'unit':'TOMAN'}}, {'label':'ریال','changes':{'unit':'IRR'}}))
     if 'amount' in missing:
         return step('amount', 'چه مبلغی منتقل کنم؟', input_kind='amount')
+    if plan.kind=='TRANSFER' and plan.target_hint and not (plan.destination_id or plan.destination_account_id or plan.destination_reference):
+        from .recipient_resolution import recipient_matches, KINDS
+        matches=recipient_matches(rows['destinations'],plan.target_hint)
+        if matches:
+            return step('destination',f'منظورتان از «{plan.target_hint}» کدام گیرنده است؟',
+                ({'label':r['alias']+' — '+r['masked_reference'],'changes':{'destination_id':r['destination_id'],'destination_account_id':None,'destination_card_id':None,'target_hint':None}} for r in matches),can_stop=True)
     if 'transfer_method' in missing:
+        dest=next((r for r in rows['destinations'] if r['destination_id']==plan.destination_id),None)
+        if dest and dest['kind']=='SYNTHETIC_IBAN':
+            return step('transfer_method','با کدام روش مبلغ را منتقل کنم؟',({'label':'انتقال بین بانکی','changes':{'transfer_method':'INTERBANK'}},))
         return step('transfer_method','با کدام روش مبلغ را منتقل کنم؟', (
             {'label':'انتقال داخلی (حساب به حساب)','changes':{'transfer_method':'INTERNAL'}},
-            {'label':'کارت به کارت','changes':{'transfer_method':'CARD_TO_CARD'}},
-            {'label':'انتقال بین بانکی (در دسترس نیست)','changes':{'transfer_method':'INTERBANK'},'disabled':True}))
+            {'label':'کارت به کارت','changes':{'transfer_method':'CARD_TO_CARD'},'disabled':bool(dest and dest['kind']!='SYNTHETIC_CARD')},
+            {'label':'انتقال بین بانکی' if plan.target_hint else 'انتقال بین بانکی (در دسترس نیست)','changes':{'transfer_method':'INTERBANK'},'disabled':not bool(plan.target_hint)}))
+    if plan.kind=='TRANSFER' and plan.target_hint and not (plan.destination_id or plan.destination_account_id or plan.destination_reference):
+        from .recipient_resolution import KINDS
+        kind=KINDS.get(plan.transfer_method)
+        if kind:
+            label={'CARD':'شماره کارت','ACCOUNT':'شماره حساب','IBAN':'شماره شبا'}[kind]
+            return step('destination',f'گیرنده «{plan.target_hint}» در فهرست نیست. {label} مقصد را وارد کنید.',input_kind='destination',reference_kind=kind,can_stop=True)
     if plan.kind=='TRANSFER' and plan.transfer_method=='CARD_TO_CARD':
         if 'source_card_id' in missing:
             return step('source_card_id','کدام کارت مبدأ؟', ({'label':r['alias']+' — '+r['masked_reference'], 'changes':{'source_card_id':r['card_id'],'source_account_id':r['account_id']}} for r in rows['cards'] if r['status']=='ACTIVE' and (not plan.source_account_id or r['account_id']==plan.source_account_id) and r['account_id']!=plan.destination_account_id))
@@ -148,8 +167,8 @@ def transfer_context(row, bank, customer_id):
         loan=next((r for r in rows['loans'] if r['loan_id']==(inst['loan_id'] if inst else p.loan_id)),None)
         return {'kind':p.kind,'source_alias':account.get(p.source_account_id),'loan_alias':loan['alias'] if loan else None,
                 'due_date':inst['due_date'] if inst else None,'missing':p.missing()}
-    return {'kind':'TRANSFER','source_alias':cards.get(p.source_card_id) or account.get(p.source_account_id),
-            'target_alias':cards.get(p.destination_card_id) or account.get(p.destination_account_id) or destinations.get(p.destination_id),
+    return {'kind':'TRANSFER','source_alias':cards.get(p.source_card_id) or account.get(p.source_account_id) or p.source_hint,
+            'target_alias':cards.get(p.destination_card_id) or account.get(p.destination_account_id) or destinations.get(p.destination_id) or p.target_hint,
             'amount':p.amount,'unit':p.unit,'scale':p.scale,'transfer_method':p.transfer_method,'missing':p.missing()}
 
 
@@ -163,8 +182,10 @@ def transfer_changes(request, bank, customer_id):
     if request.source_alias is not None:
         changes['source_account_id']=resolved.source_account_id
         changes['source_card_id']=resolved.source_card_id
+        if resolved.source_hint: changes['source_hint']=resolved.source_hint
     if request.target_alias is not None:
         changes.update(destination_account_id=resolved.destination_account_id,destination_id=resolved.destination_id,destination_card_id=resolved.destination_card_id)
+        if resolved.target_hint: changes['target_hint']=resolved.target_hint
     if request.amount is not None:
         changes['amount']=request.amount; changes['scale']=request.scale
     for k in ('unit','transfer_method'):

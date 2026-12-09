@@ -123,7 +123,7 @@ CATALOG = MappingProxyType({
     'destinations': entity('Synthetic saved destinations; read-only query', 'destination_id', {
         'destination_id': id_field('مقصد','destinations'), 'recipient_id': id_field('گیرنده','recipients'),
         'alias': ALIAS, 'masked_reference': MASK,
-        'kind': enum('نوع','Mock destination kind; not an actual bank identifier','SYNTHETIC_ACCOUNT','SYNTHETIC_CARD')},
+        'kind': enum('نوع','Mock destination kind; not an actual bank identifier','SYNTHETIC_ACCOUNT','SYNTHETIC_CARD','SYNTHETIC_IBAN')},
         {'recipient': Relation('recipients','recipient_id','recipient_id')}),
     'transfer_methods': entity('Synthetic method catalog; separate trusted execution', 'method_id', {
         'method_id': id_field('روش','transfer_methods'), 'alias': ALIAS,
