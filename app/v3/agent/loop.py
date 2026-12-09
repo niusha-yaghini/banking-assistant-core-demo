@@ -18,7 +18,7 @@ from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
 from .registry import CapabilityRegistry, banking_registry
 from .executor import ReadExecutor
-from .tool_validation import repair_feedback
+from .tool_validation import repair_feedback, CallEnvelopeError
 from .graph import ExecutionTrace
 
 
@@ -56,7 +56,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
-    if 'installment_affordability' in discovery.selected: system_extra+=' For ability to pay a first unpaid installment use installment_affordability, not payment preparation.'
+    if 'installment_affordability' in discovery.selected: system_extra+=' For installment affordability use installment_affordability: preserve loan/account, selector and individual vs collective scope; read only.'
     if 'compare_spending' in discovery.selected: system_extra+=' For expense/inflow totals or trends use compare_spending (DEBIT/CREDIT); omit scope unless explicit. Backend asks account.'
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
@@ -117,7 +117,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     await trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_request','status':'SUCCESS','parents':[]})
     dependencies=['request']; data_parents=[]; count=0; optional_history=len(messages)-2
     max_iterations=min(settings.max_iterations,run.budget.max_iterations)
-    tool_repair_used=False; pending_repair=None; pending_feedback=''; schema_recovery=False
+    tool_repair_used=False; tool_repairs=0; max_repairs=2 if workflow_names else 1; pending_repair=None; pending_feedback=''; schema_recovery=False
     repair_targets=frozenset()
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
@@ -213,14 +213,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
                 optional_history=current_index-1
         inference=f'inference-{iteration}'
-        repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':1, 'repair_of':pending_repair} if pending_repair else {}
+        repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':tool_repairs, 'repair_of':pending_repair} if pending_repair else {}
         if response_replan:
             repair_metadata={'phase':'WORKFLOW_RESPONSE_RECOVERY','repair_attempt':1}
         if schema_recovery:
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v11-context-card-details' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v12-generalized-recovery' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -324,13 +324,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             try:
                 function=call.get('function') if isinstance(call,dict) else None
                 if not isinstance(function,dict) or not isinstance(function.get('name'),str):
-                    raise ProviderError('INVALID_TOOL_CALL')
+                    raise CallEnvelopeError('MALFORMED_FUNCTION')
                 capability=catalog.get(function['name'])
-                if capability is None or (function['name']==DISCOVERY_NAME and DISCOVERY_NAME not in exposed): raise ProviderError('INVALID_TOOL_CALL')
+                if capability is None or (function['name']==DISCOVERY_NAME and DISCOVERY_NAME not in exposed): raise CallEnvelopeError('UNAVAILABLE_CAPABILITY')
                 name=capability.name
                 capability.authorize(context,run.scope)
                 if name in ('propose_task_change','propose_memory_note') and (len(reply.calls)!=1 or memory is None or memory.proposal is not None or memory.note_proposal):
-                    raise ProviderError('INVALID_TOOL_CALL')
+                    raise CallEnvelopeError('MEMORY_PROPOSAL_CONFLICT')
                 try:
                     item=executor.validate(capability,function.get('arguments'))
                 except ProviderError as exc:
@@ -338,7 +338,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     repeated.append(name)
                     continue
                 if (name in workflow_names and item.normalized['completion']=='final' or capability.source in (financial_routing.SOURCE,read_plan.SOURCE)) and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
-                    raise ProviderError('INVALID_TOOL_CALL')
+                    raise CallEnvelopeError('TERMINAL_REQUIRES_SOLE_CALL' if len(reply.calls)!=1 else 'STAGED_MEMORY_PROPOSAL')
                 if capability.source==read_plan.SOURCE and count+1+len(item.arguments.steps)>min(settings.max_tool_calls,run.budget.max_tool_calls):
                     raise ProviderError('TOOL_BUDGET')
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
@@ -351,7 +351,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             except (ProviderError,AccessDenied) as exc:
                 code=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
                 details=getattr(exc,'details',{'stage':'CALL_ENVELOPE','issues':[]})
-                retry=(code=='INVALID_TOOL_CALL' and name!='unrecognized_capability' and not tool_repair_used
+                retry=(code=='INVALID_TOOL_CALL' and name!='unrecognized_capability' and not tool_repair_used and tool_repairs<max_repairs
                        and iteration<max_iterations and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
                        and callable(getattr(provider,'repair_tools',None)))
                 node=uuid4().hex
@@ -364,19 +364,24 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if not retry:
                     raise ProviderError(code) from None
                 rejected=node
-                tool_repair_used=True
+                tool_repair_used=True; tool_repairs+=1
                 count+=len(reply.calls)  # rejected proposals consume budget too
                 pending_feedback='\n'+repair_feedback(name,details)
                 if workflow_names and settings.tool_catalog_mode=='hybrid':
                     original_names={c.get('function',{}).get('name') for c in reply.calls
                         if isinstance(c,dict) and isinstance(c.get('function'),dict) and isinstance(c['function'].get('name'),str)}
                     if original_names and original_names<=exposed:
+                        # A structural batch rejection can change the plan, using
+                        # originally advertised tools or explicit discovery. No
+                        # hidden capability is executed by the repair itself.
+                        if details.get('stage')=='CALL_ENVELOPE':
+                            original_names.update(exposed & {DISCOVERY_NAME,'execute_read_plan'})
                         repair_targets=frozenset(original_names)
-                        pending_feedback+=' Repair only the original advertised batch; no other calls ran.'
+                        pending_feedback+=' Replan using advertised schemas; no rejected calls ran.'
                         if 'aggregate_and_present' in repair_targets and 'query_and_present' not in repair_targets:
                             from ..workflows.informational import field_hint
                             pending_feedback+=field_hint()
-                dependencies=[inference]; data_parents=[]; pending_repair=node
+                dependencies=list(dict.fromkeys([inference,*data_parents])); pending_repair=node
                 break
         if rejected:
             continue
@@ -432,6 +437,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         reused=sum(obs.observation_id in prior_ids for obs,_ in results)
         reuse_count+=reused; previous_batch_reused=bool(reused)
         discovery.accept(results)
+        # Only actual new, validated banking evidence opens a new repair stage.
+        # Reused reads or schema discovery alone cannot replenish the allowance.
+        if workflow_names and any(obs.observation_id not in prior_ids and obs.source in BANK_DATA_SOURCES for obs,_ in results):
+            tool_repair_used=False
         if len(validated)==1 and validated[0].capability.source==read_plan.SOURCE:
             plan=validated[0].arguments
             rendered=await read_plan.execute_plan(plan,executor,catalog,inference,context,run)

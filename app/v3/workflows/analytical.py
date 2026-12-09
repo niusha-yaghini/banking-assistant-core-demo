@@ -34,8 +34,30 @@ def preferred_schemas(request):
     return result
 
 class AffordabilityArguments(Contract):
-    loan_alias: Alias
+    loan_alias: Alias | None = None
+    account_alias: Alias | None = None
+    selector: Literal['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE'] = 'FIRST_UNPAID'
+    evaluation: Literal['COLLECTIVE','INDIVIDUAL'] = 'COLLECTIVE'
+    due_date: str | None = None
     completion: Literal['final'] = 'final'
+
+    @model_validator(mode='after')
+    def date_selector(self):
+        if (self.selector=='EXACT_DUE_DATE') != (self.due_date is not None):
+            raise ValueError('EXACT_DUE_DATE requires due_date; other selectors forbid it')
+        if self.due_date is not None and date.fromisoformat(self.due_date).isoformat()!=self.due_date:
+            raise ValueError('Invalid ISO due date')
+        return self
+
+class ScopedAffordabilityArguments(AffordabilityArguments):
+    # Injected only by the backend reference adapter after validating the public
+    # arguments. Not a model parameter or a traced argument.
+    request_text: str
+
+
+def affordability_scope(proposed, observations, context, run, parents):
+    return {**proposed,'request_text':run.original_request}
+
 
 class Month(Contract):
     month: Annotated[int, Field(strict=True, ge=1, le=12)]
@@ -65,6 +87,15 @@ class AffordabilityRow(Contract):
     balance_rial: NonNegativeInt
     shortfall_rial: NonNegativeInt
     payable: bool
+    individually_payable: NonNegativeInt = 0
+    total_debit_rial: NonNegativeInt | None = None
+
+class InstallmentAffordabilityRow(Contract):
+    loan_alias: str
+    due_date: str
+    amount_rial: NonNegativeInt
+    status: Literal['UNPAID','OVERDUE']
+    eligible_accounts: list[str] = Field(default_factory=list,max_length=100)
 
 class SpendingRow(Contract):
     label: str
@@ -78,12 +109,15 @@ class SpendingRow(Contract):
 
 class AnalyticalResult(Contract):
     source: Literal['analytical-workflow-v1'] = SOURCE
-    status: Literal['SUCCESS','NO_MATCH','AMBIGUOUS','NO_UNPAID','CHOOSE_ACCOUNT'] = 'SUCCESS'
+    status: Literal['SUCCESS','NO_MATCH','AMBIGUOUS','NO_UNPAID','CHOOSE_ACCOUNT','ACCOUNT_NOT_FOUND','ACCOUNT_AMBIGUOUS','ACCOUNT_INACTIVE','LOAN_SCOPE_MISMATCH','ACCOUNT_SCOPE_MISMATCH'] = 'SUCCESS'
     kind: Literal['affordability','spending']
     as_of: str
     loan_alias: str | None = None
     due_date: str | None = None
     installment_rial: NonNegativeInt | None = None
+    selector: Literal['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE'] = 'FIRST_UNPAID'
+    evaluation: Literal['COLLECTIVE','INDIVIDUAL'] = 'COLLECTIVE'
+    installments: list[InstallmentAffordabilityRow] = Field(default_factory=list,max_length=100)
     accounts: list[AffordabilityRow] = Field(default_factory=list,max_length=100)
     months: list[SpendingRow] = Field(default_factory=list,max_length=12)
     direction: Literal['DEBIT','CREDIT'] = 'DEBIT'
@@ -100,26 +134,107 @@ async def snapshot(reader,context):
     day,rows=semantic_view(data,context.customer_id,metadata=meta)
     return data,meta,day,rows
 
+def _loan_matches(loans, alias):
+    # Resolve a model-extracted label, not a natural-language intent. A bank/loan
+    # prefix is a presentation variant; ambiguity always fails closed.
+    from .service import alias_key
+    exact=matching_aliases(loans,alias)
+    if exact: return exact
+    def stem(value):
+        key=alias_key(value)
+        for prefix in ('وام ','بانک '):
+            if key.startswith(prefix): return key[len(prefix):]
+        return key
+    return [r for r in loans if matching_aliases([{'alias':stem(r['alias'])}],stem(alias))]
+
+def _explicit_aliases(rows, request, *, loan=False):
+    """Exact known aliases in the current request, not an intent classifier.
+
+    This is only used after the model chooses affordability; it does not
+    select a workflow, infer a selector or guess an amount. Match full aliases
+    (including possessive variants) and the canonical bank/loan prefix variant.
+    """
+    import re
+    from .service import alias_key
+    from .transfer_slots import alias_variants
+    text=alias_key(request)
+    def mentioned(row):
+        label=alias_key(row['alias'])
+        variants=alias_variants(label)
+        if loan and label.startswith('وام '):
+            variants|=alias_variants('بانک '+label[4:])
+        return any(re.search(r'(?<!\w)'+re.escape(v)+r'(?!\w)',text) for v in variants)
+    return [r for r in rows if mentioned(r)]
+
+
 async def affordability(reader,context,args):
     data,meta,day,rows=await snapshot(reader,context)
-    base=dict(kind='affordability',as_of=day.isoformat())
-    matches=matching_aliases(rows['loans'],args.loan_alias)
-    if len(matches)!=1: return AnalyticalResult(**base,status='AMBIGUOUS' if matches else 'NO_MATCH')
-    loan=matches[0]; base['loan_alias']=loan['alias']
-    candidates=sorted((i for i in rows['installments'] if i['loan_id']==loan['loan_id'] and i['status'] in ('UNPAID','OVERDUE')),key=lambda i:i['due_date'])
+    base=dict(kind='affordability',as_of=day.isoformat(),selector=args.selector,evaluation=args.evaluation)
+    loans=rows['loans']
+    request=getattr(args,'request_text','')
+    # Exact explicit scope is a trusted constraint on the model's slots. If a
+    # named alias is dropped or replaced, never silently widen to all records.
+    # Multiple explicit aliases are not guessed or reduced to a single one.
+    named_loans=_explicit_aliases(loans,request,loan=True) if request else []
+    named_accounts=_explicit_aliases(rows['accounts'],request) if request else []
+    if len(named_loans)>1: return AnalyticalResult(**base,status='AMBIGUOUS')
+    if len(named_accounts)>1: return AnalyticalResult(**base,status='ACCOUNT_AMBIGUOUS')
+    if named_loans:
+        if args.loan_alias is not None and _loan_matches(loans,args.loan_alias)!=named_loans:
+            return AnalyticalResult(**base,status='LOAN_SCOPE_MISMATCH')
+        args=args.model_copy(update={'loan_alias':named_loans[0]['alias']})
+    if named_accounts:
+        if args.account_alias is not None and matching_aliases(rows['accounts'],args.account_alias)!=named_accounts:
+            return AnalyticalResult(**base,status='ACCOUNT_SCOPE_MISMATCH')
+        args=args.model_copy(update={'account_alias':named_accounts[0]['alias']})
+    if args.loan_alias is not None:
+        loans=_loan_matches(loans,args.loan_alias)
+        if len(loans)!=1: return AnalyticalResult(**base,status='AMBIGUOUS' if loans else 'NO_MATCH')
+    elif args.selector in ('FIRST_UNPAID','EXACT_DUE_DATE') and len(loans)!=1:
+        return AnalyticalResult(**base,status='AMBIGUOUS' if loans else 'NO_MATCH')
+    base['loan_alias']=loans[0]['alias'] if len(loans)==1 else 'همه وام‌ها'
+    loan_by_id={l['loan_id']:l for l in loans}
+    candidates=sorted((i for i in rows['installments'] if i['loan_id'] in loan_by_id and i['status'] in ('UNPAID','OVERDUE')
+        and (args.selector!='OVERDUE' or i['status']=='OVERDUE')
+        and (args.selector!='EXACT_DUE_DATE' or i['due_date']==args.due_date)),key=lambda i:(i['due_date'],i['installment_id']))
+    if args.selector in ('FIRST_UNPAID','EXACT_DUE_DATE'):
+        if len(candidates)>1 and candidates[0]['due_date']==candidates[1]['due_date']: return AnalyticalResult(**base,status='AMBIGUOUS')
+        candidates=candidates[:1]
     if not candidates: return AnalyticalResult(**base,status='NO_UNPAID')
-    if len(candidates)>1 and candidates[0]['due_date']==candidates[1]['due_date']: return AnalyticalResult(**base,status='AMBIGUOUS')
-    inst=candidates[0]; amount=inst['amount_rial']; accounts=[]
+    if len(candidates)>100: raise ProviderError('INVALID_RESPONSE_BINDING')
+    accounts=rows['accounts']
+    if args.account_alias is not None:
+        accounts=matching_aliases(accounts,args.account_alias)
+        if len(accounts)!=1: return AnalyticalResult(**base,status='ACCOUNT_AMBIGUOUS' if accounts else 'ACCOUNT_NOT_FOUND')
+        if accounts[0]['status']!='ACTIVE': return AnalyticalResult(**base,status='ACCOUNT_INACTIVE',account_label=accounts[0]['alias'])
+        base['account_label']=accounts[0]['alias']
+    accounts=[a for a in accounts if a['status']=='ACTIVE']
     available={r['account_id']:r['available_balance_rial'] for r in rows['balances']}
-    for a in rows['accounts']:
-        if a['status']!='ACTIVE': continue
-        balance=available[a['account_id']]; payable=False
-        try:
-            _,status=quote(Plan(kind='PAY_INSTALLMENT',source_account_id=a['account_id'],loan_id=loan['loan_id'],installment_id=inst['installment_id']),data,meta,context.customer_id)
-            payable=status=='AWAITING_CONFIRMATION' and balance>=amount
-        except Rejected: pass
-        accounts.append(AffordabilityRow(alias=a['alias'],balance_rial=balance,shortfall_rial=max(0,amount-balance),payable=payable))
-    return AnalyticalResult(**base,due_date=inst['due_date'],installment_rial=amount,accounts=accounts)
+    total=sum(i['amount_rial'] for i in candidates)
+    # Verify each installment against the existing authoritative policy. Check
+    # cumulative debt and available funds separately; never simulate a debit.
+    debt_totals={key:sum(i['amount_rial'] for i in candidates if i['loan_id']==key) for key in loan_by_id}
+    debt_ok=all(amount<=loan_by_id[key]['remaining_debt_rial'] for key,amount in debt_totals.items())
+    eligible={i['installment_id']:[] for i in candidates}; results=[]
+    for a in accounts:
+        balance=available[a['account_id']]; debits=0; policy_ok=True; individually=0
+        for i in candidates:
+            plan=Plan(kind='PAY_INSTALLMENT',source_account_id=a['account_id'],loan_id=i['loan_id'],installment_id=i['installment_id'])
+            try:
+                q,status=quote(plan,data,meta,context.customer_id,check_eligibility=False)
+                if status!='AWAITING_CONFIRMATION': raise Rejected('INCOMPLETE')
+                debit=q['total_debit_rial']; debits+=debit
+                if i['amount_rial']>loan_by_id[i['loan_id']]['remaining_debt_rial']: policy_ok=False
+                elif balance>=debit and a['balance_rial']>=debit:
+                    eligible[i['installment_id']].append(a['alias']); individually+=1
+            except Rejected:
+                policy_ok=False
+        required=debits if policy_ok else None
+        results.append(AffordabilityRow(alias=a['alias'],balance_rial=balance,shortfall_rial=max(0,(required if required is not None else total)-balance),
+            payable=policy_ok and debt_ok and balance>=debits and a['balance_rial']>=debits,individually_payable=individually,total_debit_rial=required))
+    details=[InstallmentAffordabilityRow(loan_alias=loan_by_id[i['loan_id']]['alias'],due_date=i['due_date'],amount_rial=i['amount_rial'],
+        status=i['status'],eligible_accounts=eligible[i['installment_id']]) for i in candidates]
+    return AnalyticalResult(**base,due_date=candidates[0]['due_date'] if len(candidates)==1 else None,installment_rial=total,accounts=results,installments=details)
 
 def spending_from_rows(day,rows,args,window_months):
     base=dict(kind='spending',as_of=day.isoformat(),direction=args.direction)
@@ -202,14 +317,17 @@ def ground_account_scope(proposed, observations, context, run, parents):
 def capabilities(reader,settings):
     async def aff(ctx,args): return (await affordability(reader,ctx,args)).model_dump(mode='json',exclude_none=True)
     async def spend(ctx,args): return (await spending(reader,ctx,args,getattr(settings,'transaction_window_months',3))).model_dump(mode='json',by_alias=True,exclude_none=True)
-    def compact_aff(_): return {'type':'object','required':['loan_alias'],'additionalProperties':False,'properties':{'loan_alias':{'type':'string'}}}
+    def compact_aff(_): return {'type':'object','required':['selector','evaluation'],'additionalProperties':False,'properties':{
+        'loan_alias':{'type':'string'},'account_alias':{'type':'string'},
+        'selector':{'enum':['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE']},
+        'evaluation':{'enum':['COLLECTIVE','INDIVIDUAL']},'due_date':{'type':'string'}}}
     def compact_spend(_):
         return {'type':'object','additionalProperties':False,'properties':{
             'last_n':{'type':'integer','minimum':1,'maximum':12},
             'months':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['month'],'additionalProperties':False,'properties':{'month':{'type':'integer','minimum':1,'maximum':12},'year':{'type':'integer'}}}},
             'period':period_schema(), 'direction':{'enum':['DEBIT','CREDIT']},
             'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'}}}
-    return [Capability('installment_affordability','Read-only: which accounts can pay first unpaid/overdue installment of named loan; no draft.',AffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff),
+    return [Capability('installment_affordability','Read-only installment affordability; named loan/account, omit only if unrestricted. FIRST_UNPAID(default), OVERDUE, UNPAID(incl overdue), EXACT_DUE_DATE(ISO). COLLECTIVE=all together; INDIVIDUAL=which installments separately. Never prepares payment; sole call.',AffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments),
             Capability('compare_spending','Expense/inflow totals or comparisons: DEBIT/CREDIT. months or last_n (Jalali incl current), period for explicit ranges, omit for available window. Set account_alias/all_accounts ONLY if explicitly requested; otherwise backend asks.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]
 
 def money(n): return f'{n:,}'.translate(str.maketrans('0123456789,','۰۱۲۳۴۵۶۷۸۹٬'))+' ریال'
@@ -222,13 +340,38 @@ def render_result(data,name,observation_nodes=()):
     blocks=[]
     def text(s): blocks.append(TextBlock(content=s))
     if data.kind=='affordability':
-        if data.status!='SUCCESS': text({'NO_MATCH':'وام مورد نظر پیدا نشد. نام وام را مشخص کنید.','AMBIGUOUS':'برای انتخاب قسط یا وام، اطلاعات دقیق‌تری لازم است.','NO_UNPAID':'قسط پرداخت‌نشده‌ای برای این وام وجود ندارد.'}[data.status])
+        if data.status!='SUCCESS':
+            text({'NO_MATCH':'وام مورد نظر پیدا نشد. نام وام را مشخص کنید.','AMBIGUOUS':'برای انتخاب قسط یا وام، اطلاعات دقیق‌تری لازم است.',
+                  'NO_UNPAID':'قسطی مطابق شرایط درخواستی وجود ندارد.', 'ACCOUNT_NOT_FOUND':'حساب مورد نظر پیدا نشد. نام حساب را مشخص کنید.',
+                  'ACCOUNT_AMBIGUOUS':'بیش از یک حساب مطابق نام درخواستی پیدا شد. نام دقیق حساب را مشخص کنید.',
+                  'ACCOUNT_INACTIVE':'حساب مورد نظر فعال نیست و برای پرداخت قابل استفاده نیست.',
+                  'LOAN_SCOPE_MISMATCH':'وام مشخص‌شده در درخواست با وام انتخاب‌شده مطابقت ندارد. لطفاً نام وام مورد نظر را مشخص کنید.',
+                  'ACCOUNT_SCOPE_MISMATCH':'حساب مشخص‌شده در درخواست با حساب انتخاب‌شده مطابقت ندارد. لطفاً نام حساب مورد نظر را مشخص کنید.'}[data.status])
         else:
-            text(f'اولین قسط پرداخت‌نشده {data.loan_alias}، سررسید {jalali_display(data.due_date)}، به مبلغ {money(data.installment_rial)} است.')
+            subject={'FIRST_UNPAID':'اولین قسط پرداخت‌نشده','OVERDUE':'اقساط معوقه','UNPAID':'اقساط پرداخت‌نشده (شامل معوقه)','EXACT_DUE_DATE':'قسط با سررسید انتخابی'}[data.selector]
+            text(f'{subject} — {data.loan_alias}: مجموع {money(data.installment_rial)}')
+            if data.installments:
+                headers=('وام','سررسید شمسی','مبلغ','وضعیت')
+                detail_rows=[(i.loan_alias,jalali_display(i.due_date),money(i.amount_rial),'معوقه' if i.status=='OVERDUE' else 'پرداخت‌نشده') for i in data.installments]
+                if data.evaluation=='INDIVIDUAL':
+                    headers+=('حساب‌های قابل پرداخت به‌تنهایی',)
+                    detail_rows=[(*row,'، '.join(i.eligible_accounts) or 'هیچ‌کدام') for row,i in zip(detail_rows,data.installments)]
+                blocks.append(CollectionBlock(type='table',headers=headers,rows=tuple(detail_rows)))
             if data.accounts:
-                blocks.append(CollectionBlock(type='table',headers=('حساب','موجودی قابل برداشت','کسری','امکان پرداخت'),rows=tuple((a.alias,money(a.balance_rial),money(a.shortfall_rial),'قابل پرداخت' if a.payable else 'غیرقابل پرداخت') for a in data.accounts)))
+                blocks.append(CollectionBlock(type='table',headers=('حساب','موجودی قابل برداشت','کسری مبلغ مجموع','امکان پرداخت همه'),rows=tuple((a.alias,money(a.balance_rial),money(a.shortfall_rial),'قابل پرداخت' if a.payable else 'غیرقابل پرداخت') for a in data.accounts)))
+            if data.evaluation=='INDIVIDUAL':
+                text('امکان پرداخت هر قسط مستقل از سایر اقساط و با موجودی فعلی بررسی شده است؛ این به معنای امکان پرداخت هم‌زمان همه اقساط نیست.')
             eligible=[a.alias for a in data.accounts if a.payable]
-            text('از '+ ' یا '.join(eligible)+' می‌توانید این قسط را پرداخت کنید.' if eligible else 'هیچ حساب فعالی به تنهایی امکان پرداخت این قسط را ندارد.')
+            if data.account_label and data.accounts:
+                a=data.accounts[0]
+                if a.payable:
+                    text(f'موجودی {a.alias} برای پرداخت همه اقساط انتخاب‌شده کافی است. موجودی پس از پرداخت فرضی: {money(a.balance_rial-a.total_debit_rial)}.')
+                elif a.shortfall_rial:
+                    text(f'{a.alias} برای پرداخت همه اقساط انتخاب‌شده {money(a.shortfall_rial)} کسری مبلغ دارد.')
+                else: text(f'پرداخت همه اقساط انتخاب‌شده از {a.alias} مطابق شرایط بانکی امکان‌پذیر نیست.')
+            else:
+                text('از '+ ' یا '.join(eligible)+' می‌توانید همه اقساط انتخاب‌شده را پرداخت کنید.' if eligible else 'هیچ حساب فعالی به تنهایی امکان پرداخت همه اقساط انتخاب‌شده را ندارد.')
+            text('این بررسی صرفاً اطلاعاتی است؛ هیچ پرداختی انجام نشده است.')
     elif data.status=='CHOOSE_ACCOUNT':
         subject='مبالغ ورودی' if data.direction=='CREDIT' else 'خرج و مخارج'
         prompt=f'{subject} کدام حساب را می‌خواهید بررسی کنم؟'

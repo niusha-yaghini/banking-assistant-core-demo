@@ -13,11 +13,11 @@ from ..banking.fixtures import PERMISSION
 from ..intelligence.provider import ProviderError
 
 SOURCE='read-plan-proposal-v1'
-ALLOWED=('query_and_present','aggregate_and_present','calculate_and_present')
+ALLOWED=('query_and_present','aggregate_and_present','calculate_and_present','account_overview')
 
 class Step(Contract):
     id: Identifier
-    tool: Literal['query_and_present','aggregate_and_present','calculate_and_present']
+    tool: Literal['query_and_present','aggregate_and_present','calculate_and_present','account_overview']
     arguments: JsonObject
 
 class ReadPlan(Contract):
@@ -65,12 +65,14 @@ def observation_refs(value):
 
 
 def capability(catalog):
-    if not all(name in catalog for name in ALLOWED): return None
+    if not all(name in catalog for name in ALLOWED[:3]): return None
+    allowed=tuple(name for name in ALLOWED if name in catalog)
     def normalize(raw,changes):
         try:
             plan=ReadPlan.model_validate(raw)
             earlier=set()
             for step in plan.steps:
+                if step.tool not in allowed: raise ValueError('Unregistered read step')
                 cap=catalog[step.tool]
                 args={**references(step.arguments,earlier),'completion':'final' if step.id in plan.outputs else 'continue'}
                 normalized=cap.argument_normalizer(args,[]) if cap.argument_normalizer else args
@@ -89,10 +91,10 @@ def capability(catalog):
         # The existing query/aggregate contracts are advertised separately.
         return {'type':'object','required':['steps','outputs'],'additionalProperties':False,'properties':{
             'steps':{'type':'array','minItems':1,'maxItems':5,'items':{'type':'object','required':['id','tool','arguments'],'additionalProperties':False,
-                'properties':{'id':{'type':'string'},'tool':{'enum':list(ALLOWED)},'arguments':{'type':'object'}}}},
+                'properties':{'id':{'type':'string'},'tool':{'enum':list(allowed)},'arguments':{'type':'object'}}}},
             'outputs':{'type':'array','minItems':1,'maxItems':5,'items':{'type':'string'}}}}
     return Capability('execute_read_plan',
-        'Compose up to five read workflows. Step arguments use their contracts; refs {step_ref: earlier step id,path:[...]} resolve after that step. calculate_and_present supports ADD/SUBTRACT/MULTIPLY/DIVIDE/COMPARE with left ref and right ref or {phrase,unit}. outputs lists steps to display. Never prepare payments.',
+        'Sole read-only call: up to five steps. query/aggregate: flat entity/filter/include/field/operation; calculate_and_present: ADD/SUBTRACT/MULTIPLY/DIVIDE/COMPARE, left ref, right ref or {phrase,unit}. refs={step_ref:earlier step id,path:[...]} (aggregate items,0,result_rial; query items,0,field). outputs lists steps to display. No payments.' + (' account_overview provides summary.total_balance_rial.' if 'account_overview' in allowed else ''),
         ReadPlan,accept,permissions=PERMISSION,source=SOURCE,result_schema=Accepted,node_type='WORKFLOW',
         argument_normalizer=normalize,model_schema_adapter=schema,eager_schema=False)
 
@@ -101,16 +103,31 @@ async def execute_plan(plan,executor,catalog,inference,context,run):
     from .informational import render_terminal
     from ..responses.binding import BoundResponse, render_response
     from dataclasses import replace
-    mapping={}; outputs={}
-    for step in plan.steps:
-        # Reference and strict semantic validation happen again on actual data.
-        args=references(step.arguments,set(mapping),mapping)
-        args['completion']='final' if step.id in plan.outputs else 'continue'
-        call=executor.validate(catalog[step.tool],args)
-        obs,_=await executor.invoke(call,inference)
-        mapping[step.id]=obs.observation_id
-        if step.id in plan.outputs:
-            outputs[step.id]=render_terminal(call,obs,executor.observations,context,run)
+    # Run a ready layer in parallel using the bounded executor. Every call in
+    # the layer is validated before dispatch. Later refs are materialized only
+    # from successful same-run observations, never from model-supplied values.
+    mapping={}; outputs={}; pending=list(plan.steps)
+    while pending:
+        ready=[]
+        for step in pending:
+            # The plan already proved that references point to earlier steps.
+            deps=observation_refs(references(step.arguments,{s.id for s in plan.steps}))
+            if set(deps)<=mapping.keys(): ready.append(step)
+        if not ready: raise ProviderError('INVALID_TOOL_CALL')
+        calls=[]; fingerprints=set()
+        for step in ready:
+            args=references(step.arguments,set(mapping),mapping)
+            args['completion']='final' if step.id in plan.outputs else 'continue'
+            call=executor.validate(catalog[step.tool],args)
+            if call.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
+            fingerprints.add(call.fingerprint); calls.append(call)
+        results=await executor.batch(calls,inference)
+        for step,call,(obs,_) in zip(ready,calls,results):
+            mapping[step.id]=obs.observation_id
+            if step.id in plan.outputs:
+                outputs[step.id]=render_terminal(call,obs,executor.observations,context,run)
+        completed={step.id for step in ready}
+        pending=[step for step in pending if step.id not in completed]
     parts=[]
     for key in plan.outputs:
         if parts: parts.append({'display':'divider'})

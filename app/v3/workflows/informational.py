@@ -11,7 +11,7 @@ from ..intelligence.provider import ProviderError
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
 PROMPT = ('\nWORKFLOW-FIRST ROUTING: account_overview for all account balances or total; query_and_present for list/filter/sort/chart/top N; count_and_present for AND counts; aggregate_and_present for calculations (flat entity/filter/operation/field). '
-    'Final ends run; continue/discover for unmet goals. Discover execute_read_plan for compound reads. '
+    'Final workflows/read plans/financial proposals: sole call. Intermediate reads: continue. For compound reads use or discover execute_read_plan. '
     'Backend renders; no terminal reads for financial actions. Charts: label then numeric field. '
     'period={kind:LAST_N,amount:3,unit:MONTH} or {kind:JALALI_MONTH,month:8}; use requested values, omit unknown year. Never guess dates. Exact fields/enums. Filter value can be scalar, list or typed observation_id/path ref.')
 
@@ -131,7 +131,7 @@ def _wrap(cap, spec):
     if spec.name=='aggregate_and_present':
         description='All matches, never a page. Flat entity/filter/operation/field. RATIO=sum(field)/sum(other_field). ALLOCATE hypothetical; exact allocation_target_phrase.'
     if spec.name=='query_and_present':
-        description+=' Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include. Preserve coverage/cursor.'
+        description+=' Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include (loan.alias: loan). Preserve scope/coverage/cursor.'
     return replace(cap,name=spec.name,description=description+(field_hint() if spec.name=='query_and_present' else ''),
         arguments=arguments,execute=execute,model_schema_adapter=schema,argument_normalizer=normalize,
         resolved_arguments=resolved,reference_adapter=references if resolved else None,
@@ -181,8 +181,9 @@ def registry_entries(available,request="", *, extended_eager=False):
     from .read_plan import capability
     plan=capability(workflows)
     if plan is not None:
-        # Discoverable until real-model/context benchmark approves eager exposure.
-        workflows[plan.name]=plan
+        # Large configured contexts can select the compact plan immediately.
+        # Smaller contexts keep it discoverable. No natural-language routing.
+        workflows[plan.name]=replace(plan,eager_schema=extended_eager)
     # First inference offers workflows, not competing primitive tools. Explicit
     # discovery is the escape hatch for genuinely unsupported/compound goals.
     return [replace(cap,eager_schema=False) for cap in available.values() if cap.name not in workflows] + list(workflows.values()), frozenset(n for n in workflows if n!='execute_read_plan')

@@ -3,6 +3,13 @@ from ..intelligence.provider import ProviderError
 from .argument_normalization import shape
 
 
+class CallEnvelopeError(ProviderError):
+    """Fixed structural reason, without retaining untrusted call contents."""
+    def __init__(self, reason):
+        super().__init__('INVALID_TOOL_CALL')
+        self.details={'stage':'CALL_ENVELOPE','issues':[{'path':[],'type':'batch_constraint','reason':reason}]}
+
+
 class ToolArgumentError(ProviderError):
     def __init__(self, schema, error, stage, normalization=()):
         super().__init__('INVALID_TOOL_CALL')
@@ -67,9 +74,11 @@ def repair_feedback(name, details):
             if name in ('query_banking','query_and_present') else
             ' compute_banking uses query:{entity,filter,include,period,sort}, operation, field/group_by as appropriate. For AND/OR use children, exact enum values from catalog (e.g. ACTIVE); COUNT omits field. Omit limit/cursor. For ALLOCATE ground target_rial in allocation_target_phrase exactly from the user; constraints are hypothetical only.' if name in ('compute_banking','aggregate_and_present') else
             ' compute_values needs left observation_id/path and right another reference or exact user phrase/unit; use compatible units.' if name in ('compute_values','calculate_and_present') else '')
+    if details.get('stage')=='CALL_ENVELOPE':
+        hint=' Terminal final workflows, read plans and financial proposals must be the sole call. For intermediate reads use completion=continue, then finalize; for a compound goal choose one sufficient workflow or discover execute_read_plan. Preserve requested filters and account scope.'
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
             'Replan the original user request using the provided tool schemas and existing observations. '
-            'Submit a complete corrected batch, not just the failed call. Omit unused optional arguments. '
+            'Submit a complete corrected batch or a single sufficient workflow; omit unused optional arguments. '
             'Do not invent fields, identifiers, filters or values. For unknown banking fields use describe_banking_catalog first. '
             'If no valid query is possible, ask for clarification or state the limitation. '
             'Validation diagnostics (no argument values): ' + json.dumps({'tool':name, **details}, ensure_ascii=True) + hint)
