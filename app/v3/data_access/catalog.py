@@ -151,6 +151,8 @@ def field_spec(entity_name, field, includes=()):
 
 
 def field_label(entity_name, field):
+    if entity_name=='installments' and field=='loan.alias':
+        return 'نام وام'
     if '.' not in field:
         return CATALOG[entity_name].fields[field].label
     relation, name = field.split('.',1)

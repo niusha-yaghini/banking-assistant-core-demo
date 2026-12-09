@@ -2,6 +2,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from copy import deepcopy
 from time import monotonic
 from uuid import uuid4
 from ..intelligence.provider import ProviderError
@@ -85,7 +86,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     max_iterations=min(settings.max_iterations,run.budget.max_iterations)
     tool_repair_used=False; pending_repair=None; pending_feedback=''; schema_recovery=False
     reuse_count=0; previous_batch_reused=False
-    workflow_selection=bool(workflow_names); routing_retry_used=False
+    workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
     history_available=sum(m.message_id!=run.message_id for m in history)
     for iteration in range(1,max_iterations+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
@@ -107,14 +108,21 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         exposed={tool['function']['name'] for tool in tools}
         reuse_hint=('\nThe previous tool batch reused an unchanged observation. Use existing evidence; call a different tool only for missing evidence, otherwise finalize.'
                     if previous_batch_reused and settings.tool_catalog_mode=='hybrid' else '')
-        messages[0]['content']=original_system+discovery.directory(compact=workflow_selection)+reuse_hint+pending_feedback
+        messages[0]['content']=original_system+discovery.directory(compact=workflow_selection or compact_continuation)+reuse_hint+pending_feedback
+        budget_evicted=[]
         while True:
+            # Keep full previews available for a second fit after shrinking
+            # the optional schema catalog; a failed fit must not erase data.
+            adaptive_workflow = bool(workflow_names and not workflow_selection and settings.tool_catalog_mode=='hybrid')
+            candidate=deepcopy(messages) if adaptive_workflow else messages
             try:
-                optional_history, metrics=fit_context(messages,tools,settings,optional_history,iteration)
+                optional_history, metrics=fit_context(candidate,tools,settings,optional_history,iteration)
+                messages=candidate
+                if budget_evicted: metrics['budget_evicted_workflows']=budget_evicted
                 break
             except ProviderError as exc:
-                # Only optional index/syntax hint can be removed; policy and
-                # original request, authorized schemas and role groups remain.
+                # Remove optional hints and, on hybrid continuation only,
+                # unneeded eager schemas; preserve policy and role groups.
                 if str(exc)!='CONTEXT_BUDGET': raise
                 if hint and original_system.endswith(hint):
                     original_system=original_system.removesuffix(hint)
@@ -125,8 +133,23 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 elif financial_prompt and financial_prompt in original_system:
                     original_system=original_system.replace(financial_prompt,'',1)
                     system_extra=system_extra.replace(financial_prompt,'',1)
+                elif adaptive_workflow:
+                    # Dormant terminal wrappers are optional in a complex turn.
+                    # Retain all explicitly discovered capabilities and tools used
+                    # in this run; the evicted wrapper stays
+                    # authorized and can be explicitly rediscovered.
+                    used={o.tool_name for o in executor.observations.values()}
+                    evictable=[name for name in ('aggregate_and_present','query_and_present')
+                               if name in exposed and name not in discovery.discovered and name not in used]
+                    if not evictable: raise
+                    name=evictable[0]
+                    discovery.selected.remove(name)
+                    budget_evicted.append(name)
+                    compact_continuation=True
+                    tools=discovery.tools(omit=omit)
+                    exposed={tool['function']['name'] for tool in tools}
                 else: raise
-                messages[0]['content']=original_system+discovery.directory(compact=workflow_selection)+reuse_hint+pending_feedback
+                messages[0]['content']=original_system+discovery.directory(compact=workflow_selection or compact_continuation)+reuse_hint+pending_feedback
                 current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
                 optional_history=current_index-1
         inference=f'inference-{iteration}'
@@ -135,7 +158,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m16-v3-workflow-expansion' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m16-v4-installments-context' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -155,7 +178,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         try:
             method=provider.repair_tools if pending_repair else provider.infer
             reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
-            messages[0]['content']=original_system+discovery.directory(compact=workflow_selection)
+            messages[0]['content']=original_system+discovery.directory(compact=workflow_selection or compact_continuation)
             pending_repair=None; pending_feedback=''; schema_recovery=False
         except (Exception,asyncio.CancelledError) as exc:
             cancelled=isinstance(exc,asyncio.CancelledError)

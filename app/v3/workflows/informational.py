@@ -99,6 +99,19 @@ def _wrap(cap, spec):
                 raise ProviderError('INVALID_TOOL_CALL')
             data=compile_shortcut(spec.name,data,changes)
         if cap.argument_normalizer: data=cap.argument_normalizer(data,changes)
+        # An installment table needs its parent loan to be intelligible. Join
+        # the authoritative relation before querying, never guess from text or IDs.
+        # Leave explicit chart projections and intermediate analysis untouched.
+        if (spec.name=='query_and_present' and data.get('entity')=='installments'
+                and completion=='final' and display in ('auto','table','list')):
+            fields=data.get('fields')
+            if fields is None:
+                fields=['amount_toman','due_date','status']
+            if type(fields) is list and 'loan.alias' not in fields:
+                data['fields']=['loan.alias',*fields]
+            includes=data.get('include',[])
+            if type(includes) is list and 'loan' not in includes:
+                data['include']=[*includes,'loan']
         return {**data,'presentation':display,'completion':completion}
     def references(proposed, observations, context, run, parents):
         raw=dict(proposed); display=raw.pop('presentation'); completion=raw.pop('completion')
