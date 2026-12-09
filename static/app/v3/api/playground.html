@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Niusha V3 Playground</title>
+  <link rel="stylesheet" href="/static/v3/playground.css?v=m17-v13-goal-orchestration">
+  <script src="/static/v3/execution-graph.js?v=m15-poc1" defer></script>
+  <script src="/static/v3/playground.js?v=m17-v13-goal-orchestration" defer></script>
+</head>
+<body>
+  <header class="topbar" dir="ltr">
+    <div class="brand"><strong>NIUSHA</strong><span>Agentic Banking Assistant</span></div>
+    <div class="header-controls"><span class="version" id="v3-version">V3</span><a href="/v2">Open V2</a></div>
+  </header>
+  <nav class="mobile-panel-nav" aria-label="Workspace panels">
+    <button type="button" data-mobile-view="inspector" aria-pressed="false">Inspector</button>
+    <button type="button" data-mobile-view="chat" aria-pressed="true">گفت‌وگو</button>
+    <button type="button" data-mobile-view="banking" aria-pressed="false">History &amp; Data</button>
+  </nav>
+  <main class="workspace" data-mobile-panel="chat">
+    <aside class="sidebar inspector-sidebar" lang="en" dir="ltr" aria-label="Foundation inspector">
+      <details open>
+        <summary>Foundation Inspector</summary>
+        <dl>
+          <dt>Status</dt><dd id="v3-status">Checking…</dd>
+          <dt>Environment</dt><dd id="v3-environment">—</dd>
+          <dt>Agent</dt><dd id="v3-agent">Checking…</dd>
+          <dt>Provider</dt><dd id="v3-provider">—</dd>
+          <dt>Context</dt><dd id="v3-context-profile">—</dd>
+          <dt>Tool catalog</dt><dd id="v3-tool-catalog">—</dd>
+          <dt>Workflow-first</dt><dd id="v3-workflow-first">—</dd>
+          <dt>Persistent storage</dt><dd id="v3-storage">Checking…</dd>
+          <dt>Redis</dt><dd id="v3-redis">—</dd>
+          <dt>Banking adapter</dt><dd id="v3-banking">Checking…</dd>
+        </dl>
+        <button id="v3-refresh" type="button">Refresh health</button>
+        <p><a href="/api/v3/health">Health JSON</a></p>
+      </details>
+      <details id="v3-memory-panel" hidden>
+        <summary>Conversation State &amp; Memory</summary>
+        <p class="muted" id="v3-memory-status" role="status">Select a conversation.</p>
+        <button type="button" id="v3-memory-refresh" disabled>Refresh state</button>
+        <pre id="v3-memory-json" class="inspector-json">No state selected.</pre>
+        <p class="muted">Historical references only. No live balances or financial authorization.</p>
+      </details>
+      <details open>
+        <summary>Run Inspector</summary>
+        <p id="v3-run-status" role="status">No run selected.</p>
+        <nav class="inspector-tabs" aria-label="Execution inspector views">
+          <button type="button" data-inspector-tab="graph" aria-pressed="true">Graph</button>
+          <button type="button" data-inspector-tab="timeline" aria-pressed="false">Timeline</button>
+          <button type="button" data-inspector-tab="tools" aria-pressed="false">Tools</button>
+          <button type="button" data-inspector-tab="llm" aria-pressed="false">LLM</button>
+        </nav>
+        <section id="v3-graph-panel" data-inspector-panel="graph">
+          <div id="v3-graph-stage" class="graph-stage">
+            <div class="graph-toolbar">
+              <button id="v3-graph-fit" type="button" title="Fit graph">Fit</button>
+              <button id="v3-graph-minus" type="button" aria-label="Zoom out">−</button>
+              <button id="v3-graph-plus" type="button" aria-label="Zoom in">+</button>
+              <button id="v3-graph-expand" type="button">Expand</button>
+            </div>
+            <p id="v3-graph-empty" class="graph-empty">Send a message or inspect a historical run.</p>
+            <svg id="v3-graph-svg" class="execution-graph" role="group" aria-label="Execution dependency graph" hidden></svg>
+            <div class="graph-legend" aria-label="Node statuses">
+              <span data-state="RUNNING">Running</span><span data-state="SUCCESS">Success</span>
+              <span data-state="FAILED">Failed</span><span data-state="REUSED">Reused</span>
+              <span data-state="PENDING">Pending</span><span data-state="CANCELLED">Cancelled</span>
+            </div>
+            <p class="muted graph-hint">Select a node for details. Drag to pan; use zoom controls.</p>
+            <div id="v3-graph-selection" class="graph-selection" hidden>
+              <strong id="v3-graph-selection-title"></strong>
+              <pre id="v3-graph-selection-data"></pre>
+            </div>
+          </div>
+        </section>
+        <section data-inspector-panel="timeline" hidden><ol id="v3-run-events" class="run-events"></ol></section>
+        <section data-inspector-panel="tools" hidden><div id="v3-graph-tools" class="graph-records"></div></section>
+        <section data-inspector-panel="llm" hidden class="llm-inspector">
+          <p id="v3-llm-status" class="muted">Select a run. Enable NIUSHA_V3_CAPTURE=true for new MOCK runs.</p>
+          <label for="v3-llm-inference">Inference</label>
+          <select id="v3-llm-inference" disabled></select>
+          <nav class="inspector-tabs llm-tabs" aria-label="LLM details">
+            <button type="button" data-llm-tab="input" aria-pressed="true">Input</button>
+            <button type="button" data-llm-tab="output" aria-pressed="false">Output</button>
+            <button type="button" data-llm-tab="rendered" aria-pressed="false">Rendered</button>
+            <button type="button" data-llm-tab="validation" aria-pressed="false">Validation</button>
+            <button type="button" data-llm-tab="metrics" aria-pressed="false">Metrics</button>
+          </nav>
+          <div class="trace-actions"><button id="v3-llm-copy" type="button" disabled>Copy JSON</button></div>
+          <pre id="v3-llm-json" class="inspector-json">No inference selected.</pre>
+          <p class="muted">Sanitized synthetic diagnostics only. Rejected secrets, private reasoning and unapproved arguments are not captured.</p>
+        </section>
+        <div class="trace-actions trace-export">
+          <button id="v3-export-run" type="button" disabled>Export Run JSON</button>
+          <button id="v3-export-conversation" type="button" disabled>Export Conversation JSON</button>
+          <button id="v3-evaluate-run" type="button" disabled>Metrics &amp; recorded replay</button>
+        </div>
+        <p id="v3-trace-feedback" class="muted" role="status" aria-live="polite"></p>
+        <section id="v3-evaluation" hidden>
+          <h3>Run metrics / recorded replay</h3>
+          <p class="muted">Recorded events only; no execution or inference.</p>
+          <pre id="v3-evaluation-json" class="inspector-json"></pre>
+          <label for="v3-replay-position">Recorded event</label>
+          <input id="v3-replay-position" type="range" min="0" max="0" value="0" disabled>
+          <pre id="v3-replay-event" class="inspector-json"></pre>
+        </section>
+      </details>
+    </aside>
+    <section class="conversation" aria-labelledby="chat-heading">
+      <header class="panel-header"><h1 id="chat-heading">گفت‌وگو با نیوشا</h1><span class="version" dir="ltr">Agent workspace</span></header>
+      <div class="empty-state" id="v3-empty">
+        <span class="logo-mark" aria-hidden="true">N</span>
+        <h2>به نیوشا نسخه سوم خوش اومدی</h2>
+        <p id="v3-feedback" role="status" aria-live="polite">در حال بررسی زیرساخت نسخه سوم…</p>
+        <p class="muted">برای شروع یک گفت‌وگوی جدید بسازید. تمام داده‌ها و عملیات بانکی صرفاً آزمایشی هستند. هیچ عملیات مالی واقعی انجام نمی‌شود.</p>
+      </div>
+      <section id="v3-history" class="history-messages" hidden aria-label="پیام‌های ذخیره‌شده">
+        <button id="v3-older" type="button" hidden>پیام‌های قدیمی‌تر</button>
+        <div id="v3-message-list"></div>
+        <section id="v3-financial-panel" class="inline-financial" dir="rtl" hidden>
+          <div id="v3-financial-detail"></div>
+          <p id="v3-financial-status" role="status"></p>
+          <button type="button" id="v3-financial-refresh" class="financial-recover" hidden>بازیابی وضعیت</button>
+        </section>
+        <p id="v3-chat-status" role="status" aria-live="polite"></p>
+      </section>
+      <div class="composer">
+        <label for="v3-message" class="sr-only">پیام شما</label>
+        <textarea id="v3-message" rows="2" placeholder="پیام آزمایشی خود را بنویسید…" maxlength="16000" autocomplete="off" disabled></textarea>
+        <button id="v3-send" disabled type="button">ارسال</button>
+        <button id="v3-cancel-run" disabled type="button">لغو پردازش</button>
+        <button id="v3-recover-chat" disabled type="button">بازیابی وضعیت</button>
+      </div>
+      <p class="composer-warning">فقط متن ساختگی؛ رمز، کد تأیید، شماره کارت و اطلاعات واقعی وارد نکنید.</p>
+    </section>
+    <aside class="sidebar banking-sidebar" lang="en" dir="ltr" aria-label="Chat history and banking data">
+      <details open>
+        <summary>Chat History</summary>
+        <p id="v3-history-status" role="status" aria-live="polite">Checking storage…</p>
+        <button id="v3-new-chat" disabled type="button">+ New Chat</button>
+        <div id="v3-chat-list" class="chat-list"></div>
+        <button id="v3-more-chats" type="button" hidden>Load more</button>
+        <div id="v3-rename" hidden>
+          <label for="v3-title">Rename selected chat</label>
+          <input id="v3-title" maxlength="160" dir="auto" autocomplete="off">
+          <button id="v3-save-title" type="button">Save title</button>
+          <button id="v3-delete-chat" class="danger-action" type="button" disabled>Delete selected chat</button>
+          <button id="v3-export-history" type="button" disabled>Export chat history</button>
+        </div>
+      </details>
+      <details>
+        <summary>Mock Banking Data</summary>
+        <p id="v3-mock-status" role="status">Select a conversation to view the independent synthetic dataset.</p>
+        <button id="v3-mock-refresh" type="button" disabled>Refresh mock data</button>
+        <button id="v3-mock-reset" class="danger-action" type="button" disabled>Reset MOCK dataset</button>
+        <div id="v3-mock-data" class="mock-data"></div>
+        <details id="v3-semantic-lab" hidden class="semantic-lab">
+          <summary>Semantic Query Lab</summary>
+          <p class="muted">Read-only query or computation, no LLM inference. Synthetic data only.</p>
+          <label for="v3-semantic-input">Query / computation JSON</label>
+          <textarea id="v3-semantic-input" rows="8" dir="ltr" spellcheck="false" maxlength="16000">{
+  "entity": "transactions",
+  "fields": ["date", "direction", "amount_toman"],
+  "limit": 5
+}</textarea>
+          <div class="trace-actions">
+            <button type="button" id="v3-semantic-query" disabled>Run query</button>
+            <button type="button" id="v3-semantic-next" disabled>Next page</button>
+            <button type="button" id="v3-compute-run" disabled>Run computation</button>
+            <button type="button" id="v3-compute-example" disabled>Computation example</button>
+            <button type="button" id="v3-semantic-catalog" disabled>Describe entity</button>
+          </div>
+          <p id="v3-semantic-status" role="status" class="muted">Select a conversation.</p>
+          <pre id="v3-semantic-json" class="inspector-json">No query selected.</pre>
+        </details>
+      </details>
+    </aside>
+  </main>
+  <dialog id="v3-graph-dialog" class="graph-dialog" lang="en" dir="ltr" aria-label="Expanded execution graph">
+    <header class="graph-dialog-header"><strong>Execution Graph</strong><button id="v3-graph-close" type="button">Close</button></header>
+    <div id="v3-graph-dialog-body"></div>
+  </dialog>
+  <footer dir="ltr">Development Playground · Synthetic data only · No real financial execution</footer>
+</body>
+</html>

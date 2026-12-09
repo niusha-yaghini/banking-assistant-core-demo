@@ -15,14 +15,14 @@ from .contracts import TransferRequest, BatchPlan, Alias, Plan, Scale, TransferM
 from .domain import PERMISSION, authorize
 from .service import NOTICE
 from .installment_funding import FundingRequest, schema as funding_schema
+from .conditional_transfer import ConditionalTransferRequest
 
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
-POLICY = ('\nMOCK prepare only. Explicit transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
-          'Loan/balance fraction: prepare_transfer with exact amount_phrase; no separate read. Installment shortfall then pay: prepare_installment_funding (computed IRR). '
-          'Ordered actions: prepare_sequence; conditional/group/multi-source: discover prepare_batch. '
-          'Backend asks missing slots. FROM/TO => source_alias/target_alias, copy account/card names incl. prefixes. No guessed unit/method. '
-          'Displayed ordinal: row_number. IRR display. No chat OTP or success claims; UI confirms. Analysis uses reads.')
+POLICY = ('\nMOCK prepare only. Transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
+          'Fraction: copy amount_phrase. Shortfall then pay: prepare_installment_funding. Ordered actions: prepare_sequence. '
+          'Balance condition: prepare_conditional_transfer (discover if hidden), exact comparator/threshold/amount spans. Other conditions/groups: prepare_batch. '
+          'Never drop conditions or finalize a pending action as a read. Copy FROM/TO aliases with prefixes. Omit unknown unit/method. Row: row_number. IRR display; UI confirms, no chat OTP or execution claims.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
                  'Propose drafts only for explicit action requests; preserve all constraints, clarify ambiguity, never invent values or ask for OTP in chat. '
                  'Financial proposal formats: financial_transfer_request, financial_proposal, financial_revision. Never report execution success.')
@@ -150,7 +150,7 @@ class BatchArguments(BatchPlan):
 
     @model_validator(mode='after')
     def trusted_fields(self):
-        if any(m.plan.source_hint or m.plan.target_hint or m.plan.destination_reference for m in self.members or []):
+        if any(m.plan.source_hint or m.plan.target_hint or m.plan.destination_reference or m.plan.balance_condition for m in self.members or []):
             raise ValueError('UI-only destination fields')
         return self
 
@@ -170,7 +170,7 @@ def _compact_schema(schema):
     # means unknown, not an invented value. Hide constant kind from the model.
     schema['properties'].pop('kind',None)
     plan=schema.get('$defs',{}).get('Plan',{}).get('properties',{})
-    for key in ('source_hint','target_hint','destination_reference'): plan.pop(key,None)
+    for key in ('source_hint','target_hint','destination_reference','balance_condition'): plan.pop(key,None)
     for key in list(schema['properties']):
         prop=schema['properties'][key]
         if 'anyOf' in prop:
@@ -187,7 +187,11 @@ def _compact_schema(schema):
 
 
 def capabilities():
-    return [Capability('prepare_transfer',
+    return [Capability('prepare_conditional_transfer',
+        'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Exact source/target aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',
+        ConditionalTransferRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
+        model_schema_adapter=_compact_schema,eager_schema=False),
+        Capability('prepare_transfer',
         'Transfer even incomplete. FROM/TO names verbatim. Loan debt/account balance fraction or percent: copy exact amount_phrase, omit amount/unit. Literal amount=coefficient if scale, else expanded. Omit unknown unit/method.',
         TransferArguments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
@@ -218,7 +222,7 @@ def render(call, observation, context, run):
     if isinstance(args,TransferContinuation): plan=args
     elif isinstance(args,TransferArguments): plan=TransferRequest.model_validate(args.model_dump())
     elif isinstance(args,BatchArguments): plan=BatchPlan.model_validate(args.model_dump())
-    elif isinstance(args,(InstallmentRequest,SequenceRequest,FundingRequest)): plan=args
+    elif isinstance(args,(InstallmentRequest,SequenceRequest,FundingRequest,ConditionalTransferRequest)): plan=args
     else: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     return RenderedResponse(NOTICE,blocks=(TextBlock(content=NOTICE),),financial_plan=plan,
                             terminal_workflow=call.capability.name,observation_nodes=(observation.producer_node_id,))

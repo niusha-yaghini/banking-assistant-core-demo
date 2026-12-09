@@ -79,8 +79,15 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
         raise Rejected('DESTINATION_METHOD_MISMATCH')
     if plan.kind=='TRANSFER' and plan.transfer_method=='INTERNAL' and dest and dest['kind']=='SYNTHETIC_IBAN':
         raise Rejected('DESTINATION_METHOD_MISMATCH')
+    condition={}
+    if plan.balance_condition:
+        from .batch import condition_view
+        view=condition_view(plan.balance_condition,snapshot,metadata,customer_id)
+        condition={'balance_condition':view}
+        if not view['matched']:
+            return {'missing':[],**condition},'FAILED'
     missing=plan.missing()
-    if missing: return {'missing':missing},'WAITING_INPUT'
+    if missing: return {'missing':missing,**condition},'WAITING_INPUT'
     amount=0; label=None; target=None; loan=None
     if plan.kind=='TRANSFER':
         amount=amount_in_rial(plan.amount,plan.unit,plan.scale)
@@ -106,7 +113,7 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
         if source_card: method_details['source_card_label']=source_card['alias']
         if target_card: method_details['target_card_label']=target_card['alias']
         if dest: method_details['target_card_label']=dest['masked_reference']
-    return {**method_details,'missing':[], 'kind':plan.kind, 'source_label':source['alias'] if source else None,
+    return {**method_details,**condition,'missing':[], 'kind':plan.kind, 'source_label':source['alias'] if source else None,
             'target_label':label,'target_type':target,'amount_rial':amount,'fee_rial':fee,
             'total_debit_rial':amount+fee,'policy_version':POLICY_VERSION,
             'installment_due_date':inst['due_date'] if inst else None,

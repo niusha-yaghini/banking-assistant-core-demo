@@ -17,6 +17,12 @@ def amount_in_rial(amount, unit, scale=None):
 Digest = Annotated[str, Field(strict=True, pattern=r'^[a-f0-9]{64}$')]
 Nonce = Annotated[str, Field(strict=True, pattern=r'^[a-f0-9]{32}$')]
 
+class BalanceCondition(Contract):
+    # Evaluated against the fresh projected balance immediately before this member.
+    account_id: Identifier
+    op: Literal['GT','GTE','EQ','NE','LT','LTE']
+    amount_rial: Annotated[int, Field(strict=True, ge=0, le=10**15)]
+
 class Plan(Contract):
     kind: Kind
     source_account_id: Identifier | None = None
@@ -28,6 +34,7 @@ class Plan(Contract):
     transfer_method: Literal['UNSELECTED','INTERNAL','CARD_TO_CARD','INTERBANK'] | None = None
     source_card_id: Identifier | None = None
     destination_card_id: Identifier | None = None
+    balance_condition: BalanceCondition | None = None
     source_hint: Alias | None = None
     target_hint: Alias | None = None
     destination_reference: Annotated[str, Field(strict=True,pattern=r'^MOCK-(CARD|ACCOUNT|IBAN)-[0-9a-f]{32}-[0-9]{2}$')] | None = None
@@ -39,7 +46,7 @@ class Plan(Contract):
     @model_validator(mode='after')
     def shape(self):
         allowed = {
-            'TRANSFER': {'source_account_id','destination_account_id','destination_id','amount','unit','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference'},
+            'TRANSFER': {'balance_condition','source_account_id','destination_account_id','destination_id','amount','unit','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference'},
             'PAY_INSTALLMENT': {'source_account_id','installment_id','loan_id'},
             'REGISTER_DESTINATION': {'alias','destination_kind'},
         }[self.kind]
@@ -53,6 +60,8 @@ class Plan(Contract):
             raise ValueError('Invalid synthetic alias')
         for hint in (self.source_hint,self.target_hint):
             if hint is not None and (not safe_text(hint) or any(c in hint for c in '<>\r\n\t|')): raise ValueError('Invalid alias hint')
+        if self.balance_condition and self.balance_condition.account_id!=self.source_account_id:
+            raise ValueError('Condition is bound to its source account')
         if self.source_hint and self.source_account_id: raise ValueError('Unresolved source')
         if self.destination_reference and not self.target_hint: raise ValueError('Missing destination name')
         return self
@@ -71,12 +80,6 @@ class Plan(Contract):
         if self.kind == 'TRANSFER' and not (self.destination_account_id or self.destination_id or self.destination_reference):
             missing.append('destination')
         return missing
-
-class BalanceCondition(Contract):
-    # Evaluated against the fresh projected balance immediately before this member.
-    account_id: Identifier
-    op: Literal['GT','GTE','EQ','NE','LT','LTE']
-    amount_rial: Annotated[int, Field(strict=True, ge=0, le=10**15)]
 
 class CatalogCondition(Contract):
     # Only complete authorized snapshot entities. Transactions have partial
@@ -223,7 +226,7 @@ def persisted_plan(plan):
     value=plan.model_dump(mode='json')
     def prune(node):
         if isinstance(node,dict):
-            return {k:prune(v) for k,v in node.items() if not (k in ('loan_id','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference') and v is None)}
+            return {k:prune(v) for k,v in node.items() if not (k in ('loan_id','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference','balance_condition') and v is None)}
         if isinstance(node,list): return [prune(v) for v in node]
         return node
     return prune(value)

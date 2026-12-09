@@ -10,6 +10,7 @@ from secrets import token_hex, compare_digest
 from ..contracts import ConversationState, ExecutionEvent, FinancialBlock, Response, ResponseOrigin, Run, RunStatus, ExecutionOwner
 from ..storage.ports import NotFound, VersionConflict, StorageUnavailable
 from ..security.context import AccessDenied
+from ..intelligence.provider import ProviderError
 from ..banking.postgres import load_bank, current_fixture_version
 from ..banking.fixtures import make_snapshot
 from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
@@ -59,7 +60,7 @@ def parse_proposal(raw, *, allowed, context, run, observations=None):
             return rev
         plan=Proposal.model_validate(data).plan
         members=[plan] if isinstance(plan,Plan) else [m.plan for m in plan.members or []]
-        if any(m.source_hint or m.target_hint or m.destination_reference for m in members): raise ValueError('UI-only destination fields')
+        if any(m.source_hint or m.target_hint or m.destination_reference or m.balance_condition for m in members): raise ValueError('UI-only destination fields')
         return plan
     except (ValidationError,ValueError): raise ProviderError('INVALID_FINANCIAL_PROPOSAL') from None
 
@@ -88,6 +89,8 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
             and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
         from .edit_controls import edit_controls
         result['edit_controls']=edit_controls(row['plan'],bank['data'],bank['workflow_data'],state.customer_id)
+        if row['plan'].get('balance_condition'):
+            result['edit_controls']=[c for c in result['edit_controls'] if c['slot'] not in ('source_account_id','source_card_id','amount','unit','transfer_method')]
     payment=installment_funding.payment_for(row.get('sequence_tail'))
     if include_step and payment and row['status'] in PENDING and result['generation_valid'] and not state.active_run_ref:
         info,reason=installment_funding.details(Plan.model_validate(row['plan']),payment,bank,state.customer_id)
@@ -97,6 +100,10 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
             # Target, currency and shortfall are derived from the fixed payment dependency.
             result['edit_controls']=[c for c in result['edit_controls'] if c['slot'] not in ('amount','unit','destination','destination_card_id')]
             # A card may still be selected on the fixed destination account.
+    if row['plan'].get('balance_condition'):
+        c=row['quote'].get('balance_condition',{})
+        result['goal_state']={'balance':'COMPLETED' if c else 'PENDING','condition':'MET' if c.get('matched') else 'NOT_MET' if c else 'PENDING',
+            'preparation':row['status'],'execution':'COMPLETED' if row['status']=='SUCCEEDED' else 'SKIPPED' if row['status'] in TERMINAL else 'PENDING'}
     if row.get('sequence_tail'): result['sequence_remaining']=len(row['sequence_tail'])
     if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
     if live and include_challenge:
@@ -216,8 +223,16 @@ class FinancialWorkflowService:
             if reason: return {'missing':plan.missing()},'WAITING_INPUT',reason
             if plan.unit!='IRR' or plan.scale is not None or plan.amount!=info['shortfall_rial']:
                 return {'missing':plan.missing()},'WAITING_INPUT','FUNDING_DEPENDENCY_CHANGED'
-        try: return (*quote(plan,bank['data'],bank['workflow_data'],context.customer_id),None)
-        except Rejected as exc: return ({'missing':plan.missing()},'WAITING_INPUT',str(exc))
+        try:
+            q,status=quote(plan,bank['data'],bank['workflow_data'],context.customer_id)
+            return q,status,'CONDITION_NOT_MET' if status=='FAILED' and q.get('balance_condition') else None
+        except Rejected as exc:
+            q={'missing':plan.missing()}
+            if isinstance(plan,Plan) and plan.balance_condition:
+                from .batch import condition_view
+                q['balance_condition']=condition_view(plan.balance_condition,bank['data'],bank['workflow_data'],context.customer_id)
+                return q,'FAILED',str(exc)
+            return q,'WAITING_INPUT',str(exc)
 
     async def _create(self,conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=None):
         from psycopg.types.json import Jsonb
@@ -245,6 +260,12 @@ class FinancialWorkflowService:
         rev=row['revision']+1
         if rev>100: raise VersionConflict('REVISION_LIMIT')
         changes=dict(changes)
+        if row['plan'].get('balance_condition'):
+            fixed=['source_account_id','amount','unit','scale']
+            if row['plan'].get('source_card_id'): fixed.append('source_card_id')
+            if row['plan'].get('transfer_method') not in (None,'UNSELECTED'): fixed.append('transfer_method')
+            if any(k in changes and changes[k]!=row['plan'].get(k) for k in fixed):
+                raise VersionConflict('CONDITION_DEPENDENCY_CHANGED')
         if 'destination_reference' in changes: raise ValueError('Use structured destination input')
         if 'destination_input' in changes:
             from .recipient_resolution import destination_token
@@ -321,6 +342,14 @@ class FinancialWorkflowService:
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
         from .transfer_slots import ground_transfer, ground_named_transfer
         from .referenced_amount import ground_referenced_amount
+        from .conditional_transfer import ConditionalTransferRequest, resolve as resolve_conditional
+        if isinstance(plan,ConditionalTransferRequest):
+            plan=resolve_conditional(plan,bank,context.customer_id,run.original_request)
+            return await self._create(conn,context,state,bank,plan,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE')
+        from .goal_tracking import conditional_money_clause
+        if conditional_money_clause(run.original_request) and (isinstance(plan,(TransferRequest,SequenceRequest)) or isinstance(plan,Plan) and plan.kind=='TRANSFER'):
+            # Structured legacy proposals must not silently discard the condition.
+            raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
         if isinstance(plan,installment_funding.FundingRequest):
             first,tail=installment_funding.resolve(plan,bank,context.customer_id,run.original_request)
             return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
@@ -548,6 +577,12 @@ class FinancialWorkflowService:
 def historical_summary(row):
     """Exact historical quote text; credentials/IDs/challenges are never embedded."""
     q=row['quote']
+    if q.get('balance_condition'):
+        c=q['balance_condition']; symbol={'GT':'بیشتر از','GTE':'حداقل','LT':'کمتر از','LTE':'حداکثر','EQ':'برابر','NE':'نابرابر با'}[c['op']]
+        msg=f"موجودی {c['account_label']}: {c['observed_rial']:,} ریال. شرط: {symbol} {c['amount_rial']:,} ریال. "
+        if not c['matched']: return msg+'شرط برقرار نیست؛ انتقال انجام نمی‌شود.'
+        if row['status']=='FAILED': return msg+'شرط برقرار است اما انتقال قابل آماده‌سازی نیست؛ هیچ انتقالی انجام نشده است.'
+        return msg+'شرط برقرار است؛ انتقال در انتظار تکمیل و تأیید شماست. هنوز اجرا نشده است.'
     kinds={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}
     if row['plan']['kind']=='BATCH':
         if row['status']!='AWAITING_CONFIRMATION': return 'پیش‌نویس گروه نیاز به اصلاح دارد.'

@@ -12,8 +12,8 @@ INTEGER = re.compile(r'(?:0|[1-9][0-9]{0,18})\Z', re.ASCII)
 
 
 def period_schema():
-    return {'type':'object','additionalProperties':False,'description':'Semantic kind for relative/Jalali dates; explicit ISO from/to.',
-        'properties':{'kind':{'enum':['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','YEAR_TO_DATE']},
+    return {'type':'object','additionalProperties':False,'description':'kind or ISO from/to; never both.',
+        'properties':{'kind':{'enum':['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','CURRENT_MONTH','CURRENT_WEEK','PREVIOUS_WEEK','YEAR_TO_DATE']},
         'amount':{'type':'integer'},'unit':{'enum':['DAY','WEEK','MONTH']},'month':{'type':'integer'},'year':{'type':'integer'},
         'from':{'type':'string'},'to':{'type':'string'}}}
 
@@ -45,6 +45,17 @@ def query_native_schema(schema):
             'cursor':{'anyOf':[s,ref]}}}
 
 
+def normalize_period(raw, changes, path=('period',)):
+    if raw is None: return raw
+    value=dict(decode_container(raw,path,'object',changes))
+    aliases={'THIS_MONTH':'CURRENT_MONTH','THIS_WEEK':'CURRENT_WEEK','LAST_MONTH':'PREVIOUS_MONTH','LAST_WEEK':'PREVIOUS_WEEK'}
+    kind=value.get('kind')
+    if isinstance(kind,str) and kind.upper() in aliases:
+        value['kind']=aliases[kind.upper()]
+        changes.append({'path':[*path,'kind'],'operation':'canonical_period_alias','received_type':'string','normalized_type':'string'})
+    return value
+
+
 def normalize_query_arguments(raw, changes):
     result = dict(raw)
 
@@ -57,7 +68,7 @@ def normalize_query_arguments(raw, changes):
         if key in result and result[key] is not None:
             result[key] = decode_container(result[key], (key,), 'array', changes)
     if result.get('period') is not None:
-        result['period'] = decode_container(result['period'], ('period',), 'object', changes)
+        result['period'] = normalize_period(result['period'], changes)
     if 'sort' in result and result['sort'] is not None:
         sort = decode_container(result['sort'], ('sort',), 'object|array', changes)
         if type(sort) is dict:

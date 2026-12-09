@@ -24,7 +24,7 @@ class Period(Contract):
 
 
 class SemanticPeriod(Contract):
-    kind: Literal['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','YEAR_TO_DATE']
+    kind: Literal['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','CURRENT_MONTH','CURRENT_WEEK','PREVIOUS_WEEK','YEAR_TO_DATE']
     amount: Annotated[int,Field(strict=True,ge=1,le=365)] | None = None
     unit: Literal['DAY','WEEK','MONTH'] | None = None
     month: Annotated[int,Field(strict=True,ge=1,le=12)] | None = None

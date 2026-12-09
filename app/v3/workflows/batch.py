@@ -81,6 +81,7 @@ def quote_batch(plan, snapshot, metadata, owner):
     data,meta=snapshot,metadata; items=[]
     day=date.fromisoformat(snapshot['accounts']['as_of'])
     for i,m in enumerate(members):
+        if m.plan.balance_condition: raise domain.Rejected('NESTED_CONDITION_NOT_SUPPORTED')
         cond=condition_view(m.condition,data,meta,owner)
         execute=cond is None or cond['matched']
         q,status=domain.quote(m.plan,data,meta,owner,check_eligibility=execute)

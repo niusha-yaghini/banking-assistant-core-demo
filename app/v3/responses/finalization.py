@@ -191,6 +191,31 @@ def verified_fallback(content, observations, context, run, error):
         return None
 
 
+_PARTIAL_READ_NOTICE='درخواست به‌طور کامل تکمیل نشد. فقط داده‌های معتبر همین اجرا در ادامه آمده‌اند؛ هیچ عملیات مالی انجام نشده است.'
+
+
+def partial_reads(observations,context,run):
+    """Present only scoped validated read evidence; never infer missing goals."""
+    from .binding import RowSelection
+    from ..contracts import ValueReference
+    for obs in reversed(tuple(observations.values())):
+        if obs.source not in BANK_DATA_SOURCES: continue
+        try:
+            data=validated_observation(obs,context,run,expected_id=obs.observation_id)
+            if not data.get('items') or data.get('status')!='SUCCESS' or data.get('operation')=='ALLOCATE': continue
+            fields=row_fields(data)
+            available=set.intersection(*(set(r) for r in data['items']))
+            ordered=data.get('fields') or sorted(fields)
+            selected=[f for f in ordered if f in available and f in fields and not f.endswith('_id') and not (f.endswith('_toman') and f[:-6]+'_rial' in available)][:6]
+            if not selected: continue
+            part=CollectionPart(ref=ValueReference(observation_id=obs.observation_id,path=('items',)),display='table',select=RowSelection(fields=selected))
+            proposal=BoundResponse(kind='bound_response',parts=[part])
+            rendered=render_response(proposal.model_dump_json(),observations,context,run,banking_enabled=True)
+            return replace(rendered,content=_PARTIAL_READ_NOTICE+'\n'+rendered.content,blocks=(block('summary',content=_PARTIAL_READ_NOTICE),*rendered.blocks),fallback=True,displayed_rows=())
+        except (ProviderError,AccessDenied,ValueError,TypeError,KeyError): continue
+    return None
+
+
 async def repair(provider, settings, run, messages, observations, context, trace, record,
                  iteration, previous, error, *, memory=None, return_rendered=False):
     """One extra inference within the existing iteration and outer run budget."""

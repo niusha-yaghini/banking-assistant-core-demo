@@ -72,13 +72,14 @@ class SpendingArguments(Contract):
     direction: Literal['DEBIT','CREDIT'] = 'DEBIT'
     account_alias: Alias | None = None
     all_accounts: bool = False
+    account_scope: Literal['EACH_ACCOUNT'] | None = None
     completion: Literal['final'] = 'final'
 
     @model_validator(mode='after')
     def one_period(self):
         if sum(x is not None for x in (self.months,self.last_n,self.period))>1:
             raise ValueError('Choose one period')
-        if self.account_alias is not None and self.all_accounts:
+        if sum((self.account_alias is not None,self.all_accounts,self.account_scope is not None))>1:
             raise ValueError('Conflicting account scope')
         return self
 
@@ -106,6 +107,7 @@ class SpendingRow(Contract):
     amount_rial: NonNegativeInt | None = None
     count: NonNegativeInt
     partial: bool
+    account_alias: str | None = None
 
 class AnalyticalResult(Contract):
     source: Literal['analytical-workflow-v1'] = SOURCE
@@ -119,9 +121,10 @@ class AnalyticalResult(Contract):
     evaluation: Literal['COLLECTIVE','INDIVIDUAL'] = 'COLLECTIVE'
     installments: list[InstallmentAffordabilityRow] = Field(default_factory=list,max_length=100)
     accounts: list[AffordabilityRow] = Field(default_factory=list,max_length=100)
-    months: list[SpendingRow] = Field(default_factory=list,max_length=12)
+    months: list[SpendingRow] = Field(default_factory=list,max_length=144)
     direction: Literal['DEBIT','CREDIT'] = 'DEBIT'
     account_label: str | None = None
+    account_scope: Literal['EACH_ACCOUNT'] | None = None
     account_options: list[str] = Field(default_factory=list,max_length=11)
     analysis_request: SpendingArguments | None = None
 
@@ -254,7 +257,9 @@ def spending_from_rows(day,rows,args,window_months):
         periods=[('کل بازه در دسترس',cutoff,day)]
     # Resolve from this customer's current active accounts, not an ID supplied by the model.
     accounts=[a for a in rows['accounts'] if a['status']=='ACTIVE']
-    if not args.all_accounts:
+    if args.account_scope=='EACH_ACCOUNT':
+        account_ids={a['account_id'] for a in accounts}; label='هر حساب به تفکیک'
+    elif not args.all_accounts:
         matches=matching_aliases(accounts,args.account_alias) if args.account_alias else []
         if len(matches)!=1:
             return AnalyticalResult(**base,status='CHOOSE_ACCOUNT',account_options=[a['alias'] for a in accounts],
@@ -263,6 +268,14 @@ def spending_from_rows(day,rows,args,window_months):
     else:
         account_ids={a['account_id'] for a in accounts}; label='همه حساب‌ها'
     result=[]
+    if args.account_scope=='EACH_ACCOUNT':
+        if len(accounts)*len(periods)>144: raise ProviderError('INVALID_TOOL_CALL')
+        for name,start,end in periods:
+            for account in accounts:
+                low,high=max(start,cutoff),min(end,day)
+                matches=[r for r in rows['transactions'] if r['account_id']==account['account_id'] and r['direction']==args.direction and low.isoformat()<=r['date']<=high.isoformat()] if low<=high else []
+                result.append(SpendingRow(label=name,start=start.isoformat(),end=end.isoformat(),effective_start=low.isoformat() if low<=high else None,effective_end=high.isoformat() if low<=high else None,amount_rial=sum(r['amount_rial'] for r in matches) if low<=high else None,count=len(matches),partial=(low,high)!=(start,end),account_alias=account['alias']))
+        return AnalyticalResult(**base,account_label=label,account_scope=args.account_scope,months=result)
     for name,start,end in periods:
         low,high=max(start,cutoff),min(end,day)
         matches=[r for r in rows['transactions'] if r['account_id'] in account_ids and r['direction']==args.direction and low.isoformat()<=r['date']<=high.isoformat()] if low<=high else []
@@ -291,6 +304,10 @@ def account_choice(block, body, data, metadata, context, window_months):
     if result.status!='SUCCESS': raise InvalidInteraction('Account selection no longer available')
     return render_result(result,'compare_spending')
 
+def explicit_each(text):
+    import re
+    return bool(re.search(r'(?<!\w)(?:هر حساب(?:م|ام|ی)?|به تفکیک حساب(?: ها| هام|ام)?|جداگانه برای هر حساب)(?!\w)',text))
+
 def ground_account_scope(proposed, observations, context, run, parents):
     """Validate extracted scope against explicit user wording, never route intent.
 
@@ -306,6 +323,11 @@ def ground_account_scope(proposed, observations, context, run, parents):
         return bool(re.search(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',text))
     # Avoid interpreting exclusions or alternatives as a single explicit scope.
     unclear=any(mentioned(x) for x in ('به جز','بجز','غیر از','به غیر از','یا','به جای'))
+    if not unclear and explicit_each(text):
+        result.update(account_scope='EACH_ACCOUNT',all_accounts=False)
+        result.pop('account_alias',None)
+    elif result.get('account_scope')=='EACH_ACCOUNT':
+        result.pop('account_scope',None)
     if result.get('all_accounts'):
         explicit=any(mentioned(x) for x in ('در کل','همه حساب ها','همه حساب هام','همه حساب هایم','همه حسابام','همه حسابها','تمام حساب ها','تمام حساب هام','تمام حسابام','کل حساب ها','کل حسابام','کل حساب هام','همه حساب های من','تمام حساب های من'))
         if unclear or not explicit: result['all_accounts']=False
@@ -321,14 +343,19 @@ def capabilities(reader,settings):
         'loan_alias':{'type':'string'},'account_alias':{'type':'string'},
         'selector':{'enum':['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE']},
         'evaluation':{'enum':['COLLECTIVE','INDIVIDUAL']},'due_date':{'type':'string'}}}
+    def normalize_spend(raw,changes):
+        from ..data_access.tool_arguments import normalize_period
+        out=dict(raw)
+        if out.get('period') is not None: out['period']=normalize_period(out['period'],changes)
+        return out
     def compact_spend(_):
         return {'type':'object','additionalProperties':False,'properties':{
             'last_n':{'type':'integer','minimum':1,'maximum':12},
             'months':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['month'],'additionalProperties':False,'properties':{'month':{'type':'integer','minimum':1,'maximum':12},'year':{'type':'integer'}}}},
             'period':period_schema(), 'direction':{'enum':['DEBIT','CREDIT']},
-            'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'}}}
-    return [Capability('installment_affordability','Read-only installment affordability; named loan/account, omit only if unrestricted. FIRST_UNPAID(default), OVERDUE, UNPAID(incl overdue), EXACT_DUE_DATE(ISO). COLLECTIVE=all together; INDIVIDUAL=which installments separately. Never prepares payment; sole call.',AffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments),
-            Capability('compare_spending','Expense/inflow totals or comparisons: DEBIT/CREDIT. months or last_n (Jalali incl current), period for explicit ranges, omit for available window. Set account_alias/all_accounts ONLY if explicitly requested; otherwise backend asks.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]
+            'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'},'account_scope':{'enum':['EACH_ACCOUNT']}}}
+    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together; INDIVIDUAL=each separately. Sole call.',AffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments),
+            Capability('compare_spending','Expense/inflow DEBIT/CREDIT; months/last_n (Jalali incl current) or period; omit for available window. EACH_ACCOUNT=separate, all_accounts=combined, account_alias=one. Explicit scope only.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,argument_normalizer=normalize_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]
 
 def money(n): return f'{n:,}'.translate(str.maketrans('0123456789,','۰۱۲۳۴۵۶۷۸۹٬'))+' ریال'
 def render(call,obs,context,run):
@@ -349,6 +376,7 @@ def render_result(data,name,observation_nodes=()):
                   'ACCOUNT_SCOPE_MISMATCH':'حساب مشخص‌شده در درخواست با حساب انتخاب‌شده مطابقت ندارد. لطفاً نام حساب مورد نظر را مشخص کنید.'}[data.status])
         else:
             subject={'FIRST_UNPAID':'اولین قسط پرداخت‌نشده','OVERDUE':'اقساط معوقه','UNPAID':'اقساط پرداخت‌نشده (شامل معوقه)','EXACT_DUE_DATE':'قسط با سررسید انتخابی'}[data.selector]
+            if data.account_label and data.accounts: text(f'موجودی قابل برداشت {data.accounts[0].alias}: {money(data.accounts[0].balance_rial)}')
             text(f'{subject} — {data.loan_alias}: مجموع {money(data.installment_rial)}')
             if data.installments:
                 headers=('وام','سررسید شمسی','مبلغ','وضعیت')
@@ -384,6 +412,22 @@ def render_result(data,name,observation_nodes=()):
     else:
         metric='واریزها' if data.direction=='CREDIT' else 'برداشت‌ها'
         text(f'مجموع {metric} — {data.account_label}')
+        if data.account_scope=='EACH_ACCOUNT':
+            for start in dict.fromkeys(r.start for r in data.months):
+                group=[r for r in data.months if r.start==start]
+                text(group[0].label)
+                points=tuple(ChartPoint(label=r.account_alias,value=money(r.amount_rial),number=str(r.amount_rial)) for r in group if r.amount_rial is not None)
+                if points: blocks.append(ChartBlock(chart_type='bar',x_label='حساب',y_label=f'مجموع {metric} (ریال)',points=points))
+                blocks.append(CollectionBlock(type='table',headers=('حساب',f'مجموع {metric}'),rows=tuple((r.account_alias,money(r.amount_rial) if r.amount_rial is not None else 'داده کافی نیست') for r in group)))
+                valid=[r for r in group if r.amount_rial is not None]
+                if valid:
+                    total=sum(r.amount_rial for r in valid); text(f'مجموع ثبت‌شده: {money(total)}')
+                    if total:
+                        top=max(valid,key=lambda r:r.amount_rial); text(f'بیشترین مبلغ ثبت‌شده مربوط به {top.account_alias} است ({Decimal(top.amount_rial)*100/Decimal(total):.1f} درصد مجموع).')
+            text('نتیجه فقط بر اساس نمونه محدود تراکنش‌ها است؛ صفر یعنی در نمونه رکوردی پیدا نشد، نه صورت‌حساب کامل.')
+            text('تاریخ داده (شمسی): '+jalali_display(data.as_of))
+            content='\n'.join(b.content if isinstance(b,TextBlock) else '\n'.join(' | '.join(row) for row in b.rows) if isinstance(b,CollectionBlock) else '' for b in blocks).strip()
+            return RenderedResponse(content,observation_nodes=observation_nodes,blocks=tuple(blocks),terminal_workflow=name)
         points=tuple(ChartPoint(label=r.label,value=money(r.amount_rial),number=str(r.amount_rial)) for r in data.months if r.amount_rial is not None)
         if points and len(data.months)>1: blocks.append(ChartBlock(chart_type='bar',x_label='ماه',y_label=f'مجموع {metric} (ریال)',points=points))
         blocks.append(CollectionBlock(type='table',headers=('ماه / بازه',f'مجموع {metric}','پوشش زمانی'),rows=tuple((r.label,money(r.amount_rial) if r.amount_rial is not None else 'داده کافی نیست',('تا '+jalali_display(r.effective_end)+' (بازه ناقص)' if r.partial and r.effective_end else 'خارج از بازه' if not r.effective_end else 'نمونه محدود')) for r in data.months)))

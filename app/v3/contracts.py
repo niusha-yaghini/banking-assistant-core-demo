@@ -615,10 +615,15 @@ class InteractionBlock(Contract):
             raise ValueError("Duplicate interaction IDs")
         if self.analysis_request is not None:
             from .workflows.analytical import SpendingArguments, ALL_ACCOUNTS
-            request=SpendingArguments.model_validate(self.analysis_request)
+            if self.analysis_request.get('kind')=='transaction_scope':
+                from .workflows.transaction_scope import PendingTransaction
+                PendingTransaction.model_validate(self.analysis_request)
+                invalid_scope=False
+            else:
+                request=SpendingArguments.model_validate(self.analysis_request)
+                invalid_scope=request.account_alias is not None or request.all_accounts or request.account_scope is not None
             if (self.continuation!='collect' or self.kind!='action_buttons' or self.revision!=0
-                    or request.account_alias is not None or request.all_accounts
-                    or self.options[-1].label!=ALL_ACCOUNTS or self.draft_values):
+                    or invalid_scope or not self.options or self.options[-1].label!=ALL_ACCOUNTS or self.draft_values):
                 raise ValueError('Invalid analytical interaction')
         if self.draft_values:
             from .interactions.values import validate_field_value

@@ -60,6 +60,11 @@ def resolve_period(period, anchor):
         y,m = divmod(anchor.year*12+anchor.month-1-period.amount,12)
         return date(y,m+1,min(anchor.day,monthrange(y,m+1)[1])),anchor
     y,m,_ = jalali_parts(anchor)
+    if kind in ('CURRENT_WEEK','PREVIOUS_WEEK'):
+        # Iranian calendar week begins Saturday. Current period is through the snapshot day.
+        start=anchor-timedelta(days=(anchor.weekday()-5)%7)
+        return (start,anchor) if kind=='CURRENT_WEEK' else (start-timedelta(days=7),start-timedelta(days=1))
+    if kind == 'CURRENT_MONTH': return jalali_to_date(y,m,1),anchor
     if kind == 'YEAR_TO_DATE': return jalali_to_date(y,1,1),anchor
     if kind == 'PREVIOUS_MONTH':
         y,m0 = divmod(y*12+m-2,12); m=m0+1

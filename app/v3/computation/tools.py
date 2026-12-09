@@ -15,10 +15,10 @@ def analysis_native_schema(_schema):
     # duplicating its recursive definitions in every context; the strict backend
     # contract still validates every property, operand, relation and bound.
     s={'type':'string'}; string_array={'type':'array','items':s}
-    fields={'entity':{'type':'string','description':'Entity from query_banking catalog'},'fields':string_array,'include':string_array,
-            'filter':{'type':'object','description':'query_banking predicate/group'},
+    fields={'entity':{'type':'string'},'fields':string_array,'include':string_array,
+            'filter':{'type':'object'},
             'sort':{'type':'array','items':{'type':'object','required':['field'],'properties':{'field':s,'direction':{'enum':['ASC','DESC']}}}},
-            'period':{'type':'object','required':['from','to'],'properties':{'from':s,'to':s}}}
+            'period':period_schema()}
     return {'type':'object','additionalProperties':False,'required':['query','operation'],'properties':{
         'query':{'type':'object','required':['entity'],'additionalProperties':False,'properties':fields},
         'operation':{'enum':['COUNT','SUM','MIN','MAX','AVG','RANGE','CUMSUM','RATIO','ALLOCATE']},
@@ -128,7 +128,7 @@ def analysis_fingerprint(normalized):
 def computation_capabilities(semantic,service=None):
     service=service or ComputationService(semantic)
     return [Capability('compute_banking',
-        'All matching rows before paging. Query like query_banking, no limit/cursor. RATIO=sum(field)/sum(other_field); sign applies enum polarity. ALLOCATE on balances with exact user allocation_target_phrase and hypothetical constraints. IRR exact; never execute.',
+        'All matches before paging; query_banking shape, no limit/cursor. RATIO=sum(field)/sum(other_field); sign enum polarity. ALLOCATE hypothetical on balances; exact allocation_target_phrase. IRR exact; no execution.',
         AnalysisArguments,service.compute,permissions=PERMISSION,source=SOURCE,result_schema=ComputationResult,
         reuse_seconds=30,trace_arguments=True,eager_schema=True,fingerprint_adapter=analysis_fingerprint,model_schema_adapter=analysis_native_schema,argument_normalizer=normalize_analysis,resolved_arguments=AnalysisArguments,reference_adapter=resolve_analysis,node_type='COMPUTATION'),
         Capability('compute_values',

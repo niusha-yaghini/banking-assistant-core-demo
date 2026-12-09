@@ -10,10 +10,9 @@ from ..intelligence.provider import ProviderError
 
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
-PROMPT = ('\nWORKFLOW-FIRST ROUTING: account_overview for all account balances or total; query_and_present for list/filter/sort/chart/top N; count_and_present for AND counts; aggregate_and_present for calculations (flat entity/filter/operation/field). '
-    'Final workflows/read plans/financial proposals: sole call. Intermediate reads: continue. For compound reads use or discover execute_read_plan. '
-    'Backend renders; no terminal reads for financial actions. Charts: label then numeric field. '
-    'period={kind:LAST_N,amount:3,unit:MONTH} or {kind:JALALI_MONTH,month:8}; use requested values, omit unknown year. Never guess dates. Exact fields/enums. Filter value can be scalar, list or typed observation_id/path ref.')
+PROMPT = ('\nWORKFLOW-FIRST ROUTING: sole final call covers entire goal; use continue for intermediate reads, execute_read_plan for compound reads. '
+    'query_and_present lists/sorts; aggregate_and_present computes all matches (flat entity/filter/operation/field); count_and_present counts. '
+    'No final read for pending actions. Charts: label then value. period={kind:CURRENT_MONTH} for this month; {kind:JALALI_MONTH,month:8} for Aban; {kind:LAST_N,amount:3,unit:MONTH}. Omit unknown year. Exact fields/enums and refs. Account scope is independent of result count.')
 
 # Compact, backend-derived field map avoids discovery for common read requests.
 # Full relation/enum metadata remains available through the existing catalog.

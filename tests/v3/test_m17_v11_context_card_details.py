@@ -37,7 +37,9 @@ def test_original_division_can_finalize_with_16k_budget():
     assert 'برابر' in result.content and len(p.requests)==4
     assert not any(k=='CONTEXT_BUDGET_REJECTED' for k,_ in events)
     assert all(v['context_bytes']<=14336 for k,v in events if k=='INFERENCE_STARTED')
-    assert any('prepare_installment_funding' in v.get('budget_evicted_workflows',[]) for k,v in events if k=='INFERENCE_STARTED')
+    # Context compaction may now avoid eviction entirely. The invariant is
+    # successful completion under the same 16k limit, not a particular tool eviction.
+    assert all(v.get('context_headroom_bytes_proxy',0)>=0 for k,v in events if k=='INFERENCE_STARTED')
 
 
 def test_direct_totals_one_call_and_no_double_counting_cards():

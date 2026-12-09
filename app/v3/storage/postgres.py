@@ -330,23 +330,28 @@ class PostgresRepository:
             continuation=resolve(block,body,source.original_request,stamp)
             if continuation.next_block and continuation.next_block.expires_at<=stamp+timedelta(microseconds=1):
                 raise VersionConflict('STALE_INTERACTION')
-            analytical_response=None
+            analytical_response=None; transaction_pending=False; bank=None
             if block.analysis_request is not None and body.action=='submit':
                 from ..banking.postgres import load_bank
                 from ..workflows.analytical import account_choice
                 if not self.settings.mock_banking_enabled or not self.settings.workflow_first_enabled:
                     raise AccessDenied('ACCESS_DENIED')
                 bank=await load_bank(conn,context)
-                analytical_response=account_choice(block,body,bank['data'],bank.get('workflow_data',{}),context,self.settings.transaction_window_months)
+                transaction_pending=block.analysis_request.get('kind')=='transaction_scope'
+                if not transaction_pending:
+                    analytical_response=account_choice(block,body,bank['data'],bank.get('workflow_data',{}),context,self.settings.transaction_window_months)
             deterministic=continuation.owner==ExecutionOwner.BACKEND
             reason='INTERACTION_REVISED' if continuation.next_block else 'INTERACTION_CANCELLED' if body.action=='cancel' else 'INTERACTION_COLLECTED'
-            if analytical_response is not None: reason='WORKFLOW_FINAL_RESPONSE'
+            if analytical_response is not None or transaction_pending: reason='WORKFLOW_FINAL_RESPONSE'
             run=Run(**scope.model_dump(),run_id=new_id(),message_id=new_id(),original_request=continuation.request,
                 created_at=stamp,execution_owner=continuation.owner,interaction_ref=interaction_id,
                 checkpoint_ref=continuation.next_block.interaction_id if continuation.next_block else None,
                 status=RunStatus.COMPLETED if deterministic else RunStatus.QUEUED,
                 version=1 if deterministic else 0,termination_reason=reason if deterministic else None,
                 budget=ExecutionBudget(max_iterations=self.settings.max_iterations,max_tool_calls=self.settings.max_tool_calls))
+            if transaction_pending:
+                from ..workflows.transaction_scope import resume
+                analytical_response=await resume(block,body,bank,context,self.settings,run)
             await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id)
                 VALUES (%s,%s,%s,'user',%s,%s,%s)""",(*args,run.message_id,continuation.display,stamp,run.run_id))
             await conn.execute("""INSERT INTO niusha_v3.runs(customer_id,conversation_id,run_id,message_id,status,version,created_at,data)
@@ -358,7 +363,7 @@ class PostgresRepository:
                 'active_run_ref':None if deterministic else run.run_id,
                 'execution_owner':None if deterministic else ExecutionOwner.AGENT})
             payload={'interaction_id':interaction_id,'source_run_id':source.run_id,'revision':block.revision,
-                'action':body.action,'handler':'compare_spending' if analytical_response is not None else block.continuation if body.action=='submit' else body.action,
+                'action':body.action,'handler':analytical_response.terminal_workflow if analytical_response is not None else block.continuation if body.action=='submit' else body.action,
                 'owner':continuation.owner.value,'client_event_id':body.client_event_id,'event_fingerprint':digest}
             if continuation.next_block:
                 payload.update(reissued_interaction_id=continuation.next_block.interaction_id,reissued_revision=continuation.next_block.revision)

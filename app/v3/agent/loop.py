@@ -13,7 +13,7 @@ from ..data_access.catalog import BANK_DATA_SOURCES
 from ..context.semantic import model_data
 from ..context.adaptive import fit_context, memory_hint
 from ..context.discovery import DiscoverySession, DISCOVERY_NAME, DISCOVERY_VERSION
-from ..responses.finalization import can_repair, repair, diagnostics
+from ..responses.finalization import can_repair, repair, diagnostics, partial_reads
 from ..observability.llm_capture import input_capture, output_capture
 from .capabilities import initial_capabilities
 from .registry import CapabilityRegistry, banking_registry
@@ -45,7 +45,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     financial_allowed=bool(allow_financial and settings.financial_workflows_enabled
                            and settings.mock_banking_enabled and FINANCIAL_PERMISSION.issubset(context.permissions))
     if financial_allowed and workflow_names:
-        entries.extend(financial_routing.capabilities())
+        entries.extend(replace(c,eager_schema=True) if c.name=='prepare_conditional_transfer' and settings.num_ctx>=32768 else c for c in financial_routing.capabilities())
         if active_transfer is not None:
             # Reserve routing budget for the active draft. Count and a new funding
             # workflow remain discoverable for unrelated new requests.
@@ -56,8 +56,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
-    if 'installment_affordability' in discovery.selected: system_extra+=' For installment affordability use installment_affordability: preserve loan/account, selector and individual vs collective scope; read only.'
-    if 'compare_spending' in discovery.selected: system_extra+=' For expense/inflow totals or trends use compare_spending (DEBIT/CREDIT); omit scope unless explicit. Backend asks account.'
+    if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each, omit loan for all.'
+    if 'compare_spending' in discovery.selected: system_extra+=' compare_spending: DEBIT/CREDIT; CURRENT_MONTH; EACH_ACCOUNT for per-account totals. Omit unknown account scope.'
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
@@ -121,7 +121,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     repair_targets=frozenset()
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
-    response_replan_used=False; response_replan=False
+    response_replan_used=False; response_replan=False; goal_review_used=False
+    async def partial_or_none(code):
+        # No partial success for authorization failures, cancellation, or writes.
+        if not (workflow_names and allow_interactions and code in ('INVALID_TOOL_CALL','INCOMPLETE_RESPONSE','CONTEXT_BUDGET','ITERATION_BUDGET')): return None
+        rendered=partial_reads(executor.observations,context,run)
+        if rendered is None: return None
+        await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response','parents':list(rendered.observation_nodes),'data_parents':list(rendered.observation_nodes),'status':'PENDING','stop_reason':'VERIFIED_EVIDENCE_FALLBACK','fallback_reason':code,'component_count':len(rendered.blocks),'binding_count':rendered.binding_count,'response_mode':rendered.mode})
+        return rendered if return_rendered else rendered.content
     history_available=sum(m.message_id!=run.message_id for m in history)
     for iteration in range(1,max_iterations+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
@@ -195,6 +202,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                             'context_bytes':context_bytes(candidate,tools),'native_tool_schema_bytes':context_bytes([],tools)-context_bytes([],[]),
                             'context_budget_bytes_proxy':settings.num_ctx-settings.max_output_tokens,
                             'budget_evicted_workflows':budget_evicted,'error_code':'CONTEXT_BUDGET'})
+                        partial=await partial_or_none('CONTEXT_BUDGET')
+                        if partial is not None: return partial
                         raise
                     name=evictable[0]
                     discovery.selected.remove(name)
@@ -208,6 +217,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                         'native_tool_schema_bytes':context_bytes([],tools)-context_bytes([],[]),
                         'context_budget_bytes_proxy':settings.num_ctx-settings.max_output_tokens,
                         'budget_evicted_workflows':budget_evicted,'error_code':'CONTEXT_BUDGET'})
+                    partial=await partial_or_none('CONTEXT_BUDGET')
+                    if partial is not None: return partial
                     raise
                 messages[0]['content']=original_system+('' if repair_omit else discovery.directory(compact=workflow_selection or compact_continuation))+reuse_hint+pending_feedback
                 current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
@@ -220,7 +231,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v12-generalized-recovery' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v13-goal-orchestration' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -251,6 +262,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 **(getattr(exc,'provider_metrics',{}) if isinstance(exc,ProviderError) else {})})
             if settings.capture:
                 await record("LLM_OUTPUT_CAPTURED", {"iteration":iteration,"capture":{"validation":{"status":"REJECTED","error_code":error_code}}})
+            partial=await partial_or_none(error_code)
+            if partial is not None: return partial
             raise
         await trace.emit('INFERENCE_COMPLETED',{'node_id':inference,'status':'SUCCESS','iteration':iteration,
             'duration_ms':int((monotonic()-started)*1000),'input_tokens':reply.input_tokens,
@@ -362,6 +375,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     capture['tool_diagnostics']={'tool':name,**details,'repair_scheduled':retry}
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':capture})
                 if not retry:
+                    partial=await partial_or_none(code)
+                    if partial is not None: return partial
                     raise ProviderError(code) from None
                 rejected=node
                 tool_repair_used=True; tool_repairs+=1
@@ -427,6 +442,32 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             pending_feedback=('\nRouting decision rejected: hidden tools were NOT executed or exposed. Choose an advertised terminal workflow for the complete goal, or explicitly discover missing capabilities for a complex goal.' if workflow_selection else '\nPreviously proposed calls were not executed. Newly exposed schemas are available; replan and call only needed tools.')
             schema_recovery=True; dependencies=[inference]; data_parents=[]
             continue
+        if financial_allowed and workflow_names and len(validated)==1:
+            from ..workflows.goal_tracking import lost_condition
+            if lost_condition(validated[0],run.original_request):
+                item=validated[0]
+                retry=not goal_review_used and iteration<max_iterations and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
+                await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':item.capability.node_type,'parents':[inference],'name':item.capability.name,'status':'FAILED','error_code':'INVALID_TOOL_CALL','tool_diagnostics':{'stage':'GOAL_COVERAGE','issues':[{'reason':'EXPLICIT_CONDITION_UNBOUND'}]},'repair_scheduled':retry})
+                if settings.capture: await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='INVALID_TOOL_CALL')})
+                if not retry:
+                    partial=await partial_or_none('INVALID_TOOL_CALL')
+                    if partial is not None: return partial
+                    raise ProviderError('INVALID_TOOL_CALL')
+                count+=len(reply.calls); goal_review_used=True; schema_recovery=True
+                pending_feedback='\nThe explicit comparison and second monetary amount were not preserved. Replan the complete original request with an advertised condition-aware workflow (discover if necessary), or clarify. No rejected calls ran.'
+                dependencies=[inference]; data_parents=[]
+                continue
+        if workflow_names and allow_interactions and 'list_accounts' in catalog:
+            from ..workflows.transaction_scope import before_dispatch
+            validated,scope_response,scope_mode=await before_dispatch(validated,executor,catalog,settings,context,run)
+            if scope_mode:
+                await record('TRANSACTION_SCOPE_RESOLVED',{'mode':scope_mode,'inference_id':inference})
+            if scope_response is not None:
+                if settings.capture:
+                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
+                await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response','parents':[inference],
+                    'status':'PENDING','stop_reason':'PENDING_INTERACTION','workflow_name':'transaction_scope','response_mode':'INTERACTION','component_count':1})
+                return scope_response if return_rendered else scope_response.content
         if settings.capture:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
         count+=len(validated)
@@ -515,4 +556,6 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             messages[0]['content']=original_system
             return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
                                 iteration+1,inference,code,memory=memory,return_rendered=return_rendered)
+    partial=await partial_or_none('ITERATION_BUDGET')
+    if partial is not None: return partial
     raise ProviderError('ITERATION_BUDGET')
