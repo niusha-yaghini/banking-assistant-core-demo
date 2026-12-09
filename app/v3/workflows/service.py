@@ -15,7 +15,7 @@ from ..banking.fixtures import make_snapshot
 from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
 from .domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
 
-from . import mock_otp
+from . import mock_otp, installment_funding
 from ..calendar import jalali_display
 
 TTL=timedelta(minutes=10)
@@ -85,6 +85,15 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
             and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
         from .edit_controls import edit_controls
         result['edit_controls']=edit_controls(row['plan'],bank['data'],bank['workflow_data'],state.customer_id)
+    payment=installment_funding.payment_for(row.get('sequence_tail'))
+    if include_step and payment and row['status'] in PENDING and result['generation_valid'] and not state.active_run_ref:
+        info,reason=installment_funding.details(Plan.model_validate(row['plan']),payment,bank,state.customer_id)
+        result['funding_summary']=info
+        if reason: result['next_step']=installment_funding.recovery(Plan.model_validate(row['plan']),payment,bank,state.customer_id,reason)
+        if 'edit_controls' in result:
+            # Target, currency and shortfall are derived from the fixed payment dependency.
+            result['edit_controls']=[c for c in result['edit_controls'] if c['slot'] not in ('amount','unit','destination','destination_card_id')]
+            # A card may still be selected on the fixed destination account.
     if row.get('sequence_tail'): result['sequence_remaining']=len(row['sequence_tail'])
     if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
     if live and include_challenge:
@@ -160,6 +169,8 @@ class FinancialWorkflowService:
         blocks=(block,)
         if next_row is not None:
             next_content=historical_summary(next_row)
+            if installment_funding.payment_for(row.get('sequence_tail')):
+                next_content='عملیات دوم از دو عملیات — پرداخت قسط از حساب تأمین‌شده. '+next_content
             blocks+=(FinancialBlock(operation_id=next_row['operation_id'],revision=next_row['revision'],status=next_row['status'],content=next_content),)
             content+='\n'+next_content
         snapshot=Response(**context.scope.model_dump(),response_id=uuid4().hex,run_id=run.run_id,
@@ -195,7 +206,13 @@ class FinancialWorkflowService:
             VALUES (%s,%s,%s,'assistant',%s,%s,%s,%s)''',(*args,uuid4().hex,content,stamp+timedelta(microseconds=1),run.run_id,snapshot.response_id))
         return await event(state,'RUN_COMPLETED',{'reason':reason,'response':snapshot.model_dump(mode='json')},message=True)
 
-    def _quote(self,plan,bank,context):
+    def _quote(self,plan,bank,context,sequence_tail=None):
+        payment=installment_funding.payment_for(sequence_tail)
+        if payment:
+            info,reason=installment_funding.details(plan,payment,bank,context.customer_id)
+            if reason: return {'missing':plan.missing()},'WAITING_INPUT',reason
+            if plan.unit!='IRR' or plan.scale is not None or plan.amount!=info['shortfall_rial']:
+                return {'missing':plan.missing()},'WAITING_INPUT','FUNDING_DEPENDENCY_CHANGED'
         try: return (*quote(plan,bank['data'],bank['workflow_data'],context.customer_id),None)
         except Rejected as exc: return ({'missing':plan.missing()},'WAITING_INPUT',str(exc))
 
@@ -206,7 +223,7 @@ class FinancialWorkflowService:
         if count['n']>=MAX_OPERATIONS: raise VersionConflict('FINANCIAL_OPERATION_LIMIT')
         operation_id=uuid4().hex; expiry=now()+TTL
         plan=complete_card_slots(plan,bank,context.customer_id)
-        q,status,error=self._quote(plan,bank,context)
+        q,status,error=self._quote(plan,bank,context,sequence_tail)
         challenge=token_hex(16) if status=='AWAITING_CONFIRMATION' else None
         d=binding(context,operation_id,0,plan,q,bank,state.version+1,expiry)
         row=await (await conn.execute('''INSERT INTO niusha_v3.financial_operations
@@ -232,8 +249,19 @@ class FinancialWorkflowService:
                 values['source_card_id']=None
             if any(k in changes for k in ('destination_account_id','destination_id')) and 'destination_card_id' not in changes:
                 values['destination_card_id']=None
+        payment=installment_funding.payment_for(row.get('sequence_tail'))
+        if payment:
+            # Never let a revision silently break the dependency. Recompute the
+            # amount under the locked bank snapshot, never reuse model arithmetic.
+            if any(k in changes and changes[k]!=row['plan'].get(k) for k in ('amount','unit','scale','destination_account_id','destination_id')):
+                raise VersionConflict('FUNDING_DEPENDENCY_CHANGED')
+            candidate=Plan.model_validate(values)
+            info,_=installment_funding.details(candidate,payment,bank,context.customer_id)
+            deficit=info['shortfall_rial']
+            if 0<deficit<=10**12 and deficit%10==0:
+                values.update(amount=deficit,unit='IRR',scale=None)
         plan=complete_card_slots(parse_plan(values),bank,context.customer_id); expiry=now()+TTL
-        q,status,error=self._quote(plan,bank,context)
+        q,status,error=self._quote(plan,bank,context,row.get('sequence_tail'))
         challenge=token_hex(16) if status=='AWAITING_CONFIRMATION' else None
         new_digest=binding(context,row['operation_id'],rev,plan,q,bank,state.version+1,expiry)
         return plan,rev,expiry,q,status,error,challenge,new_digest
@@ -273,6 +301,9 @@ class FinancialWorkflowService:
         bank=await load_bank(conn,context,lock=True)
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
         from .transfer_slots import ground_transfer, ground_named_transfer
+        if isinstance(plan,installment_funding.FundingRequest):
+            first,tail=installment_funding.resolve(plan,bank,context.customer_id,run.original_request)
+            return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
         if isinstance(plan,SequenceRequest):
             # Freeze ordinal identities now, not after the first operation changes state.
             first,*tail=plan.steps
@@ -432,6 +463,11 @@ class FinancialWorkflowService:
                                 (*self._args(context),operation_id))).fetchone()
                         return {**public(row,bank,state),'otp_error':otp_error}
                     try:
+                        payment=installment_funding.payment_for(row.get('sequence_tail'))
+                        if payment:
+                            info,reason=installment_funding.details(plan,payment,bank,context.customer_id)
+                            if reason or plan.unit!='IRR' or plan.scale is not None or plan.amount!=info['shortfall_rial']:
+                                raise Rejected('FUNDING_DEPENDENCY_CHANGED')
                         data,metadata,receipt=apply(plan,q,bank['data'],bank['workflow_data'],context.customer_id,operation_id,now().date())
                     except Rejected as exc:
                         status='FAILED';error=str(exc)
@@ -491,6 +527,8 @@ def historical_summary(row):
         if row['status']!='AWAITING_CONFIRMATION': return 'پیش‌نویس گروه نیاز به اصلاح دارد.'
         return f"پیش‌نمایش گروه شامل {len(q['items'])} عضو؛ مجموع برداشت برنامه‌ریزی‌شده {q['total_debit_rial']:,} ریال. ترتیب و شروط اعضا را بررسی کنید. هنوز اجرا نشده است."
     label=kinds[row['plan']['kind']]
+    if installment_funding.payment_for(row.get('sequence_tail')) and row['status']!='AWAITING_CONFIRMATION':
+        return 'عملیات اول از دو عملیات: تأمین کسری قسط. مبلغ از موجودی و مبلغ قسط محاسبه شده است؛ هنوز انتقال انجام نشده است.'
     if row['status']!='AWAITING_CONFIRMATION':
         return f'ابتدا {label} را تکمیل می‌کنیم.' if row.get('sequence_tail') else f'برای تکمیل {label}، اطلاعات باقی‌مانده را مشخص کنید.'
     amount=f"{q['amount_rial']:,} ریال"; fee=f"{q['fee_rial']:,} ریال"

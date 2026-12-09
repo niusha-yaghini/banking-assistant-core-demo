@@ -598,7 +598,7 @@ async function loadMemory(){
 // M11: trusted UI for synthetic financial operations. No model callbacks.
 const finNames=Object.freeze({TRANSFER:'انتقال وجه',PAY_INSTALLMENT:'پرداخت کامل قسط',REGISTER_DESTINATION:'ثبت مقصد مصنوعی',BATCH:'گروه عملیات'});
 const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی',FAILED_BATCH:'گروه ناموفق'});
-const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INVALID_CARD_ACCOUNT:'کارت فعال و حساب مرتبط را بررسی کنید.',CARD_DESTINATION_REQUIRED:'برای کارت به کارت، کارت مقصد را انتخاب کنید.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
+const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INVALID_CARD_ACCOUNT:'کارت فعال و حساب مرتبط را بررسی کنید.',CARD_DESTINATION_REQUIRED:'برای کارت به کارت، کارت مقصد را انتخاب کنید.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',FUNDING_SHORTFALL:'موجودی حساب تأمین‌کننده برای جبران کسری کافی نیست.',FUNDING_DEPENDENCY_CHANGED:'اطلاعات تأمین کسری تغییر کرده است؛ پیش‌نمایش را دوباره بررسی کنید.',FUNDING_INSTALLMENT_CHANGED:'وضعیت قسط تغییر کرده است.',FUNDING_NO_LONGER_NEEDED:'دیگر نیازی به انتقال نیست.',FUNDING_PAYMENT_ACCOUNT_INACTIVE:'حساب پرداخت‌کننده فعال نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
 function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(text??'');return el;}
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
@@ -640,6 +640,22 @@ function renderBatchSummary(box,op,q){
   box.append(finText('p','مجموع برداشت برنامه‌ریزی‌شده: '+amount(planned)+'؛ کارمزد: '+amount(fees)));
   if(outcomes){box.append(finText('strong','برداشت ثبت‌شده آزمایشی: '+amount(actual)));if(op.receipt.executed_count===0)box.append(finText('p','هیچ عضو مالی اجرا نشده است.'));}
 }
+function fundingSummary(parent,op){
+  const f=op.funding_summary;if(!f)return;
+  const money=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString('fa-IR')+' ریال':'نامشخص';
+  const summary=finText('div','','financial-question-context');
+  summary.append(finText('strong','عملیات ۱ از ۲ — تأمین کسری قسط'));
+  const dl=document.createElement('dl');dl.className='response-key-values';
+  const pair=(k,v)=>dl.append(finText('dt',k),finText('dd',v));
+  pair('حساب پرداخت‌کننده',f.payment_account);
+  pair('موجودی حساب پرداخت‌کننده',money(f.payment_balance_rial));
+  pair('قسط '+f.loan+' — '+jalaliDate(f.due_date),money(f.installment_amount_rial));
+  pair('کسری لازم برای انتقال',money(f.shortfall_rial));
+  pair('موجودی '+(f.funding_source||'حساب تأمین‌کننده'),money(f.funding_balance_rial));
+  if(f.remaining_shortfall_rial>0)pair('کسری باقی‌مانده',money(f.remaining_shortfall_rial));
+  summary.append(dl);summary.append(finText('p','عملیات ۲: پس از انتقال موفق، همین قسط از '+f.payment_account+' برای تأیید آماده می‌شود.'));
+  parent.append(summary);
+}
 function financialSummary(op){
   if(!validFin(op))throw new Error('Invalid operation');
   const box=document.createElement('section');box.className='response-financial financial-receipt';
@@ -661,7 +677,8 @@ function financialSummary(op){
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
   }
-  if(op.sequence_remaining&&op.status==='AWAITING_CONFIRMATION')box.append(finText('p','پس از انجام این عملیات، مرحله بعدی را شروع می‌کنیم.','financial-question-context'));
+  if(op.funding_summary)fundingSummary(box,op);
+  if(op.sequence_remaining&&op.status==='AWAITING_CONFIRMATION'&&!op.funding_summary)box.append(finText('p','پس از انجام این عملیات، مرحله بعدی را شروع می‌کنیم.','financial-question-context'));
   if(op.error_code)box.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
   if(op.generation_valid===false)box.append(finText('p','این عملیات متعلق به نسل قبلی داده آزمایشی است. رسید تاریخی معتبر است ولی داده فعلی متفاوت است.'));
   if(op.needs_revision)box.append(finText('p','پیش‌نمایش قدیمی شده است؛ برای دریافت تأیید جدید، اصلاح و آماده‌سازی را انجام دهید.'));
@@ -757,6 +774,7 @@ function renderFinancialDetail(op,demoCode=null){
   if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
     const question=finText('div','','financial-question');
     const parts=[];let prompt=step.prompt;
+    if(op.funding_summary)fundingSummary(question,op);
     if(op.plan.kind==='TRANSFER'){
       const a=op.draft_labels?.source_alias,b=op.draft_labels?.target_alias;
       const route=[a?'از '+a:'',b?'به '+b:''].filter(Boolean).join(' ');
@@ -770,7 +788,7 @@ function renderFinancialDetail(op,demoCode=null){
         else if(op.plan.unit)parts.push('مبلغ انتقال: '+amount+' ریال.');
       }
     }else if(op.sequence_remaining)parts.push('ابتدا '+finNames[op.plan.kind]+' را تکمیل می‌کنیم.');
-    if(parts.length)question.append(finText('p',parts.join(' '),'financial-question-context'));
+    if(parts.length&&!op.funding_summary)question.append(finText('p',parts.join(' '),'financial-question-context'));
     if(op.error_code&&!step.recovery)question.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
     question.append(finText('p',prompt,'financial-question-text'));
     const choices=finText('div','','financial-step-options');
@@ -816,7 +834,8 @@ function renderFinancialDetail(op,demoCode=null){
       box.append(finText('p','برای ادامه، اطلاعات و پیش‌نمایش را به‌روز کنید.'));
       actions.append(finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})));
     }
-    actions.append(finButton('ویرایش',()=>void openFinancialForm(op)),finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
+    if(!op.funding_summary)actions.append(finButton('ویرایش',()=>void openFinancialForm(op)));
+    actions.append(finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
     box.append(actions);appendEditControls(box);
   }setControls();
 }

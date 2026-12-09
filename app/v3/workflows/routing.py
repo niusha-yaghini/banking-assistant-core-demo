@@ -14,12 +14,13 @@ from ..security.synthetic_text import safe_text
 from .contracts import TransferRequest, BatchPlan, Alias, Plan, Scale, TransferMethod
 from .domain import PERMISSION, authorize
 from .service import NOTICE
+from .installment_funding import FundingRequest, schema as funding_schema
 
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
-POLICY = ('\nMOCK: prepare, never execute. Explicit transfer/payment: call prepare_transfer/prepare_installment_payment even if incomplete. '
-          'Multiple unconditional actions: prepare_sequence in user order; conditional/funding: discover prepare_batch. '
-          'Backend asks missing slots. Extract FROM and TO separately: از حساب/کارت X به حساب/کارت Y => source_alias=X with prefix, target_alias=Y with prefix. Copy names incl. suffixes. Omit absent unit/method; never convert unknown-unit amounts. '
+POLICY = ('\nMOCK: prepare only. Explicit transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
+          'Fund installment shortfall then pay: prepare_installment_funding; backend computes amount/unit. Other ordered actions: prepare_sequence; conditional/group/multi-source funding: discover prepare_batch. '
+          'Backend asks missing slots. FROM and TO separately: از حساب/کارت X به حساب/کارت Y => source_alias=X, target_alias=Y, copy prefixes/suffixes. No guessed unit/method. '
           'Displayed ordinal: row_number. IRR display. Never ask OTP in chat or claim success; UI confirms. Analysis uses reads.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
                  'Propose drafts only for explicit action requests; preserve all constraints, clarify ambiguity, never invent values or ask for OTP in chat. '
@@ -185,6 +186,9 @@ def capabilities():
         'Single installment payment, even incomplete. Displayed row: row_number only. Otherwise loan_alias; FIRST_UNPAID or EXACT_DUE_DATE only if requested. Omit unknowns.',
         InstallmentRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
+        Capability('prepare_installment_funding','Cover first unpaid installment shortfall from named funding account, then pay from named payment account. Backend computes exact IRR; no amount/unit. Omit unknown method.',
+        FundingRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
+        model_schema_adapter=funding_schema,eager_schema=True),
         Capability('prepare_sequence','2–5 ordered actions; extract all stated slots per step. Copy FROM/TO account/card names verbatim, not IDs. Preserve direction; no guessed unit/method. source_from_previous only if explicit. Separate confirmation.',
         SequenceRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=sequence_schema,eager_schema=True),
@@ -205,7 +209,7 @@ def render(call, observation, context, run):
     if isinstance(args,TransferContinuation): plan=args
     elif isinstance(args,TransferArguments): plan=TransferRequest.model_validate(args.model_dump())
     elif isinstance(args,BatchArguments): plan=BatchPlan.model_validate(args.model_dump())
-    elif isinstance(args,(InstallmentRequest,SequenceRequest)): plan=args
+    elif isinstance(args,(InstallmentRequest,SequenceRequest,FundingRequest)): plan=args
     else: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     return RenderedResponse(NOTICE,blocks=(TextBlock(content=NOTICE),),financial_plan=plan,
                             terminal_workflow=call.capability.name,observation_nodes=(observation.producer_node_id,))

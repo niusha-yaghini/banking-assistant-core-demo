@@ -47,9 +47,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     if financial_allowed and workflow_names:
         entries.extend(financial_routing.capabilities())
         if active_transfer is not None:
-            # Reserve routing budget for the active draft; count remains discoverable
-            # and aggregate still supports count for unrelated new requests.
-            entries=[replace(cap,eager_schema=False) if cap.name=='count_and_present' else cap for cap in entries]
+            # Reserve routing budget for the active draft. Count and a new funding
+            # workflow remain discoverable for unrelated new requests.
+            entries=[replace(cap,eager_schema=False) if cap.name in ('count_and_present','prepare_installment_funding') else cap for cap in entries]
             entries.append(financial_routing.continuation_capability(active_transfer))
     approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
     discovery=DiscoverySession(approved,context,run,settings.tool_catalog_mode)
@@ -212,7 +212,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v6-compact-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v7-installment-funding' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
