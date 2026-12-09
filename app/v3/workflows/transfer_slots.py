@@ -47,6 +47,8 @@ def ground_transfer(request, text, *, multiple_transfers=False, continuation=Fal
         proposed=amount*SCALE_FACTORS[scale]
         matching=[m for m in matches if proposed==m[2] or (scale is None and amount==m[0])]
         if len(matching)==1: literal=matching[0]
+        elif len(matches)==1 and not multiple_transfers and matches[0][1] is None and matches[0][3]=='TOMAN' and matches[0][0]<1000:
+            literal=matches[0]
         elif len(matches)==1 and not multiple_transfers and matches[0][1] and not continuation:
             # A mismatching scaled amount is not silently replaced.
             amount=None;scale=None
@@ -69,6 +71,9 @@ def ground_transfer(request, text, *, multiple_transfers=False, continuation=Fal
         unit=next(iter(units)) if len(units)==1 else None
         if scale not in (None,'UNIT') and not any(v==scale and k in (phrase if scoped else text) for k,v in _SCALES.items()):
             amount=None;scale=None
+    # Small unscaled colloquial toman amounts require explicit scale selection.
+    if literal and literal[1] is None and literal[3]=='TOMAN' and literal[0]<1000:
+        amount,scale=literal[0],'AMBIGUOUS'
     if request.unit is not None and request.unit!=unit: unit=None
     methods={kind for kind,words in _METHODS.items() if any(re.search(r'(?<!\w)'+re.escape(word)+r'(?!\w)',text) for word in words)} if not multiple_transfers else set()
     method=next(iter(methods)) if len(methods)==1 else None
@@ -164,6 +169,8 @@ def ground_named_transfer(request, text, rows, *, multiple_transfers=False, allo
                     update.update(amount=request.amount,scale=request.scale,unit=unit)
                 else:
                     update.update(amount=coefficient,scale=scale,unit=unit)
+                if scale is None and unit=='TOMAN' and coefficient<1000:
+                    update.update(amount=coefficient,scale='AMBIGUOUS',unit=unit)
             else:
                 update.update(amount=None,scale=None,unit=unit)
         return request.model_copy(update=update)

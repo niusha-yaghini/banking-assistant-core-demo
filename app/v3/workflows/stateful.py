@@ -81,6 +81,11 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     if plan.kind=='TRANSFER' and plan.source_hint:
         return step('source_account_id','مبدأ گفته‌شده در اختیار شما نیست. فقط از حساب یا کارت خودتان می‌توانید پول منتقل کنید. اگر قصد تغییر مبدأ را دارید، یکی از حساب‌های خود را انتخاب کنید.',
             ({'label':a['alias'],'changes':{'source_account_id':a['account_id'],'source_card_id':None,'source_hint':None}} for a in rows['accounts'] if a['status']=='ACTIVE' and a['account_id']!=plan.destination_account_id),recovery=True,can_stop=True)
+    if 'scale' in missing and plan.amount is not None:
+        return step('scale','منظورتان هزار تومان است یا میلیون تومان؟', (
+            {'label':f'{plan.amount:,} هزار تومان','changes':{'scale':'THOUSAND','unit':'TOMAN'}},
+            {'label':f'{plan.amount:,} میلیون تومان','changes':{'scale':'MILLION','unit':'TOMAN'}},
+            {'label':f'{plan.amount:,} تومان','changes':{'scale':'UNIT','unit':'TOMAN'}}))
     if 'unit' in missing and plan.amount is not None:
         return step('unit', 'منظورتان ریال است یا تومان؟', (
             {'label':'تومان','changes':{'unit':'TOMAN'}}, {'label':'ریال','changes':{'unit':'IRR'}}))

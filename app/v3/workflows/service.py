@@ -104,7 +104,12 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
         c=row['quote'].get('balance_condition',{})
         result['goal_state']={'balance':'COMPLETED' if c else 'PENDING','condition':'MET' if c.get('matched') else 'NOT_MET' if c else 'PENDING',
             'preparation':row['status'],'execution':'COMPLETED' if row['status']=='SUCCEEDED' else 'SKIPPED' if row['status'] in TERMINAL else 'PENDING'}
-    if row.get('sequence_tail'): result['sequence_remaining']=len(row['sequence_tail'])
+    if row.get('sequence_tail'):
+        from .ranked_installments import selection_view
+        ranked=selection_view(row,bank,state.customer_id)
+        if ranked is not None and row['status']=='WAITING_INPUT':
+            result['next_step']=ranked; result['edit_controls']=[]
+        else: result['sequence_remaining']=len(row['sequence_tail'])
     if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
     if live and include_challenge:
         result.update(digest=row['digest'],challenge=row['challenge'],otp_status=mock_otp.state(row,now()))
@@ -353,6 +358,11 @@ class FinancialWorkflowService:
         if isinstance(plan,installment_funding.FundingRequest):
             first,tail=installment_funding.resolve(plan,bank,context.customer_id,run.original_request)
             return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
+        from .routing import RankedInstallments
+        if isinstance(plan,RankedInstallments):
+            from .ranked_installments import resolve
+            first,tail=resolve(plan,bank,context.customer_id)
+            return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
         if isinstance(plan,SequenceRequest):
             # Freeze ordinal identities now, not after the first operation changes state.
             first,*tail=plan.steps
@@ -409,6 +419,7 @@ class FinancialWorkflowService:
             from psycopg.types.json import Jsonb
             if 'destination_input' in plan.changes or 'destination_reference' in plan.changes: raise ValueError('Destination input requires UI')
             proposal=plan; row=await self._operation(conn,context,proposal.operation_id)
+            if 'ranked_selection' in proposal.changes or (row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates')): raise ValueError('Ranked selection requires UI')
             if row['status'] not in PENDING or row['generation']!=bank['generation'] or row['revision']!=proposal.revision:
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
             plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,proposal.changes)
@@ -496,7 +507,14 @@ class FinancialWorkflowService:
             status=row['status']; q=row['quote']; plan=parse_plan(row['plan']); expiry=row['expires_at']; rev=row['revision']; error=None; receipt=None
             challenge=None; new_digest=row['digest']; bank_rev=bank['bank_revision']
             if action=='REVISE':
-                plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,body.changes)
+                from .ranked_installments import select
+                changes=body.changes
+                if row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates'):
+                    changes,tail=select(row,bank,context.customer_id,changes)
+                    row={**row,'sequence_tail':tail}
+                    await conn.execute('UPDATE niusha_v3.financial_operations SET sequence_tail=%s WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s',(Jsonb(tail),*self._args(context),operation_id))
+                elif 'ranked_selection' in changes: raise ValueError('Unexpected selection')
+                plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,changes)
             elif action=='CANCEL': status='CANCELLED'
             else:
                 if (status!='AWAITING_CONFIRMATION' or row['challenge'] is None or not compare_digest(row['challenge'],body.challenge)

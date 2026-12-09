@@ -838,14 +838,27 @@ function renderFinancialDetail(op,demoCode=null){
       if(op.plan.amount!=null&&Number.isSafeInteger(value)){
         const amount=value.toLocaleString('fa-IR');
         if(step.slot==='unit'&&!op.plan.unit)prompt='منظورتان از مبلغ '+amount+'، ریال است یا تومان؟';
-        else if(op.plan.unit)parts.push('مبلغ انتقال: '+amount+' ریال.');
+        else if(op.plan.unit&&op.plan.scale!=='AMBIGUOUS')parts.push('مبلغ انتقال: '+amount+' ریال.');
       }
     }else if(op.sequence_remaining)parts.push('ابتدا '+finNames[op.plan.kind]+' را تکمیل می‌کنیم.');
     if(parts.length&&!op.funding_summary)question.append(finText('p',parts.join(' '),'financial-question-context'));
     if(op.error_code&&!step.recovery)question.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
     question.append(finText('p',prompt,'financial-question-text'));
     const choices=finText('div','','financial-step-options');
-    for(const option of step.options){
+    if(step.slot==='ranked_selection'){
+      const selected=new Set(), entries=[];
+      const total=finText('p','','financial-question-context');
+      const proceed=finButton('شروع پرداخت مرحله‌ای',()=>void submitFinancial(op,'revise',{changes:{ranked_selection:[...selected]}}));
+      function refresh(){
+        const sum=entries.filter(e=>selected.has(e.option.id)).reduce((n,e)=>n+e.option.amount_rial,0);
+        total.textContent='مجموع انتخاب: '+sum.toLocaleString('fa-IR')+' ریال | موجودی: '+step.balance_rial.toLocaleString('fa-IR')+' ریال';
+        for(const e of entries){e.input.disabled=!selected.has(e.option.id)&&(e.option.disabled||sum+e.option.amount_rial>step.balance_rial);e.input.dataset.finLocked=String(e.input.disabled);}
+        proceed.disabled=!selected.size||sum>step.balance_rial;proceed.dataset.finLocked=String(proceed.disabled);
+      }
+      for(const option of step.options){const label=finText('label',option.label),input=document.createElement('input');input.type='checkbox';label.prepend(input);choices.append(label);entries.push({option,input});input.addEventListener('change',()=>{if(input.checked)selected.add(option.id);else selected.delete(option.id);refresh();});}
+      if(step.options.every(o=>!o.disabled)&&step.options.reduce((n,o)=>n+o.amount_rial,0)<=step.balance_rial){for(const e of entries){selected.add(e.option.id);e.input.checked=true;}}
+      choices.append(total,proceed);refresh();
+    }else for(const option of step.options){
       if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')throw new Error('Invalid workflow option');
       const button=finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes}),option.disabled===true);
       button.classList.add('financial-option');choices.append(button);
@@ -863,8 +876,8 @@ function renderFinancialDetail(op,demoCode=null){
         input.setCustomValidity('');void submitFinancial(op,'revise',{changes:{destination_input:v}});
       }));input.addEventListener('input',()=>input.setCustomValidity(''));
     }else if(!step.options.length&&!step.recovery)choices.append(finText('p','گزینه مناسبی در دسترس نیست. اطلاعات جدید را در چت وارد کنید.'));
-    if(step.can_stop===true){
-      const stop=finButton(op.plan.kind==='PAY_INSTALLMENT'?'فعلاً پرداخت نکن':'فعلاً انتقال نده',()=>void submitFinancial(op,'cancel',{}));
+    {
+      const stop=finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{}));
       stop.classList.add('financial-option','financial-recovery-stop');choices.append(stop);
     }
     question.append(choices);appendEditControls(question);financialDetail.replaceChildren(question);setControls();return;
@@ -875,7 +888,7 @@ function renderFinancialDetail(op,demoCode=null){
     // Legacy/error drafts with no actionable step retain an explicit recovery
     // path; do not pretend they are a confirmable receipt.
     box.classList.remove('financial-receipt');box.classList.add('financial-question');
-    box.append(finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)));appendEditControls(box);setControls();return;
+    box.append(finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)),finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{})));appendEditControls(box);setControls();return;
   }
   if(op.status==='AWAITING_CONFIRMATION'&&op.generation_valid){
     const actions=document.createElement('div');actions.className='interaction-actions financial-receipt-actions';

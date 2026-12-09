@@ -8,9 +8,9 @@ from ..security.synthetic_text import safe_text
 Kind = Literal['TRANSFER', 'PAY_INSTALLMENT', 'REGISTER_DESTINATION']
 Amount = Annotated[int, Field(strict=True, ge=1, le=10**12)]
 Alias = Annotated[str, Field(strict=True, min_length=1, max_length=80)]
-Scale = Literal['UNIT','THOUSAND','MILLION','BILLION']
+Scale = Literal['UNIT','THOUSAND','MILLION','BILLION','AMBIGUOUS']
 TransferMethod = Literal['INTERNAL','CARD_TO_CARD','INTERBANK']
-SCALE_FACTORS = {None: 1, 'UNIT': 1, 'THOUSAND': 1000, 'MILLION': 1000000, 'BILLION': 1000000000}
+SCALE_FACTORS = {None: 1, 'AMBIGUOUS': 1, 'UNIT': 1, 'THOUSAND': 1000, 'MILLION': 1000000, 'BILLION': 1000000000}
 
 def amount_in_rial(amount, unit, scale=None):
     return amount * SCALE_FACTORS[scale] * (10 if unit == 'TOMAN' else 1)
@@ -72,6 +72,7 @@ class Plan(Contract):
                     'REGISTER_DESTINATION': ('alias','destination_kind')}[self.kind]
         missing = [k for k in required if getattr(self,k) is None]
         if self.kind == 'TRANSFER':
+            if self.scale=='AMBIGUOUS': missing.append('scale')
             if self.transfer_method=='UNSELECTED' or (self.transfer_method=='INTERBANK' and not (self.target_hint or self.destination_id or self.destination_reference)) or (self.transfer_method is None and (self.source_card_id or self.destination_card_id)):
                 missing.append('transfer_method')
             if self.transfer_method=='CARD_TO_CARD':
@@ -153,7 +154,7 @@ class Prepare(Contract):
     expected_version: NonNegativeInt
     plan: FinancialPlan
 
-Changes = Annotated[dict[Literal['source_account_id','destination_account_id','destination_id','amount','unit','installment_id','loan_id','alias','destination_kind','members','funding','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference','destination_input'], StrictStr | StrictInt | list[BatchMember] | Funding | None], Field(max_length=10)]
+Changes = Annotated[dict[Literal['source_account_id','destination_account_id','destination_id','amount','unit','installment_id','loan_id','alias','destination_kind','members','funding','scale','transfer_method','source_card_id','destination_card_id','source_hint','target_hint','destination_reference','destination_input','ranked_selection'], StrictStr | StrictInt | list[StrictStr] | list[BatchMember] | Funding | None], Field(max_length=10)]
 
 class Revision(Contract):
     client_event_id: Identifier

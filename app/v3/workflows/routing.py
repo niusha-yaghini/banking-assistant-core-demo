@@ -20,7 +20,7 @@ from .conditional_transfer import ConditionalTransferRequest
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
 POLICY = ('\nMOCK prepare only. Transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
-          'Fraction: copy amount_phrase. Shortfall then pay: prepare_installment_funding. Ordered actions: prepare_sequence. '
+          'Fraction: copy amount_phrase. Shortfall then pay: prepare_installment_funding. Ranked multiple installment payments: prepare_ranked_installments, sole call, preserve source. Ordered actions: prepare_sequence. '
           'Balance condition: prepare_conditional_transfer (discover if hidden), exact comparator/threshold/amount spans. Other conditions/groups: prepare_batch. '
           'Never drop conditions or finalize a pending action as a read. Copy FROM/TO aliases with prefixes. Omit unknown unit/method. Row: row_number. IRR display; UI confirms, no chat OTP or execution claims.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
@@ -93,6 +93,12 @@ class InstallmentContinuation(InstallmentRequest):
         if not any(getattr(self,k) is not None for k in ('source_alias','loan_alias','selector','row_number')):
             raise ValueError('Empty installment update')
         return self
+
+
+class RankedInstallments(Contract):
+    source_alias: Alias
+    count: Annotated[int, Field(strict=True,ge=2,le=5)]
+    order: Literal['ASC','DESC'] = 'ASC'
 
 
 class SequenceMember(Contract):
@@ -187,7 +193,10 @@ def _compact_schema(schema):
 
 
 def capabilities():
-    return [Capability('prepare_conditional_transfer',
+    return [Capability('prepare_ranked_installments',
+        'List and pay N cheapest/largest unpaid installments from named account/card. Sole call; backend ranks, checks total and asks selection before sequential confirmation.',
+        RankedInstallments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',model_schema_adapter=_compact_schema,eager_schema=True),
+        Capability('prepare_conditional_transfer',
         'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Exact source/target aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',
         ConditionalTransferRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=False),
@@ -222,7 +231,7 @@ def render(call, observation, context, run):
     if isinstance(args,TransferContinuation): plan=args
     elif isinstance(args,TransferArguments): plan=TransferRequest.model_validate(args.model_dump())
     elif isinstance(args,BatchArguments): plan=BatchPlan.model_validate(args.model_dump())
-    elif isinstance(args,(InstallmentRequest,SequenceRequest,FundingRequest,ConditionalTransferRequest)): plan=args
+    elif isinstance(args,(InstallmentRequest,SequenceRequest,FundingRequest,ConditionalTransferRequest,RankedInstallments)): plan=args
     else: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     return RenderedResponse(NOTICE,blocks=(TextBlock(content=NOTICE),),financial_plan=plan,
                             terminal_workflow=call.capability.name,observation_nodes=(observation.producer_node_id,))
@@ -236,6 +245,9 @@ def resolve_installment(request,bank,customer_id,*,memory=None):
     def matches(items,alias):
         return matching_aliases(items,alias)
     accounts=matches(rows['accounts'],request.source_alias)
+    cards=matches([c for c in rows['cards'] if c['status']=='ACTIVE'],request.source_alias)
+    ids={a['account_id'] for a in accounts+cards}
+    accounts=[a for a in rows['accounts'] if a['account_id'] in ids]
     loans=matches(rows['loans'],request.loan_alias)
     candidates=[]
     if request.row_number is not None:
