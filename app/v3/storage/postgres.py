@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def now():
@@ -79,12 +79,14 @@ class PostgresRepository:
             versions=row["versions"]
             # Existing M02/M03 schemas remain usable when banking is disabled;
             # M04 banking requires the additive v2 migration.
-            if versions not in ([1], [1,2], [1,2,3], [1,2,3,4]) or (self.settings.mock_banking_enabled and versions == [1]) or (self.settings.financial_workflows_enabled and versions != [1,2,3,4]):
+            if (not versions or versions != list(range(1,len(versions)+1)) or len(versions)>SCHEMA_VERSION
+                    or (self.settings.mock_banking_enabled and len(versions)<2)
+                    or (self.settings.financial_workflows_enabled and len(versions)<5)):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
             required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
-            if versions in ([1,2],[1,2,3],[1,2,3,4]):
+            if len(versions)>=2:
                 required += ("mock_bank_snapshots",)
-            if versions in ([1,2,3],[1,2,3,4]):
+            if len(versions)>=3:
                 required += ("financial_operations", "financial_events")
             relations = await (await conn.execute(
                 "SELECT count(*) AS present FROM unnest(%s::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
@@ -414,7 +416,7 @@ class PostgresRepository:
                 payload={"invalidated_interaction_refs":list(current.pending_interaction_refs)} if current.pending_interaction_refs else {})
             await self._write_state(conn, current, state, event)
             if self.settings.financial_workflows_enabled:
-                await conn.execute("""UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,
+                await conn.execute("""UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,
                     error_code='CONVERSATION_DELETED',updated_at=now() WHERE customer_id=%s AND conversation_id=%s
                     AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')""",(scope.customer_id,scope.conversation_id))
             await conn.execute("""UPDATE niusha_v3.conversations SET status='DELETED'

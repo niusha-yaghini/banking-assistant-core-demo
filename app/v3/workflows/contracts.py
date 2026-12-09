@@ -133,6 +133,12 @@ class Revision(Contract):
     # sparse SET/KEEP/CLEAR: explicit null clears; omission retains.
     changes: Changes
 
+class OtpRequest(Contract):
+    expected_version: NonNegativeInt
+    revision: NonNegativeInt
+    digest: Digest
+    challenge: Nonce
+
 class Confirm(Contract):
     client_event_id: Identifier
     expected_version: NonNegativeInt
@@ -140,6 +146,7 @@ class Confirm(Contract):
     digest: Digest
     challenge: Nonce
     action: Literal['CONFIRM_MOCK']
+    otp: Annotated[str, Field(strict=True, pattern=r'^[0-9]{6}$', repr=False)]
 
 class Cancel(Contract):
     client_event_id: Identifier
@@ -164,3 +171,19 @@ class DraftItem(Contract):
 class DraftDirectory(Contract):
     source: Literal['financial-draft-directory-v1'] = 'financial-draft-directory-v1'
     items: Annotated[list[DraftItem], Field(max_length=12)]
+
+
+class TransferRequest(Contract):
+    """Model selects names, not authority or raw bank identifiers."""
+    kind: Literal['financial_transfer_request']
+    source_alias: Alias | None = None
+    target_alias: Alias | None = None
+    amount: Amount | None = None
+    unit: Literal['IRR','TOMAN'] | None = None
+
+    @model_validator(mode='after')
+    def safe_aliases(self):
+        for value in (self.source_alias,self.target_alias):
+            if value is not None and (not safe_text(value) or any(c in value for c in '<>\r\n\t|')):
+                raise ValueError('Invalid synthetic alias')
+        return self

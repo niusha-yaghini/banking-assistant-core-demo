@@ -14,7 +14,7 @@ from test_m04_tools_graph import DAY
 from app.v3.banking.fixtures import MockBankingReader
 
 HYBRID_ENV={k:v for k,v in ENV_M16.items() if k!='NIUSHA_V3_WORKFLOW_FIRST_ENABLED'}
-FIRST_TOOLS={'query_and_present','aggregate_and_present','discover_capabilities'}
+FIRST_TOOLS={'query_and_present','aggregate_and_present','count_and_present','discover_capabilities'}
 QUERY={'entity':'accounts','fields':['alias','balance_toman']}
 FILTER={'field':'balance_toman','op':'GT','value':50_000_000}
 

@@ -3,7 +3,8 @@ from ..agent.capabilities import Capability
 from ..agent.argument_normalization import decode_container
 from ..banking.fixtures import PERMISSION
 from ..data_access.catalog import CATALOG
-from ..data_access.tool_arguments import normalize_query_arguments
+from ..data_access.tool_arguments import normalize_query_arguments, query_native_schema
+from ..data_access.contracts import QueryArguments
 from .contracts import AnalysisArguments, ArithmeticArguments, ResolvedArithmetic, ComputationResult, SOURCE
 from .engine import ComputationService, calculate
 from .references import resolve_arithmetic, resolve_analysis
@@ -20,7 +21,27 @@ def analysis_native_schema(_schema):
             'period':{'type':'object','required':['from','to'],'properties':{'from':s,'to':s}}}
     return {'type':'object','additionalProperties':False,'required':['query','operation'],'properties':{
         'query':{'type':'object','required':['entity'],'additionalProperties':False,'properties':fields},
-        'operation':{'enum':['COUNT','SUM','MIN','MAX','AVG','CUMSUM','RATIO','ALLOCATE']},
+        'operation':{'enum':['COUNT','SUM','MIN','MAX','AVG','RANGE','CUMSUM','RATIO','ALLOCATE']},
+        'field':s,'other_field':s,'group_by':string_array,'allocation_target_phrase':s,
+        'sign':{'type':'object','required':['field','positive','negative'],'properties':{'field':s,'positive':s,'negative':s}},
+        'allocation':{'type':'object','required':['target_rial','fee_per_source_rial','reserve_per_source_rial','max_per_source_rial','max_sources'],
+                      'properties':{k:{'type':'integer'} for k in ('target_rial','fee_per_source_rial','reserve_per_source_rial','max_per_source_rial','max_sources')}}}}
+
+
+def workflow_analysis_native_schema(_schema):
+    # A nested query needs its own real predicate contract, not an opaque object.
+    # Keep references rooted at the enclosing tool schema.
+    s={'type':'string'}; string_array={'type':'array','items':s}
+    query=query_native_schema(QueryArguments.model_json_schema())
+    definitions=query.pop('$defs')
+    predicate=query['properties']['filter']
+    predicate['properties']['children']['items']={'$ref':'#/$defs/Filter'}
+    definitions['Filter']=predicate
+    query['properties']['filter']={'$ref':'#/$defs/Filter'}
+    for key in ('limit','cursor'): query['properties'].pop(key)
+    return {'type':'object','additionalProperties':False,'required':['query','operation'],'$defs':definitions,'properties':{
+        'query':query,
+        'operation':{'enum':['COUNT','SUM','MIN','MAX','AVG','RANGE','CUMSUM','RATIO','ALLOCATE']},
         'field':s,'other_field':s,'group_by':string_array,'allocation_target_phrase':s,
         'sign':{'type':'object','required':['field','positive','negative'],'properties':{'field':s,'positive':s,'negative':s}},
         'allocation':{'type':'object','required':['target_rial','fee_per_source_rial','reserve_per_source_rial','max_per_source_rial','max_sources'],
@@ -61,7 +82,7 @@ def analysis_fingerprint(normalized):
     Grouped output order, cumulative order and allocation priority are observable
     and therefore never collapsed. Preserve all filters, units, fields and scope.
     """
-    if normalized['operation'] in ('COUNT','SUM','MIN','MAX','AVG','RATIO') and not normalized.get('group_by'):
+    if normalized['operation'] in ('COUNT','SUM','MIN','MAX','AVG','RANGE','RATIO') and not normalized.get('group_by'):
         normalized['query']['sort']=[]
     return normalized
 

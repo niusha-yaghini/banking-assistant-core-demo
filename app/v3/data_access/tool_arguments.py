@@ -68,10 +68,10 @@ def normalize_query_arguments(raw, changes):
                 item['direction'] = direction.upper()
             result['sort'].append(item)
 
-    def integer_operand(field, value, path):
-        # Do not coerce text fields or localized amounts, decimal fractions,
+    def canonical_operand(field, value, path):
+        # Canonical enum case only; do not coerce text fields or localized amounts, decimal fractions,
         # signs, scientific notation, arbitrary units, or boolean values.
-        if type(value) is not str or INTEGER.fullmatch(value) is None:
+        if type(value) is not str:
             return value
         entity = result.get('entity')
         includes = result.get('include', [])
@@ -81,7 +81,11 @@ def normalize_query_arguments(raw, changes):
             spec = field_spec(entity, field, includes)
         except (KeyError, TypeError):
             return value
-        if spec.kind not in ('integer', 'money'):
+        if spec.kind == 'enum' and value.isascii():
+            matches=[v for v in spec.values if v.casefold()==value.casefold()]
+            if len(matches)==1 and value!=matches[0]:
+                mark(path,'canonical_enum_case',value,matches[0]); return matches[0]
+        if spec.kind not in ('integer', 'money') or INTEGER.fullmatch(value) is None:
             return value
         number = int(value)
         if number > 9_223_372_036_854_775_807:
@@ -120,10 +124,10 @@ def normalize_query_arguments(raw, changes):
             if type(operand) is list:
                 if len(operand) > 20:
                     raise ArgumentNormalizationError(path + ('value',), operand, 'operand_limit_exceeded')
-                node['value'] = [integer_operand(node.get('field'), v, path + ('value', i))
+                node['value'] = [canonical_operand(node.get('field'), v, path + ('value', i))
                                  for i, v in enumerate(operand)]
             else:
-                node['value'] = integer_operand(node.get('field'), operand, path + ('value',))
+                node['value'] = canonical_operand(node.get('field'), operand, path + ('value',))
         return node
 
     if result.get('filter') is not None:

@@ -65,7 +65,7 @@ def repair_feedback(name, details):
             'For combined filters use {"op":"AND","children":[...]} or OR. '
             'Do not quote the object, omit a requested filter, or copy example amounts unless requested.'
             if name in ('query_banking','query_and_present') else
-            ' compute_banking uses query:{entity,filter,include,period,sort}, operation, field/group_by as appropriate. Omit limit/cursor. For ALLOCATE ground target_rial in allocation_target_phrase exactly from the user; constraints are hypothetical only.' if name in ('compute_banking','aggregate_and_present') else
+            ' compute_banking uses query:{entity,filter,include,period,sort}, operation, field/group_by as appropriate. For AND/OR use children, exact enum values from catalog (e.g. ACTIVE); COUNT omits field. Omit limit/cursor. For ALLOCATE ground target_rial in allocation_target_phrase exactly from the user; constraints are hypothetical only.' if name in ('compute_banking','aggregate_and_present') else
             ' compute_values needs left observation_id/path and right another reference or exact user phrase/unit; use compatible units.' if name in ('compute_values','calculate_and_present') else '')
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
             'Replan the original user request using the provided tool schemas and existing observations. '

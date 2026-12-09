@@ -42,8 +42,8 @@ def test_all_transaction_rows_are_rendered_from_one_reference(evidence):
     assert result.binding_count==1 and result.observation_nodes==('transactions-node',)
     rows=[line for line in result.content.splitlines() if line.startswith('|')]
     assert len(rows)==14  # header, rule, 12 actual records
-    assert rows[2]=='| 2026-12-08 | واریز | ۱۰٬۰۰۰ تومان |'
-    assert rows[-1]=='| 2026-10-14 | برداشت | ۱۰۲٬۱۶۹ تومان |'
+    assert rows[2]=='| ۱۴۰۵/۰۹/۱۷ | واریز | ۱۰٬۰۰۰ تومان |'
+    assert rows[-1]=='| ۱۴۰۵/۰۷/۲۲ | برداشت | ۱۰۲٬۱۶۹ تومان |'
     assert 'صورت‌حساب کامل نیست' in result.content
     assert 'txn-' not in result.content and 'acct-' not in result.content
     assert safe_stored_assistant(result.content)

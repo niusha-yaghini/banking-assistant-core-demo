@@ -246,7 +246,7 @@ def test_browser_renders_snapshot_and_does_not_execute_markup(evidence):
     pw=pytest.importorskip('playwright.sync_api');chromium=shutil.which('chromium')
     if not chromium:pytest.skip('Optional system Chromium is not installed')
     root=Path(__file__).resolve().parents[2];source=(root/'static/v3/playground.js').read_text('utf-8')
-    js=source[source.index('function renderResponseSnapshot('):source.index('function renderMessages(')]
+    js=source[source.index('function jalaliDate('):source.index('function renderList()')]+source[source.index('function renderResponseSnapshot('):source.index('function renderMessages(')]
     rendered=render(bound({'text':'گزارش','display':'heading'},collection(display='bar'),collection(display='line'),
         {**ref('accounts-obs','count'),'display':'metric'},collection(display='collapsible'),text('<img src=x onerror=alert()>')),evidence)
     payload=envelope(rendered,evidence[0]).model_dump(mode='json')

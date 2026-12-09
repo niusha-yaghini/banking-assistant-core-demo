@@ -87,7 +87,7 @@ def entity(meaning, key, fields, relations=None, sort=()):
 ALIAS = text('عنوان', 'Synthetic display alias')
 STATUS = enum('وضعیت', 'Synthetic active state', 'ACTIVE')
 MASK = text('شناسه ماسک‌شده', 'Masked synthetic reference, not a real account or card number')
-DATE = FieldSpec('date', 'تاریخ میلادی', 'Gregorian UTC business date (YYYY-MM-DD)')
+DATE = FieldSpec('date', 'تاریخ شمسی', 'Gregorian UTC business date (YYYY-MM-DD)')
 CATALOG = MappingProxyType({
     'customer': entity('Synthetic customer profile', None, {
         'name': text('نام', 'Synthetic display name'), 'synthetic': FieldSpec('boolean','آزمایشی','Always synthetic')}),
@@ -115,7 +115,7 @@ CATALOG = MappingProxyType({
     'installments': entity('Loan installment schedule and payment status', 'installment_id', {
         'installment_id': id_field('قسط','installments'), 'loan_id': id_field('تسهیلات','loans'),
         **amounts('amount','مبلغ','Scheduled installment amount'),
-        'due_date': FieldSpec('date','سررسید میلادی','Gregorian due date; independent of transaction window'),
+        'due_date': FieldSpec('date','سررسید شمسی','Gregorian due date; independent of transaction window'),
         'status': enum('وضعیت','Installment state','PAID','OVERDUE','UNPAID')},
         {'loan': Relation('loans','loan_id','loan_id')}, (('due_date','ASC'),)),
     'recipients': entity('Synthetic saved recipient aliases, no actual identity or credentials', 'recipient_id', {
@@ -134,7 +134,7 @@ CATALOG = MappingProxyType({
     'payment_records': entity('Synthetic paid installment history; not a trusted receipt', 'payment_id', {
         'payment_id': id_field('پرداخت','payment_records'), 'installment_id': id_field('قسط','installments'),
         **amounts('amount','مبلغ','Amount of the paid installment'),
-        'paid_date': FieldSpec('date','تاریخ پرداخت میلادی','Illustrative historical payment date in MOCK'),
+        'paid_date': FieldSpec('date','تاریخ پرداخت شمسی','Illustrative historical payment date in MOCK'),
         'status': enum('وضعیت','Historical mock payment status','PAID')},
         {'installment': Relation('installments','installment_id','installment_id')}, (('paid_date','DESC'),)),
 })

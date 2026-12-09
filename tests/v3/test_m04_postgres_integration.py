@@ -42,7 +42,7 @@ def test_real_m04_migration_snapshot_graph_restart_and_scope(settings):
         with pytest.raises(NotFound):await reopened.events(other,run_id=admitted.run_id)
         async with reopened.connection() as conn:
             versions=await (await conn.execute('SELECT version FROM niusha_v3.schema_migrations ORDER BY version')).fetchall()
-            assert [v['version'] for v in versions]==[1,2,3,4]
+            assert [v['version'] for v in versions]==[1,2,3,4,5]
             rows=await (await conn.execute('SELECT count(*) AS n FROM niusha_v3.mock_bank_snapshots WHERE customer_id=%s',(ctx.customer_id,))).fetchone()
             assert rows['n']==1
     run(scenario())

@@ -17,7 +17,7 @@ MAX_ROWS = 100
 MAX_FRACTION = 10**64-1
 Integer = Annotated[int, Field(strict=True, ge=-MAX_INT, le=MAX_INT)]
 Nonnegative = Annotated[int, Field(strict=True, ge=0, le=MAX_INT)]
-Op = Literal['COUNT','SUM','MIN','MAX','AVG','CUMSUM','RATIO','ALLOCATE']
+Op = Literal['COUNT','SUM','MIN','MAX','AVG','RANGE','CUMSUM','RATIO','ALLOCATE']
 ArithmeticOp = Literal['ADD','SUBTRACT','MULTIPLY','DIVIDE','COMPARE']
 
 class SignRule(Contract):

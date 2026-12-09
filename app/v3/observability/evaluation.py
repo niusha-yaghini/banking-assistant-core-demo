@@ -10,7 +10,7 @@ from math import ceil
 # user-draft values, principal identity or financial challenge material.
 PRIVATE_KEYS=frozenset({'customer_id','session_id','conversation_id','challenge','digest','request_digest',
     'client_event_id','event_fingerprint','draft_values','token','token_hash','authorization','password','secret',
-    'otp','pin','cvv','cvv2','api_key','thinking','reasoning','database_url'})
+    'otp','otp_digest','demo_code','pin','cvv','cvv2','api_key','thinking','reasoning','database_url'})
 
 
 def redact(value):

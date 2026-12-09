@@ -12,13 +12,16 @@ from ..storage.ports import NotFound, VersionConflict, StorageUnavailable
 from ..security.context import AccessDenied
 from ..banking.postgres import load_bank
 from ..banking.fixtures import make_snapshot
-from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan
+from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
 from .domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
+
+from . import mock_otp
+from ..calendar import jalali_display
 
 TTL=timedelta(minutes=10)
 MAX_OPERATIONS=1000
 NOTICE='پیش‌نویس عملیات آزمایشی آماده بررسی است؛ هنوز هیچ عملیات مالی انجام نشده است.'
-PROMPT=('\nMOCK financial proposals only, never execution. For transfer, full installment payment or synthetic destination registration final JSON may be '
+PROMPT=('\nMOCK financial proposals only, never execution. For one simple unconditional transfer by name use final JSON {\"kind\":\"financial_transfer_request\",\"source_alias\":\"account name\",\"target_alias\":\"account or synthetic destination name\",\"amount\":123,\"unit\":\"TOMAN\"}. Copy user values; omit unknowns. Backend resolves unique scoped aliases, previews, then requires explicit UI confirmation and demo OTP. Never ask for OTP in chat. For transfer, full installment payment or synthetic destination registration final JSON may be '
         '{"kind":"financial_proposal","plan":{"kind":"TRANSFER","source_account_id":"observed id","destination_account_id":"observed id","amount":123,"unit":"TOMAN"}}. '
         'Other kinds PAY_INSTALLMENT (source_account_id,installment_id), REGISTER_DESTINATION (alias,destination_kind:SYNTHETIC_ACCOUNT|SYNTHETIC_CARD). '
         'TRANSFER destination_id OR destination_account_id; omit unknowns. For revisions read list_financial_drafts then final {"kind":"financial_revision","operation_id":"observed id","revision":0,"changes":{"amount":123}} (null clears, omission keeps). Cancel via UI. Never invent amount/unit/ID, substitute source, discard conditions, or authorize. BATCH: members=[{plan: complete transfer or installment, condition?:{account_id,op:GT|GTE|EQ|NE|LT|LTE,amount_rial} or {entity,filter (catalog predicate/group),quantifier:EXISTS|NOT_EXISTS}}], or funding={source_account_ids (explicit order),destination_account_id or destination_id,amount,unit,reserve_rial,max_per_source_rial,max_sources}. Only explicit delegation; STOP_ON_FAILURE. Preserve conditions. Text confirmation is not authority.')
@@ -37,11 +40,13 @@ def parse_proposal(raw, *, allowed, context, run, observations=None):
     if not raw.startswith('{') or len(raw)>32000: return None
     try: data=_strict_json(raw)
     except (ValueError,RecursionError): return None
-    if not isinstance(data,dict) or data.get('kind') not in ('financial_proposal','financial_revision'): return None
+    if not isinstance(data,dict) or data.get('kind') not in ('financial_proposal','financial_revision','financial_transfer_request'): return None
     if not allowed: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     authorize(context); context.require_access(run.scope)
     try:
         from .contracts import Proposal
+        if data['kind']=='financial_transfer_request':
+            return TransferRequest.model_validate(data)
         if data['kind']=='financial_revision':
             rev=DraftRevision.model_validate(data)
             # Explicitly use fresh scoped directory evidence, not invented IDs.
@@ -69,7 +74,9 @@ def public(row,bank,state,*,include_challenge=True):
     result.update(expected_version=state.version,confirmable=bool(live),synthetic=True,
                   needs_revision=row['status'] in PENDING and (row['bank_revision']!=bank['bank_revision'] or row['state_version']!=state.version or row['expires_at']<=now()),
                   generation_valid=row['generation']==bank['generation'])
-    if live and include_challenge: result.update(digest=row['digest'],challenge=row['challenge'])
+    if live and include_challenge:
+        result.update(digest=row['digest'],challenge=row['challenge'],otp_status=mock_otp.state(row,now()))
+        if row.get('otp_expires_at'): result['otp_expires_at']=row['otp_expires_at']
     return result
 
 class FinancialWorkflowService:
@@ -214,6 +221,8 @@ class FinancialWorkflowService:
         self._enabled(context)
         if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
         bank=await load_bank(conn,context,lock=True)
+        if isinstance(plan,TransferRequest):
+            plan=resolve_transfer(plan,bank,context.customer_id)
         if isinstance(plan,DraftRevision):
             from psycopg.types.json import Jsonb
             proposal=plan; row=await self._operation(conn,context,proposal.operation_id)
@@ -221,7 +230,7 @@ class FinancialWorkflowService:
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
             plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,proposal.changes)
             row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET revision=%s,status=%s,bank_revision=%s,state_version=%s,
-                plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,error_code=%s,updated_at=now()
+                plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,error_code=%s,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,updated_at=now()
                 WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
                 (rev,status,bank['bank_revision'],state.version+1,Jsonb(plan.model_dump(mode='json')),Jsonb(q),new_digest,challenge,expiry,error,
                  *self._args(context),proposal.operation_id))).fetchone()
@@ -266,6 +275,28 @@ class FinancialWorkflowService:
             rows=directory(bank['data'],bank['workflow_data'],context.customer_id)
             return {**rows,'expected_version':state.version,'synthetic':True}
 
+    async def issue_otp(self,context,operation_id,body):
+        """Issue once per exact preview; display only in a dedicated mock inbox."""
+        self._enabled(context,confirm=True)
+        body=OtpRequest.model_validate(body.model_dump())
+        async with self.repo.connection() as conn:
+            state,bank=await self._locked(conn,context)
+            row=await self._operation(conn,context,operation_id)
+            self._check_state(state,body.expected_version)
+            result=public(row,bank,state)
+            if (not result['confirmable'] or row['revision']!=body.revision
+                    or not compare_digest(row['challenge'],body.challenge)
+                    or not compare_digest(row['digest'],body.digest)):
+                raise VersionConflict('INVALID_CONFIRMATION')
+            if mock_otp.state(row,now())!='NOT_ISSUED':
+                raise VersionConflict('OTP_ALREADY_ISSUED_REVISE')
+            code,hashed,expiry=mock_otp.issue(row['challenge'],row['expires_at'],now())
+            await conn.execute('''UPDATE niusha_v3.financial_operations SET otp_digest=%s,otp_expires_at=%s,otp_attempts=0
+                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s''',
+                (hashed,expiry,*self._args(context),operation_id))
+            return {'synthetic':True,'operation_id':operation_id,'revision':row['revision'],
+                    'demo_code':code,'expires_at':expiry}
+
     async def change(self,context,operation_id,body,action):
         self._enabled(context,confirm=action=='CONFIRM')
         schema={'REVISE':Revision,'CONFIRM':Confirm,'CANCEL':Cancel}[action]
@@ -296,6 +327,13 @@ class FinancialWorkflowService:
                 elif not compare_digest(row['digest'],binding(context,operation_id,rev,plan,q,bank,state.version,expiry)):
                     raise VersionConflict('INVALID_CONFIRMATION_BINDING')
                 else:
+                    otp_error=mock_otp.check(row,body.otp,now())
+                    if otp_error:
+                        if otp_error=='OTP_INVALID':
+                            row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET otp_attempts=otp_attempts+1
+                                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
+                                (*self._args(context),operation_id))).fetchone()
+                        return {**public(row,bank,state),'otp_error':otp_error}
                     try:
                         data,metadata,receipt=apply(plan,q,bank['data'],bank['workflow_data'],context.customer_id,operation_id,now().date())
                     except Rejected as exc:
@@ -310,7 +348,7 @@ class FinancialWorkflowService:
                         bank={**bank,'data':data,'workflow_data':metadata,'bank_revision':bank_rev}
             # Revisions and terminal outcomes consume old challenges atomically.
             row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET revision=%s,status=%s,bank_revision=%s,state_version=%s,
-                plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,receipt=%s,error_code=%s,updated_at=now()
+                plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,receipt=%s,error_code=%s,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,updated_at=now()
                 WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
                 (rev,status,bank_rev,state.version+1,Jsonb(plan.model_dump(mode='json')),Jsonb(q),new_digest,challenge,expiry,
                  Jsonb(receipt) if receipt is not None else None,error,*self._args(context),operation_id))).fetchone()
@@ -329,7 +367,7 @@ class FinancialWorkflowService:
             today=now().date(); data=make_snapshot(context,today)
             await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,as_of=%s,workflow_data='{}',generation=generation+1,bank_revision=0
                 WHERE customer_id=%s''',(Jsonb(data),today,context.customer_id))
-            await conn.execute('''UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,error_code='DATASET_RESET',updated_at=now()
+            await conn.execute('''UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,error_code='DATASET_RESET',updated_at=now()
                 WHERE customer_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')''',(context.customer_id,))
             state=await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')
             return {'synthetic':True,'generation':bank['generation']+1,'expected_version':state.version}
@@ -347,7 +385,7 @@ def historical_summary(row):
         return f'{label} آزمایشی: اطلاعات یا اعتبارسنجی تکمیلی لازم است. هیچ عملیات مالی انجام نشده است. جزئیات را در پنل عملیات بررسی کنید.'
     amount=f"{q['amount_rial']:,} ریال"; fee=f"{q['fee_rial']:,} ریال"
     source=f"از {q['source_label']} " if q['source_label'] else ''
-    due=f"، سررسید {q['installment_due_date']}" if q['installment_due_date'] else ''
+    due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
     return f"پیش‌نمایش {label} آزمایشی {source}به {q['target_label']}{due}؛ مبلغ {amount}، کارمزد {fee}. هنوز هیچ عملیات مالی انجام نشده است. برای بررسی و تأیید از پنل عملیات استفاده کنید."
 
 
@@ -358,10 +396,25 @@ def terminal_summary(row):
         receipt=row['receipt']; q=receipt['quote']
         source=f"از {q['source_label']} " if q['source_label'] else ''
         label={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}[row['plan']['kind']]
-        due=f"، سررسید {q['installment_due_date']}" if q['installment_due_date'] else ''
+        due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
         return (f"رسید {label} صرفاً آزمایشی: {source}به {q['target_label']}{due}؛ "
                 f"مبلغ {q['amount_rial']:,} ریال، کارمزد {q['fee_rial']:,} ریال. "
-                f"نتیجه در دفتر اجرای Mock ثبت شد. تاریخ {receipt['executed_date']}. هیچ انتقال یا پرداخت واقعی انجام نشده است.")
+                f"نتیجه در دفتر اجرای Mock ثبت شد. تاریخ {jalali_display(receipt['executed_date'])}. هیچ انتقال یا پرداخت واقعی انجام نشده است.")
     labels={'FAILED':'ناموفق','CANCELLED':'لغو شده','EXPIRED':'منقضی شده','INVALIDATED':'نامعتبر شده'}
     return f"عملیات آزمایشی {labels[row['status']]} است. هیچ اثر مالی از این عملیات ثبت نشده است."
 
+
+
+def resolve_transfer(request,bank,customer_id):
+    """Resolve exact normalized aliases under the same bank lock as preview.
+    Ambiguous or unknown labels remain unselected; no invented IDs or fuzzy guess.
+    """
+    import unicodedata
+    def key(value):
+        return ' '.join(unicodedata.normalize('NFKC',value).translate(str.maketrans('يك','یک')).replace('\u200c',' ').split())
+    rows=directory(bank['data'],bank['workflow_data'],customer_id)
+    sources=[r['account_id'] for r in rows['accounts'] if request.source_alias and key(r['alias'])==key(request.source_alias)]
+    targets=[('destination_account_id',r['account_id']) for r in rows['accounts'] if request.target_alias and key(r['alias'])==key(request.target_alias)]
+    targets += [('destination_id',r['destination_id']) for r in rows['destinations'] if request.target_alias and key(r['alias'])==key(request.target_alias)]
+    return Plan(kind='TRANSFER',source_account_id=sources[0] if len(sources)==1 else None,
+                amount=request.amount,unit=request.unit,**(dict([targets[0]]) if len(targets)==1 else {}))

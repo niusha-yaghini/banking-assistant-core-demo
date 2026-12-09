@@ -122,7 +122,7 @@ def analyze_rows(rows,args:AnalysisArguments,day,order,coverage):
                 value=Fraction(numerator,denominator) if denominator else None
             else:
                 vals=[amount(r,field) for r in group]
-                value=min(vals) if op=='MIN' else max(vals) if op=='MAX' else Fraction(sum(vals),len(vals))
+                value=min(vals) if op=='MIN' else max(vals) if op=='MAX' else max(vals)-min(vals) if op=='RANGE' else Fraction(sum(vals),len(vals))
             values,loss=metric(value,unit); rounded|=loss
             output.append({**group_fields(k),**values})
             if ratios is not None: ratios.append(value)

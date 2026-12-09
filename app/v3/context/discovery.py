@@ -68,10 +68,13 @@ class DiscoverySession:
                           DiscoveryArguments, read, source=DISCOVERY_SOURCE, result_schema=DiscoveryResult,
                           argument_normalizer=validate, model_schema_adapter=schema, trace_arguments=False)
 
-    def directory(self):
+    def directory(self, *, compact=False):
         if self.mode != 'hybrid':
             return ''
         # Registry-owned metadata only. Never interpolate user or tool text.
+        if compact:
+            names=sorted(set(self.catalog)-self.selected)
+            return ('\nFor uncovered goals discover only required capabilities: '+', '.join(names)+'.') if names else ''
         entries = '\n'.join(f'{n} (v{c.version}): {c.description[:120]}' for n,c in self.catalog.items() if n not in self.selected)
         return ('\nAuthorized capability directory (names without native schema):\n' + entries +
                 '\nUse discover_capabilities to load required missing schemas; then call them. '

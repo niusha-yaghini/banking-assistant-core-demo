@@ -2,7 +2,7 @@
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 from ..interactions.service import _strict_json
-from ..workflows.contracts import Prepare, Revision, Confirm, Cancel
+from ..workflows.contracts import Prepare, Revision, Confirm, Cancel, OtpRequest
 from ..contracts import Contract, NonNegativeInt
 from typing import Literal
 
@@ -69,6 +69,10 @@ def install_financial_routes(router,runtime,service,principal,safe):
     @router.post(base+'/{operation_id}/{action}')
     async def change(request:Request,response:Response,conversation_id:RouteID,operation_id:RouteID,action:str):
         ctx,workflow=await bound(request,response,conversation_id)
+        if action=='issue-otp':
+            body=await parse(request,OtpRequest)
+            response.headers['Cache-Control']='no-store'
+            return await safe(workflow.issue_otp(ctx,operation_id,body))
         schemas={'revise':Revision,'confirm':Confirm,'cancel':Cancel}
         if action not in schemas: raise HTTPException(404,'Not Found',headers=NO_STORE)
         body=await parse(request,schemas[action])

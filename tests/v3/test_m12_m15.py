@@ -183,7 +183,9 @@ def test_real_batch_ledger_duplicate_reset_and_migration(settings):
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)
         bank=PostgresBankingReader(repo);s=await bank.snapshot(ctx);p=batch(s);service=FinancialWorkflowService(repo)
         op=await service.prepare(ctx,Prepare(client_event_id='prepare',expected_version=0,plan=p));assert op['confirmable'] and await bank.snapshot(ctx)==s
-        conf=Confirm(client_event_id='confirm',expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
+        from app.v3.workflows.contracts import OtpRequest
+        issued=await service.issue_otp(ctx,op['operation_id'],OtpRequest(**{k:op[k] for k in ('expected_version','revision','digest','challenge')}))
+        conf=Confirm(otp=issued['demo_code'],client_event_id='confirm',expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
         result,duplicate=await asyncio.gather(service.change(ctx,op['operation_id'],conf,'CONFIRM'),service.change(ctx,op['operation_id'],conf,'CONFIRM'))
         assert result['receipt']==duplicate['receipt'] and result['receipt']['executed_count']==2
         assert (await bank.snapshot(ctx))['accounts']['items'][0]['balance_rial']==s['accounts']['items'][0]['balance_rial']-3000
@@ -200,20 +202,25 @@ def test_browser_group_preview_and_partial_receipt():
     pw=pytest.importorskip('playwright.sync_api');chromium=shutil.which('chromium')
     if not chromium:pytest.skip('Optional system Chromium not installed')
     source=(Path(__file__).resolve().parents[2]/'static/v3/playground.js').read_text('utf-8')
-    js=source[source.index('const finNames='):source.index('async function loadFinancial()')]+source[source.index('function renderFinancialDetail('):source.index('async function openFinancialForm(')]
+    js=source[source.index('function jalaliDate('):source.index('function renderList()')]+source[source.index('const finNames='):source.index('async function loadFinancial()')]+source[source.index('function renderFinancialDetail('):source.index('async function requestMockOtp(')]
     _,ctx,s=fixture();p=batch(s);q,_=domain.quote(p,s,{},ctx.customer_id)
     q['items'][0]['quote']['target_label']='<img src=x onerror=alert(1)>'
-    op={'operation_id':'group','revision':0,'expected_version':1,'status':'AWAITING_CONFIRMATION','plan':p.model_dump(),'quote':q,'synthetic':True,'generation_valid':True,'confirmable':True,'challenge':'a'*32,'digest':'b'*64,'expires_at':(NOW()+timedelta(minutes=2)).isoformat()}
+    op={'operation_id':'group','revision':0,'expected_version':1,'status':'AWAITING_CONFIRMATION','plan':p.model_dump(),'quote':q,'synthetic':True,'generation_valid':True,'confirmable':True,'otp_status':'NOT_ISSUED','challenge':'a'*32,'digest':'b'*64,'expires_at':(NOW()+timedelta(minutes=2)).isoformat()}
     with pw.sync_playwright() as driver:
         browser=driver.chromium.launch(executable_path=chromium,args=['--no-sandbox'])
         try:
             page=browser.new_page();page.set_content('<div id="detail"></div>')
-            page.add_script_tag(content='let financialDetail=document.getElementById("detail"),financialSelected=null,events=[];function setControls(){};async function submitFinancial(o,a,e){events.push([a,e])};'+js)
+            page.add_script_tag(content='let financialDetail=document.getElementById("detail"),financialSelected=null,events=[];function setControls(){};async function submitFinancial(o,a,e){events.push([a,e])};function requestMockOtp(o){events.push(["issue",o.revision])};'+js)
             page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.locator('img').count()==0
             assert page.get_by_text('برنامه اجرا',exact=False).count()==2
-            page.get_by_role('button',name='تأیید صریح و اجرای آزمایشی').click()
-            assert page.evaluate('events[0]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64}]
+            page.get_by_role('button',name='تأیید پیش‌نمایش و ارسال رمز آزمایشی').click()
+            assert page.evaluate('events[0]')==['issue',0]
+            op.update(otp_status='ISSUED',otp_expires_at=op['expires_at'])
+            page.evaluate('o=>renderFinancialDetail(o,"123456")',op)
+            page.locator('input').fill('۱۲۳۴۵۶')
+            page.get_by_role('button',name='تأیید رمز و اجرای آزمایشی').click()
+            assert page.evaluate('events[1]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64,'otp':'123456'}]
             op.update(status='PARTIAL',confirmable=False,receipt={'quote':q,'executed_count':1,'items':[{'index':0,'status':'SUCCEEDED','receipt':{'quote':q['items'][0]['quote']}},{'index':1,'status':'FAILED','error_code':'INSUFFICIENT_FUNDS'}]})
             page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.get_by_text('نتیجه: انجام شد',exact=True).count()==1

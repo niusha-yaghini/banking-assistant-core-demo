@@ -5,7 +5,7 @@ from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
 from ..intelligence.provider import ProviderError
-from ..context.initial import context_messages, context_bytes, PROMPT_VERSION
+from ..context.initial import context_messages, context_bytes, PROMPT_VERSION, SYSTEM_WORKFLOW, SYSTEM_BANKING
 from ..security.context import AccessDenied
 from ..responses.binding import render_response
 from ..data_access.catalog import BANK_DATA_SOURCES
@@ -44,7 +44,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
     if settings.mock_banking_enabled:
-        system_extra += '\nRuntime Context: MOCK, read_only=true, financial_execution=false; banking_available=' + str('list_accounts' in approved).lower()
+        system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(bool(allow_financial and settings.financial_workflows_enabled)).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
         system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
     financial_prompt=''
@@ -60,13 +60,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         interaction_prompt=PROMPT
         # Insert before optional memory hint so fallback still removes only the hint.
         system_extra=system_extra.removesuffix(hint)+PROMPT+hint if hint and system_extra.endswith(hint) else system_extra+PROMPT
-    directory=discovery.directory()
+    directory=discovery.directory(compact=bool(workflow_names))
     history=list(history)
     # Full catalog remains the approved comparison baseline. The optional
     # memory index must never crowd out the original request or safety policy.
     while True:
         try:
-            messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory)
+            messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory,workflow_selection=bool(workflow_names))
             break
         except ProviderError as exc:
             if str(exc)!='CONTEXT_BUDGET': raise
@@ -99,12 +99,15 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # A discovered primitive replaces its duplicate wrapper schema for this
         # run. Keep one representation of the same data contract in the budget.
         if workflow_names:
+            if not workflow_selection:
+                # The compact count shortcut is final-only; use generic aggregation for continuation.
+                omit+=('count_and_present',)
             omit+=tuple(spec.name for spec in SPECS if spec.name in workflow_names and spec.primitive in discovery.selected)
         tools=discovery.tools(omit=omit)
         exposed={tool['function']['name'] for tool in tools}
         reuse_hint=('\nThe previous tool batch reused an unchanged observation. Use existing evidence; call a different tool only for missing evidence, otherwise finalize.'
                     if previous_batch_reused and settings.tool_catalog_mode=='hybrid' else '')
-        messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
+        messages[0]['content']=original_system+discovery.directory(compact=workflow_selection)+reuse_hint+pending_feedback
         while True:
             try:
                 optional_history, metrics=fit_context(messages,tools,settings,optional_history,iteration)
@@ -123,7 +126,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     original_system=original_system.replace(financial_prompt,'',1)
                     system_extra=system_extra.replace(financial_prompt,'',1)
                 else: raise
-                messages[0]['content']=original_system+discovery.directory()+reuse_hint+pending_feedback
+                messages[0]['content']=original_system+discovery.directory(compact=workflow_selection)+reuse_hint+pending_feedback
                 current_index=next(i for i in range(len(messages)-1,-1,-1) if messages[i]['role']=='user')
                 optional_history=current_index-1
         inference=f'inference-{iteration}'
@@ -132,7 +135,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m16-v2-workflow-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m16-v3-workflow-expansion' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -152,7 +155,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         try:
             method=provider.repair_tools if pending_repair else provider.infer
             reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
-            messages[0]['content']=original_system+discovery.directory()
+            messages[0]['content']=original_system+discovery.directory(compact=workflow_selection)
             pending_repair=None; pending_feedback=''; schema_recovery=False
         except (Exception,asyncio.CancelledError) as exc:
             cancelled=isinstance(exc,asyncio.CancelledError)
@@ -341,6 +344,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 return rendered if return_rendered else rendered.content
         # Explicit continuation/discovery or a failed terminal presentation
         # is the only handoff to iterative reasoning. Valid terminal calls return above.
+        if workflow_selection:
+            original_system=original_system.replace(SYSTEM_WORKFLOW,SYSTEM_BANKING.replace(
+                'Use list_accounts for account summary; cards are not extra assets. query_banking for filters/sort/relations; discover fields if needed.',
+                'Prefer terminal workflows when sufficient. Cards are not extra assets. Discover fields or primitive tools only when needed.'),1)
         workflow_selection=False
         # Keep native tool results in the exact original call order, even when
         # their completion order differs. No partial tool role groups.

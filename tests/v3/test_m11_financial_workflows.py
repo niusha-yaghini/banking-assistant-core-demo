@@ -16,7 +16,7 @@ from app.v3.security.context import AccessDenied
 from app.v3.storage.ports import NotFound, VersionConflict
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.workflows.contracts import Plan, Prepare, Revision, Confirm, Cancel
+from app.v3.workflows.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
 from app.v3.workflows.domain import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
 from app.v3.workflows.service import FinancialWorkflowService, binding, public, parse_proposal, historical_summary, terminal_summary
 from app.v3.agent.loop import execute
@@ -171,13 +171,21 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         assert (await service.prepare(ctx,body))['operation_id']==op['operation_id']
         for scope in (other,outsider):
             with pytest.raises(NotFound):await service.get(scope,op['operation_id'])
-        def confirmation(op,key='confirm'):
-            return Confirm(client_event_id=key,expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
+        def confirmation(op,key='confirm',otp='000000'):
+            return Confirm(otp=otp,client_event_id=key,expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
         stale=confirmation(op)
         revised=await service.change(ctx,op['operation_id'],Revision(client_event_id='rev',expected_version=op['expected_version'],revision=0,changes={'amount':200}),'REVISE')
         assert revised['revision']==1 and revised['challenge']!=op['challenge']
         with pytest.raises(VersionConflict):await service.change(ctx,op['operation_id'],stale,'CONFIRM')
-        conf=confirmation(revised)
+        before=await service.change(ctx,op['operation_id'],confirmation(revised,'missing-otp'),'CONFIRM')
+        assert before['otp_error']=='OTP_NOT_ISSUED' and await bank.snapshot(ctx)==seed
+        issue_body=OtpRequest(**{k:revised[k] for k in ('expected_version','revision','digest','challenge')})
+        issued=await service.issue_otp(ctx,revised['operation_id'],issue_body)
+        with pytest.raises(VersionConflict):await service.issue_otp(ctx,revised['operation_id'],issue_body)
+        wrong='111111' if issued['demo_code']!='111111' else '222222'
+        invalid=await service.change(ctx,op['operation_id'],confirmation(revised,'wrong-otp',wrong),'CONFIRM')
+        assert invalid['otp_error']=='OTP_INVALID' and await bank.snapshot(ctx)==seed
+        conf=confirmation(revised,otp=issued['demo_code'])
         no_authority=ctx.model_copy(update={'permissions':ctx.permissions-{'mock_banking.confirm'}})
         with pytest.raises(AccessDenied):await service.change(no_authority,op['operation_id'],conf,'CONFIRM')
         with pytest.raises(VersionConflict):await service.change(ctx,op['operation_id'],conf.model_copy(update={'challenge':'0'*32}),'CONFIRM')
@@ -185,6 +193,8 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         one,two=await asyncio.gather(service.change(ctx,op['operation_id'],conf,'CONFIRM'),service.change(ctx,op['operation_id'],conf,'CONFIRM'))
         assert one['receipt']==two['receipt'] and one['status']=='SUCCEEDED'
         changed=await bank.snapshot(other);assert changed['accounts']['items'][0]['balance_rial']==seed['accounts']['items'][0]['balance_rial']-2000
+        assert [(r['direction'],r['amount_rial']) for r in changed['transactions']['items'][:2]]==[('DEBIT',2000),('CREDIT',2000)]
+        assert 'otp_digest' not in one and 'demo_code' not in one
         reopened=FinancialWorkflowService(PostgresRepository(cfg));assert (await reopened.get(ctx,op['operation_id']))['receipt']==one['receipt']
         msgs=await repo.messages(ctx,100);assert len(msgs)==2 and msgs[0].response.blocks[0].type=='receipt'
         assert len([e for e in await repo.events(ctx) if e.type=='FINANCIAL_CONFIRM'])==1
@@ -208,7 +218,8 @@ def test_real_agent_preparation_confirmation_is_zero_inference_and_failure_rolls
             r=await runtime.submit(ctx,'agent-fin','آماده سازی انتقال آزمایشی',0);await asyncio.gather(*list(runtime.tasks.values()))
             run=await repo.get_run(ctx,r.run_id);assert run.status==RunStatus.COMPLETED and run.termination_reason=='FINANCIAL_PREPARATION'
             service=runtime.financial;op=await service.get(ctx,run.checkpoint_ref);assert op['confirmable'] and (await bank.snapshot(ctx))==seed
-            conf=Confirm(client_event_id='confirm-agent',expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
+            issued=await service.issue_otp(ctx,op['operation_id'],OtpRequest(**{k:op[k] for k in ('expected_version','revision','digest','challenge')}))
+            conf=Confirm(otp=issued['demo_code'],client_event_id='confirm-agent',expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
             # Inject failure after bank UPDATE but before ledger/history transaction commits.
             original=service._terminal_history
             async def fail(*args,**kwargs):raise RuntimeError('injected rollback')
@@ -248,20 +259,25 @@ def test_browser_financial_summary_and_trusted_confirmation_control():
     pw=pytest.importorskip('playwright.sync_api');chromium=shutil.which('chromium')
     if not chromium:pytest.skip('Optional system Chromium not installed')
     source=(Path(__file__).resolve().parents[2]/'static/v3/playground.js').read_text('utf-8')
-    js=source[source.index('const finNames='):source.index('async function loadFinancial()')]+source[source.index('function renderFinancialDetail('):source.index('async function openFinancialForm(')]
+    js=source[source.index('function jalaliDate('):source.index('function renderList()')]+source[source.index('const finNames='):source.index('async function loadFinancial()')]+source[source.index('function renderFinancialDetail('):source.index('async function requestMockOtp(')]
     _,ctx,s=fixture();plan=transfer(s);q,_=quote(plan,s,{},ctx.customer_id);q['target_label']='<img src=x onerror=alert(1)>'
-    op={'operation_id':'op','revision':0,'expected_version':1,'status':'AWAITING_CONFIRMATION','plan':plan.model_dump(),'quote':q,'synthetic':True,'generation_valid':True,'confirmable':True,'challenge':'a'*32,'digest':'b'*64,'expires_at':(NOW()+timedelta(minutes=2)).isoformat()}
+    op={'operation_id':'op','revision':0,'expected_version':1,'status':'AWAITING_CONFIRMATION','plan':plan.model_dump(),'quote':q,'synthetic':True,'generation_valid':True,'confirmable':True,'otp_status':'NOT_ISSUED','challenge':'a'*32,'digest':'b'*64,'expires_at':(NOW()+timedelta(minutes=2)).isoformat()}
     with pw.sync_playwright() as driver:
         browser=driver.chromium.launch(executable_path=chromium,args=['--no-sandbox'])
         try:
             page=browser.new_page();page.set_content('<div id="detail"></div>')
-            page.add_script_tag(content='let financialDetail=document.getElementById("detail"),financialSelected=null,events=[];function setControls(){};async function submitFinancial(o,a,e){events.push([a,e])};'+js)
+            page.add_script_tag(content='let financialDetail=document.getElementById("detail"),financialSelected=null,events=[];function setControls(){};async function submitFinancial(o,a,e){events.push([a,e])};function requestMockOtp(o){events.push(["issue",o.revision])};'+js)
             page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.locator('img').count()==0
-            page.get_by_role('button',name='تأیید صریح و اجرای آزمایشی').click()
-            assert page.evaluate('events[0]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64}]
+            page.get_by_role('button',name='تأیید پیش‌نمایش و ارسال رمز آزمایشی').click()
+            assert page.evaluate('events[0]')==['issue',0]
+            op.update(otp_status='ISSUED',otp_expires_at=op['expires_at'])
+            page.evaluate('o=>renderFinancialDetail(o,"123456")',op)
+            page.locator('input').fill('۱۲۳۴۵۶')
+            page.get_by_role('button',name='تأیید رمز و اجرای آزمایشی').click()
+            assert page.evaluate('events[1]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64,'otp':'123456'}]
             op['confirmable']=False;page.evaluate('o=>renderFinancialDetail(o)',op)
-            assert page.get_by_role('button',name='تأیید صریح و اجرای آزمایشی').count()==0
+            assert page.get_by_role('button',name='تأیید رمز و اجرای آزمایشی').count()==0
             op['status']='SUCCEEDED';page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.locator('button').count()==0
         finally:browser.close()

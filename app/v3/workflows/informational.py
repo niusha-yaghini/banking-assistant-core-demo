@@ -11,8 +11,8 @@ from ..intelligence.provider import ProviderError
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
 PROMPT = ('\nWORKFLOW-FIRST ROUTING: Decide whether a registered backend workflow completes the entire request. '
-    'For listing, existence checks, filtering, sorting or a chart, call query_and_present once with completion=final. '
-    'For sums/counts/averages/min/max use aggregate_and_present with completion=final. '
+    'Use query_and_present for lists, filters, sorting, charts and top/bottom N (sort+limit); count_and_present for counts (all_of means AND). '
+    'Use aggregate_and_present for SUM/AVG/MIN/MAX/RANGE (max minus min), or complex counts/groups. Use completion=final for the entire goal. '
     'The backend executes the API, validates evidence, renders the answer and ends the run; do not generate a second answer. '
     'Use completion=continue or discover_capabilities ONLY if a concrete unmet goal requires further reasoning or tools. '
     'For independent social requests answer directly; for ambiguity ask a clarification. '
@@ -24,7 +24,11 @@ PROMPT = ('\nWORKFLOW-FIRST ROUTING: Decide whether a registered backend workflo
 def field_hint():
     return ' Entity fields (exact names; amounts use named unit): ' + '; '.join(
         name + ':' + ','.join(field for field, spec in entity.fields.items() if spec.displayable)
-        for name, entity in CATALOG.items()) + '.'
+        for name, entity in CATALOG.items()) + '. Enum operands: ' + '; '.join(
+        name + '.' + field + '=' + '|'.join(spec.values)
+        for name, entity in CATALOG.items() for field, spec in entity.fields.items() if spec.values) + '. Relations: ' + '; '.join(
+        name + ':' + ','.join(r + '->' + rel.target for r, rel in entity.relations.items())
+        for name, entity in CATALOG.items() if entity.relations) + '.'
 
 @dataclass(frozen=True)
 class WorkflowSpec:
@@ -36,8 +40,36 @@ class WorkflowSpec:
 SPECS = (
     WorkflowSpec('query_and_present','query_banking','Terminal read-only list/filter/sort. Renders directly; use only for entire goal.'),
     WorkflowSpec('aggregate_and_present','compute_banking','Terminal all-match calculation, not a page. Renders directly; use only for entire goal.'),
+    WorkflowSpec('count_and_present','compute_banking','Final count of rows matching all supplied predicates (AND). For OR/groups/continued reasoning use aggregate_and_present.'),
     WorkflowSpec('calculate_and_present','compute_values','Terminal arithmetic of scoped observed values or exact user operands.',False),
 )
+
+
+def shortcut_schema(name):
+    s={'type':'string'}
+    properties={'entity':{'type':'string','enum':list(CATALOG)},
+        'all_of':{'type':'array','maxItems':8,'description':'All predicates must match; omit for all rows. Use exact field/enum names from query_and_present.',
+                  'items':{'type':'object','required':['field','op'],'additionalProperties':False,
+                           'properties':{'field':s,'op':{'enum':['EQ','NE','GT','GTE','LT','LTE','BETWEEN','IN','IS_NULL']},
+                                         'value':{'anyOf':[{'type':'integer'},s,{'type':'boolean'},{'type':'array','items':{'anyOf':[{'type':'integer'},s,{'type':'boolean'}]}}], 'description':'Omit for IS_NULL.'}}}},
+        'include':{'type':'array','items':s,'maxItems':2},
+        'period':{'type':'object','required':['from','to'],'properties':{'from':s,'to':s},'additionalProperties':False}}
+    return {'type':'object','additionalProperties':False,'required':['entity'],'properties':properties}
+
+
+def compile_shortcut(name, data, changes):
+    from ..agent.argument_normalization import decode_container, ArgumentNormalizationError
+    allowed=set(shortcut_schema(name)['properties'])
+    if set(data)-allowed or 'entity' not in data:
+        raise ProviderError('INVALID_TOOL_CALL')
+    q={k:data[k] for k in ('entity','include','period') if k in data}
+    if 'all_of' in data:
+        predicates=decode_container(data['all_of'],('all_of',),'array',changes)
+        if len(predicates)>8 or any(type(p) is not dict or set(p)-{'field','op','value'} or p.get('op') not in ('EQ','NE','GT','GTE','LT','LTE','BETWEEN','IN','IS_NULL') for p in predicates):
+            raise ArgumentNormalizationError(('all_of',),predicates,'invalid_shortcut_predicates')
+        if predicates:
+            q['filter']=predicates[0] if len(predicates)==1 else {'op':'AND','children':predicates}
+    return {'query':q,'operation':'COUNT'}
 
 
 def _wrap(cap, spec):
@@ -46,13 +78,26 @@ def _wrap(cap, spec):
                              presentation=(Presentation,'auto'), completion=(Completion,'final')) if cap.resolved_arguments else None)
     def schema(_):
         value = cap.native_schema()['function']['parameters']
+        if spec.name=='aggregate_and_present':
+            from ..computation.tools import workflow_analysis_native_schema
+            value = workflow_analysis_native_schema(None)
+        if spec.name=='count_and_present':
+            # Compact public contracts compile to the same strict primitive.
+            value = shortcut_schema(spec.name)
         value['properties']['presentation'] = {'type':'string','enum':['auto','table','list','bar','line','metric'],
             'description':'auto selects metric for scalar calculation or table for collection.'}
         value['properties']['completion']={'type':'string','enum':['final','continue'],
             'description':'final ends the run; continue returns evidence for further analysis or parallel reads.'}
+        if spec.name=='count_and_present':
+            value['properties'].pop('presentation')
+            value['properties'].pop('completion')
         return value
     def normalize(raw, changes):
         data=dict(raw); display=data.pop('presentation','auto'); completion=data.pop('completion','final')
+        if spec.name=='count_and_present':
+            if display not in ('auto','metric') or completion!='final':
+                raise ProviderError('INVALID_TOOL_CALL')
+            data=compile_shortcut(spec.name,data,changes)
         if cap.argument_normalizer: data=cap.argument_normalizer(data,changes)
         return {**data,'presentation':display,'completion':completion}
     def references(proposed, observations, context, run, parents):
@@ -65,7 +110,10 @@ def _wrap(cap, spec):
     def execute(context,args):
         model=cap.resolved_arguments or cap.arguments
         return cap.execute(context,model.model_validate(args.model_dump(mode='json',by_alias=True,exclude={'presentation','completion'},exclude_none=True)))
-    return replace(cap,name=spec.name,description=spec.description+' '+cap.description+(field_hint() if spec.name=='query_and_present' else ''),
+    description = spec.description if spec.name in ('query_and_present','count_and_present') else spec.description+' '+cap.description
+    if spec.name=='query_and_present':
+        description+=' Filter={field,op,value} or {op:AND/OR,children:[...]}. Sort ASC/DESC; limit for top N. Dotted fields require include. Preserve coverage and next_cursor.'
+    return replace(cap,name=spec.name,description=description+(field_hint() if spec.name=='query_and_present' else ''),
         arguments=arguments,execute=execute,model_schema_adapter=schema,argument_normalizer=normalize,
         resolved_arguments=resolved,reference_adapter=references if resolved else None,
         fingerprint_adapter=fingerprint,eager_schema=spec.eager)
@@ -104,9 +152,15 @@ def render_terminal(call, observation, observations, context, run):
         if display=='metric' and data['count']:
             from ..responses.binding import _numeric_field
             numeric=[f for f in fields if _numeric_field(data,f)]
-            if data['count']!=1 or len(numeric)!=1 or set(fields)-{numeric[0],'alias'} or data['page']['total_matches']!=1:
-                raise ProviderError('INVALID_RESPONSE_BINDING')
-            parts=[ReferencePart(ref=ref(('items',0,numeric[0])),display='metric')]
+            # A requested top-one is a valid single row even when more rows
+            # match. Keep every selected displayable field, including identity.
+            # Never mistake an arbitrary partial page for a scalar aggregate.
+            single=(data['count']==1 and (data['page']['total_matches']==1 or
+                (args.get('limit')==1 and bool(args.get('sort')) and not args.get('cursor'))))
+            if single and numeric and len(fields)<=6:
+                parts=[ReferencePart(ref=ref(('items',0,f)),display='metric') for f in fields]
+            else:
+                display='table'
         elif display=='metric': display='table'
     else:
         rial=str(args.get('field','')).endswith('_rial')
@@ -119,7 +173,7 @@ def render_terminal(call, observation, observations, context, run):
         if display=='metric' and not scalar: raise ProviderError('INVALID_RESPONSE_BINDING')
         if scalar and display in ('auto','metric'):
             labels={'SUM':'مجموع','COUNT':'تعداد','AVG':'میانگین','MIN':'کمترین مقدار','MAX':'بیشترین مقدار',
-                    'RATIO':'نسبت','ADD':'حاصل جمع','SUBTRACT':'حاصل تفریق','MULTIPLY':'حاصل ضرب',
+                    'RANGE':'اختلاف بیشترین و کمترین مقدار','RATIO':'نسبت','ADD':'حاصل جمع','SUBTRACT':'حاصل تفریق','MULTIPLY':'حاصل ضرب',
                     'DIVIDE':'حاصل تقسیم','COMPARE':'نتیجه مقایسه'}
             label=labels.get(data['operation'],'نتیجه محاسبه')
             if args.get('field') and data['entity']!='derived':

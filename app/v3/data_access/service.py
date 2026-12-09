@@ -121,10 +121,13 @@ class SemanticBankingService:
                 target=indexes[name][row[rel.local_key]]
                 expanded.update({name+'.'+k:v for k,v in target.items()})
             if _matches(expanded,args.filter): joined.append(expanded)
-        # Stable deterministic key order for ties, even when requested fields
-        # omit the primary key. Apply multi-key sort before projection/paging.
-        if spec.key: joined.sort(key=lambda r:r[spec.key])
+        # Stable deterministic tie order before projection/paging. For date-led
+        # transaction history keep the persisted ledger order within a day:
+        # new mock debits/credits are prepended by the financial workflow.
+        # Other sorts retain the existing opaque identity tie breaker.
         order=[(s.field,s.direction) for s in args.sort] or list(spec.default_sort)
+        if spec.key and not (args.entity=='transactions' and order and order[0][0]=='date'):
+            joined.sort(key=lambda r:r[spec.key])
         for field,direction in reversed(order): joined.sort(key=lambda r:r[field],reverse=direction=='DESC')
         authorize(context)
         return args,day,joined,fields,order,coverage,{"snapshot":snapshot,"metadata":metadata},limit

@@ -216,7 +216,7 @@ def test_browser_interaction_snapshot_controls_and_xss():
     pw=pytest.importorskip('playwright.sync_api');chromium=shutil.which('chromium')
     if not chromium:pytest.skip('Optional system Chromium not installed')
     root=Path(__file__).resolve().parents[2];source=(root/'static/v3/playground.js').read_text('utf-8')
-    js=source[source.index('function renderInteraction('):source.index('async function submitInteraction(')]+source[source.index('function renderResponseSnapshot('):source.index('function renderMessages(')]
+    js=source[source.index('function jalaliDate('):source.index('function renderList()')]+source[source.index('function renderInteraction('):source.index('async function submitInteraction(')]+source[source.index('function renderResponseSnapshot('):source.index('function renderMessages(')]
     b=issued(options=['جدول','<img src=x onerror=alert()>']);run,_=make_run()
     payload=Response(**run.scope.model_dump(),response_id='r',run_id=run.run_id,origin='HYBRID',created_at=NOW(),blocks=(b,),interaction_refs=(b.interaction_id,)).model_dump(mode='json')
     with pw.sync_playwright() as driver:
@@ -273,7 +273,7 @@ def test_browser_form_draft_and_clear():
     pw=pytest.importorskip('playwright.sync_api');chromium=shutil.which('chromium')
     if not chromium:pytest.skip('Optional system Chromium not installed')
     root=Path(__file__).resolve().parents[2];source=(root/'static/v3/playground.js').read_text('utf-8')
-    js=source[source.index('function renderInteraction('):source.index('async function submitInteraction(')]+source[source.index('function renderResponseSnapshot('):source.index('function renderMessages(')]
+    js=source[source.index('function jalaliDate('):source.index('function renderList()')]+source[source.index('function renderInteraction('):source.index('async function submitInteraction(')]+source[source.index('function renderResponseSnapshot('):source.index('function renderMessages(')]
     b=issued(kind='form',fields=[{'kind':'text','label':'عنوان'},{'kind':'amount','label':'بودجه','unit':'TOMAN','required':False},{'kind':'date_range','label':'بازه','required':False}]);a,m,d=(f.field_id for f in b.fields)
     b=resolve(b,event(b,action='revise',values={m:12000000,d:{'start':'2026-12-01','end':'2026-12-08'}}),'درخواست',NOW()).next_block
     run,_=make_run();payload=Response(**run.scope.model_dump(),response_id='r',run_id=run.run_id,origin='BACKEND',created_at=NOW(),blocks=(b,),interaction_refs=(b.interaction_id,)).model_dump(mode='json')
@@ -283,7 +283,7 @@ def test_browser_form_draft_and_clear():
             page=browser.new_page();page.set_content('<article id="root"></article>');page.add_script_tag(content='let active={},busy=false,runPending=false;let events=[];function clientId(){return "id"};async function submitInteraction(b,e){events.push(e)};'+js)
             assert page.evaluate('r=>renderResponseSnapshot(document.getElementById("root"),r)',payload)
             page.locator('fieldset').evaluate('(e)=>e.disabled=false')
-            assert page.locator('input[type=number]').input_value()=='12000000' and page.locator('input[type=date]').first.input_value()=='2026-12-01'
+            assert page.locator('input[type=number]').input_value()=='12000000' and page.locator('input[data-calendar=persian]').first.input_value()=='۱۴۰۵/۰۹/۱۰'
             page.locator('input[type=number]').fill('');page.get_by_role('button',name='ذخیره پیش‌نویس').click()
             assert page.evaluate('events[0].action')=='revise' and page.evaluate('events[0].clear_fields')==[m]
             assert page.evaluate('events[0].values')[d]=={'start':'2026-12-01','end':'2026-12-08'}

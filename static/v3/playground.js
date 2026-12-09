@@ -93,13 +93,32 @@ function showError(error, target=historyStatus) {
   target.textContent=error.status===401?'Demo session expired. Refresh health to start a new session.':error.status===409?'Conversation changed. Open it again before saving.':error.status===503?'Storage or agent unavailable. Check server and refresh health.':error.status===422?'متن نامعتبر یا حساس است. فقط داده آزمایشی وارد کنید.':'Request failed. Please retry.';
   if(error.status===401){sessionReady=false;clearSelection();historyStatus.textContent='Demo session expired. Refresh health.';setControls();}
 }
+// Persian display only. Typed API dates stay Gregorian ISO; raw debug exports remain unchanged.
+function jalaliDate(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return value;
+  const d=new Date(value+'T00:00:00Z');if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==value)return value;
+  return new Intl.DateTimeFormat('fa-IR-u-ca-persian',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'UTC'}).format(d);
+}
+function isoFromJalali(value){
+  const normalized=value.trim().replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.includes(c)?'۰۱۲۳۴۵۶۷۸۹'.indexOf(c):'٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
+  const match=/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(normalized);if(!match)return null;
+  const [,y,m,d]=match,target=Number(y)*10000+Number(m)*100+Number(d);
+  if(+m<1||+m>12||+d<1||+d>31)return null;
+  const fmt=new Intl.DateTimeFormat('en-US-u-ca-persian',{year:'numeric',month:'numeric',day:'numeric',timeZone:'UTC'});
+  let lo=Date.UTC(1900,0,1)/86400000,hi=Date.UTC(2100,11,31)/86400000;
+  while(lo<=hi){const mid=Math.floor((lo+hi)/2),date=new Date(mid*86400000),p=Object.fromEntries(fmt.formatToParts(date).map(x=>[x.type,x.value]));const v=Number(p.year)*10000+Number(p.month)*100+Number(p.day);if(v===target)return date.toISOString().slice(0,10);if(v<target)lo=mid+1;else hi=mid-1;}
+  return null;
+}
+function displayDates(value){
+  return typeof value==='string'?value.replace(/\b(?:19|20|21)\d{2}-\d{2}-\d{2}\b/g,jalaliDate).replaceAll('میلادی','شمسی'):value;
+}
 function renderList() {
   chatList.replaceChildren();
   for(const chat of conversations){
     const button=document.createElement('button'); button.type='button'; button.dir='auto';
     button.setAttribute('aria-current',String(active?.conversation_id===chat.conversation_id));
     const title=document.createElement('span'); title.textContent=chat.title;
-    const stamp=document.createElement('small'); stamp.textContent=new Date(chat.updated_at).toLocaleString('fa-IR');
+    const stamp=document.createElement('small'); stamp.textContent=new Date(chat.updated_at).toLocaleString('fa-IR-u-ca-persian',{timeZone:'UTC'});
     button.append(title,stamp); button.addEventListener('click',()=>{if(!busy)openChat(chat.conversation_id);}); chatList.append(button);
   }
   setControls();
@@ -116,7 +135,7 @@ async function loadChats(append=false) {
 // Render the backend's bounded pipe-table presentation as DOM text nodes only.
 // Arbitrary Markdown/HTML remains plain text; never interpret it as markup.
 function renderAssistantContent(el, content){
-  const lines=content.split('\n');
+  const lines=displayDates(content).split('\n');
   const cells=line=>{const t=line.trim();return t.startsWith('|')&&t.endsWith('|')?t.slice(1,-1).split('|').map(v=>v.trim()):null;};
   let i=0, plain=[];
   const flush=()=>{if(plain.length){el.append(document.createTextNode(plain.join('\n')+'\n'));plain=[];}};
@@ -182,15 +201,15 @@ function renderInteraction(b, response){
     for(const field of b.fields){
       if(!field||typeof field.label!=='string'||typeof field.required!=='boolean'||!['text','amount','date','date_range'].includes(field.kind)||
         (field.kind==='amount'?!['IRR','TOMAN'].includes(field.unit):field.unit!==null))throw new Error('Invalid field');validateId(field.field_id);
-      const label=document.createElement('label');label.className='interaction-input-label';label.textContent=field.label+(field.kind==='amount'?' ('+(field.unit==='IRR'?'ریال':'تومان')+')':'')+(field.required?' *':'');
-      const makeInput=(type)=>{const input=document.createElement('input');input.type=type;input.required=field.required;if(type==='date'){input.min='1900-01-01';input.max='2100-12-31';}else if(type==='number'){input.min='1';input.max='1000000000000';input.step='1';input.inputMode='numeric';}else input.maxLength=480;return input;};
+      const label=document.createElement('label');label.className='interaction-input-label';label.textContent=field.label+(['date','date_range'].includes(field.kind)?' (شمسی)':'')+(field.kind==='amount'?' ('+(field.unit==='IRR'?'ریال':'تومان')+')':'')+(field.required?' *':'');
+      const makeInput=(type)=>{const input=document.createElement('input');input.type=type==='date'?'text':type;input.required=field.required;if(type==='date'){input.dataset.calendar='persian';input.placeholder='۱۴۰۵/۰۹/۱۸';input.dir='ltr';input.maxLength=10;input.inputMode='text';}else if(type==='number'){input.min='1';input.max='1000000000000';input.step='1';input.inputMode='numeric';}else input.maxLength=480;return input;};
       const input=makeInput(field.kind==='amount'?'number':field.kind==='text'?'text':'date');
       if(field.kind==='date_range'){
         const start=document.createElement('label'),end=document.createElement('label'),second=makeInput('date');start.textContent='از';end.textContent='تا';start.append(input);end.append(second);const pair=document.createElement('div');pair.className='interaction-date-range';pair.append(start,end);fieldset.append(label,pair);
-        if(Object.hasOwn(draftValues,field.field_id)){const v=draftValues[field.field_id];if(!v||typeof v.start!=='string'||typeof v.end!=='string')throw new Error('Invalid date range draft');input.value=v.start;second.value=v.end;}
+        if(Object.hasOwn(draftValues,field.field_id)){const v=draftValues[field.field_id];if(!v||typeof v.start!=='string'||typeof v.end!=='string')throw new Error('Invalid date range draft');input.value=jalaliDate(v.start);second.value=jalaliDate(v.end);}
         inputs.push({field,input,second});
       }else{
-        if(Object.hasOwn(draftValues,field.field_id)){const v=draftValues[field.field_id];if(field.kind==='amount'?!Number.isSafeInteger(v):typeof v!=='string')throw new Error('Invalid draft value');input.value=String(v);}
+        if(Object.hasOwn(draftValues,field.field_id)){const v=draftValues[field.field_id];if(field.kind==='amount'?!Number.isSafeInteger(v):typeof v!=='string')throw new Error('Invalid draft value');input.value=field.kind==='date'?jalaliDate(v):String(v);}
         label.append(input);fieldset.append(label);inputs.push({field,input});
       }
     }
@@ -202,10 +221,10 @@ function renderInteraction(b, response){
     for(const {field,input,second} of inputs){
       if(!input.value&&!second?.value){if(Object.hasOwn(draftValues,field.field_id))clearFields.push(field.field_id);continue;}
       if(field.kind==='date_range'){
-        if(!input.value||!second.value||input.value>second.value){error.textContent='بازه تاریخ معتبر نیست.';return;}values[field.field_id]={start:input.value,end:second.value};
+        const from=isoFromJalali(input.value),to=isoFromJalali(second.value);if(!from||!to||from>to){error.textContent='بازه تاریخ شمسی معتبر نیست.';return;}values[field.field_id]={start:from,end:to};
       }else if(field.kind==='amount'){
         const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){error.textContent='مبلغ صحیح و معتبر وارد کنید.';return;}values[field.field_id]=amount;
-      }else values[field.field_id]=input.value;
+      }else if(field.kind==='date'){const iso=isoFromJalali(input.value);if(!iso){error.textContent='تاریخ شمسی معتبر نیست.';return;}values[field.field_id]=iso;}else values[field.field_id]=input.value;
     }
     if(!selected.length&&!Object.keys(values).length&&!clearFields.length){error.textContent='حداقل یک مقدار وارد کنید.';return;}
     void submit(action,selected,values,clearFields);
@@ -240,14 +259,14 @@ async function submitInteraction(block,event){
 function renderResponseSnapshot(el, response){
   if(!response||response.schema_version!==1||response.component_version!==1||!Array.isArray(response.blocks)||!response.blocks.length||response.blocks.length>256)return false;
   const frag=document.createDocumentFragment();
-  const textNode=(tag,value,cls)=>{if(typeof value!=='string')throw new Error('Invalid response text');const e=document.createElement(tag);if(cls)e.className=cls;e.textContent=value;return e;};
+  const textNode=(tag,value,cls)=>{if(typeof value!=='string')throw new Error('Invalid response text');const e=document.createElement(tag);if(cls)e.className=cls;e.textContent=displayDates(value);return e;};
   const table=(headers,rows)=>{
     if(!Array.isArray(headers)||!headers.length||headers.length>6||!Array.isArray(rows)||!rows.length||rows.length>100||!rows.every(r=>Array.isArray(r)&&r.length===headers.length))throw new Error('Invalid response collection');
     const wrap=document.createElement('div'),t=document.createElement('table'),head=document.createElement('thead'),body=document.createElement('tbody');wrap.className='response-table-wrap';t.className='response-table';
     const row=(values,isHeader)=>{const tr=document.createElement('tr');for(const v of values){const td=textNode(isHeader?'th':'td',v);if(isHeader)td.scope='col';tr.append(td);}return tr;};
     head.append(row(headers,true));for(const r of rows)body.append(row(r,false));t.append(head,body);wrap.append(t);return wrap;
   };
-  const svgNode=(tag,attrs={},value)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(value!==undefined)e.textContent=value;return e;};
+  const svgNode=(tag,attrs={},value)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(value!==undefined)e.textContent=displayDates(value);return e;};
   try{
     for(const b of response.blocks){
       if(!b||typeof b.type!=='string')throw new Error('Invalid response block');
@@ -258,7 +277,7 @@ function renderResponseSnapshot(el, response){
         if(b.synthetic!==true||typeof b.operation_id!=='string'||! /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(b.operation_id)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new Error('Invalid financial block');
         if((b.type==='receipt')!==(['SUCCEEDED','PARTIAL','FAILED_BATCH'].includes(b.status))||(b.type==='operation_summary')!==['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(b.status))throw new Error('Invalid financial status');
         const box=document.createElement('section');box.className='response-financial';box.append(textNode('div',b.content));
-        const btn=textNode('button','بررسی وضعیت عملیات','financial-open');btn.type='button';btn.addEventListener('click',()=>void openFinancialOperation(b.operation_id));box.append(btn);frag.append(box);
+        const btn=textNode('button',b.type==='operation_summary'?'بررسی و تأیید عملیات آزمایشی':'بررسی وضعیت عملیات','financial-open');btn.type='button';btn.addEventListener('click',()=>void openFinancialOperation(b.operation_id));box.append(btn);frag.append(box);
       }
       else if(b.type==='metric'||b.type==='progress'){
         const box=document.createElement('div');box.className='response-metric';box.append(textNode('div',b.label,'response-metric-label'),textNode('strong',b.value));
@@ -324,9 +343,9 @@ function renderMock(snapshot){
   for(const [key,label] of Object.entries(labels)){
     const result=snapshot.entities?.[key];if(!result||!Array.isArray(result.items))continue;
     const section=document.createElement('details'),summary=document.createElement('summary');summary.textContent=label+' · '+result.count;section.append(summary);
-    if(result.coverage&&!result.coverage.complete){const coverage=document.createElement('p');coverage.className='mock-coverage';coverage.textContent='Partial sample: '+result.coverage.from+' — '+result.coverage.to;section.append(coverage);}
+    if(result.coverage&&!result.coverage.complete){const coverage=document.createElement('p');coverage.className='mock-coverage';coverage.textContent='Partial sample: '+jalaliDate(result.coverage.from)+' — '+jalaliDate(result.coverage.to);section.append(coverage);}
     for(const row of result.items){const block=document.createElement('div');block.className='mock-row';const list=document.createElement('dl');
-      for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):String(value);list.append(dt,dd);}
+      for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):displayDates(String(value));list.append(dt,dd);}
       block.append(list);section.append(block);
     }
     if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_toman.toLocaleString('en-US')+' toman';section.append(p);}
@@ -571,7 +590,7 @@ function renderBatchSummary(box,op,q){
     if(item.index!==i||!['EXECUTE','SKIP_CONDITION'].includes(item.decision)||!item.quote?.synthetic)throw new Error('Invalid batch member');
     const member=item.quote,row=finText('section','', 'response-financial');
     row.append(finText('strong',(i+1)+'. '+finNames[member.kind]+' — '+(item.decision==='EXECUTE'?'برنامه اجرا':'عدم اجرا به دلیل شرط')));
-    row.append(finText('p',member.source_label+' ← '+member.target_label+(member.installment_due_date?' · '+member.installment_due_date:'')+' · '+amount(member.amount_rial)+' · کارمزد '+amount(member.fee_rial)));
+    row.append(finText('p',member.source_label+' ← '+member.target_label+(member.installment_due_date?' · '+jalaliDate(member.installment_due_date):'')+' · '+amount(member.amount_rial)+' · کارمزد '+amount(member.fee_rial)));
     if(item.condition?.type==='CATALOG'){const c=item.condition;row.append(finText('p','شرط کاتالوگ: '+c.entity+' · '+c.quantifier+' · '+JSON.stringify(c.filter)+'؛ تعداد تطابق '+c.match_count+'؛ '+(c.matched?'برقرار':'برقرار نیست')));}
     else if(item.condition){const c=item.condition;row.append(finText('p','شرط: '+c.account_label+' '+({GT:'بیشتر از',GTE:'حداقل',EQ:'برابر',NE:'نابرابر',LT:'کمتر از',LTE:'حداکثر'}[c.op]||'?')+' '+amount(c.amount_rial)+'؛ مقدار بررسی شده '+amount(c.observed_rial)+'؛ '+(c.matched?'برقرار':'برقرار نیست')));}
     if(item.decision==='EXECUTE'){planned+=member.total_debit_rial;fees+=member.fee_rial;}
@@ -593,9 +612,9 @@ function financialSummary(op){
     const dl=document.createElement('dl');dl.className='response-key-values';
     const pair=(key,v)=>{if(v!==null&&v!==undefined)dl.append(finText('dt',key),finText('dd',v));};
     const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
-    pair('مبدأ',q.source_label);pair('مقصد',q.target_label);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',q.installment_due_date);
+    pair('مبدأ',q.source_label);pair('مقصد',q.target_label);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
     if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد آزمایشی',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
-    if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',op.receipt.executed_date);
+    if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
   }
   if(op.error_code)box.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
@@ -620,17 +639,44 @@ async function openFinancialOperation(id){
   try{const op=await api(finPath(chat)+'/'+encodeURIComponent(id));if(serial!==financialSerial||active?.conversation_id!==chat)return;renderFinancialDetail(op);financialStatus.textContent='وضعیت از Backend بازیابی شد.';}
   catch{if(serial===financialSerial&&active?.conversation_id===chat){financialDetail.replaceChildren();financialStatus.textContent='نتیجه نامشخص است؛ فقط بازیابی وضعیت را تکرار کنید.';}}
 }
-function renderFinancialDetail(op){
+function renderFinancialDetail(op,demoCode=null){
   const box=financialSummary(op);financialDetail.replaceChildren(box);financialSelected=op.operation_id;
   if(['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(op.status)&&op.generation_valid){
     const actions=document.createElement('div');actions.className='interaction-actions';
     actions.append(finButton('اصلاح و آماده‌سازی مجدد',()=>void openFinancialForm(op)),finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{})));
     if(op.confirmable===true&&typeof op.challenge==='string'&&typeof op.digest==='string'&&Date.parse(op.expires_at)>Date.now()){
-      const btn=finButton('تأیید صریح و اجرای آزمایشی',()=>void submitFinancial(op,'confirm',{action:'CONFIRM_MOCK',challenge:op.challenge,digest:op.digest}));
-      actions.append(btn);box.append(finText('p','فقط همین پیش‌نمایش تأیید می‌شود. اعتبار زمانی: '+new Date(op.expires_at).toLocaleTimeString('fa-IR')));
+      box.append(finText('p','فقط همین پیش‌نمایش تأیید می‌شود. اعتبار پیش‌نمایش تا: '+new Date(op.expires_at).toLocaleString('fa-IR-u-ca-persian',{timeZone:'UTC'})+' UTC'));
+      if(op.otp_status==='NOT_ISSUED'){
+        actions.append(finButton('تأیید پیش‌نمایش و ارسال رمز آزمایشی',()=>void requestMockOtp(op)));
+      }else if(op.otp_status==='ISSUED'&&Date.parse(op.otp_expires_at)>Date.now()){
+        const inbox=finText('section','', 'response-financial');inbox.append(finText('strong','صندوق پیامک شبیه‌سازی‌شده'));
+        if(typeof demoCode==='string'&&/^[0-9]{6}$/.test(demoCode)){const code=finText('p',demoCode,'mock-otp-code');code.dir='ltr';inbox.append(code);}
+        else inbox.append(finText('p','رمز قبلاً صادر شده است. اگر آن را ندارید، پیش‌نمایش را اصلاح کنید.'));
+        inbox.append(finText('small','فقط رمز نمایشی؛ هیچ پیامک واقعی ارسال نمی‌شود. رمز را در چت وارد نکنید.'));
+        const label=finText('label','رمز یک‌بارمصرف آزمایشی'),input=document.createElement('input');input.type='text';input.inputMode='numeric';input.autocomplete='off';input.maxLength=6;input.dir='ltr';label.append(input);inbox.append(label);
+        const error=finText('p',op.otp_error?'رمز صحیح نیست؛ دوباره بررسی کنید.':'','interaction-error');inbox.append(error);
+        const btn=finButton('تأیید رمز و اجرای آزمایشی',()=>{const otp=input.value.replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.includes(c)?'۰۱۲۳۴۵۶۷۸۹'.indexOf(c):'٠١٢٣٤٥٦٧٨٩'.indexOf(c)));if(!/^[0-9]{6}$/.test(otp)){error.textContent='رمز شش‌رقمی آزمایشی را وارد کنید.';return;}input.value='';void submitFinancial(op,'confirm',{action:'CONFIRM_MOCK',challenge:op.challenge,digest:op.digest,otp});});
+        inbox.append(btn);box.append(inbox);
+      }else box.append(finText('p','رمز آزمایشی منقضی یا مسدود شده است؛ پیش‌نمایش را اصلاح کنید.'));
+
     }
     box.append(actions);
   }setControls();
+}
+async function requestMockOtp(op){
+  if(!active||busy||runPending||!financialReady)return;
+  const chat=active.conversation_id;busy=true;setControls();financialDetail.replaceChildren();
+  financialStatus.textContent='در حال ارسال رمز صرفاً نمایشی…';
+  let issued=null,fresh=null;
+  try{issued=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id)+'/issue-otp',json('POST',{expected_version:op.expected_version,revision:op.revision,digest:op.digest,challenge:op.challenge}));}catch{}
+  try{fresh=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id));}catch{}
+  finally{busy=false;setControls();}
+  if(active?.conversation_id!==chat)return;
+  if(validFin(fresh)){
+    const code=issued?.synthetic===true&&issued.operation_id===fresh.operation_id&&issued.revision===fresh.revision?issued.demo_code:null;
+    renderFinancialDetail(fresh,code);
+    financialStatus.textContent=code?'رمز آزمایشی در صندوق پیامک نمایشی قرار گرفت.':'رمز قابل بازیابی نیست؛ در صورت نیاز پیش‌نمایش را اصلاح کنید.';
+  }else financialStatus.textContent='وضعیت نامشخص است؛ فقط بازیابی وضعیت را انجام دهید.';
 }
 async function openFinancialForm(op=null){
   if(!financialReady||!active||busy||runPending)return;const chat=active.conversation_id,serial=++financialSerial;financialPanel.open=true;financialDetail.replaceChildren();
@@ -646,7 +692,7 @@ async function openFinancialForm(op=null){
       if(k==='BATCH'){
         fields.append(finText('p','اعضای گروه را به ترتیب وارد کنید. شناسه‌ها از فهرست مجاز زیر هستند. پیش‌نمایش برای همه اعضا الزامی است و هیچ اجرا در این فرم انجام نمی‌شود.'));
         const directory=finText('details','');directory.append(finText('summary','شناسه‌های آزمایشی مجاز'));
-        const entries=finText('pre',JSON.stringify({accounts:opts.accounts.map(a=>({id:a.account_id,alias:a.alias})),destinations:opts.destinations.map(a=>({id:a.destination_id,alias:a.alias})),installments:opts.installments.map(a=>({id:a.installment_id,due:a.due_date,status:a.status}))},null,2),'inspector-json');directory.append(entries);fields.append(directory);
+        const entries=finText('pre',JSON.stringify({accounts:opts.accounts.map(a=>({id:a.account_id,alias:a.alias})),destinations:opts.destinations.map(a=>({id:a.destination_id,alias:a.alias})),installments:opts.installments.map(a=>({id:a.installment_id,due:jalaliDate(a.due_date),status:a.status}))},null,2),'inspector-json');directory.append(entries);fields.append(directory);
         const editor=document.createElement('textarea');editor.rows=12;editor.maxLength=14000;editor.dir='ltr';editor.dataset.finEditor='true';
         const template={kind:'BATCH',policy:'STOP_ON_FAILURE',members:[{plan:{kind:'TRANSFER',source_account_id:opts.accounts[0]?.account_id??null,destination_account_id:opts.accounts[1]?.account_id??null,amount:1000,unit:'TOMAN'},condition:null}],funding:null};
         editor.value=JSON.stringify(op?.plan.kind==='BATCH'?op.plan:template,null,2);fields.append(editor);
@@ -659,7 +705,7 @@ async function openFinancialForm(op=null){
         gather=()=>({kind:k,source_account_id:source.value||null,destination_account_id:dest.value.startsWith('account|')?dest.value.slice(8):null,destination_id:dest.value.startsWith('destination|')?dest.value.slice(12):null,amount:amount.value===''?null:Number(amount.value),unit:unit.value||null});
       }else if(k==='PAY_INSTALLMENT'){
         const [sl,source]=select('حساب مبدأ',accounts,p.source_account_id);
-        const loans=new Map(opts.loans.map(l=>[l.loan_id,l.alias]));const [il,inst]=select('قسط کامل',opts.installments.filter(i=>i.status!=='PAID'||i.installment_id===p.installment_id).map(i=>[i.installment_id,loans.get(i.loan_id)+' · '+i.due_date+' · '+i.amount_rial.toLocaleString('fa-IR')+' ریال'+(i.status==='PAID'?' (پرداخت شده)':'')]),p.installment_id);fields.append(sl,il);gather=()=>({kind:k,source_account_id:source.value||null,installment_id:inst.value||null});
+        const loans=new Map(opts.loans.map(l=>[l.loan_id,l.alias]));const [il,inst]=select('قسط کامل',opts.installments.filter(i=>i.status!=='PAID'||i.installment_id===p.installment_id).map(i=>[i.installment_id,loans.get(i.loan_id)+' · '+jalaliDate(i.due_date)+' · '+i.amount_rial.toLocaleString('fa-IR')+' ریال'+(i.status==='PAID'?' (پرداخت شده)':'')]),p.installment_id);fields.append(sl,il);gather=()=>({kind:k,source_account_id:source.value||null,installment_id:inst.value||null});
       }else if(k==='REGISTER_DESTINATION'){
         const al=finText('label','نام کاملاً ساختگی مقصد'),alias=document.createElement('input');alias.maxLength=80;alias.value=p.alias??'';al.append(alias);const [kl,dk]=select('نوع مقصد',[['SYNTHETIC_ACCOUNT','حساب مصنوعی'],['SYNTHETIC_CARD','کارت مصنوعی']],p.destination_kind);fields.append(al,kl);gather=()=>({kind:k,alias:alias.value.trim()||null,destination_kind:dk.value||null});
       }else gather=()=>null;
@@ -676,7 +722,7 @@ async function submitFinancial(op,action,extra){
   finally{busy=false;setControls();}
   if(active?.conversation_id!==chat)return;
   await loadFinancial();
-  if(result&&validFin(result)){renderFinancialDetail(result);financialStatus.textContent=uncertain?'درخواست تکرار نشد؛ وضعیت ثبت‌شده از Backend بازیابی شد.':'نتیجه ثبت‌شده از Backend دریافت شد.';}
+  if(result&&validFin(result)){renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز آزمایشی پذیرفته نشد؛ عملیات اجرا نشده است.':uncertain?'درخواست تکرار نشد؛ وضعیت ثبت‌شده از Backend بازیابی شد.':'نتیجه ثبت‌شده از Backend دریافت شد.';}
   else{financialDetail.replaceChildren();financialSelected=id||null;financialStatus.textContent='نتیجه درخواست نامشخص است. آن را دوباره ارسال نکنید؛ فقط وضعیت را بازیابی کنید.';}
 }
 $('v3-financial-refresh').addEventListener('click',async()=>{const id=financialSelected;await loadFinancial();if(id)await openFinancialOperation(id);});

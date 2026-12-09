@@ -57,7 +57,7 @@ def render(raw, evidence, *, banking_enabled=True):
     (('items',0,'balance_toman'),'۲۵٬۰۰۰٬۰۰۰ تومان'),
     (('items',1,'balance_rial'),'۱۲۰٬۰۰۰٬۰۰۰ ریال'),
     (('items',2,'alias'),'حساب پس انداز'),
-    (('count',),'۳'), (('as_of',),'2026-12-08'),
+    (('count',),'۳'), (('as_of',),'۱۴۰۵/۰۹/۱۷'),
 ])
 def test_bound_accounts_value_and_units(path,expected,evidence):
     result=render(bound(ref('accounts-obs',*path)),evidence)
@@ -70,7 +70,7 @@ def test_bound_accounts_value_and_units(path,expected,evidence):
     ('customer',('items',0,'name'),'مشتری نمونه یک'),
     ('cards',('items',0,'masked_reference'),'SYN-****-01'),
     ('cards',('items',0,'status'),'فعال'),
-    ('transactions',('items',0,'date'),'2026-12-08'),
+    ('transactions',('items',0,'date'),'۱۴۰۵/۰۹/۱۷'),
     ('transactions',('items',0,'direction'),'واریز'),
     ('transactions',('items',0,'amount_toman'),'۱۰٬۰۰۰ تومان'),
     ('transactions',('coverage','complete'),'خیر'),

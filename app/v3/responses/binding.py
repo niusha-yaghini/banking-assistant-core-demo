@@ -11,6 +11,7 @@ import re
 import operator
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from ..calendar import jalali_display
 from typing import Annotated, Literal
 
 from pydantic import Field, ValidationError, model_validator
@@ -257,8 +258,7 @@ def _format(field, value):
     if field in ('status', 'direction','category','kind'):
         return _LABELS[value]
     if field in ('date', 'due_date','paid_date', 'as_of', 'from', 'to'):
-        # ISO date is supplied by the backend, not an inferred calendar conversion.
-        return value
+        return jalali_display(value)
     if not isinstance(value, str) or not safe_text(value) or _INTERNAL_ID.search(value):
         raise _invalid()
     return value
@@ -286,7 +286,7 @@ def _format_data(data,field,value):
 
 
 _HEADERS = {'name':'نام','alias':'عنوان','status':'وضعیت','masked_reference':'شناسه ماسک‌شده',
-            'date':'تاریخ میلادی','due_date':'سررسید میلادی','direction':'نوع',
+            'date':'تاریخ شمسی','due_date':'سررسید شمسی','direction':'نوع',
             'balance_rial':'موجودی','balance_toman':'موجودی',
             'amount_rial':'مبلغ','amount_toman':'مبلغ',
             'remaining_debt_rial':'مانده بدهی','remaining_debt_toman':'مانده بدهی'}
@@ -495,13 +495,13 @@ def render_response(text, observations, context, run, *, banking_enabled):
     notes=[]
     for data in data_cache.values():
         if data.get('source')==COMPUTE_SOURCE:
-            note='محاسبه روی داده آزمایشی؛ تاریخ قدیمی‌ترین داده (میلادی UTC): '+data['as_of']+'.'
+            note='محاسبه روی داده آزمایشی؛ تاریخ قدیمی‌ترین داده (شمسی UTC): '+jalali_display(data['as_of'])+'.'
             if data['operation'] not in ('ADD','SUBTRACT','MULTIPLY','DIVIDE','COMPARE'):
                 note+=' تعداد رکوردهای ورودی: '+_format('count',data['input_count'])+'.'
             for ev in data['evidence']:
                 if ev['entity']=='transactions':
                     note+=' محاسبه فقط روی نمونه محدود تراکنش‌هاست، نه صورت‌حساب کامل.'
-                    if ev.get('effective'): note+=' بازه داده: '+ev['effective']['from']+' تا '+ev['effective']['to']+'.'
+                    if ev.get('effective'): note+=' بازه داده: '+jalali_display(ev['effective']['from'])+' تا '+jalali_display(ev['effective']['to'])+'.'
                     if ev['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه خارج از دسترسی است.'
                     if ev['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه خارج از دسترسی است؛ نبود داده معادل صفر واقعی نیست.'
                 if ev['page_partial']: note+=' یکی از ورودی‌ها از صفحه محدود داده آمده است.'
@@ -517,15 +517,15 @@ def render_response(text, observations, context, run, *, banking_enabled):
             continue
         if data.get('source')!=QUERY_SOURCE:
             if data['entity']=='transactions' and not data['coverage']['complete']:
-                note='نمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست. بازه داده (میلادی UTC): '+data['coverage']['from']+' تا '+data['coverage']['to']+'.'
+                note='نمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست. بازه داده (شمسی UTC): '+jalali_display(data['coverage']['from'])+' تا '+jalali_display(data['coverage']['to'])+'.'
                 if note not in notes: notes.append(note)
             continue
         page=data['page']; c=data['coverage']
-        note='تاریخ داده آزمایشی (میلادی UTC): '+data['as_of']+'.'
+        note='تاریخ داده آزمایشی (شمسی UTC): '+jalali_display(data['as_of'])+'.'
         if data['entity']=='transactions':
             note+=' نمونه محدود تراکنش‌ها؛ صورت‌حساب کامل نیست.'
             if c.get('effective'):
-                note+=' بازه قابل نمایش: '+c['effective']['from']+' تا '+c['effective']['to']+'.'
+                note+=' بازه قابل نمایش: '+jalali_display(c['effective']['from'])+' تا '+jalali_display(c['effective']['to'])+'.'
             if c['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه درخواستی خارج از محدوده دسترسی است.'
             if c['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه درخواستی خارج از محدوده دسترسی است.'
         if page['offset'] or page['has_more']:
