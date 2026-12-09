@@ -7,7 +7,7 @@ from typing import Literal
 from datetime import date
 from pydantic import model_validator
 from ..agent.capabilities import Capability
-from ..contracts import Contract, TextBlock
+from ..contracts import Contract, TextBlock, Identifier, NonNegativeInt
 from ..intelligence.provider import ProviderError
 from ..security.synthetic_text import safe_text
 from .contracts import TransferRequest, BatchPlan, Alias, Plan
@@ -32,6 +32,33 @@ LEGACY_DETAIL = ('\nLegacy plan kinds TRANSFER(source_account_id,destination_acc
 
 class TransferArguments(TransferRequest):
     kind: Literal['financial_transfer_request'] = 'financial_transfer_request'
+
+class TransferContinuation(TransferArguments):
+    operation_id: Identifier
+    revision: NonNegativeInt
+
+    @model_validator(mode='after')
+    def nonempty(self):
+        if all(getattr(self,k) is None for k in ('source_alias','target_alias','amount','unit')):
+            raise ValueError('Empty transfer update')
+        return self
+
+
+def continuation_capability(active):
+    def normalize(raw,changes):
+        if set(raw)-{'source_alias','target_alias','amount','unit'}: raise ProviderError('INVALID_TOOL_CALL')
+        return {**raw,'operation_id':active['operation_id'],'revision':active['revision']}
+    def schema(value):
+        value=_compact_schema(value)
+        value['properties'].pop('operation_id',None);value['properties'].pop('revision',None)
+        value.pop('required',None)
+        return value
+    import json
+    summary=json.dumps(active['summary'],ensure_ascii=False,separators=(',',':'))
+    return Capability('continue_transfer',
+        'Update ONLY the active transfer when user text supplies or changes parameters; omit unchanged values. If new/unrelated goal choose another workflow. Current draft: '+summary,
+        TransferContinuation,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
+        model_schema_adapter=schema,argument_normalizer=normalize,eager_schema=True)
 
 class InstallmentRequest(Contract):
     source_alias: Alias | None = None
@@ -101,7 +128,8 @@ def render(call, observation, context, run):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     PreparedProposal.model_validate(observation.data)
     args=call.arguments
-    if isinstance(args,TransferArguments): plan=TransferRequest.model_validate(args.model_dump())
+    if isinstance(args,TransferContinuation): plan=args
+    elif isinstance(args,TransferArguments): plan=TransferRequest.model_validate(args.model_dump())
     elif isinstance(args,BatchArguments): plan=BatchPlan.model_validate(args.model_dump())
     elif isinstance(args,InstallmentRequest): plan=args
     else: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')

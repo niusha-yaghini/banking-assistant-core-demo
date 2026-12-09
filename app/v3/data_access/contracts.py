@@ -23,6 +23,25 @@ class Period(Contract):
         return self
 
 
+class SemanticPeriod(Contract):
+    kind: Literal['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','YEAR_TO_DATE']
+    amount: Annotated[int,Field(strict=True,ge=1,le=365)] | None = None
+    unit: Literal['DAY','WEEK','MONTH'] | None = None
+    month: Annotated[int,Field(strict=True,ge=1,le=12)] | None = None
+    year: Annotated[int,Field(strict=True,ge=1279,le=1477)] | None = None
+
+    @model_validator(mode='after')
+    def shape(self):
+        supplied={k for k in ('amount','unit','month','year') if getattr(self,k) is not None}
+        if self.kind=='LAST_N':
+            if supplied != {'amount','unit'} or self.amount > {'DAY':365,'WEEK':52,'MONTH':36}[self.unit]:
+                raise ValueError('Invalid relative period')
+        elif self.kind=='JALALI_MONTH':
+            if 'month' not in supplied or supplied-{'month','year'}: raise ValueError('Invalid month')
+        elif supplied: raise ValueError('Unexpected period fields')
+        return self
+
+
 class Predicate(Contract):
     field: FieldName
     op: Literal['EQ','NE','GT','GTE','LT','LTE','IN','BETWEEN','IS_NULL','IN_PERIOD']
@@ -74,7 +93,7 @@ class QueryArguments(Contract):
     include: Annotated[list[FieldName],Field(max_length=2)] = Field(default_factory=list)
     filter: Predicate | Group | None = None
     sort: Annotated[list[SortKey],Field(max_length=3)] = Field(default_factory=list)
-    period: Period | None = None
+    period: Period | SemanticPeriod | None = None
     limit: Annotated[int,Field(strict=True,ge=1,le=100)] | None = None
     cursor: Cursor | ValueReference | None = None
 

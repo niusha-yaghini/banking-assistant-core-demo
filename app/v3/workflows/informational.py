@@ -14,10 +14,10 @@ PROMPT = ('\nWORKFLOW-FIRST ROUTING: Decide whether a registered backend workflo
     'Use query_and_present for lists, filters, sorting, charts and top/bottom N (sort+limit); count_and_present for counts (all_of means AND). '
     'Use aggregate_and_present for SUM/AVG/MIN/MAX/RANGE (max minus min), or complex counts/groups. Use completion=final for the entire goal. '
     'The backend executes the API, validates evidence, renders the answer and ends the run; do not generate a second answer. '
-    'Use completion=continue or discover_capabilities ONLY if a concrete unmet goal requires further reasoning or tools. '
+    'For compound deterministic goals discover execute_read_plan; use continue or discovery only for unmet goals. '
     'For independent social requests answer directly; for ambiguity ask a clarification. '
     'Never use terminal reads for financial actions or task changes. Use visible fields in requested order; for charts use label then numeric field. '
-    'Do not invent fields or repeat satisfied queries.')
+    'For relative dates use period={kind:LAST_N,amount:3,unit:MONTH} (use actual requested amount/unit); Persian month uses {kind:JALALI_MONTH,month:8} (use requested month/year, omit unspecified year). TODAY/YESTERDAY/PREVIOUS_MONTH/YEAR_TO_DATE need only kind. Never guess Gregorian dates. Do not invent fields or repeat satisfied queries.')
 
 # Compact, backend-derived field map avoids discovery for common read requests.
 # Full relation/enum metadata remains available through the existing catalog.
@@ -46,6 +46,7 @@ SPECS = (
 
 
 def shortcut_schema(name):
+    from ..data_access.tool_arguments import period_schema
     s={'type':'string'}
     properties={'entity':{'type':'string','enum':list(CATALOG)},
         'all_of':{'type':'array','maxItems':8,'description':'All predicates must match; omit for all rows. Use exact field/enum names from query_and_present.',
@@ -53,7 +54,7 @@ def shortcut_schema(name):
                            'properties':{'field':s,'op':{'enum':['EQ','NE','GT','GTE','LT','LTE','BETWEEN','IN','IS_NULL']},
                                          'value':{'anyOf':[{'type':'integer'},s,{'type':'boolean'},{'type':'array','items':{'anyOf':[{'type':'integer'},s,{'type':'boolean'}]}}], 'description':'Omit for IS_NULL.'}}}},
         'include':{'type':'array','items':s,'maxItems':2},
-        'period':{'type':'object','required':['from','to'],'properties':{'from':s,'to':s},'additionalProperties':False}}
+        'period':period_schema()}
     return {'type':'object','additionalProperties':False,'required':['entity'],'properties':properties}
 
 
@@ -78,6 +79,9 @@ def _wrap(cap, spec):
                              presentation=(Presentation,'auto'), completion=(Completion,'final')) if cap.resolved_arguments else None)
     def schema(_):
         value = cap.native_schema()['function']['parameters']
+        if spec.name=='query_and_present':
+            from ..data_access.tool_arguments import period_schema
+            value['properties']['period']=period_schema()
         if spec.name=='aggregate_and_present':
             from ..computation.tools import workflow_analysis_native_schema
             value = workflow_analysis_native_schema(None)
@@ -136,9 +140,14 @@ def registry_entries(available):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
     if not workflows:
         return list(available.values()), frozenset()
+    from .read_plan import capability
+    plan=capability(workflows)
+    if plan is not None:
+        # Discoverable until real-model/context benchmark approves eager exposure.
+        workflows[plan.name]=plan
     # First inference offers workflows, not competing primitive tools. Explicit
     # discovery is the escape hatch for genuinely unsupported/compound goals.
-    return [replace(cap,eager_schema=False) for cap in available.values()] + list(workflows.values()), frozenset(workflows)
+    return [replace(cap,eager_schema=False) for cap in available.values()] + list(workflows.values()), frozenset(n for n in workflows if n!='execute_read_plan')
 
 
 def _default_fields(data, *, explicit=False, rial=False):

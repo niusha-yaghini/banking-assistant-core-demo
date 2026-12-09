@@ -30,12 +30,11 @@ def test_jalali_dates(iso,expected):
 
 def test_otp_is_bound_expires_and_locks(monkeypatch):
     stamp=datetime(2026,12,9,tzinfo=timezone.utc)
-    monkeypatch.setattr(mock_otp,'randbelow',lambda _:12345)
     code,hashed,expiry=mock_otp.issue('a'*32,stamp+timedelta(minutes=10),stamp)
-    assert code=='012345' and code not in hashed and expiry==stamp+timedelta(minutes=2)
+    assert code=='1234' and len(hashed)==64 and expiry==stamp+timedelta(minutes=2)
     row={'challenge':'a'*32,'otp_digest':hashed,'otp_expires_at':expiry,'otp_attempts':0}
     assert mock_otp.check(row,code,stamp) is None
-    assert mock_otp.check(row,'012346',stamp)=='OTP_INVALID'
+    assert mock_otp.check(row,'1235',stamp)=='OTP_INVALID'
     assert mock_otp.check({**row,'challenge':'b'*32},code,stamp)=='OTP_INVALID'
     assert mock_otp.check(row,code,expiry)=='OTP_EXPIRED'
     assert mock_otp.check({**row,'otp_attempts':5},code,stamp)=='OTP_LOCKED'
@@ -44,12 +43,12 @@ def test_otp_is_bound_expires_and_locks(monkeypatch):
     assert redact({'otp':code,'demo_code':code,'otp_digest':hashed,'ok':True})=={'ok':True}
 
 
-def test_confirmation_requires_six_digit_code():
+def test_confirmation_requires_four_digit_code():
     body=dict(client_event_id='event',expected_version=1,revision=0,digest='a'*64,challenge='b'*32,action='CONFIRM_MOCK')
     for value in (None,123456,'12345','１２３４５６','abcdef'):
         with pytest.raises(ValidationError):Confirm(**body,otp=value)
     with pytest.raises(ValidationError):Confirm(**body)
-    assert Confirm(**body,otp='012345').otp=='012345'
+    assert Confirm(**body,otp='1234').otp=='1234'
 
 
 def test_resolve_transfer_and_book_two_legs_without_model():

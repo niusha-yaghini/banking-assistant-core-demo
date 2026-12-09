@@ -171,7 +171,7 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         assert (await service.prepare(ctx,body))['operation_id']==op['operation_id']
         for scope in (other,outsider):
             with pytest.raises(NotFound):await service.get(scope,op['operation_id'])
-        def confirmation(op,key='confirm',otp='000000'):
+        def confirmation(op,key='confirm',otp='0000'):
             return Confirm(otp=otp,client_event_id=key,expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
         stale=confirmation(op)
         revised=await service.change(ctx,op['operation_id'],Revision(client_event_id='rev',expected_version=op['expected_version'],revision=0,changes={'amount':200}),'REVISE')
@@ -182,7 +182,7 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         issue_body=OtpRequest(**{k:revised[k] for k in ('expected_version','revision','digest','challenge')})
         issued=await service.issue_otp(ctx,revised['operation_id'],issue_body)
         with pytest.raises(VersionConflict):await service.issue_otp(ctx,revised['operation_id'],issue_body)
-        wrong='111111' if issued['demo_code']!='111111' else '222222'
+        wrong='1111' if issued['demo_code']!='1111' else '2222'
         invalid=await service.change(ctx,op['operation_id'],confirmation(revised,'wrong-otp',wrong),'CONFIRM')
         assert invalid['otp_error']=='OTP_INVALID' and await bank.snapshot(ctx)==seed
         conf=confirmation(revised,otp=issued['demo_code'])
@@ -269,15 +269,15 @@ def test_browser_financial_summary_and_trusted_confirmation_control():
             page.add_script_tag(content='let financialDetail=document.getElementById("detail"),financialSelected=null,events=[];function setControls(){};async function submitFinancial(o,a,e){events.push([a,e])};function requestMockOtp(o){events.push(["issue",o.revision])};'+js)
             page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.locator('img').count()==0
-            page.get_by_role('button',name='تأیید پیش‌نمایش و ارسال رمز آزمایشی').click()
+            page.get_by_role('button',name='تأیید',exact=True).click()
             assert page.evaluate('events[0]')==['issue',0]
             op.update(otp_status='ISSUED',otp_expires_at=op['expires_at'])
-            page.evaluate('o=>renderFinancialDetail(o,"123456")',op)
-            page.locator('input').fill('۱۲۳۴۵۶')
-            page.get_by_role('button',name='تأیید رمز و اجرای آزمایشی').click()
-            assert page.evaluate('events[1]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64,'otp':'123456'}]
+            page.evaluate('o=>renderFinancialDetail(o,"1234")',op)
+            page.locator('input').fill('۱۲۳۴')
+            page.get_by_role('button',name='تأیید رمز').click()
+            assert page.evaluate('events[1]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64,'otp':'1234'}]
             op['confirmable']=False;page.evaluate('o=>renderFinancialDetail(o)',op)
-            assert page.get_by_role('button',name='تأیید رمز و اجرای آزمایشی').count()==0
+            assert page.get_by_role('button',name='تأیید رمز').count()==0
             op['status']='SUCCEEDED';page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.locator('button').count()==0
         finally:browser.close()

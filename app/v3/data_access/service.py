@@ -102,7 +102,8 @@ class SemanticBankingService:
         coverage={'complete':True,'reason':'SNAPSHOT','note':'Complete for the authorized synthetic snapshot.'}
         if args.entity=='transactions':
             start=subtract_months(day,self.window_months)
-            requested=(date.fromisoformat(args.period.from_date),date.fromisoformat(args.period.to)) if args.period else (start,day)
+            from ..calendar import resolve_period
+            requested=resolve_period(args.period,day) if args.period else (start,day)
             lower,upper=max(start,requested[0]),min(day,requested[1])
             def period(a,b): return {'from':a.isoformat(),'to':b.isoformat()}
             reason=('OUTSIDE_ACCESS_WINDOW' if lower>upper else 'PARTIAL_ACCESS_WINDOW' if (lower,upper)!=requested else 'LIMITED_SYNTHETIC_SAMPLE')

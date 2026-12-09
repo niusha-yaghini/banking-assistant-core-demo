@@ -94,7 +94,7 @@ def test_same_chat_list_filter_empty_and_sum_all_one_call(monkeypatch,agent_repo
     monkeypatch.setattr(agent_runtime,'MockProvider',lambda:provider)
     with client(app_for(monkeypatch,env=HYBRID_ENV)) as c:
         health=c.get('/api/v3/health').json()
-        assert health['milestone']=='M16' and health['workflow_first_available']
+        assert health['milestone']=='M17' and health['workflow_first_available']
         establish(c)
         path='/api/v3/conversations/'+create(c)['conversation_id']
         for i,(question,name,args,expected) in enumerate(plans):

@@ -22,7 +22,7 @@ from .tool_validation import repair_feedback
 from .graph import ExecutionTrace
 
 
-async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False, allow_financial=False):
+async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False, allow_financial=False, active_transfer=None):
     run_started=monotonic()
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
     if context.environment != 'MOCK':
@@ -41,10 +41,16 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         entries=list(authorized.values())
     from ..workflows.domain import PERMISSION as FINANCIAL_PERMISSION
     from ..workflows import routing as financial_routing
+    from ..workflows import read_plan
     financial_allowed=bool(allow_financial and settings.financial_workflows_enabled
                            and settings.mock_banking_enabled and FINANCIAL_PERMISSION.issubset(context.permissions))
     if financial_allowed and workflow_names:
         entries.extend(financial_routing.capabilities())
+        if active_transfer is not None:
+            # Reserve routing budget for the active draft; count remains discoverable
+            # and aggregate still supports count for unrelated new requests.
+            entries=[replace(cap,eager_schema=False) if cap.name=='count_and_present' else cap for cap in entries]
+            entries.append(financial_routing.continuation_capability(active_transfer))
     approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
     discovery=DiscoverySession(approved,context,run,settings.tool_catalog_mode)
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
@@ -166,7 +172,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m16-v5-financial-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v1-stateful-workflows' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -282,8 +288,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     if str(exc) != 'REPEATED_TOOL_CALL': raise
                     repeated.append(name)
                     continue
-                if (name in workflow_names and item.normalized['completion']=='final' or capability.source==financial_routing.SOURCE) and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
+                if (name in workflow_names and item.normalized['completion']=='final' or capability.source in (financial_routing.SOURCE,read_plan.SOURCE)) and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
                     raise ProviderError('INVALID_TOOL_CALL')
+                if capability.source==read_plan.SOURCE and count+1+len(item.arguments.steps)>min(settings.max_tool_calls,run.budget.max_tool_calls):
+                    raise ProviderError('TOOL_BUDGET')
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
                 fingerprints.add(item.fingerprint)
                 if (bank_evidence and len(reply.calls)==1 and name=='available_capabilities'
@@ -366,6 +374,18 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         reused=sum(obs.observation_id in prior_ids for obs,_ in results)
         reuse_count+=reused; previous_batch_reused=bool(reused)
         discovery.accept(results)
+        if len(validated)==1 and validated[0].capability.source==read_plan.SOURCE:
+            plan=validated[0].arguments
+            rendered=await read_plan.execute_plan(plan,executor,catalog,inference,context,run)
+            count+=len(plan.steps)
+            await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
+                'parents':[inference,*rendered.observation_nodes],'data_parents':list(rendered.observation_nodes),
+                'status':'PENDING','stop_reason':'WORKFLOW_FINAL_RESPONSE','workflow_name':'execute_read_plan',
+                'response_mode':rendered.mode,'binding_count':rendered.binding_count,'component_count':len(rendered.blocks),
+                'component_version':1,'tool_proposals_consumed':count,'reuse_count':reuse_count,
+                'agent_elapsed_ms':int((monotonic()-run_started)*1000)})
+            if memory is not None: memory.accept(rendered,executor.observations)
+            return rendered if return_rendered else rendered.content
         if len(validated)==1 and validated[0].capability.source==financial_routing.SOURCE:
             if not financial_allowed: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
             rendered=financial_routing.render(validated[0],results[0][0],context,run)

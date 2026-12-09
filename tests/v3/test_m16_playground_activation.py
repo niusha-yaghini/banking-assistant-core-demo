@@ -51,7 +51,7 @@ def test_enabled_environment_http_run_is_terminal(workflow_app):
     with client(app) as c:
         health = c.get('/api/v3/health')
         assert health.status_code == 200
-        assert health.json()['milestone'] == 'M16'
+        assert health.json()['milestone'] == 'M17'
         assert health.json()['workflow_first_available'] is True
         assert health.json()['agent_available'] is True
         establish(c)
@@ -119,7 +119,7 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app):
             composer.fill(QUESTION, timeout=6000)
             page.locator('#v3-send').click(timeout=6000)
             page.wait_for_function("document.getElementById('v3-message-list').textContent.includes('۸۰٬۰۰۰٬۰۰۰')", timeout=10000)
-            assert page.locator('#v3-version').inner_text() == 'V3 · M16'
+            assert page.locator('#v3-version').inner_text() == 'V3 · M17'
             assert page.locator('#v3-workflow-first').text_content() == 'Available'
             assert len(provider.requests) == 1
         finally:

@@ -1,14 +1,14 @@
 """Synthetic confirmation only. Never accept or deliver real banking credentials."""
 from datetime import timedelta
 from hashlib import sha256
-from secrets import randbelow, compare_digest
+from secrets import compare_digest
 
 OTP_TTL = timedelta(minutes=2)
 MAX_ATTEMPTS = 5
 
 
 def issue(challenge, expires_at, now):
-    code = f'{randbelow(1_000_000):06d}'
+    code = '1234'
     return code, verifier(challenge, code), min(expires_at, now + OTP_TTL)
 
 

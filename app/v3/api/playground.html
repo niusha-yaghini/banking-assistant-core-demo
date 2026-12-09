@@ -6,7 +6,7 @@
   <title>Niusha V3 Playground</title>
   <link rel="stylesheet" href="/static/v3/playground.css?v=m15-poc1">
   <script src="/static/v3/execution-graph.js?v=m15-poc1" defer></script>
-  <script src="/static/v3/playground.js?v=m16-mock-otp1" defer></script>
+  <script src="/static/v3/playground.js?v=m17-inline-workflows1" defer></script>
 </head>
 <body>
   <header class="topbar" dir="ltr">
@@ -119,6 +119,11 @@
       <section id="v3-history" class="history-messages" hidden aria-label="پیام‌های ذخیره‌شده">
         <button id="v3-older" type="button" hidden>پیام‌های قدیمی‌تر</button>
         <div id="v3-message-list"></div>
+        <section id="v3-financial-panel" class="inline-financial" dir="rtl" hidden>
+          <div id="v3-financial-detail"></div>
+          <p id="v3-financial-status" role="status"></p>
+          <button type="button" id="v3-financial-refresh" class="financial-recover" hidden>بازیابی وضعیت</button>
+        </section>
         <p id="v3-chat-status" role="status" aria-live="polite"></p>
       </section>
       <div class="composer">
@@ -144,14 +149,6 @@
           <button id="v3-delete-chat" class="danger-action" type="button" disabled>Delete selected chat</button>
           <button id="v3-export-history" type="button" disabled>Export chat history</button>
         </div>
-      </details>
-      <details id="v3-financial-panel" hidden>
-        <summary>عملیات مالی آزمایشی</summary>
-        <p class="muted">فقط Mock؛ هیچ پول واقعی جابه‌جا نمی‌شود. تأیید فقط از همین پنل، با پیش‌نمایش معتبر و رمز نمایشی انجام می‌شود. هیچ پیامک واقعی ارسال نمی‌شود.</p>
-        <div class="interaction-actions"><button type="button" id="v3-financial-refresh">بازیابی وضعیت</button><button type="button" id="v3-financial-new">عملیات جدید</button></div>
-        <p id="v3-financial-status" role="status"></p>
-        <div id="v3-financial-list"></div>
-        <div id="v3-financial-detail"></div>
       </details>
       <details>
         <summary>Mock Banking Data</summary>

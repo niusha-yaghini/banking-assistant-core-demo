@@ -13,7 +13,7 @@ const semanticLab=$('v3-semantic-lab'),semanticInput=$('v3-semantic-input'),sema
 let memoryReady=false,memorySerial=0;
 let interactionReady=false,pendingInteractions=new Set(),interactionExpiryTimer=null;
 let financialReady=false,financialSerial=0,financialSelected=null;
-const financialPanel=$('v3-financial-panel'),financialList=$('v3-financial-list'),financialDetail=$('v3-financial-detail'),financialStatus=$('v3-financial-status');
+const financialPanel=$('v3-financial-panel'),financialDetail=$('v3-financial-detail'),financialStatus=$('v3-financial-status');
 const memoryPanel=$('v3-memory-panel'),memoryJSON=$('v3-memory-json'),memoryStatus=$('v3-memory-status'),memoryRefresh=$('v3-memory-refresh');
 let computationReady=false,semanticReady=false,semanticBusy=false,semanticSerial=0,semanticPage=null;
 const deleteChat=$('v3-delete-chat');
@@ -51,7 +51,7 @@ function setControls() {
     if(status)status.textContent=expired?'زمان این تعامل گذشته است.':!pendingInteractions.has(fieldset.dataset.interactionId)?'این تعامل دیگر فعال نیست.':'فقط ورودی آزمایشی؛ بدون اجرای مالی.';
   }
   if(Number.isFinite(nextExpiry))interactionExpiryTimer=setTimeout(setControls,Math.min(2147483647,Math.max(50,nextExpiry-Date.now()+20)));
-  financialPanel.hidden=!financialReady;
+  if(!financialReady)financialPanel.hidden=true;
   const finDisabled=!financialReady||!active||!sessionReady||busy||runPending;
   for(const node of financialPanel.querySelectorAll('button,input,select,textarea'))node.disabled=finDisabled||node.dataset.finLocked==='true';
   for(const node of messageList.querySelectorAll('.financial-open'))node.disabled=finDisabled;
@@ -276,8 +276,8 @@ function renderResponseSnapshot(el, response){
       else if(['operation_summary','receipt','execution_status'].includes(b.type)){
         if(b.synthetic!==true||typeof b.operation_id!=='string'||! /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(b.operation_id)||!Number.isSafeInteger(b.revision)||b.revision<0)throw new Error('Invalid financial block');
         if((b.type==='receipt')!==(['SUCCEEDED','PARTIAL','FAILED_BATCH'].includes(b.status))||(b.type==='operation_summary')!==['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(b.status))throw new Error('Invalid financial status');
-        const box=document.createElement('section');box.className='response-financial';box.append(textNode('div',b.content));
-        const btn=textNode('button',b.type==='operation_summary'?'بررسی و تأیید عملیات آزمایشی':'بررسی وضعیت عملیات','financial-open');btn.type='button';btn.addEventListener('click',()=>void openFinancialOperation(b.operation_id));box.append(btn);frag.append(box);
+        const box=document.createElement('section');box.className='response-financial';box.dataset.finOperation=b.operation_id;box.append(textNode('div',b.content,'financial-history-summary'));
+        const btn=textNode('button',b.type==='operation_summary'?'ادامه عملیات':'مشاهده رسید','financial-open');btn.type='button';btn.addEventListener('click',()=>void openFinancialOperation(b.operation_id));box.append(btn);frag.append(box);
       }
       else if(b.type==='metric'||b.type==='progress'){
         const box=document.createElement('div');box.className='response-metric';box.append(textNode('div',b.label,'response-metric-label'),textNode('strong',b.value));
@@ -399,7 +399,7 @@ async function refreshHealth(){
     const response=await fetch('/api/v3/health',{cache:'no-store',credentials:'same-origin'});
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
-    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11','M12','M13','M14','M15','M16'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
+    if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11','M12','M13','M14','M15','M16','M17'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
     $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;interactionReady=data.interaction_available===true;financialReady=data.financial_workflows_available===true;$('v3-banking').textContent=bankingReady?(financialReady?'MOCK · financial workflows':'MOCK · read only'):'Disabled / unavailable';
     $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';$('v3-workflow-first').textContent=data.workflow_first_available===true?'Available':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
@@ -569,16 +569,27 @@ async function loadMemory(){
 }
 // M11: trusted UI for synthetic financial operations. No model callbacks.
 const finNames=Object.freeze({TRANSFER:'انتقال وجه',PAY_INSTALLMENT:'پرداخت کامل قسط',REGISTER_DESTINATION:'ثبت مقصد مصنوعی',BATCH:'گروه عملیات'});
-const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق (صرفاً Mock)',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی (Mock)',FAILED_BATCH:'گروه ناموفق'});
+const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی',FAILED_BATCH:'گروه ناموفق'});
 const finErrors=Object.freeze({SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
 function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(text??'');return el;}
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
-function resetFinancial(){financialSerial++;financialSelected=null;financialList.replaceChildren();financialDetail.replaceChildren();financialStatus.textContent='';}
+function resetFinancial(){financialSerial++;financialSelected=null;financialDetail.replaceChildren();financialStatus.textContent='';financialPanel.hidden=true;$('v3-financial-refresh').hidden=true;chatStatus.before(financialPanel);}
+function attachFinancial(id){
+  const old=financialPanel.parentElement;
+  if(old?.dataset.finOperation){for(const child of old.children)if(child!==financialPanel)child.hidden=false;}
+  const anchors=[...messageList.querySelectorAll('[data-fin-operation]')].filter(node=>node.dataset.finOperation===id);
+  const anchor=anchors.at(-1);
+  if(anchor){for(const child of anchor.children)if(child!==financialPanel)child.hidden=true;anchor.append(financialPanel);}
+  else chatStatus.before(financialPanel);
+  financialPanel.hidden=false;$('v3-financial-refresh').hidden=true;
+}
+function financialFailure(message){financialStatus.textContent=message;$('v3-financial-refresh').hidden=false;}
+
 function validFin(op){return op&&op.synthetic===true&&typeof op.operation_id==='string'&&Object.hasOwn(finStatuses,op.status)&&Object.hasOwn(finNames,op.plan?.kind)&&Number.isSafeInteger(op.revision)&&Number.isSafeInteger(op.expected_version);}
 function renderBatchSummary(box,op,q){
   if(!Array.isArray(q.items)||q.items.length<1||q.items.length>12||q.policy!=='STOP_ON_FAILURE')throw new Error('Invalid batch quote');
-  const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
+  const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return (v%10===0?(v/10).toLocaleString('fa-IR')+' تومان':v.toLocaleString('fa-IR')+' ریال');};
   box.append(finText('p','ترتیب زیر قطعی است؛ در نخستین شکست، اعضای بعدی اجرا نمی‌شوند.'));
   const funding=op.plan.funding;
   if(funding)box.append(finText('p','تأمین چندحسابی با ترتیب صریح؛ مبلغ هدف '+amount(funding.amount*(funding.unit==='TOMAN'?10:1))+'، ذخیره هر منبع '+amount(funding.reserve_rial)+'، سقف هر منبع '+amount(funding.max_per_source_rial)+'، حداکثر منابع '+funding.max_sources+'؛ ترتیب منابع مجاز: '+(q.funding_sources||[]).join('، ')+'.'));
@@ -606,58 +617,74 @@ function financialSummary(op){
   const box=document.createElement('section');box.className='response-financial';
   box.append(finText('strong',finNames[op.plan.kind]+' — '+finStatuses[op.status]));
   const q=op.receipt?.quote||op.quote;
-  if(q&&q.missing?.length)box.append(finText('p','اطلاعات لازم را از فرم اصلاح عملیات تکمیل کنید.'));
+  if(q&&q.missing?.length&&op.plan.kind==='TRANSFER'&&op.plan.amount!=null)box.append(finText('p','مبلغ: '+op.plan.amount.toLocaleString('fa-IR')+' '+(op.plan.unit==='IRR'?'ریال':op.plan.unit==='TOMAN'?'تومان':''))); 
   if(op.plan.kind==='BATCH'&&q?.synthetic===true){renderBatchSummary(box,op,q);}
   else if(q&&q.synthetic===true){
     const dl=document.createElement('dl');dl.className='response-key-values';
     const pair=(key,v)=>{if(v!==null&&v!==undefined)dl.append(finText('dt',key),finText('dd',v));};
-    const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
+    const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return (v%10===0?(v/10).toLocaleString('fa-IR')+' تومان':v.toLocaleString('fa-IR')+' ریال');};
     pair('مبدأ',q.source_label);pair('مقصد',q.target_label);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
-    if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد آزمایشی',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
+    if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
   }
   if(op.error_code)box.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
   if(op.generation_valid===false)box.append(finText('p','این عملیات متعلق به نسل قبلی داده آزمایشی است. رسید تاریخی معتبر است ولی داده فعلی متفاوت است.'));
   if(op.needs_revision)box.append(finText('p','پیش‌نمایش قدیمی شده است؛ برای دریافت تأیید جدید، اصلاح و آماده‌سازی را انجام دهید.'));
-  box.append(finText('small','فقط محیط Mock؛ هیچ انتقال یا پرداخت واقعی انجام نمی‌شود.'));
   return box;
 }
 async function loadFinancial(){
-  if(!financialReady||!active)return;const chat=active.conversation_id,serial=++financialSerial;
+  if(!financialReady||!active)return;
+  const chat=active.conversation_id,serial=++financialSerial;
   try{
     const result=await api(finPath(chat));if(serial!==financialSerial||active?.conversation_id!==chat)return;
-    if(!Array.isArray(result.items))throw new Error('Invalid operation list');financialList.replaceChildren();
-    for(const op of result.items){if(!validFin(op))throw new Error('Invalid operation');financialList.append(finButton(finNames[op.plan.kind]+' · '+finStatuses[op.status],()=>void openFinancialOperation(op.operation_id)));}
-    if(!result.items.length)financialList.append(finText('p','هنوز عملیاتی در این مکالمه ثبت نشده است.'));
-    financialStatus.textContent='وضعیت از Backend بازیابی شد.';setControls();
-  }catch{if(serial===financialSerial&&active?.conversation_id===chat){financialList.replaceChildren();financialDetail.replaceChildren();financialStatus.textContent='وضعیت عملیات قابل بازیابی نیست؛ هیچ تأییدی ارسال نکنید.';}}
+    if(!Array.isArray(result.items)||result.items.some(op=>!validFin(op)))throw new Error('Invalid operation list');
+    // Only auto-open a visible operation. Older receipts keep their immutable
+    // text and can be opened explicitly. A pending draft can be recovered even
+    // when its original message is outside the current page.
+    const visible=[...messageList.querySelectorAll('[data-fin-operation]')].map(n=>n.dataset.finOperation);
+    const op=result.items.find(o=>visible.includes(o.operation_id)&&['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid)
+      ||result.items.find(o=>visible.includes(o.operation_id))
+      ||result.items.find(o=>['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid);
+    if(!op)return;
+    const fresh=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id));
+    if(serial!==financialSerial||active?.conversation_id!==chat)return;
+    attachFinancial(op.operation_id);renderFinancialDetail(fresh);financialStatus.textContent='';setControls();
+  }catch{if(serial===financialSerial&&active?.conversation_id===chat){financialDetail.replaceChildren();financialPanel.hidden=false;financialFailure('وضعیت عملیات قابل بازیابی نیست.');}}
 }
 async function openFinancialOperation(id){
   if(!financialReady||!active||busy||runPending)return;
-  const chat=active.conversation_id,serial=++financialSerial;financialPanel.open=true;financialSelected=id;financialDetail.replaceChildren();financialStatus.textContent='در حال بازیابی وضعیت قطعی…';
-  try{const op=await api(finPath(chat)+'/'+encodeURIComponent(id));if(serial!==financialSerial||active?.conversation_id!==chat)return;renderFinancialDetail(op);financialStatus.textContent='وضعیت از Backend بازیابی شد.';}
-  catch{if(serial===financialSerial&&active?.conversation_id===chat){financialDetail.replaceChildren();financialStatus.textContent='نتیجه نامشخص است؛ فقط بازیابی وضعیت را تکرار کنید.';}}
+  const chat=active.conversation_id,serial=++financialSerial;attachFinancial(id);financialSelected=id;financialDetail.replaceChildren();financialStatus.textContent='در حال بازیابی…';
+  try{const op=await api(finPath(chat)+'/'+encodeURIComponent(id));if(serial!==financialSerial||active?.conversation_id!==chat)return;renderFinancialDetail(op);financialStatus.textContent='';}
+  catch{if(serial===financialSerial&&active?.conversation_id===chat){financialDetail.replaceChildren();financialFailure('نتیجه نامشخص است؛ وضعیت را بازیابی کنید.');}}
 }
 function renderFinancialDetail(op,demoCode=null){
   const box=financialSummary(op);financialDetail.replaceChildren(box);financialSelected=op.operation_id;
   if(['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(op.status)&&op.generation_valid){
     const actions=document.createElement('div');actions.className='interaction-actions';
-    actions.append(finButton('اصلاح و آماده‌سازی مجدد',()=>void openFinancialForm(op)),finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{})));
+    actions.append(finButton('ویرایش',()=>void openFinancialForm(op)),finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
+    const step=op.status==='WAITING_INPUT'?op.next_step:null;
+    if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
+      box.append(finText('p',step.prompt));
+      const choices=finText('div','','financial-step-options');
+      for(const option of step.options){if(typeof option.label!=='string'||!option.changes||typeof option.changes!=='object')throw new Error('Invalid workflow option');choices.append(finButton(option.label,()=>void submitFinancial(op,'revise',{changes:option.changes})));}
+      if(step.input_kind==='amount'&&step.slot==='amount'){
+        const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount}});}));
+      }else if(!step.options.length)choices.append(finText('p','گزینه مناسبی در دسترس نیست.'));
+      box.append(choices);
+    }
     if(op.confirmable===true&&typeof op.challenge==='string'&&typeof op.digest==='string'&&Date.parse(op.expires_at)>Date.now()){
       box.append(finText('p','فقط همین پیش‌نمایش تأیید می‌شود. اعتبار پیش‌نمایش تا: '+new Date(op.expires_at).toLocaleString('fa-IR-u-ca-persian',{timeZone:'UTC'})+' UTC'));
       if(op.otp_status==='NOT_ISSUED'){
-        actions.append(finButton('تأیید پیش‌نمایش و ارسال رمز آزمایشی',()=>void requestMockOtp(op)));
+        actions.append(finButton('تأیید',()=>void requestMockOtp(op)));
       }else if(op.otp_status==='ISSUED'&&Date.parse(op.otp_expires_at)>Date.now()){
-        const inbox=finText('section','', 'response-financial');inbox.append(finText('strong','صندوق پیامک شبیه‌سازی‌شده'));
-        if(typeof demoCode==='string'&&/^[0-9]{6}$/.test(demoCode)){const code=finText('p',demoCode,'mock-otp-code');code.dir='ltr';inbox.append(code);}
-        else inbox.append(finText('p','رمز قبلاً صادر شده است. اگر آن را ندارید، پیش‌نمایش را اصلاح کنید.'));
-        inbox.append(finText('small','فقط رمز نمایشی؛ هیچ پیامک واقعی ارسال نمی‌شود. رمز را در چت وارد نکنید.'));
-        const label=finText('label','رمز یک‌بارمصرف آزمایشی'),input=document.createElement('input');input.type='text';input.inputMode='numeric';input.autocomplete='off';input.maxLength=6;input.dir='ltr';label.append(input);inbox.append(label);
+        const inbox=finText('section','', 'response-financial');inbox.append(finText('strong','رمز تأیید'));
+        inbox.append(finText('small','کد محیط Mock: 1234'));
+        const label=finText('label','رمز چهاررقمی'),input=document.createElement('input');input.type='text';input.inputMode='numeric';input.autocomplete='off';input.maxLength=4;input.dir='ltr';label.append(input);inbox.append(label);
         const error=finText('p',op.otp_error?'رمز صحیح نیست؛ دوباره بررسی کنید.':'','interaction-error');inbox.append(error);
-        const btn=finButton('تأیید رمز و اجرای آزمایشی',()=>{const otp=input.value.replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.includes(c)?'۰۱۲۳۴۵۶۷۸۹'.indexOf(c):'٠١٢٣٤٥٦٧٨٩'.indexOf(c)));if(!/^[0-9]{6}$/.test(otp)){error.textContent='رمز شش‌رقمی آزمایشی را وارد کنید.';return;}input.value='';void submitFinancial(op,'confirm',{action:'CONFIRM_MOCK',challenge:op.challenge,digest:op.digest,otp});});
+        const btn=finButton('تأیید رمز',()=>{const otp=input.value.replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.includes(c)?'۰۱۲۳۴۵۶۷۸۹'.indexOf(c):'٠١٢٣٤٥٦٧٨٩'.indexOf(c)));if(!/^[0-9]{4}$/.test(otp)){error.textContent='رمز چهاررقمی را وارد کنید.';return;}input.value='';void submitFinancial(op,'confirm',{action:'CONFIRM_MOCK',challenge:op.challenge,digest:op.digest,otp});});
         inbox.append(btn);box.append(inbox);
-      }else box.append(finText('p','رمز آزمایشی منقضی یا مسدود شده است؛ پیش‌نمایش را اصلاح کنید.'));
+      }else box.append(finText('p','رمز منقضی یا مسدود شده است؛ پیش‌نمایش را اصلاح کنید.'));
 
     }
     box.append(actions);
@@ -666,7 +693,7 @@ function renderFinancialDetail(op,demoCode=null){
 async function requestMockOtp(op){
   if(!active||busy||runPending||!financialReady)return;
   const chat=active.conversation_id;busy=true;setControls();financialDetail.replaceChildren();
-  financialStatus.textContent='در حال ارسال رمز صرفاً نمایشی…';
+  financialStatus.textContent='در حال آماده‌سازی رمز…';
   let issued=null,fresh=null;
   try{issued=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id)+'/issue-otp',json('POST',{expected_version:op.expected_version,revision:op.revision,digest:op.digest,challenge:op.challenge}));}catch{}
   try{fresh=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id));}catch{}
@@ -675,11 +702,11 @@ async function requestMockOtp(op){
   if(validFin(fresh)){
     const code=issued?.synthetic===true&&issued.operation_id===fresh.operation_id&&issued.revision===fresh.revision?issued.demo_code:null;
     renderFinancialDetail(fresh,code);
-    financialStatus.textContent=code?'رمز آزمایشی در صندوق پیامک نمایشی قرار گرفت.':'رمز قابل بازیابی نیست؛ در صورت نیاز پیش‌نمایش را اصلاح کنید.';
-  }else financialStatus.textContent='وضعیت نامشخص است؛ فقط بازیابی وضعیت را انجام دهید.';
+    financialStatus.textContent=fresh.otp_status==='ISSUED'?'':'رمز صادر نشد؛ وضعیت را بررسی کنید.';
+  }else financialFailure('وضعیت نامشخص است؛ فقط وضعیت را بازیابی کنید.');
 }
 async function openFinancialForm(op=null){
-  if(!financialReady||!active||busy||runPending)return;const chat=active.conversation_id,serial=++financialSerial;financialPanel.open=true;financialDetail.replaceChildren();
+  if(!financialReady||!active||busy||runPending)return;const chat=active.conversation_id,serial=++financialSerial;financialDetail.replaceChildren();
   try{
     const opts=await api(finPath(chat)+'/options');if(serial!==financialSerial||active?.conversation_id!==chat)return;
     const form=document.createElement('form'),fields=document.createElement('div');form.className='response-financial';fields.className='financial-fields';
@@ -714,20 +741,18 @@ async function openFinancialForm(op=null){
 }
 async function submitFinancial(op,action,extra){
   if(!active||busy||runPending||!financialReady)return;
-  const chat=active.conversation_id,id=op?.operation_id;busy=true;setControls();financialDetail.replaceChildren();financialStatus.textContent='در حال ثبت درخواست آزمایشی…';
+  const chat=active.conversation_id,id=op?.operation_id;busy=true;setControls();financialDetail.replaceChildren();financialStatus.textContent='در حال ثبت…';
   let result=null,uncertain=false;
   try{const path=finPath(chat)+(id?'/'+encodeURIComponent(id)+'/'+action:'');result=await api(path,json('POST',{client_event_id:clientId(),...(op?{expected_version:op.expected_version,revision:op.revision}:{}),...extra}));}
   catch{uncertain=true;/* No automatic POST retry; reconcile only. */if(id)try{result=await api(finPath(chat)+'/'+encodeURIComponent(id));}catch{}}
   try{await openChat(chat,false);await loadChats();}catch{}
   finally{busy=false;setControls();}
   if(active?.conversation_id!==chat)return;
-  await loadFinancial();
-  if(result&&validFin(result)){renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز آزمایشی پذیرفته نشد؛ عملیات اجرا نشده است.':uncertain?'درخواست تکرار نشد؛ وضعیت ثبت‌شده از Backend بازیابی شد.':'نتیجه ثبت‌شده از Backend دریافت شد.';}
-  else{financialDetail.replaceChildren();financialSelected=id||null;financialStatus.textContent='نتیجه درخواست نامشخص است. آن را دوباره ارسال نکنید؛ فقط وضعیت را بازیابی کنید.';}
+  financialSerial++;
+  if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?'وضعیت ثبت‌شده بازیابی شد.':'';}
+  else{if(id)attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure('نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
 }
-$('v3-financial-refresh').addEventListener('click',async()=>{const id=financialSelected;await loadFinancial();if(id)await openFinancialOperation(id);});
-$('v3-financial-new').addEventListener('click',()=>void openFinancialForm());
-financialPanel.addEventListener('toggle',()=>{if(financialPanel.open&&!financialList.childNodes.length)void loadFinancial();});
+$('v3-financial-refresh').addEventListener('click',()=>{if(financialSelected)void openFinancialOperation(financialSelected);else void loadFinancial();});
 
 // M13 navigation recovery (tab-local ID only; no message or credential storage).
 function rememberChat(id){try{if(id)sessionStorage.setItem('niusha-v3-chat',id);else sessionStorage.removeItem('niusha-v3-chat');}catch{}}

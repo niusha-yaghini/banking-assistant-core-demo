@@ -25,3 +25,48 @@ def jalali_parts(value):
 def jalali_display(value):
     y,m,d = jalali_parts(value)
     return f'{y:04d}/{m:02d}/{d:02d}'.translate(_DIGITS)
+
+
+def jalali_to_date(year, month, day):
+    """Inverse of the existing display calendar, bounded to its tested range."""
+    from datetime import timedelta
+    if not (1278 <= year <= 1478 and 1 <= month <= 12 and 1 <= day <= 31):
+        raise ValueError('Invalid Jalali date')
+    lo, hi = date(year+621, 1, 1), date(year+622, 12, 31)
+    target = (year, month, day)
+    while lo <= hi:
+        mid = lo + (hi-lo)//2
+        parts = jalali_parts(mid)
+        if parts == target: return mid
+        if parts < target: lo = mid + timedelta(days=1)
+        else: hi = mid - timedelta(days=1)
+    raise ValueError('Invalid Jalali date')
+
+
+def resolve_period(period, anchor):
+    """Resolve semantic dates against the authoritative snapshot day, never model clock."""
+    from datetime import timedelta
+    from calendar import monthrange
+    if period is None: raise ValueError('Missing period')
+    if getattr(period, 'kind', None) is None:
+        return date.fromisoformat(period.from_date), date.fromisoformat(period.to)
+    kind = period.kind
+    if kind == 'TODAY': return anchor, anchor
+    if kind == 'YESTERDAY': return anchor-timedelta(days=1), anchor-timedelta(days=1)
+    if kind == 'LAST_N':
+        if period.unit == 'DAY': return anchor-timedelta(days=period.amount-1), anchor
+        if period.unit == 'WEEK': return anchor-timedelta(days=period.amount*7-1), anchor
+        # Match the existing snapshot access window for rolling calendar months.
+        y,m = divmod(anchor.year*12+anchor.month-1-period.amount,12)
+        return date(y,m+1,min(anchor.day,monthrange(y,m+1)[1])),anchor
+    y,m,_ = jalali_parts(anchor)
+    if kind == 'YEAR_TO_DATE': return jalali_to_date(y,1,1),anchor
+    if kind == 'PREVIOUS_MONTH':
+        y,m0 = divmod(y*12+m-2,12); m=m0+1
+    else:
+        if period.year is not None: y=period.year
+        elif period.month>m: y-=1
+        m=period.month
+    start=jalali_to_date(y,m,1)
+    end=jalali_to_date(y+(m==12),m%12+1,1)-timedelta(days=1)
+    return start,end

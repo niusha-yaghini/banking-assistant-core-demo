@@ -146,7 +146,7 @@ class Confirm(Contract):
     digest: Digest
     challenge: Nonce
     action: Literal['CONFIRM_MOCK']
-    otp: Annotated[str, Field(strict=True, pattern=r'^[0-9]{6}$', repr=False)]
+    otp: Annotated[str, Field(strict=True, pattern=r'^[0-9]{4}$', repr=False)]
 
 class Cancel(Contract):
     client_event_id: Identifier

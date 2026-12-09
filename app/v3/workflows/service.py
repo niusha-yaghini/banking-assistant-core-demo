@@ -20,7 +20,7 @@ from ..calendar import jalali_display
 
 TTL=timedelta(minutes=10)
 MAX_OPERATIONS=1000
-NOTICE='پیش‌نویس عملیات آزمایشی آماده بررسی است؛ هنوز هیچ عملیات مالی انجام نشده است.'
+NOTICE='پیش‌نویس عملیات آماده بررسی است؛ هنوز هیچ عملیات مالی انجام نشده است.'
 PROMPT=('\nMOCK financial proposals only, never execution. For one simple unconditional transfer by name use final JSON {\"kind\":\"financial_transfer_request\",\"source_alias\":\"account name\",\"target_alias\":\"account or synthetic destination name\",\"amount\":123,\"unit\":\"TOMAN\"}. Copy user values; omit unknowns. Backend resolves unique scoped aliases, previews, then requires explicit UI confirmation and demo OTP. Never ask for OTP in chat. For transfer, full installment payment or synthetic destination registration final JSON may be '
         '{"kind":"financial_proposal","plan":{"kind":"TRANSFER","source_account_id":"observed id","destination_account_id":"observed id","amount":123,"unit":"TOMAN"}}. '
         'Other kinds PAY_INSTALLMENT (source_account_id,installment_id), REGISTER_DESTINATION (alias,destination_kind:SYNTHETIC_ACCOUNT|SYNTHETIC_CARD). '
@@ -67,13 +67,16 @@ def binding(context,operation_id,revision,plan,q,bank,state_version,expiry):
                    'plan':plan.model_dump(mode='json'),'quote':q,'generation':bank['generation'],
                    'bank_revision':bank['bank_revision'],'state_version':state_version,'expires_at':expiry.astimezone(timezone.utc).isoformat()})
 
-def public(row,bank,state,*,include_challenge=True):
+def public(row,bank,state,*,include_challenge=True,include_step=True):
     live=row['status']=='AWAITING_CONFIRMATION' and row['generation']==bank['generation'] and row['bank_revision']==bank['bank_revision'] and row['state_version']==state.version and not state.active_run_ref and row['expires_at']>now()
     # Never return challenges in snapshots, list or audit; only scoped live GET/event responses.
     result={k:row[k] for k in ('operation_id','revision','status','plan','quote','expires_at','receipt','error_code')}
     result.update(expected_version=state.version,confirmable=bool(live),synthetic=True,
                   needs_revision=row['status'] in PENDING and (row['bank_revision']!=bank['bank_revision'] or row['state_version']!=state.version or row['expires_at']<=now()),
                   generation_valid=row['generation']==bank['generation'])
+    if (include_step and row['status']=='WAITING_INPUT' and result['generation_valid'] and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
+        from .stateful import next_step
+        result['next_step']=next_step(row['plan'],bank['data'],bank['workflow_data'],state.customer_id)
     if live and include_challenge:
         result.update(digest=row['digest'],challenge=row['challenge'],otp_status=mock_otp.state(row,now()))
         if row.get('otp_expires_at'): result['otp_expires_at']=row['otp_expires_at']
@@ -133,7 +136,7 @@ class FinancialWorkflowService:
         """
         from ..storage.postgres import json_data
         stamp=now(); args=self._args(context)
-        user_text='تأیید صریح عملیات آزمایشی' if action=='CONFIRM' else 'لغو عملیات آزمایشی'
+        user_text='تأیید عملیات' if action=='CONFIRM' else 'لغو عملیات'
         reason='FINANCIAL_'+row['status']
         run=Run(**context.scope.model_dump(),run_id=uuid4().hex,message_id=uuid4().hex,
             original_request=user_text,created_at=stamp,execution_owner=ExecutionOwner.WORKFLOW,
@@ -216,14 +219,38 @@ class FinancialWorkflowService:
         return Capability('list_financial_drafts','Read scoped pending MOCK operation references for revision only; no authority or execution.',EmptyArguments,read,
             permissions=PERMISSION,source='financial-draft-directory-v1',result_schema=DraftDirectory,trace_arguments=False)
 
+    async def active_transfer(self,context,run):
+        """Only a unique live draft is offered for text continuation. No implicit selection."""
+        self._enabled(context)
+        async with self.repo.connection() as conn:
+            state,bank=await self._locked(conn,context)
+            if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
+            rows=await (await conn.execute("""SELECT * FROM niusha_v3.financial_operations
+                WHERE customer_id=%s AND conversation_id=%s AND generation=%s
+                AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION') AND expires_at>now()
+                ORDER BY created_at DESC LIMIT 2""",(*self._args(context),bank['generation']))).fetchall()
+            if len(rows)!=1 or rows[0]['plan']['kind']!='TRANSFER': return None
+            from .stateful import transfer_context
+            row=rows[0]
+            return {'operation_id':row['operation_id'],'revision':row['revision'],
+                    'summary':transfer_context(row,bank,context.customer_id)}
+
     async def prepare_for_run(self,conn,context,state,run,plan):
         """Only called within the existing agent terminal transaction, no execution."""
         self._enabled(context)
         if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
         bank=await load_bank(conn,context,lock=True)
-        if isinstance(plan,TransferRequest):
+        from .routing import InstallmentRequest, TransferContinuation, resolve_installment
+        if isinstance(plan,TransferContinuation):
+            from .stateful import transfer_changes
+            draft=await self._operation(conn,context,plan.operation_id)
+            if (draft['status'] not in PENDING or draft['generation']!=bank['generation']
+                    or draft['revision']!=plan.revision or draft['plan']['kind']!='TRANSFER' or draft['expires_at']<=now()):
+                raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
+            plan=DraftRevision(kind='financial_revision',operation_id=plan.operation_id,revision=plan.revision,
+                               changes=transfer_changes(plan,bank,context.customer_id))
+        elif isinstance(plan,TransferRequest):
             plan=resolve_transfer(plan,bank,context.customer_id)
-        from .routing import InstallmentRequest, resolve_installment
         if isinstance(plan,InstallmentRequest):
             plan=resolve_installment(plan,bank,context.customer_id)
         if isinstance(plan,DraftRevision):
@@ -261,7 +288,7 @@ class FinancialWorkflowService:
             state,bank=await self._locked(conn,context)
             rows=await (await conn.execute('''SELECT * FROM niusha_v3.financial_operations WHERE customer_id=%s AND conversation_id=%s
                 ORDER BY created_at DESC,operation_id DESC LIMIT 100''',self._args(context))).fetchall()
-            return {'items':[public(row,bank,state,include_challenge=False) for row in rows], 'expected_version':state.version}
+            return {'items':[public(row,bank,state,include_challenge=False,include_step=False) for row in rows], 'expected_version':state.version}
 
     async def get(self,context,operation_id):
         # Lock waits for any in-flight local transaction. A successful GET is
@@ -381,30 +408,30 @@ def historical_summary(row):
     q=row['quote']
     kinds={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}
     if row['plan']['kind']=='BATCH':
-        if row['status']!='AWAITING_CONFIRMATION': return 'پیش‌نویس گروه آزمایشی نیاز به اصلاح دارد؛ هیچ مبلغی جابه‌جا نشده است.'
-        return f"پیش‌نمایش گروه آزمایشی شامل {len(q['items'])} عضو؛ مجموع برداشت برنامه‌ریزی‌شده {q['total_debit_rial']:,} ریال. ترتیب، شروط و تک‌تک اعضا را در پنل بررسی کنید. هنوز اجرا نشده است."
+        if row['status']!='AWAITING_CONFIRMATION': return 'پیش‌نویس گروه نیاز به اصلاح دارد.'
+        return f"پیش‌نمایش گروه شامل {len(q['items'])} عضو؛ مجموع برداشت برنامه‌ریزی‌شده {q['total_debit_rial']:,} ریال. ترتیب و شروط اعضا را بررسی کنید. هنوز اجرا نشده است."
     label=kinds[row['plan']['kind']]
     if row['status']!='AWAITING_CONFIRMATION':
-        return f'{label} آزمایشی: اطلاعات یا اعتبارسنجی تکمیلی لازم است. هیچ عملیات مالی انجام نشده است. جزئیات را در پنل عملیات بررسی کنید.'
+        return f'{label}: اطلاعات تکمیلی لازم است.'
     amount=f"{q['amount_rial']:,} ریال"; fee=f"{q['fee_rial']:,} ریال"
     source=f"از {q['source_label']} " if q['source_label'] else ''
     due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
-    return f"پیش‌نمایش {label} آزمایشی {source}به {q['target_label']}{due}؛ مبلغ {amount}، کارمزد {fee}. هنوز هیچ عملیات مالی انجام نشده است. برای بررسی و تأیید از پنل عملیات استفاده کنید."
+    return f"پیش‌نمایش {label} {source}به {q['target_label']}{due}؛ مبلغ {amount}، کارمزد {fee}. هنوز اجرا نشده است."
 
 
 def terminal_summary(row):
     if row['plan']['kind']=='BATCH' and row['receipt'] is not None:
-        r=row['receipt']; return f"نتیجه گروه صرفاً آزمایشی: {r['executed_count']} عضو موفق، {r['skipped_count']} عضو رد شده به دلیل شرط. وضعیت {r['status']}. نتیجه تک‌تک اعضا در دفتر عملیات موجود است؛ هیچ عملیات واقعی انجام نشده است."
+        r=row['receipt']; return f"نتیجه گروه: {r['executed_count']} عضو موفق، {r['skipped_count']} عضو رد شده به دلیل شرط. وضعیت {r['status']}. جزئیات اعضا در رسید قابل مشاهده است."
     if row['status']=='SUCCEEDED':
         receipt=row['receipt']; q=receipt['quote']
         source=f"از {q['source_label']} " if q['source_label'] else ''
         label={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}[row['plan']['kind']]
         due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
-        return (f"رسید {label} صرفاً آزمایشی: {source}به {q['target_label']}{due}؛ "
+        return (f"رسید {label}: {source}به {q['target_label']}{due}؛ "
                 f"مبلغ {q['amount_rial']:,} ریال، کارمزد {q['fee_rial']:,} ریال. "
-                f"نتیجه در دفتر اجرای Mock ثبت شد. تاریخ {jalali_display(receipt['executed_date'])}. هیچ انتقال یا پرداخت واقعی انجام نشده است.")
+                f"تاریخ {jalali_display(receipt['executed_date'])}.")
     labels={'FAILED':'ناموفق','CANCELLED':'لغو شده','EXPIRED':'منقضی شده','INVALIDATED':'نامعتبر شده'}
-    return f"عملیات آزمایشی {labels[row['status']]} است. هیچ اثر مالی از این عملیات ثبت نشده است."
+    return f"عملیات {labels[row['status']]} است. هیچ اثر مالی از این عملیات ثبت نشده است."
 
 
 

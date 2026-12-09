@@ -11,6 +11,13 @@ GROUP_OPS = ('AND', 'OR')
 INTEGER = re.compile(r'(?:0|[1-9][0-9]{0,18})\Z', re.ASCII)
 
 
+def period_schema():
+    return {'type':'object','additionalProperties':False,'description':'Use semantic kind for relative or Persian month requests; only explicit Gregorian dates use from/to.',
+        'properties':{'kind':{'enum':['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','YEAR_TO_DATE']},
+        'amount':{'type':'integer'},'unit':{'enum':['DAY','WEEK','MONTH']},'month':{'type':'integer'},'year':{'type':'integer'},
+        'from':{'type':'string'},'to':{'type':'string'}}}
+
+
 def query_native_schema(schema):
     """Compact model-only schema; backend validation is unchanged.
 

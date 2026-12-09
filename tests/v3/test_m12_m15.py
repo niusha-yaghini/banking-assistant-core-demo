@@ -214,13 +214,13 @@ def test_browser_group_preview_and_partial_receipt():
             page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.locator('img').count()==0
             assert page.get_by_text('برنامه اجرا',exact=False).count()==2
-            page.get_by_role('button',name='تأیید پیش‌نمایش و ارسال رمز آزمایشی').click()
+            page.get_by_role('button',name='تأیید',exact=True).click()
             assert page.evaluate('events[0]')==['issue',0]
             op.update(otp_status='ISSUED',otp_expires_at=op['expires_at'])
-            page.evaluate('o=>renderFinancialDetail(o,"123456")',op)
-            page.locator('input').fill('۱۲۳۴۵۶')
-            page.get_by_role('button',name='تأیید رمز و اجرای آزمایشی').click()
-            assert page.evaluate('events[1]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64,'otp':'123456'}]
+            page.evaluate('o=>renderFinancialDetail(o,"1234")',op)
+            page.locator('input').fill('۱۲۳۴')
+            page.get_by_role('button',name='تأیید رمز').click()
+            assert page.evaluate('events[1]')==['confirm',{'action':'CONFIRM_MOCK','challenge':'a'*32,'digest':'b'*64,'otp':'1234'}]
             op.update(status='PARTIAL',confirmable=False,receipt={'quote':q,'executed_count':1,'items':[{'index':0,'status':'SUCCEEDED','receipt':{'quote':q['items'][0]['quote']}},{'index':1,'status':'FAILED','error_code':'INSUFFICIENT_FUNDS'}]})
             page.evaluate('o=>renderFinancialDetail(o)',op)
             assert page.get_by_text('نتیجه: انجام شد',exact=True).count()==1

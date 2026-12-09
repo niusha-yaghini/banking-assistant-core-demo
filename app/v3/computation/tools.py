@@ -3,7 +3,7 @@ from ..agent.capabilities import Capability
 from ..agent.argument_normalization import decode_container
 from ..banking.fixtures import PERMISSION
 from ..data_access.catalog import CATALOG
-from ..data_access.tool_arguments import normalize_query_arguments, query_native_schema
+from ..data_access.tool_arguments import normalize_query_arguments, query_native_schema, period_schema
 from ..data_access.contracts import QueryArguments
 from .contracts import AnalysisArguments, ArithmeticArguments, ResolvedArithmetic, ComputationResult, SOURCE
 from .engine import ComputationService, calculate
@@ -33,6 +33,7 @@ def workflow_analysis_native_schema(_schema):
     # Keep references rooted at the enclosing tool schema.
     s={'type':'string'}; string_array={'type':'array','items':s}
     query=query_native_schema(QueryArguments.model_json_schema())
+    query['properties']['period']=period_schema()
     definitions=query.pop('$defs')
     predicate=query['properties']['filter']
     predicate['properties']['children']['items']={'$ref':'#/$defs/Filter'}

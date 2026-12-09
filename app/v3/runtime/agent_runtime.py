@@ -152,8 +152,10 @@ class AgentRuntime:
                 # The agent has no execution/confirmation permission, even when
                 # a trusted HTTP principal can confirm a synthetic operation.
                 agent_context=context.model_copy(update={'permissions':context.permissions-{'mock_banking.confirm','mock_banking.reset'}})
+                from ..workflows.domain import PERMISSION as FINANCIAL_PERMISSION
+                active_transfer=await self.financial.active_transfer(context,run) if self.financial is not None and self.settings.workflow_first_enabled and FINANCIAL_PERMISSION.issubset(context.permissions) else None
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None)
+                    lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None, active_transfer=active_transfer)
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
             response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
                 created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback or rendered.terminal_workflow else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
