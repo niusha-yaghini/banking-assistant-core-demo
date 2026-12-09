@@ -67,8 +67,9 @@ def test_ordinal_is_previous_displayed_identity_not_dataset_position():
     p=resolve_installment(InstallmentRequest(row_number=3),bank,ctx.customer_id,memory=mem)
     assert p.installment_id==ids[2] and p.missing()==['source_account_id']
     step=next_step(p,seed,{},ctx.customer_id)
-    assert step['slot']=='source_account_id' and '117,000,000' not in step['prompt']
-    assert '1,170,000,000 ریال' in step['prompt'] and all(o['disabled'] for o in step['options'])
+    assert step['slot']=='installment_id' and step['recovery'] and step['can_stop']
+    assert '1,170,000,000 ریال' in step['prompt']
+    assert any(o['changes'].get('installment_id') not in (None,p.installment_id) for o in step['options'])
     assert resolve_installment(InstallmentRequest(row_number=3),bank,ctx.customer_id).installment_id is None
     other=mem.presentations[0].model_copy(update={'presentation_id':'other'})
     assert resolve_installment(InstallmentRequest(row_number=3),bank,ctx.customer_id,memory=mem.model_copy(update={'presentations':(mem.presentations[0],other)})).installment_id is None
@@ -106,8 +107,13 @@ def test_sequence_full_postgres_ledger_and_independent_otp(settings):
             first,body=await confirm(op,'confirm-first');assert first['status']=='SUCCEEDED'
             next_op=await runtime.financial.get(ctx,first['next_operation_id']);assert next_op['next_step']['slot']=='installment_id'
             again=await runtime.financial.change(ctx,op['operation_id'],body,'CONFIRM');assert again['next_operation_id']==first['next_operation_id']
+            blocked=next(o for o in next_op['next_step']['options'] if '1,170,000,000 ریال' in o['label'])
+            next_op=await revise(next_op,blocked['changes'],'select-blocked-installment')
+            assert next_op['next_step']['slot']=='installment_id' and next_op['next_step']['recovery']
+            assert not next_op['confirmable'] and not next_op.get('challenge')
+            assert (await bank.snapshot(ctx))['accounts']['items'][0]['balance_rial']==230_000_000
             selected=next(o for o in next_op['next_step']['options'] if '30,000,000 ریال' in o['label'])
-            next_op=await revise(next_op,selected['changes'],'select-installment')
+            next_op=await revise(next_op,selected['changes'],'select-alternative-installment')
             assert next_op['next_step']['slot']=='source_account_id'
             source=next(o for o in next_op['next_step']['options'] if 'حقوق' in o['label'])
             next_op=await revise(next_op,source['changes'],'select-source')

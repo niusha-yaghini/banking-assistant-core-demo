@@ -5,7 +5,7 @@ is the trusted revision endpoint, with its scope/version/generation checks.
 No model output can confirm an operation or grant execution authority.
 """
 from .contracts import Plan, amount_in_rial
-from .domain import directory
+from .domain import directory, quote, Rejected
 from ..calendar import jalali_display
 
 
@@ -14,6 +14,9 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     missing = set(plan.missing())
     if error=='INSUFFICIENT_FUNDS': missing.add('source_account_id')
     if error=='CARD_DESTINATION_REQUIRED': missing.add('destination_card_id')
+    if plan.kind=='PAY_INSTALLMENT' and error in ('INSTALLMENT_ALREADY_PAID','INSTALLMENT_EXCEEDS_DEBT','INVALID_AMOUNT_OR_UNIT'):
+        missing.add('installment_id')
+    if plan.kind=='TRANSFER' and error=='INVALID_AMOUNT_OR_UNIT': missing.add('amount')
     if not missing:
         return None
     rows = directory(snapshot, metadata, customer_id)
@@ -21,6 +24,59 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
         return {'slot': slot, 'prompt': prompt, 'options': list(choices), **extra}
     def money(rial):
         return f'{rial:,} ریال'
+    # Determine recovery from the same authoritative quote rules as execution.
+    # Never select an alternative on the user's behalf or mutate the draft here.
+    payment_source_cache={}
+    def payment_sources(inst):
+        key=inst['installment_id']
+        if key in payment_source_cache: return payment_source_cache[key]
+        valid=[]
+        for account in rows['accounts']:
+            if account['status']!='ACTIVE': continue
+            candidate=Plan(kind='PAY_INSTALLMENT',loan_id=inst['loan_id'],installment_id=inst['installment_id'],source_account_id=account['account_id'])
+            try:
+                _, status=quote(candidate,snapshot,metadata,customer_id)
+            except Rejected:
+                continue
+            if status=='AWAITING_CONFIRMATION': valid.append(account['account_id'])
+        payment_source_cache[key]=valid
+        return valid
+
+    def installment_options(loan_id, *, exclude=None, payable_only=False, clear_source=False):
+        loans={r['loan_id']:r['alias'] for r in rows['loans']}
+        options=[]
+        for inst in rows['installments']:
+            if inst['status'] not in ('UNPAID','OVERDUE') or inst['installment_id']==exclude or (loan_id and inst['loan_id']!=loan_id): continue
+            if payable_only and not payment_sources(inst): continue
+            changes={'installment_id':inst['installment_id'],'loan_id':inst['loan_id']}
+            if clear_source: changes['source_account_id']=None
+            options.append({'label':loans[inst['loan_id']]+' — '+jalali_display(inst['due_date'])+' — '+money(inst['amount_rial']), 'changes':changes})
+        return options
+
+    def recover_installment(inst, reason):
+        loan_id=inst['loan_id'] if inst else plan.loan_id
+        alternatives=installment_options(loan_id,exclude=plan.installment_id,payable_only=True,clear_source=True)
+        prompt=reason
+        if alternatives:
+            prompt+=' می‌خواهید قسط دیگری از همین وام را انتخاب کنید؟' if loan_id else ' می‌خواهید قسط دیگری را انتخاب کنید؟'
+        else:
+            prompt+=' در حال حاضر قسط دیگری با امکان پرداخت در این محدوده وجود ندارد.'
+        # Broadening the loan scope requires an explicit click. It is not an
+        # implicit substitution of the user's requested financial objective.
+        other=installment_options(None,exclude=plan.installment_id,payable_only=True,clear_source=True) if loan_id and not alternatives else []
+        if any(o['changes']['loan_id']!=loan_id for o in other):
+            alternatives.append({'label':'مشاهده اقساط همه وام‌ها','changes':{'installment_id':None,'loan_id':None,'source_account_id':None}})
+        return step('installment_id',prompt,alternatives,recovery=True,can_stop=True)
+
+    if plan.kind=='PAY_INSTALLMENT':
+        inst=next((r for r in rows['installments'] if r['installment_id']==plan.installment_id),None)
+        if inst:
+            if inst['status']=='PAID': return recover_installment(inst,'این قسط قبلاً پرداخت شده است.')
+            if not payment_sources(inst):
+                loan=next(r for r in rows['loans'] if r['loan_id']==inst['loan_id'])
+                reason=(f"{loan['alias']}، سررسید {jalali_display(inst['due_date'])}، مبلغ {money(inst['amount_rial'])}. "
+                        + ('این قسط در حال حاضر قابل پرداخت نیست.' if error in ('INSTALLMENT_EXCEEDS_DEBT','INVALID_AMOUNT_OR_UNIT') else 'هیچ حساب فعالی امکان پرداخت این قسط را ندارد.'))
+                return recover_installment(inst,reason)
     if 'unit' in missing:
         return step('unit', 'منظورتان ریال است یا تومان؟', (
             {'label':'تومان','changes':{'unit':'TOMAN'}}, {'label':'ریال','changes':{'unit':'IRR'}}))
@@ -41,29 +97,35 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     if 'installment_id' in missing:
         loans={r['loan_id']:r['alias'] for r in rows['loans']}
         label=loans.get(plan.loan_id)
-        return step('installment_id',f'کدام قسط {label} را پرداخت کنم؟' if label else 'کدام قسط را پرداخت کنم؟', (
-            {'label':loans[r['loan_id']]+' — '+jalali_display(r['due_date'])+' — '+money(r['amount_rial']),
-             'changes':{'installment_id':r['installment_id'],'loan_id':r['loan_id']}}
-            for r in rows['installments'] if r['status'] in ('UNPAID','OVERDUE') and (not plan.loan_id or r['loan_id']==plan.loan_id)))
+        options=installment_options(plan.loan_id)
+        if not options:
+            return recover_installment(None,'قسط پرداخت‌نشده‌ای برای انتخاب پیدا نشد.')
+        if not installment_options(plan.loan_id,payable_only=True):
+            return recover_installment(None,'هیچ‌کدام از اقساط این محدوده با موجودی فعلی قابل پرداخت نیستند.')
+        return step('installment_id',f'کدام قسط {label} را پرداخت کنم؟' if label else 'کدام قسط را پرداخت کنم؟',options)
     if 'source_account_id' in missing:
         prompt='از کدام حساب منتقل کنم؟' if plan.kind=='TRANSFER' else 'از کدام حساب پرداخت کنم؟'
-        needed=None
+        needed=None; payable_accounts=None
         if plan.kind=='PAY_INSTALLMENT' and plan.installment_id:
             inst=next((r for r in rows['installments'] if r['installment_id']==plan.installment_id),None)
             if inst:
                 loan=next(r for r in rows['loans'] if r['loan_id']==inst['loan_id'])
-                if inst['status']=='PAID': return step('source_account_id','این قسط قبلاً پرداخت شده است. عملیات را لغو یا ویرایش کنید.')
                 needed=inst['amount_rial']
+                payable_accounts=set(payment_sources(inst))
                 prompt=f"{loan['alias']}، سررسید {jalali_display(inst['due_date'])}، مبلغ {money(needed)}. از کدام حساب پرداخت کنم؟"
         elif plan.kind=='TRANSFER' and plan.amount and plan.unit:
             needed=amount_in_rial(plan.amount,plan.unit,plan.scale)
         choices=[]
         for r in rows['accounts']:
             if r['status']!='ACTIVE' or r['account_id']==plan.destination_account_id: continue
-            enough=needed is None or r['balance_rial']>=needed
+            enough=(r['account_id'] in payable_accounts) if payable_accounts is not None else (needed is None or r['balance_rial']>=needed)
             choices.append({'label':r['alias']+' — '+money(r['balance_rial'])+('' if enough else ' (موجودی ناکافی)'),
                 'changes':{'source_account_id':r['account_id'],**({'source_card_id':None} if plan.kind=='TRANSFER' else {})},'disabled':not enough})
-        if choices and all(c['disabled'] for c in choices): prompt+=' موجودی هیچ حسابی برای این مبلغ کافی نیست.'
+        if plan.kind=='TRANSFER' and not any(not c['disabled'] for c in choices):
+            if needed is not None:
+                return step('amount','موجودی هیچ حسابی برای این انتقال کافی نیست. می‌خواهید مبلغ را تغییر دهید؟',
+                    ({'label':'تغییر مبلغ','changes':{'amount':None,'scale':None}},),recovery=True,can_stop=True)
+            return step('source_account_id','حساب فعالی برای انتقال در دسترس نیست.',(),recovery=True,can_stop=True)
         return step('source_account_id',prompt,choices)
     if 'destination' in missing:
         accounts=({'label':r['alias'], 'changes':{'destination_account_id':r['account_id'],'destination_id':None,'destination_card_id':None}}

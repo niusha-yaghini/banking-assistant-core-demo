@@ -714,7 +714,7 @@ function renderFinancialDetail(op,demoCode=null){
       }
     }else if(op.sequence_remaining)parts.push('ابتدا '+finNames[op.plan.kind]+' را تکمیل می‌کنیم.');
     if(parts.length)question.append(finText('p',parts.join(' '),'financial-question-context'));
-    if(op.error_code)question.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
+    if(op.error_code&&!step.recovery)question.append(finText('p',finErrors[op.error_code]||'عملیات نیاز به بررسی دارد.','interaction-error'));
     question.append(finText('p',prompt,'financial-question-text'));
     const choices=finText('div','','financial-step-options');
     for(const option of step.options){
@@ -724,7 +724,11 @@ function renderFinancialDetail(op,demoCode=null){
     }
     if(step.input_kind==='amount'&&step.slot==='amount'){
       const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount,scale:null}});}));
-    }else if(!step.options.length)choices.append(finText('p','گزینه مناسبی در دسترس نیست. اطلاعات جدید را در چت وارد کنید.'));
+    }else if(!step.options.length&&!step.recovery)choices.append(finText('p','گزینه مناسبی در دسترس نیست. اطلاعات جدید را در چت وارد کنید.'));
+    if(step.can_stop===true){
+      const stop=finButton(op.plan.kind==='PAY_INSTALLMENT'?'فعلاً پرداخت نکن':'فعلاً انتقال نده',()=>void submitFinancial(op,'cancel',{}));
+      stop.classList.add('financial-option','financial-recovery-stop');choices.append(stop);
+    }
     question.append(choices);financialDetail.replaceChildren(question);setControls();return;
   }
   // Final, validated preview/receipt is the only place for edit/cancel.
