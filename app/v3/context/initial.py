@@ -36,14 +36,21 @@ def context_bytes(messages, tools):
     return len(json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False,separators=(',',':')).encode())
 
 
-def context_messages(history, run, settings, tools, *, system_extra="", workflow_selection=False):
+def banking_system(financial_preparation=False):
+    if not financial_preparation:
+        return SYSTEM_BANKING
+    return SYSTEM_BANKING.replace('Read-only MOCK.', 'MOCK: read and prepare financial drafts; never execute.').replace(
+        'After banking reads final ONLY JSON', 'For informational answers after banking reads use JSON')
+
+
+def context_messages(history, run, settings, tools, *, system_extra="", workflow_selection=False, financial_preparation=False):
     from .adaptive import HISTORY_LIMITS, prioritize_turns
     # Conservative UTF-8 byte proxy; not actual provider token usage.
     limit = settings.num_ctx - settings.max_output_tokens
     if not (safe_stored_assistant(run.original_request) if run.interaction_ref else safe_text(run.original_request)):
         raise ProviderError('UNSAFE_INPUT')
     current = {'role': 'user', 'content': run.original_request}
-    system = SYSTEM_BANKING if settings.mock_banking_enabled else SYSTEM
+    system = banking_system(financial_preparation) if settings.mock_banking_enabled else SYSTEM
     if workflow_selection:
         system = SYSTEM_WORKFLOW
     elif settings.workflow_first_enabled and any(t['function']['name'] in ('query_and_present','aggregate_and_present') for t in tools):

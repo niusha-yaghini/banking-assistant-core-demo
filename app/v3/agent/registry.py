@@ -29,7 +29,7 @@ class CapabilityRegistry(Mapping):
             if (cap.name in self._items or cap.effect != 'READ_ONLY' or cap.version < 1
                     or not 0 <= cap.reuse_seconds <= 300 or not cap.permissions
                     or not callable(cap.execute) or type(cap.eager_schema) is not bool
-                    or (cap.fingerprint_adapter is not None and not callable(cap.fingerprint_adapter)) or cap.node_type not in ('DATA_QUERY','COMPUTATION')
+                    or (cap.fingerprint_adapter is not None and not callable(cap.fingerprint_adapter)) or cap.node_type not in ('DATA_QUERY','COMPUTATION','WORKFLOW')
                     or (cap.reference_adapter is None)!=(cap.resolved_arguments is None)
                     or (cap.resolved_arguments is not None and (not callable(cap.reference_adapter) or not isinstance(cap.resolved_arguments,type) or not issubclass(cap.resolved_arguments,Contract)))
                     or not isinstance(cap.result_schema, type)

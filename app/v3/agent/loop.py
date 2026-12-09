@@ -6,7 +6,7 @@ from copy import deepcopy
 from time import monotonic
 from uuid import uuid4
 from ..intelligence.provider import ProviderError
-from ..context.initial import context_messages, context_bytes, PROMPT_VERSION, SYSTEM_WORKFLOW, SYSTEM_BANKING
+from ..context.initial import context_messages, context_bytes, PROMPT_VERSION, SYSTEM_WORKFLOW, banking_system
 from ..security.context import AccessDenied
 from ..responses.binding import render_response
 from ..data_access.catalog import BANK_DATA_SOURCES
@@ -39,22 +39,27 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             extra=[replace(cap,eager_schema=False) for cap in extra]
     else:
         entries=list(authorized.values())
+    from ..workflows.domain import PERMISSION as FINANCIAL_PERMISSION
+    from ..workflows import routing as financial_routing
+    financial_allowed=bool(allow_financial and settings.financial_workflows_enabled
+                           and settings.mock_banking_enabled and FINANCIAL_PERMISSION.issubset(context.permissions))
+    if financial_allowed and workflow_names:
+        entries.extend(financial_routing.capabilities())
     approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
     discovery=DiscoverySession(approved,context,run,settings.tool_catalog_mode)
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
     if settings.mock_banking_enabled:
-        system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(bool(allow_financial and settings.financial_workflows_enabled)).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
+        system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
         system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
-    financial_prompt=''
-    if allow_financial and settings.financial_workflows_enabled:
+    financial_prompt=(financial_routing.POLICY if workflow_names else financial_routing.LEGACY_POLICY) if financial_allowed else ''
+    financial_detail=''
+    if financial_allowed:
         from ..workflows.service import PROMPT
-        from ..workflows.domain import PERMISSION
-        if PERMISSION.issubset(context.permissions):
-            financial_prompt=PROMPT
-            system_extra=system_extra.removesuffix(hint)+PROMPT+hint if hint and system_extra.endswith(hint) else system_extra+PROMPT
+        financial_detail='' if workflow_names else PROMPT
+        system_extra=system_extra.removesuffix(hint)+financial_prompt+financial_detail+hint if hint and system_extra.endswith(hint) else system_extra+financial_prompt+financial_detail
     interaction_prompt=''
     if allow_interactions:
         from ..interactions.service import PROMPT
@@ -67,7 +72,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     # memory index must never crowd out the original request or safety policy.
     while True:
         try:
-            messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory,workflow_selection=bool(workflow_names))
+            messages=context_messages(history,run,settings,tools,system_extra=system_extra+directory,workflow_selection=bool(workflow_names),financial_preparation=financial_allowed)
             break
         except ProviderError as exc:
             if str(exc)!='CONTEXT_BUDGET': raise
@@ -75,8 +80,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 system_extra=system_extra.removesuffix(hint)
             elif interaction_prompt and interaction_prompt in system_extra:
                 system_extra=system_extra.replace(interaction_prompt,'',1)
-            elif financial_prompt and financial_prompt in system_extra:
-                system_extra=system_extra.replace(financial_prompt,'',1)
+            elif financial_detail and financial_detail in system_extra:
+                system_extra=system_extra.replace(financial_detail,'',1)
             else: raise
     original_system=messages[0]['content'].removesuffix(directory) if directory else messages[0]['content']
     trace=ExecutionTrace(record)
@@ -87,6 +92,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     tool_repair_used=False; pending_repair=None; pending_feedback=''; schema_recovery=False
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
+    response_replan_used=False; response_replan=False
     history_available=sum(m.message_id!=run.message_id for m in history)
     for iteration in range(1,max_iterations+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
@@ -130,9 +136,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 elif interaction_prompt and interaction_prompt in original_system:
                     original_system=original_system.replace(interaction_prompt,'',1)
                     system_extra=system_extra.replace(interaction_prompt,'',1)
-                elif financial_prompt and financial_prompt in original_system:
-                    original_system=original_system.replace(financial_prompt,'',1)
-                    system_extra=system_extra.replace(financial_prompt,'',1)
+                elif financial_detail and financial_detail in original_system:
+                    original_system=original_system.replace(financial_detail,'',1)
+                    system_extra=system_extra.replace(financial_detail,'',1)
                 elif adaptive_workflow:
                     # Dormant terminal wrappers are optional in a complex turn.
                     # Retain all explicitly discovered capabilities and tools used
@@ -154,11 +160,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 optional_history=current_index-1
         inference=f'inference-{iteration}'
         repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':1, 'repair_of':pending_repair} if pending_repair else {}
+        if response_replan:
+            repair_metadata={'phase':'WORKFLOW_RESPONSE_RECOVERY','repair_attempt':1}
         if schema_recovery:
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m16-v4-installments-context' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m16-v5-financial-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -179,7 +187,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             method=provider.repair_tools if pending_repair else provider.infer
             reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
             messages[0]['content']=original_system+discovery.directory(compact=workflow_selection or compact_continuation)
-            pending_repair=None; pending_feedback=''; schema_recovery=False
+            pending_repair=None; pending_feedback=''; schema_recovery=False; response_replan=False
         except (Exception,asyncio.CancelledError) as exc:
             cancelled=isinstance(exc,asyncio.CancelledError)
             error_code=('INFERENCE_CANCELLED' if cancelled else 'INFERENCE_OR_RUN_TIMEOUT' if isinstance(exc,TimeoutError) else
@@ -196,7 +204,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             try:
                 from ..interactions.service import proposal, NOTICE, historical_text
                 from ..workflows.service import parse_proposal, NOTICE as FINANCIAL_NOTICE
-                financial=parse_proposal(reply.content,allowed=bool(financial_prompt and financial_prompt in original_system),context=context,run=run,observations=executor.observations)
+                financial=parse_proposal(reply.content,allowed=financial_allowed,context=context,run=run,observations=executor.observations)
                 interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run) if financial is None else None
                 if financial is not None:
                     from ..responses.binding import RenderedResponse
@@ -214,9 +222,23 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=error,diagnostics=diagnostics(reply.content,error))})
                 retry=can_repair(provider,settings,executor.observations,iteration,run,error)
+                # A read-only binding repair cannot produce a financial proposal.
+                # Give one bounded tool-enabled recovery opportunity when a
+                # workflow continuation has produced an invalid answer. Do not
+                # classify user text or automatically prepare a financial action.
+                replan=(retry and financial_allowed and bool(workflow_names) and not response_replan_used
+                        and not workflow_selection and iteration<max_iterations)
                 rejected_id=f'response-attempt-{iteration}' if retry else 'response'
                 await trace.emit('RESPONSE_REJECTED',{'node_id':rejected_id,'node_type':'RESPONSE','name':rejected_id,
                     'parents':[inference],'status':'FAILED','error_code':error,'repair_scheduled':retry})
+                if replan:
+                    response_replan_used=True; response_replan=True
+                    pending_feedback=('\nThe previous final response was invalid. Re-evaluate the original goal. '
+                        'Financial preparation is available, not execution: if the user explicitly requested a transaction, '
+                        'use the appropriate prepare workflow, preserving all constraints. If only reading or analysis '
+                        'was requested, use existing evidence and produce a valid bound response. Do not repeat satisfied reads.')
+                    dependencies=[inference]; data_parents=[]
+                    continue
                 if retry:
                     messages[0]['content']=original_system
                     return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
@@ -260,7 +282,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     if str(exc) != 'REPEATED_TOOL_CALL': raise
                     repeated.append(name)
                     continue
-                if name in workflow_names and item.normalized['completion']=='final' and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
+                if (name in workflow_names and item.normalized['completion']=='final' or capability.source==financial_routing.SOURCE) and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
                     raise ProviderError('INVALID_TOOL_CALL')
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
                 fingerprints.add(item.fingerprint)
@@ -344,6 +366,16 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         reused=sum(obs.observation_id in prior_ids for obs,_ in results)
         reuse_count+=reused; previous_batch_reused=bool(reused)
         discovery.accept(results)
+        if len(validated)==1 and validated[0].capability.source==financial_routing.SOURCE:
+            if not financial_allowed: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+            rendered=financial_routing.render(validated[0],results[0][0],context,run)
+            await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
+                'parents':[inference,*rendered.observation_nodes],'data_parents':list(rendered.observation_nodes),
+                'status':'PENDING','stop_reason':'FINANCIAL_PREPARATION','workflow_name':rendered.terminal_workflow,
+                'workflow_outcome':'WAITING_USER','response_mode':rendered.mode,'component_count':len(rendered.blocks),
+                'component_version':1,'tool_proposals_consumed':count,'reuse_count':reuse_count,
+                'agent_elapsed_ms':int((monotonic()-run_started)*1000)})
+            return rendered if return_rendered else rendered.content
         if len(validated)==1 and validated[0].capability.name in workflow_names and validated[0].normalized['completion']=='final':
             from ..workflows.informational import render_terminal
             observation,_=results[0]
@@ -368,9 +400,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # Explicit continuation/discovery or a failed terminal presentation
         # is the only handoff to iterative reasoning. Valid terminal calls return above.
         if workflow_selection:
-            original_system=original_system.replace(SYSTEM_WORKFLOW,SYSTEM_BANKING.replace(
+            original_system=original_system.replace(SYSTEM_WORKFLOW,banking_system(financial_allowed).replace(
                 'Use list_accounts for account summary; cards are not extra assets. query_banking for filters/sort/relations; discover fields if needed.',
                 'Prefer terminal workflows when sufficient. Cards are not extra assets. Discover fields or primitive tools only when needed.'),1)
+            if financial_allowed:
+                financial_detail=financial_routing.LEGACY_DETAIL
+                original_system=original_system.removesuffix(hint)+financial_detail+hint if hint and original_system.endswith(hint) else original_system+financial_detail
+                system_extra=system_extra.removesuffix(hint)+financial_detail+hint if hint and system_extra.endswith(hint) else system_extra+financial_detail
         workflow_selection=False
         # Keep native tool results in the exact original call order, even when
         # their completion order differs. No partial tool role groups.

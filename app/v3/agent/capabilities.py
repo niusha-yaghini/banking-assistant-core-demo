@@ -35,7 +35,7 @@ class Capability:
 
     resolved_arguments: type[Contract] | None = None
     reference_adapter: Callable | None = None
-    node_type: Literal['DATA_QUERY','COMPUTATION'] = 'DATA_QUERY'
+    node_type: Literal['DATA_QUERY','COMPUTATION','WORKFLOW'] = 'DATA_QUERY'
     fingerprint_adapter: Callable[[dict], dict] | None = None
     eager_schema: bool = False  # registry-owned initial hybrid profile metadata
 

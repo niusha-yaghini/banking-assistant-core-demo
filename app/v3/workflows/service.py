@@ -223,6 +223,9 @@ class FinancialWorkflowService:
         bank=await load_bank(conn,context,lock=True)
         if isinstance(plan,TransferRequest):
             plan=resolve_transfer(plan,bank,context.customer_id)
+        from .routing import InstallmentRequest, resolve_installment
+        if isinstance(plan,InstallmentRequest):
+            plan=resolve_installment(plan,bank,context.customer_id)
         if isinstance(plan,DraftRevision):
             from psycopg.types.json import Jsonb
             proposal=plan; row=await self._operation(conn,context,proposal.operation_id)
@@ -405,13 +408,16 @@ def terminal_summary(row):
 
 
 
+def alias_key(value):
+    import unicodedata
+    return ' '.join(unicodedata.normalize('NFKC',value).translate(str.maketrans('يك','یک')).replace('\u200c',' ').split())
+
+
 def resolve_transfer(request,bank,customer_id):
     """Resolve exact normalized aliases under the same bank lock as preview.
     Ambiguous or unknown labels remain unselected; no invented IDs or fuzzy guess.
     """
-    import unicodedata
-    def key(value):
-        return ' '.join(unicodedata.normalize('NFKC',value).translate(str.maketrans('يك','یک')).replace('\u200c',' ').split())
+    key=alias_key
     rows=directory(bank['data'],bank['workflow_data'],customer_id)
     sources=[r['account_id'] for r in rows['accounts'] if request.source_alias and key(r['alias'])==key(request.source_alias)]
     targets=[('destination_account_id',r['account_id']) for r in rows['accounts'] if request.target_alias and key(r['alias'])==key(request.target_alias)]
