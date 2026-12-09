@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from typing import Literal
 from pydantic import create_model
-from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, field_label
+from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, field_label, CATALOG
 from ..responses.binding import (BoundResponse, CollectionPart, ReferencePart,
     RowSelection, TextPart, row_fields, render_response, validated_observation)
 from ..contracts import ValueReference
@@ -10,13 +10,21 @@ from ..intelligence.provider import ProviderError
 
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
-PROMPT = ('\nPrefer terminal workflows for complete read-only goals: query_and_present for lists, filters, sorting; '
-    'aggregate_and_present for all-match calculations. Call exactly ONE terminal workflow only if it covers '
-    'the entire goal (completion=final). It renders and ends the run. Set completion=continue for intermediate reads, '
-    'including independent parallel reads, then use evidence in the agent. Choose visible fields in requested order; for bar/line '
-    'select a label then a numeric field. For compound goals, dependencies or ambiguity use continuation or primitive tools '
-    'and agent reasoning. Never use terminal reads for financial actions or task changes. '
-    'Use only currently advertised schemas; a discovered primitive can replace its workflow. Do not repeat satisfied queries.')
+PROMPT = ('\nWORKFLOW-FIRST ROUTING: Decide whether a registered backend workflow completes the entire request. '
+    'For listing, existence checks, filtering, sorting or a chart, call query_and_present once with completion=final. '
+    'For sums/counts/averages/min/max use aggregate_and_present with completion=final. '
+    'The backend executes the API, validates evidence, renders the answer and ends the run; do not generate a second answer. '
+    'Use completion=continue or discover_capabilities ONLY if a concrete unmet goal requires further reasoning or tools. '
+    'For independent social requests answer directly; for ambiguity ask a clarification. '
+    'Never use terminal reads for financial actions or task changes. Use visible fields in requested order; for charts use label then numeric field. '
+    'Do not invent fields or repeat satisfied queries.')
+
+# Compact, backend-derived field map avoids discovery for common read requests.
+# Full relation/enum metadata remains available through the existing catalog.
+def field_hint():
+    return ' Entity fields (exact names; amounts use named unit): ' + '; '.join(
+        name + ':' + ','.join(field for field, spec in entity.fields.items() if spec.displayable)
+        for name, entity in CATALOG.items()) + '.'
 
 @dataclass(frozen=True)
 class WorkflowSpec:
@@ -57,7 +65,7 @@ def _wrap(cap, spec):
     def execute(context,args):
         model=cap.resolved_arguments or cap.arguments
         return cap.execute(context,model.model_validate(args.model_dump(mode='json',by_alias=True,exclude={'presentation','completion'},exclude_none=True)))
-    return replace(cap,name=spec.name,description=spec.description+' '+cap.description,
+    return replace(cap,name=spec.name,description=spec.description+' '+cap.description+(field_hint() if spec.name=='query_and_present' else ''),
         arguments=arguments,execute=execute,model_schema_adapter=schema,argument_normalizer=normalize,
         resolved_arguments=resolved,reference_adapter=references if resolved else None,
         fingerprint_adapter=fingerprint,eager_schema=spec.eager)
@@ -65,9 +73,11 @@ def _wrap(cap, spec):
 
 def registry_entries(available):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
-    primitives={spec.primitive for spec in SPECS if spec.name in workflows}
-    return [replace(cap,eager_schema=False) if cap.name in primitives|{'list_accounts'} else cap
-            for cap in available.values()] + list(workflows.values()), frozenset(workflows)
+    if not workflows:
+        return list(available.values()), frozenset()
+    # First inference offers workflows, not competing primitive tools. Explicit
+    # discovery is the escape hatch for genuinely unsupported/compound goals.
+    return [replace(cap,eager_schema=False) for cap in available.values()] + list(workflows.values()), frozenset(workflows)
 
 
 def _default_fields(data, *, explicit=False, rial=False):

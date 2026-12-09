@@ -101,6 +101,9 @@ class MockProvider:
         names={tool['function']['name'] for tool in tools}
         def call(name,arguments=None):
             return {'function':{'name':name,'arguments':arguments or {}}}
+        # Fixed acceptance scenario, not natural-language intent routing.
+        if 'query_and_present' in names and messages[-1]['role']=='user':
+            return Reply('',(call('query_and_present',{'entity':'accounts','fields':['alias','balance_toman'],'completion':'final'}),))
         required={'list_accounts','list_loans','list_installments'}
         if 'discover_capabilities' in names and 'list_accounts' in names and not required.issubset(names):
             return Reply('',(call('discover_capabilities',{'names':sorted(required-names)}),))

@@ -159,4 +159,10 @@ class V3Settings(BaseModel):
         values = {name: environment[f"NIUSHA_V3_{name.upper()}"]
                   for name in cls.model_fields if name != "enabled"
                   and f"NIUSHA_V3_{name.upper()}" in environment}
+        # Hybrid MOCK runtime is workflow-first by default. Keep the explicit
+        # false switch for deliberate legacy A/B benchmarking, not silent opt-out.
+        if ("workflow_first_enabled" not in values
+                and str(values.get("mock_banking_enabled", "false")).strip().lower() == "true"
+                and values.get("tool_catalog_mode") == "hybrid"):
+            values["workflow_first_enabled"] = True
         return cls.model_validate({"enabled": True, **values})

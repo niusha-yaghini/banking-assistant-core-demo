@@ -203,8 +203,13 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   database/provider/browser limitations, regression blockers and test evidence.
 
 ## M16 workflow-first optimization boundary
-- Opt in with `NIUSHA_V3_WORKFLOW_FIRST_ENABLED=true` and the hybrid catalog.
-  The disabled mode preserves M15 tool exposure and adaptive execution for A/B.
+- Hybrid MOCK banking uses Workflow-First by default. `scripts.run_v3` refuses
+  an explicitly disabled workflow or full catalog on ordinary banking launches;
+  `--legacy-agent` deliberately opts into M15 for A/B. `--check-config` validates
+  effective settings without service connections. Process environment overrides `.env`.
+- First model call offers terminal workflows and explicit discovery, not primitive
+  tools or memory capabilities. Invalid hidden calls get at most one routing retry
+  without schema expansion. Explicit discovery/continuation enables agent reasoning.
 - The authorized primitive registry supplies generic informational workflows;
   no keyword/intent routing, arbitrary plans, new data sources, or financial
   execution authority. Model chooses parameters and completion mode; `final`

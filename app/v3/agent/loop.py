@@ -1,6 +1,7 @@
 """Bounded model-driven loop using an independent capability registry and DAG."""
 import asyncio
 import json
+from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
 from ..intelligence.provider import ProviderError
@@ -33,6 +34,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     if settings.workflow_first_enabled:
         from ..workflows.informational import registry_entries, SPECS, PROMPT as WORKFLOW_PROMPT
         entries,workflow_names=registry_entries(authorized)
+        if workflow_names:
+            extra=[replace(cap,eager_schema=False) for cap in extra]
     else:
         entries=list(authorized.values())
     approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
@@ -82,6 +85,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     max_iterations=min(settings.max_iterations,run.budget.max_iterations)
     tool_repair_used=False; pending_repair=None; pending_feedback=''; schema_recovery=False
     reuse_count=0; previous_batch_reused=False
+    workflow_selection=bool(workflow_names); routing_retry_used=False
     history_available=sum(m.message_id!=run.message_id for m in history)
     for iteration in range(1,max_iterations+1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
@@ -125,10 +129,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         inference=f'inference-{iteration}'
         repair_metadata={'phase':'TOOL_CALL_REPAIR','repair_attempt':1, 'repair_of':pending_repair} if pending_repair else {}
         if schema_recovery:
-            repair_metadata={'phase':'SCHEMA_DISCOVERY_RECOVERY'}
+            repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m16-v1-workflow-first' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m16-v2-workflow-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -283,9 +287,16 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # been exposed. All calls above were validated; no sibling is dispatched.
         hidden=sorted({v.capability.name for v in validated if v.capability.name not in exposed})
         if settings.tool_catalog_mode=='hybrid' and hidden:
-            allowed=(DISCOVERY_NAME not in hidden and not (set(hidden)&set(omit)) and iteration<max_iterations
-                     and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls)
-                     and discovery.expand_once(hidden))
+            within_budget=(DISCOVERY_NAME not in hidden and not (set(hidden)&set(omit)) and iteration<max_iterations
+                           and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls))
+            if workflow_selection:
+                # A hallucinated low-level call is not a request for agent mode.
+                # Retry the routing decision at most once without exposing or
+                # executing any hidden primitive. Explicit discovery is required.
+                allowed=within_budget and not routing_retry_used
+                routing_retry_used=True
+            else:
+                allowed=within_budget and discovery.expand_once(hidden)
             for name in hidden:
                 await trace.emit('TOOL_REJECTED',{'node_id':uuid4().hex,'node_type':catalog[name].node_type,
                     'parents':[inference],'name':name,'status':'FAILED','error_code':'TOOL_SCHEMA_REQUIRED','repair_scheduled':allowed})
@@ -294,7 +305,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             if not allowed:
                 raise ProviderError('INVALID_TOOL_CALL')
             count+=len(reply.calls)
-            pending_feedback='\nPreviously proposed calls were not executed. Newly exposed schemas are available; replan and call only needed tools.'
+            pending_feedback=('\nRouting decision rejected: hidden tools were NOT executed or exposed. Choose an advertised terminal workflow for the complete goal, or explicitly discover missing capabilities for a complex goal.' if workflow_selection else '\nPreviously proposed calls were not executed. Newly exposed schemas are available; replan and call only needed tools.')
             schema_recovery=True; dependencies=[inference]; data_parents=[]
             continue
         if settings.capture:
@@ -328,6 +339,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     'agent_elapsed_ms':int((monotonic()-run_started)*1000)})
                 if memory is not None: memory.accept(rendered,executor.observations)
                 return rendered if return_rendered else rendered.content
+        # Explicit continuation/discovery or a failed terminal presentation
+        # is the only handoff to iterative reasoning. Valid terminal calls return above.
+        workflow_selection=False
         # Keep native tool results in the exact original call order, even when
         # their completion order differs. No partial tool role groups.
         for item,(observation,_) in zip(validated,results):

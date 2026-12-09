@@ -121,3 +121,10 @@ remain open.
 
 Suggested commit:
 `feat(v3): introduce workflow-first execution and deterministic finalization`
+
+
+## M16 routing and activation follow-up
+
+See `m16-strict-routing-fix.md` for the updated default, first-stage exposure,
+launcher preflight and acceptance criteria. The initial opt-in policy and
+initial exposure described above are superseded by this follow-up.
