@@ -57,7 +57,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
     if 'installment_affordability' in discovery.selected: system_extra+=' For ability to pay a first unpaid installment use installment_affordability, not payment preparation.'
-    if 'compare_spending' in discovery.selected: system_extra+=' For monthly expenses/trends use compare_spending, not RATIO or per-category totals.'
+    if 'compare_spending' in discovery.selected: system_extra+=' For expense/inflow totals or trends use compare_spending (DEBIT/CREDIT); omit scope unless explicit. Backend asks account.'
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
@@ -214,7 +214,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v8-analytical' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v9-account-scope' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -463,11 +463,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             else:
                 await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response',
                     'parents':[inference,*rendered.observation_nodes], 'data_parents':list(rendered.observation_nodes),
-                    'status':'PENDING','stop_reason':'WORKFLOW_FINAL_RESPONSE','workflow_name':rendered.terminal_workflow,
+                    'status':'PENDING','stop_reason':'PENDING_INTERACTION' if rendered.interaction_refs else 'WORKFLOW_FINAL_RESPONSE','workflow_name':rendered.terminal_workflow,
                     'response_mode':rendered.mode,'binding_count':rendered.binding_count,'component_count':len(rendered.blocks),
                     'component_version':1,'tool_proposals_consumed':count,'reuse_count':reuse_count,
                     'agent_elapsed_ms':int((monotonic()-run_started)*1000)})
-                if memory is not None: memory.accept(rendered,executor.observations)
+                if memory is not None: memory.accept(rendered,executor.observations,commit_proposals=not rendered.interaction_refs)
                 return rendered if return_rendered else rendered.content
         # Explicit continuation/discovery or a failed terminal presentation
         # is the only handoff to iterative reasoning. Valid terminal calls return above.

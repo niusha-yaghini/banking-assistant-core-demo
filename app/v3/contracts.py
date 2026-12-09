@@ -603,6 +603,7 @@ class InteractionBlock(Contract):
     continuation: Literal["collect", "agent"]
     expires_at: AwareDatetime
     draft_values: Annotated[JsonObject, Field(max_length=6)] = Field(default_factory=dict)
+    analysis_request: JsonObject | None = None
 
     @model_validator(mode="after")
     def validate_block(self):
@@ -612,6 +613,13 @@ class InteractionBlock(Contract):
         ids = [self.interaction_id, *(o.option_id for o in self.options), *(f.field_id for f in self.fields)]
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate interaction IDs")
+        if self.analysis_request is not None:
+            from .workflows.analytical import SpendingArguments, ALL_ACCOUNTS
+            request=SpendingArguments.model_validate(self.analysis_request)
+            if (self.continuation!='collect' or self.kind!='action_buttons' or self.revision!=0
+                    or request.account_alias is not None or request.all_accounts
+                    or self.options[-1].label!=ALL_ACCOUNTS or self.draft_values):
+                raise ValueError('Invalid analytical interaction')
         if self.draft_values:
             from .interactions.values import validate_field_value
             fields = {f.field_id:f for f in self.fields}

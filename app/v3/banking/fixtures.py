@@ -21,7 +21,7 @@ def authorize(context):
 
 def make_snapshot(context, as_of, *, version=1):
     authorize(context)
-    if version not in (1,2): raise ValueError("Unknown fixture version")
+    if version not in (1,2,3): raise ValueError("Unknown fixture version")
     prefix=sha256(('m04:'+context.customer_id).encode()).hexdigest()[:16]
     def ref(kind,suffix): return f'{kind}-{prefix}-{suffix}'
     accounts=[{'account_id':ref('acct',suffix),'alias':alias,'balance_rial':balance,
@@ -56,6 +56,16 @@ def make_snapshot(context, as_of, *, version=1):
                 installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+f'v2{i}'),
                     'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
                     'status':'PAID' if i<3 else 'OVERDUE' if due<as_of else 'UNPAID'})
+            assert sum(r['amount_rial'] for r in installments if r['loan_id']==loan['loan_id'] and r['status']!='PAID')==loan['remaining_debt_rial']
+    if version==3:
+        installments=[]
+        schedules=[(30,30,100,200,300,600),(70,70,200,800,1500,2000)]
+        for loan,amounts in zip(loans,schedules):
+            for i,millions in enumerate(amounts):
+                amount=millions*1_000_000; due=as_of+timedelta(days=(i-3)*30)
+                installments.append({'installment_id':ref('inst',('m' if loan is loans[0] else 'h')+f'v3{i}'),
+                    'loan_id':loan['loan_id'],'amount_rial':amount,'amount_toman':amount//10,'due_date':due.isoformat(),
+                    'status':'PAID' if i<2 else 'OVERDUE' if due<as_of else 'UNPAID'})
             assert sum(r['amount_rial'] for r in installments if r['loan_id']==loan['loan_id'] and r['status']!='PAID')==loan['remaining_debt_rial']
     data={'customer':[{'name':'مشتری نمونه یک','synthetic':True}],'accounts':accounts,'cards':cards,
           'transactions':transactions,'loans':loans,'installments':installments}

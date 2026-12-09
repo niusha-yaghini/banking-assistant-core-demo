@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def now():
@@ -330,8 +330,17 @@ class PostgresRepository:
             continuation=resolve(block,body,source.original_request,stamp)
             if continuation.next_block and continuation.next_block.expires_at<=stamp+timedelta(microseconds=1):
                 raise VersionConflict('STALE_INTERACTION')
+            analytical_response=None
+            if block.analysis_request is not None and body.action=='submit':
+                from ..banking.postgres import load_bank
+                from ..workflows.analytical import account_choice
+                if not self.settings.mock_banking_enabled or not self.settings.workflow_first_enabled:
+                    raise AccessDenied('ACCESS_DENIED')
+                bank=await load_bank(conn,context)
+                analytical_response=account_choice(block,body,bank['data'],bank.get('workflow_data',{}),context,self.settings.transaction_window_months)
             deterministic=continuation.owner==ExecutionOwner.BACKEND
             reason='INTERACTION_REVISED' if continuation.next_block else 'INTERACTION_CANCELLED' if body.action=='cancel' else 'INTERACTION_COLLECTED'
+            if analytical_response is not None: reason='WORKFLOW_FINAL_RESPONSE'
             run=Run(**scope.model_dump(),run_id=new_id(),message_id=new_id(),original_request=continuation.request,
                 created_at=stamp,execution_owner=continuation.owner,interaction_ref=interaction_id,
                 checkpoint_ref=continuation.next_block.interaction_id if continuation.next_block else None,
@@ -349,7 +358,7 @@ class PostgresRepository:
                 'active_run_ref':None if deterministic else run.run_id,
                 'execution_owner':None if deterministic else ExecutionOwner.AGENT})
             payload={'interaction_id':interaction_id,'source_run_id':source.run_id,'revision':block.revision,
-                'action':body.action,'handler':block.continuation if body.action=='submit' else body.action,
+                'action':body.action,'handler':'compare_spending' if analytical_response is not None else block.continuation if body.action=='submit' else body.action,
                 'owner':continuation.owner.value,'client_event_id':body.client_event_id,'event_fingerprint':digest}
             if continuation.next_block:
                 payload.update(reissued_interaction_id=continuation.next_block.interaction_id,reissued_revision=continuation.next_block.revision)
@@ -359,13 +368,13 @@ class PostgresRepository:
                 type='INTERACTION_ACCEPTED',run_id=run.run_id,timestamp=stamp,payload=payload)
             await self._write_state(conn,current,state,event,message_added=True)
             if deterministic:
-                # No provider, task scheduler, or banking access on this path.
+                # No provider or task scheduler. Analytical choice uses a scoped read above.
                 stamp=stamp+timedelta(microseconds=1)
-                blocks=(TextBlock(content=continuation.acknowledgement),)
+                blocks=analytical_response.blocks if analytical_response is not None else (TextBlock(content=continuation.acknowledgement),)
                 if continuation.next_block: blocks=(*blocks,continuation.next_block)
                 snapshot=Response(**scope.model_dump(),response_id=new_id(),run_id=run.run_id,origin='BACKEND',
                     created_at=stamp,blocks=blocks,interaction_refs=(continuation.next_block.interaction_id,) if continuation.next_block else ())
-                assistant_content=continuation.acknowledgement+('\n'+historical_text(continuation.next_block) if continuation.next_block else '')
+                assistant_content=analytical_response.content if analytical_response is not None else continuation.acknowledgement+('\n'+historical_text(continuation.next_block) if continuation.next_block else '')
                 await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id)
                     VALUES (%s,%s,%s,'assistant',%s,%s,%s,%s)""",(*args,new_id(),assistant_content,stamp,run.run_id,snapshot.response_id))
                 # Separate graph and terminal events keep response data out of graph details.

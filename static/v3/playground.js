@@ -48,7 +48,7 @@ function setControls() {
     if(!expired&&pendingInteractions.has(fieldset.dataset.interactionId))nextExpiry=Math.min(nextExpiry,expiry);
     fieldset.disabled=!interactionReady||!active||busy||runPending||!pendingInteractions.has(fieldset.dataset.interactionId)||expired;
     const status=fieldset.parentElement.querySelector('.interaction-status');
-    if(status)status.textContent=expired?'زمان این تعامل گذشته است.':!pendingInteractions.has(fieldset.dataset.interactionId)?'این تعامل دیگر فعال نیست.':'فقط ورودی آزمایشی؛ بدون اجرای مالی.';
+    if(status)status.textContent=expired?'زمان این تعامل گذشته است.':!pendingInteractions.has(fieldset.dataset.interactionId)?'این تعامل دیگر فعال نیست.':fieldset.dataset.analysisChoice==='true'?'':'فقط ورودی آزمایشی؛ بدون اجرای مالی.';
   }
   if(Number.isFinite(nextExpiry))interactionExpiryTimer=setTimeout(setControls,Math.min(2147483647,Math.max(50,nextExpiry-Date.now()+20)));
   if(!financialReady)financialPanel.hidden=true;
@@ -197,9 +197,9 @@ function renderInteraction(b, response){
   if(!draftValues||typeof draftValues!=='object'||Array.isArray(draftValues)||Object.keys(draftValues).some(k=>!b.fields.some(f=>f.field_id===k)))throw new Error('Invalid draft');
   const ids=new Set([b.interaction_id]);
   const validateId=id=>{if(!identifier(id)||ids.has(id))throw new Error('Duplicate interaction ID');ids.add(id);};
-  const wrap=document.createElement('section');wrap.className='response-interaction';
+  const wrap=document.createElement('section');wrap.className='response-interaction'+(b.analysis_request?' analytical-account-choice':'');
   const form=document.createElement('form'),fieldset=document.createElement('fieldset'),legend=document.createElement('legend');
-  legend.textContent=b.prompt;fieldset.className='interaction-fields';fieldset.dataset.interactionId=b.interaction_id;fieldset.dataset.expiresAt=b.expires_at;
+  legend.textContent=b.prompt;fieldset.className='interaction-fields';fieldset.dataset.interactionId=b.interaction_id;fieldset.dataset.expiresAt=b.expires_at;fieldset.dataset.analysisChoice=b.analysis_request?'true':'false';
   fieldset.disabled=true;fieldset.append(legend);form.append(fieldset);
   const status=document.createElement('small');status.className='interaction-status';status.textContent='در انتظار بررسی وضعیت تعامل…';
   const error=document.createElement('div');error.className='interaction-error';error.setAttribute('role','status');
@@ -260,7 +260,7 @@ function renderInteraction(b, response){
     const send=document.createElement('button');send.type='submit';send.textContent=b.continuation==='agent'?'ثبت و ادامه':'ثبت ورودی';actionRow.append(send);
   }
   if(!selection&&b.revision<24){const save=document.createElement('button');save.type='button';save.textContent='ذخیره پیش‌نویس';save.addEventListener('click',()=>gather('revise'));actionRow.append(save);}
-  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='لغو';cancel.addEventListener('click',()=>void submit('cancel'));actionRow.append(cancel);fieldset.append(actionRow);
+  if(!b.analysis_request){const cancel=document.createElement('button');cancel.type='button';cancel.textContent='لغو';cancel.addEventListener('click',()=>void submit('cancel'));actionRow.append(cancel);fieldset.append(actionRow);}
   form.addEventListener('submit',event=>{event.preventDefault();gather('submit');});
   wrap.append(form,status,error);return wrap;
 }

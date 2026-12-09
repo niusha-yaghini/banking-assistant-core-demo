@@ -24,8 +24,8 @@ def test_affordability_one_inference_read_only():
 
 @pytest.mark.parametrize('args',[{'months':[{'month':8},{'month':9}]},{'last_n':3}])
 def test_month_comparison_chart_table_one_inference(args):
-    p=Scenario(call('compare_spending',args))
-    result,events=asyncio.run(run(p,request='خرج و مخارجم رو در ماه های اخیر مقایسه کن'))
+    p=Scenario(call('compare_spending',{**args,'all_accounts':True}))
+    result,events=asyncio.run(run(p,request='خرج و مخارج همه حسابام رو در ماه های اخیر مقایسه کن'))
     assert len(p.requests)==1 and result.terminal_workflow=='compare_spending'
     assert 'compare_spending' in names(p.requests[0][1])
     tables=[b for b in result.blocks if b.type=='table']; charts=[b for b in result.blocks if b.type=='chart']

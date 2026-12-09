@@ -10,8 +10,9 @@ from .contracts import validate_result
 
 
 async def current_fixture_version(conn):
-    row=await (await conn.execute('SELECT 1 AS present FROM niusha_v3.schema_migrations WHERE version=7')).fetchone()
-    return 2 if row else 1
+    row=await (await conn.execute('SELECT max(version) AS version FROM niusha_v3.schema_migrations')).fetchone()
+    version=row['version'] if row else None
+    return 3 if version and version>=8 else 2 if version and version>=7 else 1
 
 
 async def load_bank(conn,context,*,lock=False):
@@ -31,7 +32,7 @@ async def load_bank(conn,context,*,lock=False):
         row=await (await conn.execute(query,(context.customer_id,))).fetchone()
     authorize(context)
     try:
-        if not row or row['fixture_version'] not in (1,2): raise ValueError('Invalid fixture')
+        if not row or row['fixture_version'] not in (1,2,3): raise ValueError('Invalid fixture')
         seed=make_snapshot(context,row['as_of'],version=row['fixture_version'])
         if row.get('bank_revision',0)==0:
             if row['data']!=seed or row.get('workflow_data',{}): raise ValueError('Invalid seed')

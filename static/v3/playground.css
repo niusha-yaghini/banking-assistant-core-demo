@@ -274,3 +274,10 @@ footer { padding-block: 6px 10px; }
 .financial-edit-action,.financial-edit-back{background:transparent!important;color:var(--accent);border:1px solid #d4e4e2!important;border-radius:20px!important;padding:5px 12px!important;font-size:.82rem!important;min-height:32px;}
 .financial-edit-action:not(:disabled):hover,.financial-edit-back:not(:disabled):hover{background:#e8f4f3!important;border-color:var(--accent)!important;}
 .financial-edit-question .financial-edit-back{align-self:center;}
+
+/* Analytical account choices: compact conversational action buttons. */
+.analytical-account-choice{border:0;padding:0;margin:.45rem 0}
+.analytical-account-choice .interaction-fields{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}
+.analytical-account-choice .interaction-fields legend{font-weight:500;padding-bottom:.65rem}
+.analytical-account-choice .interaction-fields button{border-radius:10px}
+.analytical-account-choice .interaction-status:empty{display:none}
