@@ -40,7 +40,7 @@ async def inspect_snapshot(bank, context):
         items.append({'recipient': names[destination['recipient_id']],
                       'alias': destination['alias'], 'kind': destination['kind'],
                       'masked_reference': masked})
-    return {'source': 'mock-banking-v1', 'synthetic': True, 'entities': snapshot,
+    return {'source': snapshot['customer']['source'], 'synthetic': True, 'entities': {k:v for k,v in snapshot.items() if k not in metadata.get('unavailable',[])}, 'unavailable_entities':sorted(set(metadata.get('unavailable',[]))), 'loan_summaries':metadata.get('loan_summaries',[]),
             'saved_destinations': {'as_of': day.isoformat(), 'count': len(items), 'items': items}}
 
 def install_banking_routes(router: APIRouter, runtime, service, principal, safe):
@@ -64,6 +64,8 @@ def install_banking_routes(router: APIRouter, runtime, service, principal, safe)
         context,bank=await bound(request,response,conversation_id)
         if set(request.query_params)!={'alias'} or len(request.query_params.getlist('alias'))!=1:
             raise HTTPException(422,'Invalid mock query',headers=NO_STORE)
+        if runtime.settings.banking_provider=='omidbank':
+            raise HTTPException(503,'Card details unavailable',headers=NO_STORE)
         from ..banking.mock_card_details import card_details as read_details
         response.headers.update(NO_STORE)
         return await safe(read_details(bank,context,alias))

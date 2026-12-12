@@ -18,6 +18,9 @@ def local_transactions(repository):
 
 
 def build_banking_provider(repository):
+    if repository.settings.banking_provider == "omidbank":
+        from .omidbank.reader import OmidBankReader
+        return BankingProvider(OmidBankReader(repository.settings))
     transactions = local_transactions(repository)
     from .postgres import PostgresBankingReader
     return BankingProvider(PostgresBankingReader(repository), transactions)

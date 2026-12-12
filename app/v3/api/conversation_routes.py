@@ -12,6 +12,9 @@ NO_STORE={'Cache-Control':'no-store'}
 class EmptyBody(BaseModel):
     model_config=ConfigDict(extra='forbid')
 
+class SwitchBody(EmptyBody):
+    username: str = Field(min_length=1,max_length=100)
+
 class RenameBody(EmptyBody):
     title: Annotated[str, Field(strict=True,min_length=1,max_length=160)]
     expected_version: Annotated[int, Field(strict=True,ge=0)]
@@ -77,11 +80,28 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         guard(request,response)
         existing=await safe(service.identify(request.cookies.get(COOKIE)))
         if existing is None:
-            token=await safe(service.issue())
+            token=await safe(service.issue_bank() if runtime.settings.banking_provider=="omidbank" else service.issue())
             # HTTP is allowed for synthetic LAN development only. No real data.
             response.set_cookie(COOKIE,token,max_age=runtime.settings.demo_identity_days*86400,
                                 httponly=True,samesite='strict',secure=request.url.scheme=='https',path='/api/v3')
         return {'mode':'MOCK_BROWSER','ready':True,'new_identity':existing is None}
+
+    @router.get('/demo-users')
+    async def demo_users(request:Request,response:Response):
+        session=await principal(request,response)
+        if runtime.settings.banking_provider!='omidbank': return {'users':[], 'active':None}
+        from ..banking.omidbank.identity import identities,owner
+        users=identities(runtime.settings)
+        return {'users':[{'username':k,'display_name':v['display_name']} for k,v in users.items()],
+                'active':next(k for k,v in users.items() if owner(v)==session.customer_id)}
+
+    @router.post('/demo-users/switch')
+    async def switch_user(request:Request,response:Response,body:SwitchBody):
+        await principal(request,response)
+        if runtime.settings.banking_provider!='omidbank': raise HTTPException(404,'Not Found')
+        token=await safe(service.issue_bank(body.username,request.cookies.get(COOKIE)))
+        response.set_cookie(COOKIE,token,max_age=runtime.settings.demo_identity_days*86400,httponly=True,samesite='strict',secure=request.url.scheme=='https',path='/api/v3')
+        return {'ready':True}
 
     @router.post('/conversations',response_model=Conversation,status_code=201)
     async def create(request:Request,response:Response,body:EmptyBody):

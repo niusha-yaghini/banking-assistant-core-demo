@@ -67,7 +67,7 @@ def scalar_ref(ref,observations,context,run,parents):
             elif len(p)==2 and p[0]=='allocation' and p[1] in ('target_rial','total_allocated_rial','total_fee_rial','shortfall_rial'):
                 value=data['allocation'][p[1]]; unit='IRR'
             else: raise ValueError()
-        elif obs.source in ('mock-banking-v1',QUERY_SOURCE):
+        elif obs.source in ('mock-banking-v1','omidbank-simulator-v1',QUERY_SOURCE):
             data=validate_query_result(raw) if obs.source==QUERY_SOURCE else validate_legacy(raw['entity'],raw)
             evidence=evidence_for(data)
             if len(p)==1 and p[0]=='count': value=data['count']; unit='COUNT'

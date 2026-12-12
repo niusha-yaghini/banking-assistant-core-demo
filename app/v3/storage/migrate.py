@@ -17,7 +17,7 @@ async def migrate(settings):
         versions=[r['version'] for r in rows]
         if versions!=list(range(1,len(versions)+1)) or len(versions)>SCHEMA_VERSION:
             raise StorageUnavailable("UNSUPPORTED_SCHEMA_VERSION")
-        scripts={1:'0001_initial.sql',2:'0002_mock_bank_snapshots.sql',3:'0003_mock_financial_workflows.sql',4:'0004_batch_outcomes.sql',5:'0005_mock_otp.sql',6:'0006_workflow_sequence.sql',7:'0007_expanded_mock_seed.sql',8:'0008_twelve_installments.sql',9:'0009_varied_installments.sql',10:'0010_rich_transactions.sql'}
+        scripts={1:'0001_initial.sql',2:'0002_mock_bank_snapshots.sql',3:'0003_mock_financial_workflows.sql',4:'0004_batch_outcomes.sql',5:'0005_mock_otp.sql',6:'0006_workflow_sequence.sql',7:'0007_expanded_mock_seed.sql',8:'0008_twelve_installments.sql',9:'0009_varied_installments.sql',10:'0010_rich_transactions.sql',11:'0011_bank_demo_sessions.sql'}
         for version in range(len(versions)+1,SCHEMA_VERSION+1):
             sql=Path(__file__).with_name('migrations').joinpath(scripts[version]).read_text(encoding='utf-8')
             # Trusted bundled DDL scripts contain no embedded semicolons.

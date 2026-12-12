@@ -30,7 +30,7 @@ def model_data(data,settings):
             visible['entities']=[{k:v for k,v in row.items() if k not in
                 ('source_run_id','source_message_id','observation_id')} for row in visible['entities']]
         return visible
-    if source=='mock-banking-v1' and settings.tool_catalog_mode=='hybrid':
+    if source in ('mock-banking-v1','omidbank-simulator-v1') and settings.tool_catalog_mode=='hybrid':
         preview=data['items'][:settings.query_inline_rows]
         return {**data,'items':preview,'inline_count':len(preview),'page_rows_omitted':len(data['items'])-len(preview)}
     if source not in (QUERY_SOURCE,COMPUTE_SOURCE): return data
@@ -54,7 +54,7 @@ def fit_previews(messages,tools,limit):
     for message in messages:
         if message.get('role')!='tool': continue
         envelope=json.loads(message['content']); data=envelope.get('data',{})
-        if data.get('source') in (QUERY_SOURCE,COMPUTE_SOURCE,'mock-banking-v1') and 'inline_count' in data:
+        if data.get('source') in (QUERY_SOURCE,COMPUTE_SOURCE,'mock-banking-v1','omidbank-simulator-v1') and 'inline_count' in data:
             candidates.append((message,envelope))
     trimmed=0
     for i,(message,envelope) in enumerate(candidates):

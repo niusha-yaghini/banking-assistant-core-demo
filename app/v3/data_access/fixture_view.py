@@ -20,7 +20,7 @@ def subtract_months(day: date, months: int) -> date:
 def semantic_view(snapshot, customer_id, *, metadata=None):
     try:
         metadata = metadata or {}
-        if not isinstance(metadata,dict) or set(metadata)-{'destinations','payment_dates','transaction_categories','financial_enabled','generation','bank_revision'}:
+        if not isinstance(metadata,dict) or set(metadata)-{'destinations','payment_dates','transaction_categories','financial_enabled','generation','bank_revision','remote','unavailable','available_balances','unavailable_loans','loan_summaries'}:
             raise ValueError('Invalid workflow metadata')
         data={e:validate_result(e,r) for e,r in snapshot.items()}
         if set(data)!={'customer','accounts','cards','transactions','loans','installments'}:
@@ -36,6 +36,14 @@ def semantic_view(snapshot, customer_id, *, metadata=None):
             key=CATALOG[e].key
             if any(not r[key].startswith(f'{kind}-{prefix}-') for r in rows[e]):
                 raise ValueError('Foreign fixture')
+        if metadata.get('remote'):
+            rows['balances']=[{'account_id':a['account_id'],'alias':a['alias'],
+                'ledger_balance_rial':a['balance_rial'],'ledger_balance_toman':a['balance_toman'],
+                'available_balance_rial':metadata['available_balances'][a['account_id']],
+                'available_balance_toman':metadata['available_balances'][a['account_id']]//10} for a in rows['accounts']]
+            for r in rows['transactions']: r['category']=metadata['transaction_categories'][r['transaction_id']]
+            for e in ('recipients','destinations','transfer_methods','banking_policies','payment_records'): rows[e]=[]
+            return day,rows
         rows['balances']=[{'account_id':a['account_id'],'alias':a['alias'],
             **{f'{kind}_balance_{unit}':a['balance_'+unit] for kind in ('ledger','available') for unit in ('rial','toman')}}
             for a in rows['accounts']]

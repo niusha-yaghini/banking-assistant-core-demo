@@ -83,7 +83,7 @@ def response_schema(observations, context, run):
     if any(obs.source==COMPUTE_SOURCE for obs in observations.values()): fields.add('input_count')
     selection = schema['$defs']['RowSelection']['properties']
     selection['fields']['items'] = {'type':'string','enum':sorted(allowed_fields)}
-    legacy_fields=set().union(*(row_fields(o.data) for o in observations.values() if o.source=='mock-banking-v1'))
+    legacy_fields=set().union(*(row_fields(o.data) for o in observations.values() if o.source in ('mock-banking-v1','omidbank-simulator-v1')))
     numeric = sorted(f for f in legacy_fields if f.endswith(('_rial','_toman')))
     if numeric:
         schema['$defs']['RowFilter']['properties']['field'] = {'type':'string','enum':numeric}

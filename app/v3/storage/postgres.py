@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 
 def now():
@@ -80,6 +80,7 @@ class PostgresRepository:
             # Existing M02/M03 schemas remain usable when banking is disabled;
             # M04 banking requires the additive v2 migration.
             if (not versions or versions != list(range(1,len(versions)+1)) or len(versions)>SCHEMA_VERSION
+                    or (self.settings.banking_provider == "omidbank" and len(versions)<11)
                     or (self.settings.mock_banking_enabled and len(versions)<2)
                     or (self.settings.financial_workflows_enabled and len(versions)<6)):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
@@ -110,6 +111,19 @@ class PostgresRepository:
             await conn.execute("INSERT INTO niusha_v3.demo_identities(token_hash, customer_id, expires_at) VALUES (%s,%s,%s)",
                                (digest, customer_id, expires_at))
         return token, {"customer_id": customer_id, "expires_at": expires_at}
+
+    async def resolve_bank_identity(self, token):
+        if not isinstance(token,str) or len(token)!=64: return None
+        async with self.connection() as conn:
+            return await (await conn.execute("SELECT customer_id,expires_at FROM niusha_v3.bank_demo_sessions WHERE token_hash=%s AND expires_at>now()",(hashlib.sha256(token.encode()).hexdigest(),))).fetchone()
+
+    async def issue_bank_identity(self, customer_id, expires_at, previous=None):
+        token=secrets.token_hex(32)
+        async with self.connection() as conn:
+            if previous:
+                await conn.execute("DELETE FROM niusha_v3.bank_demo_sessions WHERE token_hash=%s",(hashlib.sha256(previous.encode()).hexdigest(),))
+            await conn.execute("INSERT INTO niusha_v3.bank_demo_sessions(token_hash,customer_id,expires_at) VALUES (%s,%s,%s)",(hashlib.sha256(token.encode()).hexdigest(),customer_id,expires_at))
+        return token
 
     async def create(self, session):
         customer_id = session_owner(session, "conversation.write")

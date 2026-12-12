@@ -14,7 +14,7 @@ from ..security.synthetic_text import safe_text
 CATALOG_VERSION = 1
 QUERY_SOURCE = 'mock-banking-query-v1'
 COMPUTE_SOURCE = 'mock-banking-compute-v1'
-BANK_DATA_SOURCES = frozenset({'mock-banking-v1', QUERY_SOURCE, COMPUTE_SOURCE})
+BANK_DATA_SOURCES = frozenset({'mock-banking-v1','omidbank-simulator-v1', QUERY_SOURCE, COMPUTE_SOURCE})
 EntityName = Literal['customer', 'accounts', 'balances', 'cards', 'transactions',
                      'loans', 'installments', 'recipients', 'destinations',
                      'transfer_methods', 'banking_policies', 'payment_records']
@@ -85,7 +85,7 @@ def entity(meaning, key, fields, relations=None, sort=()):
 
 
 ALIAS = text('عنوان', 'Synthetic display alias')
-STATUS = enum('وضعیت', 'Synthetic active state', 'ACTIVE')
+STATUS = enum('وضعیت', 'Synthetic active state', 'ACTIVE','INACTIVE')
 MASK = text('شناسه ماسک‌شده', 'Masked synthetic reference, not a real account or card number')
 DATE = FieldSpec('date', 'تاریخ شمسی', 'Gregorian UTC business date (YYYY-MM-DD)')
 CATALOG = MappingProxyType({
@@ -107,7 +107,7 @@ CATALOG = MappingProxyType({
         'transaction_id': id_field('تراکنش','transactions'), 'account_id': id_field('حساب','accounts'),
         'date': DATE, 'direction': enum('نوع','Credit or debit relative to account','CREDIT','DEBIT'),
         **amounts('amount','مبلغ','Unsigned transaction magnitude; direction is separate'),
-        'category': enum('دسته','Illustrative synthetic transaction category','SALARY','TRANSFER','PURCHASE','DEPOSIT','BILL')},
+        'category': enum('دسته','Illustrative synthetic transaction category','SALARY','TRANSFER','PURCHASE','DEPOSIT','BILL','UNKNOWN')},
         {'account': Relation('accounts','account_id','account_id')}, (('date','DESC'),)),
     'loans': entity('Loans and authoritative remaining principal/debt from the mock seed', 'loan_id', {
         'loan_id': id_field('تسهیلات','loans'), 'alias': ALIAS,

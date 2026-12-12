@@ -21,7 +21,12 @@ class V3Settings(BaseModel):
     allowed_hosts: tuple[str, ...] = ()
     storage_enabled: bool = False
     agent_enabled: bool = False
-    banking_provider: Literal["local_mock"] = "local_mock"
+    banking_provider: Literal["local_mock", "omidbank"] = "local_mock"
+    omidbank_base_url: str = "http://192.168.250.199:7060"
+    omidbank_api_key: SecretStr | None = None
+    omidbank_demo_users: SecretStr | None = None
+    omidbank_public_key: str | None = None
+    default_demo_user: str = "demo2"
     mock_banking_enabled: bool = False
     financial_workflows_enabled: bool = False
     workflow_first_enabled: bool = False
@@ -118,6 +123,15 @@ class V3Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_budget(self):
+        if self.banking_provider == 'omidbank':
+            from ..banking.omidbank.identity import identities
+            if not self.omidbank_api_key or not self.omidbank_demo_users or not self.mock_banking_enabled or self.financial_workflows_enabled or self.workflow_first_enabled:
+                raise ValueError('OmidBank requires demo credentials, read banking enabled and financial workflows disabled')
+            if self.default_demo_user not in identities(self): raise ValueError('Unknown default demo user')
+            from urllib.parse import urlsplit
+            u=urlsplit(self.omidbank_base_url)
+            if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/') or not ip_address(u.hostname).is_private:
+                raise ValueError('OmidBank requires private simulator URL')
         if self.query_default_page_size > self.query_max_page_size:
             raise ValueError("Default query page exceeds maximum")
         if self.allow_lan and (not self.allowed_networks or not any(
@@ -182,6 +196,6 @@ class V3Settings(BaseModel):
         # false switch for deliberate legacy A/B benchmarking, not silent opt-out.
         if ("workflow_first_enabled" not in values
                 and str(values.get("mock_banking_enabled", "false")).strip().lower() == "true"
-                and values.get("tool_catalog_mode") == "hybrid"):
+                and values.get("tool_catalog_mode") == "hybrid" and values.get("banking_provider") != "omidbank"):
             values["workflow_first_enabled"] = True
         return cls.model_validate({"enabled": True, **values})

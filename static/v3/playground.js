@@ -448,12 +448,13 @@ function renderMock(snapshot){
     if(result.coverage&&!result.coverage.complete){const coverage=document.createElement('p');coverage.className='mock-coverage';coverage.textContent='Partial sample: '+jalaliDate(result.coverage.from)+' — '+jalaliDate(result.coverage.to);section.append(coverage);}
     for(const row of result.items){const block=document.createElement('div');block.className='mock-row';const list=document.createElement('dl');
       for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):displayDates(String(value));list.append(dt,dd);}
-      block.append(list);if(key==='cards'&&typeof renderMockCardDetails==='function')block.append(renderMockCardDetails([row.alias]));section.append(block);
+      block.append(list);if(key==='cards'&&snapshot.source!=='omidbank-simulator-v1'&&typeof renderMockCardDetails==='function')block.append(renderMockCardDetails([row.alias]));section.append(block);
     }
     if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_rial.toLocaleString('en-US')+' IRR';section.append(p);}
     const raw=document.createElement('details'),rawTitle=document.createElement('summary'),pre=document.createElement('pre');rawTitle.textContent='Raw API JSON';pre.textContent=JSON.stringify(result,null,2);raw.append(rawTitle,pre);section.append(raw);mockData.append(section);
   }
   const destinations=renderSavedDestinations(snapshot.saved_destinations);if(destinations)mockData.append(destinations);
+  if(snapshot.source==='omidbank-simulator-v1'){mockStatus.textContent='OmidBank API · Read only · IRR';if(snapshot.unavailable_entities?.length){const note=document.createElement('p');note.textContent='جدول کامل اقساط برای همه وام‌ها در دسترس نیست.';mockData.append(note);}if(snapshot.loan_summaries?.length){const pre=document.createElement('pre');pre.textContent=JSON.stringify(snapshot.loan_summaries,null,2);mockData.append(pre);}return;}
   mockStatus.textContent=financialReady?'Synthetic dataset · MOCK workflows · IRR':'Synthetic dataset · Read only · IRR';
 }
 async function loadBankData(id,current=generation){
@@ -509,7 +510,7 @@ async function refreshHealth(){
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
     if(storageReady){
-      try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadChats();const preferred=active?.conversation_id||rememberedChat();if(preferred){if(!await openChat(preferred)&&sessionReady&&conversations.length)await openChat(conversations[0].conversation_id);}else if(conversations.length)await openChat(conversations[0].conversation_id);}
+      try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadProfiles();await loadChats();const preferred=active?.conversation_id||rememberedChat();if(preferred){if(!await openChat(preferred)&&sessionReady&&conversations.length)await openChat(conversations[0].conversation_id);}else if(conversations.length)await openChat(conversations[0].conversation_id);}
       catch(error){sessionReady=false;showError(error);}
     }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
   }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
@@ -1043,3 +1044,19 @@ $('v3-evaluate-run').addEventListener('click',async()=>{
 memoryRefresh.addEventListener('click',()=>void loadMemory());
 memoryPanel.addEventListener('toggle',()=>{if(memoryPanel.open)void loadMemory();});
 refreshButton.addEventListener('click',refreshHealth);refreshHealth();
+
+async function loadProfiles(){
+  const data=await api('/demo-users');
+  const button=$('v3-profile'),select=$('v3-profile-users');
+  button.hidden=!data.users.length;select.hidden=true;select.replaceChildren();
+  for(const u of data.users){const option=document.createElement('option');option.value=u.username;option.textContent=u.display_name;select.append(option);}
+  if(data.active){$('v3-banking').textContent='OmidBank · read only';select.value=data.active;button.textContent='👤 '+select.selectedOptions[0].textContent;}
+}
+$('v3-profile').addEventListener('click',()=>{$('v3-profile-users').hidden=!$('v3-profile-users').hidden;});
+$('v3-profile-users').addEventListener('change',async()=>{
+  if(busy||runPending||semanticBusy||exporting){await loadProfiles();return;}
+  busy=true;setControls();
+  try{await api('/demo-users/switch',json('POST',{username:$('v3-profile-users').value}));clearSelection();location.reload();}
+  catch(error){showError(error);await loadProfiles();}
+  finally{busy=false;setControls();}
+});

@@ -88,6 +88,8 @@ class SemanticBankingService:
         else:
             snapshot,metadata=await self.reader.snapshot(context),{}
         authorize(context)
+        if metadata.get('remote') and (args.entity in metadata['unavailable'] or args.entity in ('recipients','destinations','transfer_methods','banking_policies','payment_records') or any(r in metadata['unavailable'] for r in args.include)):
+            raise StorageUnavailable('OMIDBANK_ENTITY_UNAVAILABLE')
         day,rows=semantic_view(snapshot,context.customer_id,metadata=metadata)
         # Validate all identifier operands independently, even under OR/NE or
         # branches that would otherwise short-circuit. No existence oracle.

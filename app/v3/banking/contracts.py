@@ -4,8 +4,8 @@ from pydantic import Field, model_validator
 from ..contracts import Contract, Identifier, NonNegativeInt, PositiveInt, Text
 
 ISODate = Annotated[str, Field(strict=True, pattern=r'^\d{4}-\d{2}-\d{2}$')]
-AccountID = Annotated[str, Field(strict=True, pattern=r'^acct-[0-9a-f]{16}-(main|salary|savings)$')]
-LoanID = Annotated[str, Field(strict=True, pattern=r'^loan-[0-9a-f]{16}-(marriage|housing)$')]
+AccountID = Annotated[str, Field(strict=True, pattern=r'^acct-[0-9a-f]{16}-(main|salary|savings|[0-9a-f]{24})$')]
+LoanID = Annotated[str, Field(strict=True, pattern=r'^loan-[0-9a-f]{16}-(marriage|housing|[0-9a-f]{24})$')]
 
 class CustomerRow(Contract):
     name: Text
@@ -16,7 +16,7 @@ class AccountRow(Contract):
     alias: Text
     balance_rial: NonNegativeInt
     balance_toman: NonNegativeInt
-    status: Literal['ACTIVE']
+    status: Literal['ACTIVE','INACTIVE']
     @model_validator(mode='after')
     def currency_consistent(self):
         if self.balance_rial != self.balance_toman*10:
@@ -28,7 +28,7 @@ class CardRow(Contract):
     account_id: AccountID
     alias: Text
     masked_reference: Annotated[str, Field(pattern=r'^SYN-\*{4}-\d{2}$')]
-    status: Literal['ACTIVE']
+    status: Literal['ACTIVE','INACTIVE']
 
 class TransactionRow(Contract):
     transaction_id: Identifier
@@ -81,16 +81,17 @@ class BalanceSummary(Contract):
 T=TypeVar('T')
 class ReadResult(Contract, Generic[T]):
     status: Literal['SUCCESS','EMPTY']
-    source: Literal['mock-banking-v1']
+    source: Literal['mock-banking-v1','omidbank-simulator-v1']
     entity: Literal['customer','accounts','cards','transactions','loans','installments']
     currency: Literal['IRR']
     as_of: ISODate
-    items: Annotated[list[T],Field(max_length=100)]
+    items: Annotated[list[T],Field(max_length=1000)]
     count: NonNegativeInt
     coverage: Coverage | None = None
     summary: BalanceSummary | None = None
     @model_validator(mode='after')
     def validate_counts(self):
+        if self.source=='mock-banking-v1' and len(self.items)>100: raise ValueError('Local result limit')
         if self.count!=len(self.items) or (self.status=='EMPTY')!= (self.count==0):
             raise ValueError('Invalid result count/status')
         if (self.coverage is not None)!=(self.entity=='transactions'):
