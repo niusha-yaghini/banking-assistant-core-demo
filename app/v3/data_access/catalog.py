@@ -107,7 +107,7 @@ CATALOG = MappingProxyType({
         'transaction_id': id_field('تراکنش','transactions'), 'account_id': id_field('حساب','accounts'),
         'date': DATE, 'direction': enum('نوع','Credit or debit relative to account','CREDIT','DEBIT'),
         **amounts('amount','مبلغ','Unsigned transaction magnitude; direction is separate'),
-        'category': enum('دسته','Illustrative synthetic transaction category','SALARY','TRANSFER','PURCHASE','DEPOSIT','BILL','UNKNOWN')},
+        'category': enum('دسته','Illustrative synthetic transaction category','SALARY','TRANSFER','PURCHASE','DEPOSIT','BILL','INSTALLMENT','UNKNOWN')},
         {'account': Relation('accounts','account_id','account_id')}, (('date','DESC'),)),
     'loans': entity('Loans and authoritative remaining principal/debt from the mock seed', 'loan_id', {
         'loan_id': id_field('تسهیلات','loans'), 'alias': ALIAS,
@@ -134,7 +134,7 @@ CATALOG = MappingProxyType({
     'payment_records': entity('Synthetic paid installment history; not a trusted receipt', 'payment_id', {
         'payment_id': id_field('پرداخت','payment_records'), 'installment_id': id_field('قسط','installments'),
         **amounts('amount','مبلغ','Amount of the paid installment'),
-        'paid_date': FieldSpec('date','تاریخ پرداخت شمسی','Illustrative historical payment date in MOCK'),
+        'paid_date': FieldSpec('date','تاریخ پرداخت شمسی','Recorded completion date for a fully paid installment'),
         'status': enum('وضعیت','Historical mock payment status','PAID')},
         {'installment': Relation('installments','installment_id','installment_id')}, (('paid_date','DESC'),)),
 })

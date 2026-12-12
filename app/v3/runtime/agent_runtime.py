@@ -26,12 +26,14 @@ class AgentRuntime:
         self.settings = settings
         self.repo = repository
         self.provider = provider if provider is not None else (MockProvider() if settings.intelligence_provider == 'mock' else VLLMProvider(settings) if settings.intelligence_provider == 'vllm' else OllamaProvider(settings))
+        if settings.banking_provider == 'omidbank' and bank is not None:
+            raise StorageUnavailable('BANKING_PROVIDER_MISMATCH')
         banking = (BankingProvider(bank) if bank is not None else build_banking_provider(repository)) if settings.mock_banking_enabled else None
         self.bank = banking.reader if banking is not None else None
         self.semantic = SemanticBankingService(self.bank, settings=settings) if self.bank is not None else None
         self.computation = ComputationService(self.semantic) if self.semantic is not None else None
-        from ..workflows.service import FinancialWorkflowService
-        self.financial = FinancialWorkflowService(repository, banking.local_transactions) if settings.financial_workflows_enabled and banking is not None and banking.local_transactions is not None else None
+        from ..banking.provider import financial_service
+        self.financial = financial_service(repository, banking) if settings.financial_workflows_enabled and banking is not None and (banking.remote or banking.local_transactions is not None) else None
         self.capabilities = banking_registry(self.bank, service=self.semantic,computation=self.computation,settings=settings) if self.bank else initial_capabilities()
         if self.financial is not None:
             self.capabilities=CapabilityRegistry([*self.capabilities.values(),self.financial.directory_capability()])
@@ -156,7 +158,7 @@ class AgentRuntime:
                 history = await self.repo.messages(context, 100)
                 # The agent has no execution/confirmation permission, even when
                 # a trusted HTTP principal can confirm a synthetic operation.
-                agent_context=context.model_copy(update={'permissions':context.permissions-{'mock_banking.confirm','mock_banking.reset'}})
+                agent_context=context.model_copy(update={'permissions':context.permissions-{'mock_banking.confirm','mock_banking.reset','omidbank.confirm'}})
                 from ..workflows.domain import PERMISSION as FINANCIAL_PERMISSION
                 active_transfer=await self.financial.active_transfer(context,run) if self.financial is not None and self.settings.workflow_first_enabled and FINANCIAL_PERMISSION.issubset(context.permissions) else None
                 return await execute(self.provider, self.settings, run, history,
@@ -223,6 +225,11 @@ class AgentRuntime:
                     'INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS',
                     'PROVIDER_UNAVAILABLE_OR_INVALID','CONTEXT_BUDGET','UNSAFE_OR_EMPTY_RESPONSE','EMPTY_RESPONSE','SENSITIVE_CONTENT_DETECTED','UNVERIFIED_NUMERIC_VALUE','RESPONSE_LENGTH_EXCEEDED','INVALID_RESPONSE_FORMAT','INVALID_RESPONSE_BINDING','RESPONSE_REPAIR_FAILED',
                     'COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE','TOOL_BUDGET','REPEATED_TOOL_CALL','REDUNDANT_CAPABILITY_CALL','INVALID_REFERENCE','ACCESS_DENIED','TOOL_TIMEOUT','INVALID_TOOL_RESULT','TOOL_RESULT_BUDGET','TOOL_FAILED','STORAGE_UNAVAILABLE','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH','INVALID_FINANCIAL_PROPOSAL'} else 'RUN_FAILED')
+            if isinstance(exc,(ProviderError,StorageUnavailable)) and str(exc) in {
+                    'OMIDBANK_READ_FAILED','OMIDBANK_EXTENSION_FAILED','OMIDBANK_INCOMPLETE_SCHEDULE',
+                    'OMIDBANK_MAPPING_FAILED','OMIDBANK_ENTITY_UNAVAILABLE','OMIDBANK_RECEIPT_MISMATCH'}:
+                reason=str(exc)
+                stage='BANKING_PROVIDER'
             # Never log exception values, locals or chained provider payloads.
             import traceback
             frames=traceback.extract_tb(exc.__traceback__)

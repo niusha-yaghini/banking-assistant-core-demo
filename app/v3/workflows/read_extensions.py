@@ -14,7 +14,7 @@ from .analytical import money
 from ..calendar import jalali_display
 
 SOURCE = 'extended-read-workflow-v1'
-NAMES = ('compare_financial_totals', 'card_details')
+NAMES = ('compare_financial_totals', 'card_details', 'bank_details')
 Measure = Literal['LOAN_DEBT', 'ACCOUNT_BALANCE']
 LABELS = {'LOAN_DEBT':'مجموع مانده بدهی وام‌ها', 'ACCOUNT_BALANCE':'مجموع موجودی حساب‌ها'}
 
@@ -45,6 +45,48 @@ class CardSelectionResult(Contract):
     status: Literal['SUCCESS','NO_MATCH']
 
 
+class DetailArguments(Contract):
+    entity: Literal['accounts','loans','transfer_limits','transactions']
+    alias: Alias | None = None
+    transaction_id: str | None = Field(default=None,pattern=r'^txn-[a-f0-9]{16}-[a-f0-9]{24}$')
+    completion: Literal['final'] = 'final'
+
+
+class DetailResult(Contract):
+    source: Literal['extended-read-workflow-v1'] = SOURCE
+    headers: list[str] = Field(min_length=1,max_length=8)
+    rows: list[list[str]] = Field(max_length=100)
+
+
+async def remote_details(reader, ctx, args):
+    authorize(ctx)
+    if (args.entity=='transactions') != bool(args.transaction_id):
+        raise ProviderError('INVALID_TOOL_CALL')
+    if args.entity=='transactions':
+        t=await reader.transaction_details(ctx,args.transaction_id)
+        return DetailResult(headers=['تاریخ','نوع','اصل مبلغ','مبلغ ثبت‌شده','وضعیت'], rows=[[
+            jalali_display(t['date']), 'برداشت' if t['direction']=='DEBIT' else 'واریز',
+            money(t['principal_rial']),money(t['posted_rial']),'موفق' if t['success'] else 'ناموفق']])
+    data,meta=await reader.snapshot_with_metadata(ctx)
+    accounts={a['account_id']:a['alias'] for a in data['accounts']['items']}
+    rows=data['loans' if args.entity=='loans' else 'accounts']['items']
+    if args.alias: rows=matching_aliases(rows,args.alias)
+    if args.entity=='loans':
+        summaries={s['loan_id']:s for s in meta['loan_summaries']}
+        return DetailResult(headers=['وام','مانده بدهی','حساب مرتبط','پرداخت شده','پرداخت نشده'],rows=[
+            [r['alias'],money(r['remaining_debt_rial']),accounts.get(meta['loan_accounts'][r['loan_id']],'نامشخص'),
+             str(summaries[r['loan_id']]['countOfPaid']),str(summaries[r['loan_id']]['countOfUnpaid'])] for r in rows])
+    if args.entity=='transfer_limits':
+        return DetailResult(headers=['حساب','روش','حداقل','حداکثر','باقی‌مانده روز','باقی‌مانده ماه'],rows=[
+            [r['alias'],item['transferTitle'],*[money(item[k]) if item[k] is not None else 'نامشخص'
+              for k in ('minTransfer','maxTransfer','transferLimitToday','transferLimitMonthly')]]
+            for r in rows for item in meta['limits'].get(r['account_id'],[])])
+    return DetailResult(headers=['حساب','وضعیت','مانده','قابل برداشت','کارت‌های مرتبط'],rows=[
+        [r['alias'],r['status'],money(r['balance_rial']),money(meta['available_balances'][r['account_id']]),
+         '، '.join(c['masked_reference'] for c in data['cards']['items'] if c['account_id']==r['account_id']) or '—']
+        for r in rows])
+
+
 def capabilities(reader):
     async def totals(ctx,args):
         authorize(ctx)
@@ -68,15 +110,28 @@ def capabilities(reader):
             'left':{'enum':list(LABELS)},'right':{'enum':list(LABELS)},'operation':{'enum':['DIVIDE','SUBTRACT','COMPARE']}}}
     def card_schema(_):
         return {'type':'object','additionalProperties':False,'properties':{'card_alias':{'type':'string'}}}
-    return [Capability('compare_financial_totals','Compare total outstanding loan debt and total account balances from one snapshot. DIVIDE left/right, SUBTRACT left-right, or COMPARE. Final.',TotalsArguments,totals,permissions=PERMISSION,source=SOURCE,result_schema=TotalsResult,node_type='WORKFLOW',model_schema_adapter=total_schema,eager_schema=False),
-            Capability('card_details','Show own MOCK card details (card/account/IBAN/expiry/test CVV2) via owner-scoped MOCK UI; omit card_alias to let user choose. No secrets in model.',CardArguments,cards,permissions=PERMISSION,source=SOURCE,result_schema=CardSelectionResult,node_type='WORKFLOW',model_schema_adapter=card_schema,eager_schema=False)]
+    async def details(ctx,args):
+        return (await remote_details(reader,ctx,args)).model_dump(mode='json')
+    extra=[Capability('bank_details','Account/card links, available funds, transfer_limits or loan details. For transactions supply opaque transaction_id from list_transactions. Final.',
+        DetailArguments,details,permissions=PERMISSION,source=SOURCE,result_schema=DetailResult,node_type='WORKFLOW',
+        trace_arguments=False)] if hasattr(reader,'transaction_details') else []
+    return [*extra,Capability('compare_financial_totals','Compare total outstanding loan debt and total account balances from one snapshot. DIVIDE left/right, SUBTRACT left-right, or COMPARE. Final.',TotalsArguments,totals,permissions=PERMISSION,source=SOURCE,result_schema=TotalsResult,node_type='WORKFLOW',model_schema_adapter=total_schema,eager_schema=False),
+            Capability('card_details','Show own masked card details, linked account and expiry in scoped UI. Omit card_alias to choose. No secrets.',CardArguments,cards,permissions=PERMISSION,source=SOURCE,result_schema=CardSelectionResult,node_type='WORKFLOW',model_schema_adapter=card_schema,eager_schema=False)]
 
 
 def render(call,obs,context,run):
     context.require_access(run.scope,permissions=PERMISSION)
     if obs.scope!=run.scope or obs.run_id!=run.run_id or obs.source!=SOURCE or obs.tool_name!=call.capability.name or not run.created_at<=obs.created_at<=datetime.now(timezone.utc):
         raise ProviderError('INVALID_RESPONSE_BINDING')
-    if call.capability.name=='card_details':
+    if call.capability.name=='bank_details':
+        result=DetailResult.model_validate(obs.data)
+        if result.rows:
+            blocks=(CollectionBlock(type='table',headers=tuple(result.headers),rows=tuple(map(tuple,result.rows))),)
+            text='\n'.join(' | '.join(row) for row in [result.headers,*result.rows])
+        else:
+            text='اطلاعاتی برای این انتخاب موجود نیست.'
+            blocks=(TextBlock(content=text),)
+    elif call.capability.name=='card_details':
         data=CardSelectionResult.model_validate(obs.data)
         if not data.aliases:
             text='کارت مورد نظر در فهرست کارت‌های شما پیدا نشد.'

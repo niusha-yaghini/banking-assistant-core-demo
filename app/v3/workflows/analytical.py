@@ -100,11 +100,12 @@ class AffordabilityRow(Contract):
     shortfall_rial: NonNegativeInt
     payable: bool
     individually_payable: NonNegativeInt = 0
+    affordable_count: NonNegativeInt = 0
     total_debit_rial: NonNegativeInt | None = None
 
 class InstallmentAffordabilityRow(Contract):
     loan_alias: str
-    due_date: str
+    due_date: str | None = None
     amount_rial: NonNegativeInt
     status: Literal['UNPAID','OVERDUE']
     eligible_accounts: list[str] = Field(default_factory=list,max_length=100)
@@ -132,6 +133,7 @@ class AnalyticalResult(Contract):
     evaluation: Literal['COLLECTIVE','INDIVIDUAL'] = 'COLLECTIVE'
     result_filter: ResultFilter = "ALL"
     include_collective_summary: bool | None = None
+    undated_count: NonNegativeInt = 0
     evaluated_count: NonNegativeInt | None = None
     selected_total_rial: NonNegativeInt | None = None
     installments: list[InstallmentAffordabilityRow] = Field(default_factory=list,max_length=100)
@@ -187,6 +189,7 @@ def _explicit_aliases(rows, request, *, loan=False):
 
 async def affordability(reader,context,args):
     data,meta,day,rows=await snapshot(reader,context)
+    if 'installments' in meta.get('unavailable',[]): raise ProviderError('OMIDBANK_INCOMPLETE_SCHEDULE')
     base=dict(kind='affordability',as_of=day.isoformat(),selector=args.selector,evaluation=args.evaluation,result_filter=args.result_filter,
         include_collective_summary=args.include_collective_summary if args.include_collective_summary is not None else args.evaluation=='COLLECTIVE')
     loans=rows['loans']
@@ -209,13 +212,15 @@ async def affordability(reader,context,args):
     if args.loan_alias is not None:
         loans=_loan_matches(loans,args.loan_alias)
         if len(loans)!=1: return AnalyticalResult(**base,status='AMBIGUOUS' if loans else 'NO_MATCH')
-    elif args.selector in ('FIRST_UNPAID','EXACT_DUE_DATE') and len(loans)!=1:
+    elif args.selector in ('FIRST_UNPAID','EXACT_DUE_DATE') and len(loans)!=1 and not meta.get('remote'):
         return AnalyticalResult(**base,status='AMBIGUOUS' if loans else 'NO_MATCH')
     base['loan_alias']=loans[0]['alias'] if len(loans)==1 else 'همه وام‌ها'
     loan_by_id={l['loan_id']:l for l in loans}
+    base['undated_count']=sum(i['loan_id'] in loan_by_id and i['status']!='PAID' and not i.get('due_date') for i in rows['installments'])
     candidates=sorted((i for i in rows['installments'] if i['loan_id'] in loan_by_id and i['status'] in ('UNPAID','OVERDUE')
+        and (i['due_date'] or args.selector=='UNPAID')
         and (args.selector!='OVERDUE' or i['status']=='OVERDUE')
-        and (args.selector!='EXACT_DUE_DATE' or i['due_date']==args.due_date)),key=lambda i:(i['due_date'],i['installment_id']))
+        and (args.selector!='EXACT_DUE_DATE' or i['due_date']==args.due_date)),key=lambda i:(i['due_date'] or '9999-12-31',i['installment_id']))
     if args.selector in ('FIRST_UNPAID','EXACT_DUE_DATE'):
         if len(candidates)>1 and candidates[0]['due_date']==candidates[1]['due_date']: return AnalyticalResult(**base,status='AMBIGUOUS')
         candidates=candidates[:1]
@@ -237,6 +242,7 @@ async def affordability(reader,context,args):
     eligible={i['installment_id']:[] for i in candidates}; results=[]
     for a in accounts:
         balance=available[a['account_id']]; debits=0; policy_ok=True; individually=0
+        possible=[]
         for i in candidates:
             plan=Plan(kind='PAY_INSTALLMENT',source_account_id=a['account_id'],loan_id=i['loan_id'],installment_id=i['installment_id'])
             try:
@@ -246,11 +252,22 @@ async def affordability(reader,context,args):
                 if i['amount_rial']>loan_by_id[i['loan_id']]['remaining_debt_rial']: policy_ok=False
                 elif balance>=debit and a['balance_rial']>=debit:
                     eligible[i['installment_id']].append(a['alias']); individually+=1
+                    possible.append((debit,i['loan_id'],i['amount_rial']))
             except Rejected:
                 policy_ok=False
+        # Maximize whole rows under a single account budget. Each loan's
+        # running principal is also bounded by its outstanding debt.
+        remaining=min(balance,a['balance_rial'])
+        debt={key:l['remaining_debt_rial'] for key,l in loan_by_id.items()}
+        count=0
+        for debit,key,principal in sorted(possible):
+            if remaining>=debit and debt[key]>=principal:
+                remaining-=debit
+                debt[key]-=principal
+                count+=1
         required=debits if policy_ok else None
         results.append(AffordabilityRow(alias=a['alias'],balance_rial=balance,shortfall_rial=max(0,(required if required is not None else total)-balance),
-            payable=policy_ok and debt_ok and balance>=debits and a['balance_rial']>=debits,individually_payable=individually,total_debit_rial=required))
+            payable=policy_ok and debt_ok and balance>=debits and a['balance_rial']>=debits,individually_payable=individually,affordable_count=count,total_debit_rial=required))
     details=[InstallmentAffordabilityRow(loan_alias=loan_by_id[i['loan_id']]['alias'],due_date=i['due_date'],amount_rial=i['amount_rial'],
         status=i['status'],eligible_accounts=eligible[i['installment_id']]) for i in candidates]
     details=select_results(details,args.result_filter,lambda row: bool(row.eligible_accounts))
@@ -373,7 +390,7 @@ def capabilities(reader,settings):
             'months':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['month'],'additionalProperties':False,'properties':{'month':{'type':'integer','minimum':1,'maximum':12},'year':{'type':'integer'}}}},
             'period':period_schema(), 'direction':{'enum':['DEBIT','CREDIT']},
             'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'},'account_scope':{'enum':['EACH_ACCOUNT']}}}
-    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together; INDIVIDUAL=each separately. Set result_filter MATCHING for which are payable, NON_MATCHING for which are not, ALL for full assessment. Set include_collective_summary only for combined assessment. COLLECTIVE requires ALL. Sole call. Copy named loan/account verbatim; never omit a named scope.',ModelAffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments,recoverable_statuses=frozenset({'ACCOUNT_SCOPE_MISMATCH','LOAN_SCOPE_MISMATCH','ACCOUNT_NOT_FOUND','NO_MATCH'})),
+    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together and maximum affordable count; INDIVIDUAL=each separately. Set result_filter MATCHING for which are payable, NON_MATCHING for which are not, ALL for full assessment. Set include_collective_summary only for combined assessment. COLLECTIVE requires ALL. Sole call. Copy named loan/account verbatim; never omit a named scope.',ModelAffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments,recoverable_statuses=frozenset({'ACCOUNT_SCOPE_MISMATCH','LOAN_SCOPE_MISMATCH','ACCOUNT_NOT_FOUND','NO_MATCH'})),
             Capability('compare_spending','Expense/inflow DEBIT/CREDIT; months/last_n (Jalali incl current) or period; omit for available window. EACH_ACCOUNT=separate, all_accounts=combined, account_alias=one. Explicit scope only.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,argument_normalizer=normalize_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]
 
 def money(n): return f'{n:,}'.translate(str.maketrans('0123456789,','۰۱۲۳۴۵۶۷۸۹٬'))+' ریال'
@@ -386,6 +403,8 @@ def render_result(data,name,observation_nodes=()):
     blocks=[]
     def text(s): blocks.append(TextBlock(content=s))
     if data.kind=='affordability':
+        if data.undated_count and data.selector!='UNPAID':
+            text(f'{data.undated_count} قسط پرداخت‌نشده تاریخ سررسید ندارد و از بررسی تاریخی کنار گذاشته شد.')
         if data.status!='SUCCESS':
             text({'NO_MATCH':'وام مورد نظر پیدا نشد. نام وام را مشخص کنید.','AMBIGUOUS':'برای انتخاب قسط یا وام، اطلاعات دقیق‌تری لازم است.',
                   'NO_UNPAID':'قسطی مطابق شرایط درخواستی وجود ندارد.', 'ACCOUNT_NOT_FOUND':'حساب مورد نظر پیدا نشد. نام حساب را مشخص کنید.',
@@ -406,6 +425,9 @@ def render_result(data,name,observation_nodes=()):
                     text(f'مجموع مبلغ اقساط نمایش‌داده‌شده: {money(data.selected_total_rial)}')
                 else:
                     text('هیچ قسطی مطابق معیار انتخاب نتیجه وجود ندارد.')
+            if (data.evaluated_count or 0)>1 and data.result_filter=='ALL' and data.accounts:
+                text('حداکثر تعداد اقساط قابل پرداخت از هر حساب، با شروع از کمترین مبلغ و در محدوده بررسی‌شده: '+
+                     '، '.join(f'{a.alias} {a.affordable_count} قسط' for a in data.accounts)+'.')
             if data.installments:
                 headers=('وام','سررسید شمسی','مبلغ','وضعیت')
                 detail_rows=[(i.loan_alias,jalali_display(i.due_date),money(i.amount_rial),'معوقه' if i.status=='OVERDUE' else 'پرداخت‌نشده') for i in data.installments]

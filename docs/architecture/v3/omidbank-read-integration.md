@@ -1,4 +1,6 @@
 # B03–B05 integration (demo only)
+
+> Historical milestone. See the [current integration guide](omidbank-integration.md) for supported operations, settings and migrations.
 Apply over V8 + B02. Keep local_mock as default until configured. No remote financial execution. Never expose this demo selector to untrusted users or real customer data. Every authorized visitor can select either configured demo identity; this is not production authentication.
 
 Install `httpx==0.28.1 jsonschema==4.23.0 cryptography==50.0.2` in the Niusha virtual environment. Stop the application and back up PostgreSQL before applying migration 11 (`python -m app.v3.storage.migrate`). Use the same backend/database from all devices. Configure existing private LAN allowlist if necessary. Do not expose HTTP to the internet.

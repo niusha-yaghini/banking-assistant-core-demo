@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from app.v3.agent.graph import project_graph
 from app.v3.banking.fixtures import PERMISSION
+from app.v3.storage.postgres import SCHEMA_VERSION
 from app.v3.banking.postgres import PostgresBankingReader
 from app.v3.contracts import RunStatus
 from app.v3.runtime.agent_runtime import AgentRuntime
@@ -15,7 +16,7 @@ from test_m02_postgres_integration import settings, principal, make_chat, run
 
 def test_real_m04_migration_snapshot_graph_restart_and_scope(settings):
     async def scenario():
-        enabled=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'intelligence_provider':'mock'})
+        enabled=settings.model_copy(update={'agent_enabled':True,'num_ctx':32768,'mock_banking_enabled':True,'intelligence_provider':'mock'})
         await migrate(enabled);await migrate(enabled)
         repo=PostgresRepository(enabled);_,owner=await principal(repo);_,foreign=await principal(repo)
         owner=owner.model_copy(update={'permissions':owner.permissions|PERMISSION})
@@ -42,7 +43,7 @@ def test_real_m04_migration_snapshot_graph_restart_and_scope(settings):
         with pytest.raises(NotFound):await reopened.events(other,run_id=admitted.run_id)
         async with reopened.connection() as conn:
             versions=await (await conn.execute('SELECT version FROM niusha_v3.schema_migrations ORDER BY version')).fetchall()
-            assert [v['version'] for v in versions]==[1,2,3,4,5]
+            assert [v['version'] for v in versions]==list(range(1,SCHEMA_VERSION+1))
             rows=await (await conn.execute('SELECT count(*) AS n FROM niusha_v3.mock_bank_snapshots WHERE customer_id=%s',(ctx.customer_id,))).fetchone()
             assert rows['n']==1
     run(scenario())
@@ -50,7 +51,7 @@ def test_real_m04_migration_snapshot_graph_restart_and_scope(settings):
 
 def test_real_m04_opt_in_llm_capture_persists_and_is_scoped(settings):
     async def scenario():
-        enabled=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'intelligence_provider':'mock','capture':True})
+        enabled=settings.model_copy(update={'agent_enabled':True,'num_ctx':32768,'mock_banking_enabled':True,'intelligence_provider':'mock','capture':True})
         await migrate(enabled);repo=PostgresRepository(enabled);_,owner=await principal(repo)
         owner=owner.model_copy(update={'permissions':owner.permissions|PERMISSION})
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)

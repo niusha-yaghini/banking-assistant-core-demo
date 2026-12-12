@@ -15,7 +15,7 @@ from test_m11_financial_workflows import fixture, DAY
 
 
 def test_affordability_one_inference_read_only():
-    p=Scenario(call('installment_affordability',{'loan_alias':'وام ازدواجم'}))
+    p=Scenario(call('installment_affordability',{'loan_alias':'وام ازدواجم','selector':'FIRST_UNPAID','evaluation':'COLLECTIVE'}))
     result,events=asyncio.run(run(p,request='قسط اول پرداخت نشده وام ازدواجم رو با کدوم حسابم میتونم پرداخت کنم'))
     assert 'installment_affordability' in names(p.requests[0][1])
     assert len(p.requests)==1 and result.terminal_workflow=='installment_affordability'

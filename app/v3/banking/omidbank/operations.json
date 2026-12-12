@@ -3963,5 +3963,596 @@
     "issues": [
       "PAGINATION_UNITS_UNSPECIFIED"
     ]
+  },
+  "get_transfer_limits": {
+    "id": "get_transfer_limits",
+    "title": "دریافت سقف‌های انتقال",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/TransactionLimit",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "sourceDepositNumber": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceDepositNumber"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "transferTime": {
+                    "type": "integer",
+                    "minimum": -9223372036854775808,
+                    "maximum": 9223372036854775807
+                  },
+                  "minTransfer": {
+                    "type": "integer",
+                    "minimum": -9223372036854775808,
+                    "maximum": 9223372036854775807
+                  },
+                  "maxTransfer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferLimitToday": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferLimitMonthly": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferLimitMonthlyToOwn": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferType": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      3,
+                      4,
+                      6,
+                      7
+                    ]
+                  },
+                  "transferTitle": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "transferTime",
+                  "minTransfer",
+                  "maxTransfer",
+                  "transferLimitToday",
+                  "transferLimitMonthly",
+                  "transferLimitMonthlyToOwn",
+                  "transferType",
+                  "transferTitle"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "transferTime": {
+                            "type": "integer",
+                            "minimum": -9223372036854775808,
+                            "maximum": 9223372036854775807
+                          },
+                          "minTransfer": {
+                            "type": "integer",
+                            "minimum": -9223372036854775808,
+                            "maximum": 9223372036854775807
+                          },
+                          "maxTransfer": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferLimitToday": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferLimitMonthly": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferLimitMonthlyToOwn": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferType": {
+                            "type": "integer",
+                            "enum": [
+                              1,
+                              2,
+                              3,
+                              4,
+                              6,
+                              7
+                            ]
+                          },
+                          "transferTitle": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "transferTime",
+                          "minTransfer",
+                          "maxTransfer",
+                          "transferLimitToday",
+                          "transferLimitMonthly",
+                          "transferLimitMonthlyToOwn",
+                          "transferType",
+                          "transferTitle"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          31,
+          32,
+          33
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "get_loan_detail": {
+    "id": "get_loan_detail",
+    "title": "دریافت جزئیات تسهیلات",
+    "method": "POST",
+    "path": "/Bank/v2/Installment/LoanDetail",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "loanNumber": {
+          "type": "string"
+        },
+        "hasDetail": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loanNumber",
+        "hasDetail"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "depositNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loanNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "depositNumber",
+        "loanNumber"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "depositNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "loanNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "depositNumber",
+                "loanNumber"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Installment.pdf",
+        "pages": [
+          17,
+          18
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "get_transaction_detail": {
+    "id": "get_transaction_detail",
+    "title": "دریافت جزئیات تراکنش",
+    "method": "POST",
+    "path": "/Transaction/v2/Transaction/Detail",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 1,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "transactionId": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        }
+      },
+      "required": [
+        "transactionId"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "translateKey": {
+                "type": "string"
+              },
+              "value": {},
+              "dataType": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2,
+                  3,
+                  4
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "translateKey",
+              "value",
+              "dataType"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "translateKey": {
+                        "type": "string"
+                      },
+                      "value": {},
+                      "dataType": {
+                        "type": "integer",
+                        "enum": [
+                          1,
+                          2,
+                          3,
+                          4
+                        ]
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "translateKey",
+                      "value",
+                      "dataType"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "CardTransfer.pdf",
+        "pages": [
+          13,
+          14,
+          15
+        ]
+      },
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          42,
+          43,
+          44
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
   }
 }

@@ -20,7 +20,7 @@ def subtract_months(day: date, months: int) -> date:
 def semantic_view(snapshot, customer_id, *, metadata=None):
     try:
         metadata = metadata or {}
-        if not isinstance(metadata,dict) or set(metadata)-{'destinations','payment_dates','transaction_categories','financial_enabled','generation','bank_revision','remote','unavailable','available_balances','unavailable_loans','loan_summaries'}:
+        if not isinstance(metadata,dict) or set(metadata)-{'destinations','payment_dates','transaction_categories','financial_enabled','generation','bank_revision','remote','unavailable','available_balances','unavailable_loans','loan_summaries','limits','loan_accounts','card_expiry','positions'}:
             raise ValueError('Invalid workflow metadata')
         data={e:validate_result(e,r) for e,r in snapshot.items()}
         if set(data)!={'customer','accounts','cards','transactions','loans','installments'}:
@@ -36,13 +36,29 @@ def semantic_view(snapshot, customer_id, *, metadata=None):
             key=CATALOG[e].key
             if any(not r[key].startswith(f'{kind}-{prefix}-') for r in rows[e]):
                 raise ValueError('Foreign fixture')
+        if any((r['source']=='omidbank-simulator-v1') != bool(metadata.get('remote')) for r in data.values()):
+            raise ValueError('Provider mismatch')
         if metadata.get('remote'):
             rows['balances']=[{'account_id':a['account_id'],'alias':a['alias'],
                 'ledger_balance_rial':a['balance_rial'],'ledger_balance_toman':a['balance_toman'],
                 'available_balance_rial':metadata['available_balances'][a['account_id']],
                 'available_balance_toman':metadata['available_balances'][a['account_id']]//10} for a in rows['accounts']]
             for r in rows['transactions']: r['category']=metadata['transaction_categories'][r['transaction_id']]
-            for e in ('recipients','destinations','transfer_methods','banking_policies','payment_records'): rows[e]=[]
+            for e in ('recipients','destinations','banking_policies'): rows[e]=[]
+            dates=metadata.get('payment_dates',{})
+            rows['payment_records']=[{
+                'payment_id':ref('payment',i['installment_id'].rsplit('-',1)[-1]),
+                'installment_id':i['installment_id'],'amount_rial':i['amount_rial'],
+                'amount_toman':i['amount_toman'],'paid_date':dates[i['installment_id']],'status':'PAID'}
+                for i in rows['installments'] if i['status']=='PAID' and i['installment_id'] in dates]
+            methods={}
+            for items in metadata.get('limits',{}).values():
+                for item in items:
+                    if item.get('transferTitle'):
+                        methods[item['transferType']]=item['transferTitle']
+            rows['transfer_methods']=[{'method_id':ref('method',k),'alias':title,
+                'execution_enabled':bool(metadata.get('financial_enabled') and k in (1,2,3,4,6,7))}
+                for k,title in sorted(methods.items())]
             return day,rows
         rows['balances']=[{'account_id':a['account_id'],'alias':a['alias'],
             **{f'{kind}_balance_{unit}':a['balance_'+unit] for kind in ('ledger','available') for unit in ('rial','toman')}}

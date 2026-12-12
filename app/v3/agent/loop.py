@@ -49,7 +49,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         if active_transfer is not None:
             # Reserve routing budget for the active draft. Count and a new funding
             # workflow remain discoverable for unrelated new requests.
-            entries=[replace(cap,eager_schema=False) if cap.name in ('count_and_present','prepare_installment_funding') else cap for cap in entries]
+            deferred={'count_and_present','prepare_installment_funding'}
+            if settings.num_ctx < 32768:
+                deferred.add('prepare_ranked_installments')
+            entries=[replace(cap,eager_schema=False) if cap.name in deferred else cap for cap in entries]
             entries.append(financial_routing.continuation_capability(active_transfer))
     approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
     discovery=DiscoverySession(approved,context,run,settings.tool_catalog_mode)
@@ -59,7 +62,12 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each; select MATCHING/NON_MATCHING/ALL by requested result scope; collective summary only for combined assessment; omit loan for all.'
     if 'compare_spending' in discovery.selected: system_extra+=' compare_spending: DEBIT/CREDIT; CURRENT_MONTH; EACH_ACCOUNT for per-account totals. Omit unknown account scope.'
     if getattr(settings,'banking_provider',None)=='omidbank':
-        system_extra += '\nRemote simulator: read-only. No payment, transfer, card secrets, or financial preparation. Explain unsupported actions. Use account_overview for account balances and totals; use existing authoritative summary rather than recomputing. Remote schedules may be incomplete; never infer missing rows.'
+        system_extra += ('\nOmidBank simulator. Use account_overview for balances and totals. Reuse verified summaries. '
+                         'Use bank_details for transfer limits, account and loan details and receipts. Undated installments have unknown maturity. Never infer a due date. Never request credentials in chat. '
+                         + ('Prepare only. UI collects destination identifiers and any bank OTP. No destination registration. '
+                            'Use prepare_installment_payment with require_sufficient_funds=true for conditional affordability. '
+                            'Use prepare_sequence for dependencies, with source_from_previous=DESTINATION when requested.'
+                            if financial_allowed else 'Read only. No financial preparation.'))
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
@@ -76,7 +84,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         financial_detail='' if workflow_names else PROMPT
         system_extra=system_extra.removesuffix(hint)+financial_prompt+financial_detail+hint if hint and system_extra.endswith(hint) else system_extra+financial_prompt+financial_detail
     interaction_prompt=''
-    if allow_interactions:
+    if allow_interactions and not (active_transfer and workflow_names and settings.num_ctx < 32768):
         from ..interactions.service import PROMPT
         interaction_prompt=PROMPT
         # Insert before optional memory hint so fallback still removes only the hint.
@@ -99,11 +107,12 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 system_extra=system_extra.replace(interaction_prompt,'',1)
             elif financial_detail and financial_detail in system_extra:
                 system_extra=system_extra.replace(financial_detail,'',1)
-            elif workflow_names and settings.tool_catalog_mode=='hybrid' and 'count_and_present' in discovery.selected:
+            elif workflow_names and settings.tool_catalog_mode=='hybrid' and discovery.selected.intersection({'count_and_present','aggregate_and_present'}):
                 # Count is a convenience shortcut; the general aggregate can
                 # still count. Do not evict financial or active-draft routes.
-                discovery.selected.remove('count_and_present')
-                initial_evicted.append('count_and_present')
+                optional='count_and_present' if 'count_and_present' in discovery.selected else 'aggregate_and_present'
+                discovery.selected.remove(optional)
+                initial_evicted.append(optional)
                 directory=discovery.directory(compact=True)
                 tools=discovery.tools()
             else:
@@ -325,11 +334,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
                                         iteration+1,inference,error,memory=memory,return_rendered=return_rendered)
                 raise ProviderError(error) from None
-            if workflow_selection and rendered.mode=='TEXT' and not response_replan_used and iteration<max_iterations:
+            if workflow_selection and allow_interactions and rendered.mode=='TEXT' and not response_replan_used and iteration<max_iterations:
                 response_replan_used=True; response_replan=True
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='WORKFLOW_ROUTING_REVIEW')})
-                await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE','name':'routing review','parents':[inference],'status':'FAILED','error_code':'WORKFLOW_ROUTING_REVIEW','repair_scheduled':True})
+                await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE','name':'routing_review','parents':[inference],'status':'FAILED','error_code':'WORKFLOW_ROUTING_REVIEW','repair_scheduled':True})
                 pending_feedback=('\nReview the original goal. For supported banking reads or actions call the appropriate workflow even with missing slots; discover its schema if necessary. Backend supplies banking choices. Social and general knowledge questions may be answered directly. Never invent parameters.')
                 dependencies=[inference]; data_parents=[]
                 continue

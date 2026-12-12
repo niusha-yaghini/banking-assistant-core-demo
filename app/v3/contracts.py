@@ -639,7 +639,7 @@ class FinancialBlock(Contract):
     type: Literal['operation_summary','receipt','execution_status'] = 'operation_summary'
     operation_id: Identifier
     revision: NonNegativeInt
-    status: Literal['WAITING_INPUT','AWAITING_CONFIRMATION','SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED','PARTIAL','FAILED_BATCH']
+    status: Literal['WAITING_INPUT','AWAITING_CONFIRMATION','SUCCEEDED','FAILED','CANCELLED','EXPIRED','INVALIDATED','PARTIAL','FAILED_BATCH','DISPATCHING','UNKNOWN']
     # Snapshot is backend-rendered, not an executable callback or live grant.
     content: Annotated[Text, Field(max_length=2000)]
     synthetic: Literal[True] = True

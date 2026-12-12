@@ -18,6 +18,13 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     if plan.kind=='PAY_INSTALLMENT' and error in ('INSTALLMENT_ALREADY_PAID','INSTALLMENT_EXCEEDS_DEBT','INVALID_AMOUNT_OR_UNIT'):
         missing.add('installment_id')
     if plan.kind=='TRANSFER' and error=='INVALID_AMOUNT_OR_UNIT': missing.add('amount')
+    if metadata.get('remote') and plan.transfer_method=='INTERBANK' and not plan.rail:
+        return {'slot':'rail','prompt':'روش بین بانکی را انتخاب کنید.','options':[
+            {'label':label,'changes':{'rail':rail}} for rail,label in [('PAYA','پایا'),('SATNA','ساتنا'),('POL','پل')]]}
+    if metadata.get('remote') and plan.destination_reference and error in (
+            'DESTINATION_EXPIRED','DESTINATION_INQUIRY_FAILED','UNVERIFIED_DESTINATION','DESTINATION_OWNERSHIP_CHANGED'):
+        return {'slot':'destination','prompt':'شناسه مقصد را بررسی و دوباره وارد کنید.',
+                'options':[{'label':'ورود دوباره مقصد','changes':{'target_hint':plan.target_hint}}],'can_stop':True}
     if not missing:
         return None
     rows = directory(snapshot, metadata, customer_id)
@@ -48,10 +55,13 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
         options=[]
         for inst in rows['installments']:
             if inst['status'] not in ('UNPAID','OVERDUE') or inst['installment_id']==exclude or (loan_id and inst['loan_id']!=loan_id): continue
+            if plan.selection_due_date and inst['due_date']!=plan.selection_due_date: continue
             if payable_only and not payment_sources(inst): continue
             changes={'installment_id':inst['installment_id'],'loan_id':inst['loan_id']}
             if clear_source: changes['source_account_id']=None
-            options.append({'label':loans[inst['loan_id']]+' — '+jalali_display(inst['due_date'])+' — '+money(inst['amount_rial']), 'changes':changes})
+            position=metadata.get('positions',{}).get(inst['installment_id'])
+            label=loans[inst['loan_id']]+(f'، ردیف {position}' if position else '')
+            options.append({'label':label+' — '+jalali_display(inst['due_date'])+' — '+money(inst['amount_rial']), 'changes':changes})
         return options
 
     def recover_installment(inst, reason):
@@ -97,6 +107,11 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
         if matches:
             return step('destination',f'منظورتان از «{plan.target_hint}» کدام گیرنده است؟',
                 ({'label':r['alias']+' — '+r['masked_reference'],'changes':{'destination_id':r['destination_id'],'destination_account_id':None,'destination_card_id':None,'target_hint':None}} for r in matches),can_stop=True)
+    if 'transfer_method' in missing and metadata.get('remote'):
+        return step('transfer_method','روش انتقال را انتخاب کنید.',(
+            {'label':'حساب به حساب','changes':{'transfer_method':'INTERNAL'}},
+            {'label':'کارت به کارت','changes':{'transfer_method':'CARD_TO_CARD'}},
+            {'label':'انتقال بین بانکی','changes':{'transfer_method':'INTERBANK'}}))
     if 'transfer_method' in missing:
         dest=next((r for r in rows['destinations'] if r['destination_id']==plan.destination_id),None)
         if dest and dest['kind']=='SYNTHETIC_IBAN':
@@ -111,6 +126,11 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
         if kind:
             label={'CARD':'شماره کارت','ACCOUNT':'شماره حساب','IBAN':'شماره شبا'}[kind]
             return step('destination',f'گیرنده «{plan.target_hint}» در فهرست نیست. {label} مقصد را وارد کنید.',input_kind='destination',reference_kind=kind,can_stop=True)
+    if metadata.get('remote') and 'destination' in missing and not plan.target_hint:
+        external={'label':'ورود مقصد شبیه‌ساز','changes':{'target_hint':'گیرنده'}}
+        return step('destination','مقصد را انتخاب کنید.',[
+            *({'label':r['alias'],'changes':{'destination_account_id':r['account_id']}} for r in rows['accounts']
+              if r['status']=='ACTIVE' and r['account_id']!=plan.source_account_id),external])
     if plan.kind=='TRANSFER' and plan.transfer_method=='CARD_TO_CARD':
         if 'source_card_id' in missing:
             return step('source_card_id','کدام کارت مبدأ؟', ({'label':r['alias']+' — '+r['masked_reference'], 'changes':{'source_card_id':r['card_id'],'source_account_id':r['account_id']}} for r in rows['cards'] if r['status']=='ACTIVE' and (not plan.source_account_id or r['account_id']==plan.source_account_id) and r['account_id']!=plan.destination_account_id))
@@ -122,6 +142,11 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
         loans={r['loan_id']:r['alias'] for r in rows['loans']}
         label=loans.get(plan.loan_id)
         options=installment_options(plan.loan_id)
+        if plan.selection_due_date:
+            prompt=f'سررسید {jalali_display(plan.selection_due_date)}. کدام قسط را پرداخت کنم؟' if options else 'در این تاریخ قسط پرداخت‌نشده‌ای برای انتخاب نیست.'
+            if any(not r.get('due_date') and r['status']!='PAID' for r in rows['installments']):
+                prompt+=' اقساط بدون تاریخ در انتخاب زمانی لحاظ نشده‌اند.'
+            return step('installment_id',prompt,options,can_stop=True)
         if not options:
             return recover_installment(None,'قسط پرداخت‌نشده‌ای برای انتخاب پیدا نشد.')
         if not installment_options(plan.loan_id,payable_only=True):
@@ -145,6 +170,12 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
             enough=(r['account_id'] in payable_accounts) if payable_accounts is not None else (needed is None or r['balance_rial']>=needed)
             choices.append({'label':r['alias']+' — '+money(r['balance_rial'])+('' if enough else ' (موجودی ناکافی)'),
                 'changes':{'source_account_id':r['account_id'],**({'source_card_id':None} if plan.kind=='TRANSFER' else {})},'disabled':not enough})
+        if metadata.get('remote') and plan.kind=='PAY_INSTALLMENT':
+            linked={c['changes']['source_account_id']:c for c in choices}
+            for card in rows['cards']:
+                option=linked.get(card['account_id'])
+                if card['status']=='ACTIVE' and option:
+                    choices.append({**option,'label':card['alias']+' — حساب متصل: '+option['label']})
         if plan.kind=='TRANSFER' and not any(not c['disabled'] for c in choices):
             if needed is not None:
                 return step('amount','موجودی هیچ حسابی برای این انتقال کافی نیست. می‌خواهید مبلغ را تغییر دهید؟',

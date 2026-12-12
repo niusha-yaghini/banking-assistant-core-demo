@@ -145,7 +145,11 @@ def test_browser_shows_computation_before_method_and_no_unit_choice():
         finally: browser.close()
 
 
-def test_real_funding_transfer_then_payment_with_separate_confirmation(settings):
+def test_real_funding_transfer_then_payment_with_separate_confirmation(settings, monkeypatch):
+    # Exercise the original sequence with its fixed balances and 30M installment.
+    async def original_fixture(conn):
+        return 1
+    monkeypatch.setattr("app.v3.banking.postgres.current_fixture_version", original_fixture)
     from app.v3.banking.postgres import PostgresBankingReader
     from app.v3.workflows.contracts import Plan, Prepare, Revision, Confirm, OtpRequest
     from app.v3.workflows.domain import CONFIRM_PERMISSION

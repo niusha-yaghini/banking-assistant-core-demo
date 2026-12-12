@@ -1,6 +1,6 @@
 # Niusha repository guide
 
-V2 is the sole active architecture. V1 Planner, OpenRouter runtime and API/UI have been retired. Preserve `/v2`, `/api/v2/*`, `app.main:app`, the explicit development opt-in and existing V2 environment settings. Do not reintroduce a legacy planner or fallback. Work only with synthetic banking data.
+V2 is frozen. For explicitly requested V3 work, also follow `app/v3/AGENTS.md` and the V3 architecture guidance. V1 Planner, OpenRouter runtime and API/UI have been retired. Preserve `/v2`, `/api/v2/*`, `app.main:app`, the explicit development opt-in and existing V2 environment settings. Do not reintroduce a legacy planner or fallback. Work only with synthetic banking data.
 
 ## Development Principles
 

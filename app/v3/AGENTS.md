@@ -1,5 +1,13 @@
 # Niusha V3 development boundary
 
+## OmidBank simulator integration
+
+- Follow [the current integration guide](../../docs/architecture/v3/omidbank-integration.md) for provider selection, startup, test coverage and remaining limits. Older milestone notes describe previous releases.
+- Keep the V3 synthetic registry switch separate from provider selection. Compose the same selected reader and financial service at runtime, during preview and in the durable run transition. Only `local_mock` may access mock banking tables and mutations.
+- The OmidBank client uses documented simulator HTTP operations exclusively. Keep full banking identifiers, destinations, login headers, OTP and card credentials out of model context, durable drafts, exports and logs. A lost session or reference requires manual recovery.
+- Require schema 13, workflow-first hybrid mode and explicit financial opt-in. The model may prepare only. Validate the scoped UI challenge, revision and refreshed terms, commit consumption and dispatch intent before a final request, then reconcile using authenticated status evidence and transaction details. Never automatically retry unknown effects. Require independent confirmation for each next step.
+
+
 Read `docs/architecture/v3/architecture-overview.md`, `architecture-decisions.md`,
 `component-contracts.md`, `security-invariants.md`, `implementation-roadmap.md`
 and `testing-strategy.md` before implementing a milestone. The V2-specific

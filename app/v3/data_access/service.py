@@ -14,6 +14,7 @@ from datetime import date
 from ..banking.fixtures import authorize
 from ..banking.ports import BankingReader
 from ..contracts import ValueReference
+from ..storage.ports import StorageUnavailable
 from ..security.context import AccessDenied, SecurityContext
 from .catalog import CATALOG, CATALOG_VERSION, describe, field_spec
 from .contracts import QueryArguments, DescribeArguments, DescribeResult, QueryResult, Predicate, predicates
@@ -31,6 +32,7 @@ def _matches(row,node):
         return all(values) if node.op=='AND' else any(values)
     actual=row[node.field]; value=node.value
     if node.op=='IS_NULL': return actual is None
+    if actual is None: return False
     if node.op=='IN': return actual in value
     if node.op in ('BETWEEN','IN_PERIOD'): return value[0]<=actual<=value[1]
     return {'EQ':operator.eq,'NE':operator.ne,'GT':operator.gt,'GTE':operator.ge,'LT':operator.lt,'LTE':operator.le}[node.op](actual,value)
@@ -88,9 +90,13 @@ class SemanticBankingService:
         else:
             snapshot,metadata=await self.reader.snapshot(context),{}
         authorize(context)
-        if metadata.get('remote') and (args.entity in metadata['unavailable'] or args.entity in ('recipients','destinations','transfer_methods','banking_policies','payment_records') or any(r in metadata['unavailable'] for r in args.include)):
+        if metadata.get('remote') and (args.entity in metadata['unavailable'] or args.entity in ('recipients','destinations','banking_policies') or any(r in metadata['unavailable'] for r in args.include)):
             raise StorageUnavailable('OMIDBANK_ENTITY_UNAVAILABLE')
         day,rows=semantic_view(snapshot,context.customer_id,metadata=metadata)
+        if metadata.get('remote') and args.entity=='payment_records' and (
+                'installments' in metadata['unavailable'] or
+                len(rows['payment_records'])!=sum(i['status']=='PAID' for i in rows['installments'])):
+            raise StorageUnavailable('OMIDBANK_ENTITY_UNAVAILABLE')
         # Validate all identifier operands independently, even under OR/NE or
         # branches that would otherwise short-circuit. No existence oracle.
         for p in preds:
@@ -102,6 +108,8 @@ class SemanticBankingService:
                 if any(v not in allowed for v in values): raise AccessDenied('ACCESS_DENIED')
         source=rows[args.entity]
         coverage={'complete':True,'reason':'SNAPSHOT','note':'Complete for the authorized synthetic snapshot.'}
+        if args.entity=='installments' and any(r.get('due_date') is None for r in source):
+            coverage['undated_count']=sum(r.get('due_date') is None for r in source)
         if args.entity=='transactions':
             start=subtract_months(day,self.window_months)
             from ..calendar import resolve_period
@@ -141,7 +149,9 @@ class SemanticBankingService:
         order=[(s.field,s.direction) for s in args.sort] or list(spec.default_sort)
         if spec.key and not (args.entity=='transactions' and order and order[0][0]=='date'):
             joined.sort(key=lambda r:r[spec.key])
-        for field,direction in reversed(order): joined.sort(key=lambda r:r[field],reverse=direction=='DESC')
+        for field,direction in reversed(order):
+            joined.sort(key=lambda r:(r[field] is not None, r[field]),reverse=direction=='DESC')
+            if field.split('.')[-1]=='due_date': joined.sort(key=lambda r:r[field] is None)
         authorize(context)
         return args,day,joined,fields,order,coverage,{"snapshot":snapshot,"metadata":metadata},limit,scoped_count
 

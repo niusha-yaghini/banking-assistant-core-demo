@@ -23,6 +23,7 @@ def jalali_parts(value):
 
 
 def jalali_display(value):
+    if value is None: return 'سررسید نامشخص'
     y,m,d = jalali_parts(value)
     return f'{y:04d}/{m:02d}/{d:02d}'.translate(_DIGITS)
 

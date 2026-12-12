@@ -173,7 +173,10 @@ class ReadExecutor:
                 cap.authorize(self.context,self.run.scope)
             except (Exception,asyncio.CancelledError) as exc:
                 cancelled=isinstance(exc,asyncio.CancelledError)
-                code=('ACCESS_DENIED' if isinstance(exc,(AccessDenied,NotFound)) else 'STORAGE_UNAVAILABLE' if isinstance(exc,StorageUnavailable) else 'TOOL_TIMEOUT' if isinstance(exc,TimeoutError)
+                code=(str(exc) if isinstance(exc,StorageUnavailable) and str(exc) in {
+                    'OMIDBANK_READ_FAILED','OMIDBANK_EXTENSION_FAILED','OMIDBANK_INCOMPLETE_SCHEDULE',
+                    'OMIDBANK_MAPPING_FAILED','OMIDBANK_ENTITY_UNAVAILABLE','OMIDBANK_RECEIPT_MISMATCH'}
+                    else 'ACCESS_DENIED' if isinstance(exc,(AccessDenied,NotFound)) else 'STORAGE_UNAVAILABLE' if isinstance(exc,StorageUnavailable) else 'TOOL_TIMEOUT' if isinstance(exc,TimeoutError)
                       else 'TOOL_CANCELLED' if cancelled else 'INVALID_TOOL_RESULT' if isinstance(exc,ValidationError)
                       else str(exc) if isinstance(exc,ProviderError) and str(exc) in {'TOOL_RESULT_BUDGET','COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE'}
                       else 'TOOL_FAILED')

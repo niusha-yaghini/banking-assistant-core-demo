@@ -3,15 +3,15 @@ from typing import Literal, Annotated
 from pydantic import Field
 from ..contracts import Contract
 from ..intelligence.provider import ProviderError
-from .contracts import Alias, TransferMethod, TransferRequest, BalanceCondition, Plan, amount_in_rial
+from .contracts import Alias, TransferMethod, TransferRequest, SourceCondition, Plan, amount_in_rial
 from .transfer_slots import _MONEY, _literal, ground_transfer, alias_variants
 from .domain import directory
 
 Phrase=Annotated[str,Field(strict=True,min_length=1,max_length=80)]
 
 class ConditionalTransferRequest(Contract):
-    source_alias: Alias
-    target_alias: Alias
+    source_alias: Alias | None = None
+    target_alias: Alias | None = None
     threshold_phrase: Phrase
     amount_phrase: Phrase
     comparison_phrase: Phrase
@@ -25,11 +25,14 @@ def resolve(request,bank,owner,text):
     import re
     from .service import alias_key, resolve_transfer, complete_card_slots
     text=alias_key(text)
-    def exact_span(phrase):
+    def exact_span(phrase, *, currency=False):
         phrase=alias_key(phrase)
-        return list(re.finditer(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',text))
+        # A colloquial attached copula can follow an explicit currency unit.
+        end=r'(?=ه?(?!\w))' if currency else r'(?!\w)'
+        return list(re.finditer(r'(?<!\w)'+re.escape(phrase)+end,text))
     def literal(phrase):
-        spans=exact_span(phrase); match=_MONEY.fullmatch(alias_key(phrase))
+        spans=exact_span(phrase,currency=True)
+        match=_MONEY.fullmatch(alias_key(phrase).removesuffix('ه'))
         if len(spans)!=1 or match is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
         coefficient,scale,expanded,unit=_literal(match)
         if unit is None or expanded<=0 or expanded>10**12: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
@@ -41,7 +44,8 @@ def resolve(request,bank,owner,text):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     if not text[:threshold.start()].rstrip().endswith(comparator): raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     rows=directory(bank['data'],bank['workflow_data'],owner)
-    if not any(m.end()<=threshold.start() for v in alias_variants(request.source_alias) for m in exact_span(v)) or not any(m.start()>=threshold.end() for v in alias_variants(request.target_alias) for m in exact_span(v)):
+    if (request.source_alias and not any(m.end()<=threshold.start() for v in alias_variants(request.source_alias) for m in exact_span(v))
+        or request.target_alias and not any(m.start()>=threshold.end() for v in alias_variants(request.target_alias) for m in exact_span(v))):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     req=TransferRequest(kind='financial_transfer_request',source_alias=request.source_alias,target_alias=request.target_alias,
         amount=coefficient,scale=scale,unit=unit,amount_phrase=request.amount_phrase,transfer_method=request.transfer_method)
@@ -49,5 +53,5 @@ def resolve(request,bank,owner,text):
     if req.amount is None or req.unit is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     p=complete_card_slots(resolve_transfer(req,bank,owner,require_method=True),bank,owner)
     source=next((a for a in rows['accounts'] if a['account_id']==p.source_account_id and a['status']=='ACTIVE'),None)
-    if source is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
-    return Plan.model_validate({**p.model_dump(),'balance_condition':BalanceCondition(account_id=source['account_id'],op=request.op,amount_rial=threshold_rial).model_dump()})
+    if source is None and (request.source_alias or not bank['workflow_data'].get('remote')): raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+    return Plan.model_validate({**p.model_dump(),'balance_condition':SourceCondition(account_id=p.source_account_id,op=request.op,amount_rial=threshold_rial).model_dump()})

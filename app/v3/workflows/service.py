@@ -88,6 +88,7 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
             and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
         from .edit_controls import edit_controls
         result['edit_controls']=edit_controls(row['plan'],bank['data'],bank['workflow_data'],state.customer_id)
+        if row['plan'].get('member_condition'): result['edit_controls']=[]
         if row['plan'].get('balance_condition'):
             result['edit_controls']=[c for c in result['edit_controls'] if c['slot'] not in ('source_account_id','source_card_id','amount','unit','transfer_method')]
     payment=installment_funding.payment_for(row.get('sequence_tail'))
@@ -111,7 +112,11 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
         else: result['sequence_remaining']=len(row['sequence_tail'])
     if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
     if live and include_challenge:
-        result.update(digest=row['digest'],challenge=row['challenge'],otp_status=mock_otp.state(row,now()))
+        result.update(digest=row['digest'],challenge=row['challenge'])
+        if bank.get('remote'):
+            result['otp_status']='NOT_ISSUED' if row['quote'].get('otp_required') else 'NOT_REQUIRED'
+        else:
+            result['otp_status']=mock_otp.state(row,now())
         if row.get('otp_expires_at'): result['otp_expires_at']=row['otp_expires_at']
     return result
 
@@ -119,6 +124,9 @@ class FinancialWorkflowService:
     def __init__(self,repo,bank=None):
         self.repo=repo
         self.bank=bank if bank is not None else local_transactions(repo)
+
+    def _can_confirm(self,context):
+        return CONFIRM_PERMISSION.issubset(context.permissions)
 
     def _enabled(self,context,*,confirm=False):
         if not self.repo.settings.financial_workflows_enabled: raise AccessDenied('ACCESS_DENIED')
@@ -187,7 +195,7 @@ class FinancialWorkflowService:
             next_content=historical_summary(next_row)
             if installment_funding.payment_for(row.get('sequence_tail')):
                 next_content='عملیات دوم از دو عملیات — پرداخت قسط از حساب تأمین‌شده. '+next_content
-            blocks+=(FinancialBlock(operation_id=next_row['operation_id'],revision=next_row['revision'],status=next_row['status'],content=next_content),)
+            blocks+=(FinancialBlock(type='execution_status' if next_row['status']=='FAILED' else 'operation_summary',operation_id=next_row['operation_id'],revision=next_row['revision'],status=next_row['status'],content=next_content),)
             content+='\n'+next_content
         snapshot=Response(**context.scope.model_dump(),response_id=uuid4().hex,run_id=run.run_id,
             origin=ResponseOrigin.WORKFLOW,created_at=stamp,blocks=blocks)
@@ -236,11 +244,17 @@ class FinancialWorkflowService:
             return q,status,'CONDITION_NOT_MET' if status=='FAILED' and q.get('balance_condition') else None
         except Rejected as exc:
             q={'missing':plan.missing()}
-            if isinstance(plan,Plan) and plan.balance_condition:
+            if isinstance(plan,Plan) and plan.balance_condition and plan.source_account_id:
                 from .batch import condition_view
                 q['balance_condition']=condition_view(plan.balance_condition,bank['data'],bank['workflow_data'],context.customer_id)
                 return q,'FAILED',str(exc)
             return q,'WAITING_INPUT',str(exc)
+
+    async def _prepare_quote(self,plan,bank,context,sequence_tail=None):
+        return self._quote(plan,bank,context,sequence_tail)
+
+    async def _revise(self,context,state,bank,row,changes):
+        return self._revision(context,state,bank,row,changes)
 
     async def _create(self,conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=None):
         from psycopg.types.json import Jsonb
@@ -249,7 +263,7 @@ class FinancialWorkflowService:
         if count['n']>=MAX_OPERATIONS: raise VersionConflict('FINANCIAL_OPERATION_LIMIT')
         operation_id=uuid4().hex; expiry=now()+TTL
         plan=complete_card_slots(plan,bank,context.customer_id)
-        q,status,error=self._quote(plan,bank,context,sequence_tail)
+        q,status,error=await self._prepare_quote(plan,bank,context,sequence_tail)
         challenge=token_hex(16) if status=='AWAITING_CONFIRMATION' else None
         d=binding(context,operation_id,0,plan,q,bank,state.version+1,expiry)
         row=await (await conn.execute('''INSERT INTO niusha_v3.financial_operations
@@ -269,7 +283,8 @@ class FinancialWorkflowService:
         if rev>100: raise VersionConflict('REVISION_LIMIT')
         changes=dict(changes)
         if row['plan'].get('balance_condition'):
-            fixed=['source_account_id','amount','unit','scale']
+            fixed=['amount','unit','scale']
+            if row['plan'].get('source_account_id'): fixed.append('source_account_id')
             if row['plan'].get('source_card_id'): fixed.append('source_card_id')
             if row['plan'].get('transfer_method') not in (None,'UNSELECTED'): fixed.append('transfer_method')
             if any(k in changes and changes[k]!=row['plan'].get(k) for k in fixed):
@@ -280,13 +295,22 @@ class FinancialWorkflowService:
             old=Plan.model_validate(row['plan'])
             if old.kind!='TRANSFER' or not old.target_hint or old.destination_id or old.destination_account_id or old.destination_reference or set(changes)!={'destination_input'}:
                 raise ValueError('Destination input not expected')
-            changes={'destination_reference':destination_token(changes['destination_input'],old.transfer_method,context.customer_id)}
+            changes={'destination_reference':(self.bank.destination(context,old.transfer_method,changes['destination_input'])
+                                              if bank.get('remote') else destination_token(changes['destination_input'],old.transfer_method,context.customer_id))}
         values={**row['plan'],**changes}
+        if (row['plan'].get('selection_due_date') and row['plan'].get('installment_id')
+                and any(k in changes and changes[k]!=row['plan'].get(k) for k in ('loan_id','installment_id'))):
+            # Editing an already chosen row starts a new explicit selection.
+            values['selection_due_date']=None
         if values['kind']=='TRANSFER':
             if row['plan'].get('transfer_method') is not None and values.get('transfer_method') is None:
                 values['transfer_method']='UNSELECTED'
+            if 'transfer_method' in changes and values['transfer_method']!='INTERBANK':
+                values['rail']=None
             if changes.get('source_account_id'):
                 values['source_hint']=None
+                if values.get('balance_condition'):
+                    values['balance_condition']={**values['balance_condition'],'account_id':changes['source_account_id']}
             if changes.get('destination_id') or changes.get('destination_account_id'):
                 values.update(target_hint=None,destination_reference=None)
             if 'target_hint' in changes and 'destination_reference' not in changes:
@@ -330,7 +354,12 @@ class FinancialWorkflowService:
         """Only a unique live draft is offered for text continuation. No implicit selection."""
         self._enabled(context)
         async with self.repo.connection() as conn:
-            state,bank=await self._locked(conn,context)
+            if getattr(self.repo.settings,'banking_provider',None)=='omidbank':
+                await self.repo._get(conn,context.scope,lock=True)
+                state=await self.repo._state(conn,context.scope)
+                bank={'generation':1}
+            else:
+                state,bank=await self._locked(conn,context)
             if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
             rows=await (await conn.execute("""SELECT * FROM niusha_v3.financial_operations
                 WHERE customer_id=%s AND conversation_id=%s AND generation=%s
@@ -340,6 +369,7 @@ class FinancialWorkflowService:
             from .stateful import transfer_context
             row=rows[0]
             if row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates'): return None
+            if 'data' not in bank: bank=await self.bank.load(conn,context)
             return {'operation_id':row['operation_id'],'revision':row['revision'],
                     'summary':transfer_context(row,bank,context.customer_id)}
 
@@ -352,7 +382,7 @@ class FinancialWorkflowService:
             if not preview:
                 return await self._create(conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=sequence_tail)
             plan=complete_card_slots(plan,bank,context.customer_id)
-            q,status,error=self._quote(plan,bank,context,sequence_tail)
+            q,status,error=await self._prepare_quote(plan,bank,context,sequence_tail)
             return {'plan':plan.model_dump(mode='json'),'quote':q,'status':status,
                     'error_code':error,'sequence_tail':sequence_tail,'bank_revision':bank['bank_revision'],
                     'generation':bank['generation']}
@@ -448,7 +478,7 @@ class FinancialWorkflowService:
             if 'ranked_selection' in proposal.changes or (row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates')): raise ValueError('Ranked selection requires UI')
             if row['status'] not in PENDING or row['generation']!=bank['generation'] or row['revision']!=proposal.revision:
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
-            plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,proposal.changes)
+            plan,rev,expiry,q,status,error,challenge,new_digest=await self._revise(context,state,bank,row,proposal.changes)
             if preview:
                 return {**row,'plan':plan.model_dump(mode='json'),'quote':q,'status':status,'error_code':error,
                         'bank_revision':bank['bank_revision'],'generation':bank['generation']}
@@ -466,11 +496,11 @@ class FinancialWorkflowService:
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context)
             prior=await self._prior(conn,context,body.client_event_id,d,'PREPARE')
-            if prior: return public(prior,bank,state,include_challenge=CONFIRM_PERMISSION.issubset(context.permissions))
+            if prior: return public(prior,bank,state,include_challenge=self._can_confirm(context))
             self._check_state(state,body.expected_version)
             row=await self._create(conn,context,state,bank,body.plan,body.client_event_id,d,'PREPARE')
             state=await self._state_event(conn,context,state,row,'PREPARED')
-            return public(row,bank,state,include_challenge=CONFIRM_PERMISSION.issubset(context.permissions))
+            return public(row,bank,state,include_challenge=self._can_confirm(context))
 
     def _check_state(self,state,expected):
         if state.version!=expected or state.active_run_ref: raise VersionConflict('STALE_OR_ACTIVE_RUN')
@@ -489,7 +519,7 @@ class FinancialWorkflowService:
         self._enabled(context)
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context)
-            return public(await self._operation(conn,context,operation_id),bank,state,include_challenge=CONFIRM_PERMISSION.issubset(context.permissions))
+            return public(await self._operation(conn,context,operation_id),bank,state,include_challenge=self._can_confirm(context))
 
     async def options(self,context):
         self._enabled(context)
@@ -528,7 +558,7 @@ class FinancialWorkflowService:
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context)
             prior=await self._prior(conn,context,body.client_event_id,d,action)
-            if prior: return public(prior,bank,state,include_challenge=CONFIRM_PERMISSION.issubset(context.permissions))
+            if prior: return public(prior,bank,state,include_challenge=self._can_confirm(context))
             row=await self._operation(conn,context,operation_id)
             self._check_state(state,body.expected_version)
             if row['revision']!=body.revision or row['status'] not in PENDING: raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
@@ -549,7 +579,7 @@ class FinancialWorkflowService:
                         row={**row,'sequence_tail':tail}
                         await conn.execute('UPDATE niusha_v3.financial_operations SET sequence_tail=%s WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s',(Jsonb(tail),*self._args(context),operation_id))
                 elif 'ranked_selection' in changes: raise ValueError('Unexpected selection')
-                plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,changes)
+                plan,rev,expiry,q,status,error,challenge,new_digest=await self._revise(context,state,bank,row,changes)
             elif action=='CANCEL': status='CANCELLED'
             else:
                 if (status!='AWAITING_CONFIRMATION' or row['challenge'] is None or not compare_digest(row['challenge'],body.challenge)
@@ -607,7 +637,7 @@ class FinancialWorkflowService:
                         (next_row['operation_id'],*self._args(context),operation_id))).fetchone()
                 state=await self._terminal_history(conn,context,state,row,action,next_row)
                 if next_row is not None and next_row['state_version']!=state.version: raise VersionConflict('SEQUENCE_VERSION_MISMATCH')
-            return public(row,bank,state,include_challenge=CONFIRM_PERMISSION.issubset(context.permissions))
+            return public(row,bank,state,include_challenge=self._can_confirm(context))
 
     async def reset_mock(self,context,expected_version):
         """Trusted scoped reset boundary exposed by M13; never an agent capability."""
@@ -625,6 +655,15 @@ class FinancialWorkflowService:
 def historical_summary(row):
     """Exact historical quote text; credentials/IDs/challenges are never embedded."""
     q=row['quote']
+    if row['status']=='FAILED' and q.get('member_condition'):
+        return 'شرط این مرحله برقرار نیست. این مرحله و مراحل بعدی اجرا نمی‌شوند. رسیدهای قبلی معتبرند.'
+    if row['status']=='FAILED' and q.get('funds_condition'):
+        c=q['funds_condition']
+        return f"موجودی قابل برداشت {c['observed_rial']:,} ریال و مبلغ لازم {c['required_rial']:,} ریال است. این قسط پرداخت نشد."
+    if row['status']=='FAILED' and not q.get('balance_condition'):
+        if row.get('error_code')=='UNSUPPORTED_DESTINATION_REGISTRATION':
+            return 'ثبت مستقل مقصد در این شبیه‌ساز پشتیبانی نمی‌شود.'
+        return 'شرایط عملیات برقرار نیست. هیچ پرداختی انجام نشده است.'
     if q.get('balance_condition'):
         c=q['balance_condition']; symbol={'GT':'بیشتر از','GTE':'حداقل','LT':'کمتر از','LTE':'حداکثر','EQ':'برابر','NE':'نابرابر با'}[c['op']]
         msg=f"موجودی {c['account_label']}: {c['observed_rial']:,} ریال. شرط: {symbol} {c['amount_rial']:,} ریال. "
@@ -648,6 +687,8 @@ def historical_summary(row):
 
 
 def terminal_summary(row):
+    if row['status'] in ('UNKNOWN','DISPATCHING'):
+        return 'نتیجه بانکی هنوز مشخص نیست. فقط وضعیت را استعلام کنید و درخواست را تکرار نکنید.'
     if row['plan']['kind']=='BATCH' and row['receipt'] is not None:
         r=row['receipt']; return f"نتیجه گروه: {r['executed_count']} عضو موفق، {r['skipped_count']} عضو رد شده به دلیل شرط. وضعیت {r['status']}. جزئیات اعضا در رسید قابل مشاهده است."
     if row['status']=='SUCCEEDED':
@@ -655,11 +696,13 @@ def terminal_summary(row):
         source=f"از {q['source_label']} " if q['source_label'] else ''
         label={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}[row['plan']['kind']]
         due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
+        progress=' این مرحله انجام شد ولی آماده‌سازی مرحله بعد متوقف شد.' if row.get('error_code')=='SEQUENCE_STOPPED' else ''
         return (f"رسید {label}: {source}به {q['target_label']}{due}؛ "
                 f"مبلغ {q['amount_rial']:,} ریال، کارمزد {q['fee_rial']:,} ریال. "
-                f"تاریخ {jalali_display(receipt['executed_date'])}.")
+                f"تاریخ {jalali_display(receipt['executed_date'])}.{progress}")
     labels={'FAILED':'ناموفق','CANCELLED':'لغو شده','EXPIRED':'منقضی شده','INVALIDATED':'نامعتبر شده'}
-    return f"عملیات {labels[row['status']]} است. هیچ اثر مالی از این عملیات ثبت نشده است."
+    return f"عملیات {labels[row['status']]} است. هیچ اثر مالی از این عملیات ثبت نشده است." + (
+        ' مراحل بعدی اجرا نمی‌شوند و رسیدهای قبلی معتبرند.' if row.get('sequence_tail') else '')
 
 
 

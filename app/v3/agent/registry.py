@@ -42,7 +42,10 @@ class CapabilityRegistry(Mapping):
 
 
 def banking_registry(reader=None, *, service=None, settings=None, computation=None):
-    reader = reader or MockBankingReader()
+    if reader is None and getattr(settings,'banking_provider',None)=='omidbank':
+        from ..banking.omidbank.reader import OmidBankReader
+        reader = OmidBankReader(settings)
+    if reader is None: reader = MockBankingReader()
     from ..data_access.service import SemanticBankingService
     from ..data_access.tools import semantic_capabilities
     from ..computation.tools import computation_capabilities
@@ -63,10 +66,7 @@ def banking_registry(reader=None, *, service=None, settings=None, computation=No
     from ..workflows.read_extensions import capabilities as extended_read_capabilities
     extended=[]
     if getattr(settings,'workflow_first_enabled',False):
-        if getattr(settings,'banking_provider',None)=='omidbank':
-            extended=[c for c in extended_read_capabilities(reader) if c.name=='compare_financial_totals']
-        else:
-            extended=analytical_capabilities(reader,settings)+extended_read_capabilities(reader)
+        extended=analytical_capabilities(reader,settings)+extended_read_capabilities(reader)
     return CapabilityRegistry([Capability('available_capabilities','Read current supported synthetic capabilities',EmptyArguments,available,result_schema=CapabilityMetadata,eager_schema=True),
         *(Capability(name,description,model,handler(entity),permissions=PERMISSION, source=('omidbank-simulator-v1' if getattr(settings,'banking_provider',None)=='omidbank' else 'mock-banking-v1'), result_schema=RESULT_MODELS[entity],
                      reuse_seconds=30, trace_arguments=True,eager_schema=name=='list_accounts',model_schema_adapter=_linked_native_schema if model in (TransactionArguments,InstallmentArguments) else None) for name,description,entity,model in definitions),

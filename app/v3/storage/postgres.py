@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 def now():
@@ -80,14 +80,14 @@ class PostgresRepository:
             # Existing M02/M03 schemas remain usable when banking is disabled;
             # M04 banking requires the additive v2 migration.
             if (not versions or versions != list(range(1,len(versions)+1)) or len(versions)>SCHEMA_VERSION
-                    or (self.settings.banking_provider == "omidbank" and len(versions)<11)
+                    or (self.settings.banking_provider == "omidbank" and len(versions)<(13 if self.settings.financial_workflows_enabled else 11))
                     or (self.settings.mock_banking_enabled and len(versions)<2)
                     or (self.settings.financial_workflows_enabled and len(versions)<6)):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
             required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
             if self.settings.banking_provider == "omidbank":
                 required += ("bank_demo_sessions",)
-            if len(versions)>=2:
+            if len(versions)>=2 and self.settings.banking_provider=='local_mock':
                 required += ("mock_bank_snapshots",)
             if len(versions)>=3:
                 required += ("financial_operations", "financial_events")
@@ -457,6 +457,9 @@ class PostgresRepository:
             current = await self._state(conn, scope)
             if current.version != expected_version or current.active_run_ref:
                 raise VersionConflict("STATE_VERSION_CONFLICT_OR_PENDING_WORK")
+            if self.settings.banking_provider=='omidbank' and self.settings.financial_workflows_enabled:
+                if await (await conn.execute("SELECT 1 FROM niusha_v3.financial_operations WHERE customer_id=%s AND conversation_id=%s AND status IN ('DISPATCHING','UNKNOWN')", (scope.customer_id,scope.conversation_id))).fetchone():
+                    raise VersionConflict('RECONCILIATION_REQUIRED')
             state = ConversationState.model_validate({**current.model_dump(),
                 "version": current.version + 1,
                 "last_event_sequence": current.last_event_sequence + 1, "pending_interaction_refs":()})
@@ -563,15 +566,16 @@ class PostgresRepository:
             financial_slots=None
             argument_diagnostics=[] if self.settings.capture and context.environment=="MOCK" else None
             if financial_plan is not None:
-                from ..workflows.service import FinancialWorkflowService, historical_summary
+                from ..workflows.service import historical_summary
+                from ..banking.provider import financial_service
                 from ..contracts import FinancialBlock, ResponseOrigin
                 if (status!=RunStatus.COMPLETED or assistant_response is None or memory is not None
                         or assistant_response.interaction_refs or assistant_response.binding_refs or termination_reason!='FINANCIAL_PREPARATION'):
                     raise VersionConflict('INVALID_FINANCIAL_TRANSITION')
-                row=await FinancialWorkflowService(self).prepare_for_run(conn,context,current,run,financial_plan,argument_diagnostics=argument_diagnostics)
+                row=await financial_service(self).prepare_for_run(conn,context,current,run,financial_plan,argument_diagnostics=argument_diagnostics)
                 assistant_content=historical_summary(row)
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
-                    'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
+                    'blocks':(FinancialBlock(type='execution_status' if row['status']=='FAILED' else 'operation_summary',operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
                 if narration is not None:
                     try:
                         from ..responses.narration import fingerprint, attach

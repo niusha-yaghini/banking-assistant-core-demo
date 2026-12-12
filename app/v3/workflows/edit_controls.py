@@ -51,7 +51,7 @@ def edit_controls(plan, snapshot, metadata, customer_id):
         if p.transfer_method in ('INTERNAL','CARD_TO_CARD','INTERBANK'):
             labels={'INTERNAL':'انتقال داخلی','CARD_TO_CARD':'کارت به کارت','INTERBANK':'انتقال بین بانکی'}
             menu('transfer_method','تغییر روش انتقال',labels[p.transfer_method],'روش انتقال را انتخاب کنید.',
-                 (option(label,{'transfer_method':key,**({'source_card_id':None,'destination_card_id':None} if key=='INTERNAL' else {})},disabled=key=='INTERBANK')
+                 (option(label,{'transfer_method':key,**({'source_card_id':None,'destination_card_id':None} if key=='INTERNAL' else {})},disabled=key=='INTERBANK' and not metadata.get('remote'))
                   for key,label in labels.items() if key!=p.transfer_method))
     if p.source_account_id in accounts:
         source=accounts[p.source_account_id]

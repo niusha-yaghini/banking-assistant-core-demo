@@ -211,11 +211,11 @@ def test_real_agent_preparation_confirmation_is_zero_inference_and_failure_rolls
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'financial_workflows_enabled':True,'intelligence_provider':'mock','tool_catalog_mode':'hybrid','num_ctx':32768})
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo);owner=owner.model_copy(update={'permissions':owner.permissions|CONFIRM_PERMISSION});_,ctx=await make_chat(repo,owner)
-        bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx);p=transfer(seed)
+        bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx);p=transfer(seed,amount=10000,transfer_method='INTERNAL')
         provider=Scripted(Reply(json.dumps({'kind':'financial_proposal','plan':p.model_dump()})))
         runtime=AgentRuntime(cfg,repo,provider=provider);await runtime.start()
         try:
-            r=await runtime.submit(ctx,'agent-fin','آماده سازی انتقال آزمایشی',0);await asyncio.gather(*list(runtime.tasks.values()))
+            r=await runtime.submit(ctx,'agent-fin','انتقال داخلی ده هزار تومان',0);await asyncio.gather(*list(runtime.tasks.values()))
             run=await repo.get_run(ctx,r.run_id);assert run.status==RunStatus.COMPLETED and run.termination_reason=='FINANCIAL_PREPARATION'
             service=runtime.financial;op=await service.get(ctx,run.checkpoint_ref);assert op['confirmable'] and (await bank.snapshot(ctx))==seed
             issued=await service.issue_otp(ctx,op['operation_id'],OtpRequest(**{k:op[k] for k in ('expected_version','revision','digest','challenge')}))

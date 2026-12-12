@@ -1,6 +1,8 @@
 """Async, allowlisted client; no automatic retries or financial effects."""
 import json
 import logging
+import secrets
+import time
 
 logger = logging.getLogger("uvicorn.error")
 from pathlib import Path
@@ -35,6 +37,8 @@ class Client:
         status=None
         try:
             op=OPS[name]; payload=payload or {}; key=None; wire=payload
+            if op.get('request_schema') and not Draft202012Validator(op['request_schema']).is_valid(payload):
+                raise ValueError()
             if op['encrypted']: wire,key=seal(payload,self.key,'nonce-tag-ciphertext')
             kwargs=({'params':payload} if op.get('request_location')=='query' else {}) if op['method']=='GET' else {'json':wire}
             stage="http_request"
@@ -54,15 +58,31 @@ class Client:
         except Exception as exc:
             logger.warning('OMIDBANK_READ_FAILED operation=%s stage=%s http_status=%s error_type=%s', name if name in OPS else 'unknown', stage, status, type(exc).__name__)
             raise StorageUnavailable('OMIDBANK_READ_FAILED') from None
-    async def schedule(self,number):
-        import secrets
+    async def extension(self, name, fields):
+        versions = {
+            'installments/schedule': 'simulator-installment-schedule-1',
+            'installments/rows': 'simulator-installment-rows-1',
+            'operations/status': 'simulator-operation-status-1',
+        }
+        version = versions[name]
+        payload = {**fields, 'request_nonce': secrets.token_urlsafe(24)}
         try:
-            wire,key=seal({'loan_number':number,'request_nonce':secrets.token_hex(24)},self.key,'nonce-tag-ciphertext')
-            r=await self.http.post('/__simulator/v1/installments/schedule',headers=self.headers,json=wire)
-            r.raise_for_status()
-            if r.headers.get('X-Bank-Mode')!='simulator': raise ValueError()
-            result=decode_response(r.json(),key,'nonce-tag-ciphertext','encryptedData')
-            if result.get('loan_number')!=number: raise ValueError()
+            wire, key = seal(payload, self.key, 'nonce-tag-ciphertext')
+            response = await self.http.post('/__simulator/v1/' + name, headers=self.headers, json=wire)
+            if response.status_code != 200 or response.headers.get('X-Bank-Mode') != 'simulator':
+                raise ValueError()
+            result = decode_response(response.json(), key, 'nonce-tag-ciphertext', 'encryptedData')
+            observed, expiry = result['observed_at'], result['expires_at']
+            if (result['schema_version'] != version or result['deployment_scope'] != 'LOCAL_SIMULATOR_ONLY'
+                    or any(result[k] != v for k, v in payload.items())
+                    or type(observed) is not int or type(expiry) is not int
+                    or expiry - observed != (15 if name == 'operations/status' else 120)
+                    or not observed - 5 <= time.time() < expiry):
+                raise ValueError()
             return result
-        except Exception:
-            raise StorageUnavailable('OMIDBANK_SCHEDULE_FAILED') from None
+        except Exception as exc:
+            logger.warning('OMIDBANK_EXTENSION_FAILED operation=%s error_type=%s', name, type(exc).__name__)
+            raise StorageUnavailable('OMIDBANK_EXTENSION_FAILED') from None
+
+    async def schedule(self, number):
+        return await self.extension('installments/schedule', {'loan_number': number})

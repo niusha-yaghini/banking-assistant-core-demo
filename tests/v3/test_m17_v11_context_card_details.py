@@ -87,7 +87,7 @@ def test_browser_select_and_hide_card_details():
     pw=pytest.importorskip('playwright.sync_api'); chromium=shutil.which('chromium') or shutil.which('chromium-browser')
     if not chromium: pytest.skip('System chromium unavailable')
     _,ctx,_=fixture(); data=asyncio.run(card_details(MockBankingReader(DAY),ctx,'کارت حقوق'))
-    source=Path('static/v3/playground.js').read_text(); js=source[source.index('function renderMockCardDetails('):source.index('// M09: render only versioned')]
+    source=Path('static/v3/playground.js').read_text(encoding='utf-8'); js=source[source.index('function renderMockCardDetails('):source.index('// M09: render only versioned')]
     with pw.sync_playwright() as driver:
         browser=driver.chromium.launch(executable_path=chromium,args=['--no-sandbox'])
         try:

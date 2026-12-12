@@ -11,9 +11,17 @@ def resolve(request, bank, owner):
     active={a['account_id'] for a in rows['accounts'] if a['status']=='ACTIVE'}
     ids &= active
     source=next(iter(ids)) if len(ids)==1 else None
-    candidates=sorted((i for i in rows['installments'] if i['status'] in ('UNPAID','OVERDUE')),key=lambda i:(i['amount_rial'],i['due_date'],i['installment_id']),reverse=request.order=='DESC')[:request.count]
+    candidates=[i for i in rows['installments'] if i['status'] in ('UNPAID','OVERDUE')
+                and (not request.overdue_only or i['status']=='OVERDUE')
+                and (request.rank_by!='DUE_DATE' or i.get('due_date'))]
+    candidates.sort(key=lambda i:((i['amount_rial'] if request.rank_by=='AMOUNT' else i['due_date']),
+                                  i['due_date'] or '',i['installment_id']),reverse=request.order=='DESC')
+    if not request.affordable_only:
+        candidates=candidates[:request.count]
     if not candidates: raise Rejected('NO_UNPAID_INSTALLMENTS')
-    return Plan(kind='PAY_INSTALLMENT',source_account_id=source),[{'ranked_candidates':[i['installment_id'] for i in candidates]}]
+    return Plan(kind='PAY_INSTALLMENT',source_account_id=source),[{
+        'ranked_candidates':[i['installment_id'] for i in candidates],
+        'affordable_only':request.affordable_only,'count':request.count}]
 
 
 def source_options(rows):
@@ -35,9 +43,26 @@ def selection_view(row,bank,owner):
     items={i['installment_id']:i for i in rows['installments']}
     options=[]
     for identity in tail[0]['ranked_candidates']:
+        if identity not in items: raise Rejected('INSTALLMENT_CHANGED')
         i=items[identity]; amount=i['amount_rial']
-        options.append({'id':identity,'amount_rial':amount,'disabled':i['status'] not in ('UNPAID','OVERDUE'),'label':f"{loans[i['loan_id']]} — {jalali_display(i['due_date'])} — {amount:,} ریال"})
-    total=sum(o['amount_rial'] for o in options); balance=source['balance_rial']
+        position=bank['workflow_data'].get('positions',{}).get(identity)
+        label=loans[i['loan_id']]+(f'، ردیف {position}' if position else '')
+        options.append({'id':identity,'amount_rial':amount,'disabled':i['status'] not in ('UNPAID','OVERDUE'),'label':f"{label} — {jalali_display(i['due_date'])} — {amount:,} ریال"})
+    balance=bank['workflow_data'].get('available_balances',{}).get(source['account_id'],source['balance_rial'])
+    if tail[0].get('affordable_only'):
+        remaining=balance
+        selected=[]
+        for opt in options:
+            if not opt['disabled'] and opt['amount_rial']<=remaining:
+                selected.append(opt)
+                remaining-=opt['amount_rial']
+                if len(selected)==tail[0].get('count',5): break
+        options=selected
+        if not options:
+            return {'slot':'source_account_id','prompt':'هیچ قسطی در این محدوده با این موجودی قابل پرداخت نیست. حساب دیگری انتخاب کنید.',
+                    'options':[o for o in source_options(rows) if o['changes']['source_account_id']!=source['account_id']],
+                    'can_stop':True}
+    total=sum(o['amount_rial'] for o in options)
     prompt=f"{source['alias']} — مجموع اقساط: {total:,} ریال. "
     prompt+= 'موجودی کافی نیست؛ کدام اقساط را پرداخت کنیم؟' if total>balance else 'اقساط را انتخاب کنید تا یکی‌یکی پرداخت کنیم.'
     return {'slot':'ranked_selection','prompt':prompt,'options':options,'balance_rial':balance,'can_stop':True}
@@ -53,6 +78,8 @@ def select(row,bank,owner,changes):
     # Full projected preflight also checks loan debt and other bank rules.
     from .batch import quote_batch
     from .contracts import BatchPlan,BatchMember
-    if len(plans)>1: quote_batch(BatchPlan(kind='BATCH',members=[BatchMember(plan=p) for p in plans]),bank['data'],bank['workflow_data'],owner)
+    if bank['workflow_data'].get('remote'):
+        for p in plans: quote(p,bank['data'],bank['workflow_data'],owner)
+    elif len(plans)>1: quote_batch(BatchPlan(kind='BATCH',members=[BatchMember(plan=p) for p in plans]),bank['data'],bank['workflow_data'],owner)
     else: quote(plans[0],bank['data'],bank['workflow_data'],owner)
     return {'installment_id':plans[0].installment_id},[{'plan':p.model_dump(mode='json')} for p in plans[1:]]

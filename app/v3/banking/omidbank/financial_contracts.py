@@ -1,7 +1,7 @@
 """Vendor financial contracts, deliberately separate from the read client.
 
-This module validates future backend dispatch payloads; it cannot send them.
-The financial flag remains disabled until durable dispatch is implemented.
+Only the backend adapter builds payloads. Validate before committing a
+dispatch reservation and at the HTTP boundary.
 """
 import json
 from pathlib import Path

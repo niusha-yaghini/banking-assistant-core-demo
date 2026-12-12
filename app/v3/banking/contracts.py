@@ -59,7 +59,7 @@ class InstallmentRow(Contract):
     loan_id: LoanID
     amount_rial: PositiveInt
     amount_toman: NonNegativeInt
-    due_date: ISODate
+    due_date: ISODate | None = None
     status: Literal['PAID','OVERDUE','UNPAID']
     @model_validator(mode='after')
     def currency_consistent(self):
@@ -112,4 +112,8 @@ def validate_result(entity,result):
         total=sum(row.balance_rial for row in parsed.items)
         if parsed.summary.total_balance_rial!=total or parsed.summary.total_balance_toman*10!=total:
             raise ValueError('Invalid total')
-    return parsed.model_dump(mode='json',by_alias=True,exclude_none=True)
+    result = parsed.model_dump(mode='json',by_alias=True,exclude_none=True)
+    if entity == 'installments':
+        for item in result['items']:
+            item.setdefault('due_date', None)
+    return result

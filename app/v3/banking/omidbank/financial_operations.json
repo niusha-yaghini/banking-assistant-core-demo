@@ -2383,5 +2383,750 @@
     ],
     "aliases": [],
     "issues": []
+  },
+  "paya": {
+    "id": "paya",
+    "title": "ثبت انتقال پایا",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/Paya",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "destinationDepNum": {
+          "type": "string"
+        },
+        "recieverName": {
+          "type": "string"
+        },
+        "recieverlastName": {
+          "type": "string"
+        },
+        "sourceDepNum": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "detailType": {
+          "type": "string"
+        },
+        "transactionBillNumber": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "destinationDepNum",
+        "recieverName",
+        "recieverlastName",
+        "sourceDepNum",
+        "description",
+        "detailType",
+        "transactionBillNumber",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "tracker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tracker"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "tracker": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "tracker"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          20,
+          21,
+          22
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "satna": {
+    "id": "satna",
+    "title": "ثبت انتقال ساتنا",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/Satna",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "destinationDepNum": {
+          "type": "string"
+        },
+        "recieverName": {
+          "type": "string"
+        },
+        "recieverlastName": {
+          "type": "string"
+        },
+        "sourceDepNum": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "detailType": {
+          "type": "string"
+        },
+        "transactionBillNumber": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "destinationDepNum",
+        "recieverName",
+        "recieverlastName",
+        "sourceDepNum",
+        "description",
+        "detailType",
+        "transactionBillNumber",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "tracker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tracker"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "tracker": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "tracker"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          17,
+          18
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "pol": {
+    "id": "pol",
+    "title": "ثبت انتقال پل",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/Pol",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "destinationDepNum": {
+          "type": "string"
+        },
+        "receiverName": {
+          "type": "string"
+        },
+        "receiverLastName": {
+          "type": "string"
+        },
+        "sourceDepNum": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "detailType": {
+          "type": "string"
+        },
+        "transactionBillNumber": {
+          "type": "string"
+        },
+        "amount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "destinationDepNum",
+        "receiverName",
+        "receiverLastName",
+        "sourceDepNum",
+        "description",
+        "detailType",
+        "transactionBillNumber",
+        "amount"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "tracker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tracker"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "tracker": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "tracker"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          25,
+          26
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "approve_satna": {
+    "id": "approve_satna",
+    "title": "تأیید انتقال ساتنا",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/ApproveSatna",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": true,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "tracker": {
+          "type": "string"
+        },
+        "otp": {
+          "type": "string"
+        },
+        "reasonCode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tracker",
+        "otp",
+        "reasonCode"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "transactionId": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        "inquiry": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "transactionId",
+        "inquiry"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "transactionId": {
+                  "type": "integer",
+                  "minimum": -9223372036854775808,
+                  "maximum": 9223372036854775807
+                },
+                "inquiry": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "transactionId",
+                "inquiry"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          19,
+          20
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "approve_paya": {
+    "id": "approve_paya",
+    "title": "تأیید انتقال پایا",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/ApprovePaya",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": true,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "tracker": {
+          "type": "string"
+        },
+        "otp": {
+          "type": "string"
+        },
+        "reasonCode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tracker",
+        "otp",
+        "reasonCode"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "transactionId": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        "inquiry": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "transactionId",
+        "inquiry"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "transactionId": {
+                  "type": "integer",
+                  "minimum": -9223372036854775808,
+                  "maximum": 9223372036854775807
+                },
+                "inquiry": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "transactionId",
+                "inquiry"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          23,
+          24
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "approve_pol": {
+    "id": "approve_pol",
+    "title": "تأیید انتقال پل",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/ApprovePol",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": true,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "tracker": {
+          "type": "string"
+        },
+        "otp": {
+          "type": "string"
+        },
+        "reasonCode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tracker",
+        "otp",
+        "reasonCode"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "transactionId": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        },
+        "inquiry": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "transactionId",
+        "inquiry"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "transactionId": {
+                  "type": "integer",
+                  "minimum": -9223372036854775808,
+                  "maximum": 9223372036854775807
+                },
+                "inquiry": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "transactionId",
+                "inquiry"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          27,
+          28
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
   }
 }

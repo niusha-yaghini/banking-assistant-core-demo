@@ -50,6 +50,8 @@ def resolve(request, bank, owner, text):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     pending=[r for r in rows['installments'] if r['loan_id']==loan['loan_id'] and r['status'] in ('UNPAID','OVERDUE')]
     if not pending: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+    pending=[r for r in pending if r.get('due_date')]
+    if not pending: raise ValueError('NO_DATED_INSTALLMENT')
     earliest=min(r['due_date'] for r in pending)
     candidates=[r for r in pending if r['due_date']==earliest]
     if len(candidates)!=1: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')

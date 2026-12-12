@@ -177,7 +177,7 @@ class AgentRepository(FakeRepository):
         self.runs[(*k,run.run_id)]=run;self.ids[(*k,client_id)]=run.run_id
         self.rows[k].append(Message(**ctx.scope.model_dump(),message_id=run.message_id,role='user',content=content,created_at=self.tick(),run_id=run.run_id))
         await self.advance(ctx,run,'RUN_QUEUED');return run
-    async def transition_run(self,ctx,run_id,*,expected_run_version,expected_state_version,status,assistant_content=None,termination_reason=None,memory=None,assistant_response=None):
+    async def transition_run(self,ctx,run_id,*,expected_run_version,expected_state_version,status,assistant_content=None,termination_reason=None,memory=None,assistant_response=None,failure_diagnostics=None):
         k=self.key(ctx);run=await self.get_run(ctx,run_id);state=await self.state(ctx)
         if state.version!=expected_state_version or run.version!=expected_run_version or state.active_run_ref!=run_id:raise VersionConflict()
         checkpoint=None; memory_diff=None

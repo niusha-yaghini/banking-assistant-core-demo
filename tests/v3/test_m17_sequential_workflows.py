@@ -77,7 +77,11 @@ def test_ordinal_is_previous_displayed_identity_not_dataset_position():
     assert change=={'source_account_id':seed['accounts']['items'][1]['account_id']}
 
 
-def test_sequence_full_postgres_ledger_and_independent_otp(settings):
+def test_sequence_full_postgres_ledger_and_independent_otp(settings, monkeypatch):
+    # Exercise the original sequence with its fixed balances and 30M installment.
+    async def original_fixture(conn):
+        return 1
+    monkeypatch.setattr("app.v3.banking.postgres.current_fixture_version", original_fixture)
     from app.v3.storage.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
     from app.v3.runtime.agent_runtime import AgentRuntime

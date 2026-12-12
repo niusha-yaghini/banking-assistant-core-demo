@@ -1,8 +1,8 @@
-"""Trusted MOCK financial ingress; never an LLM tool. JSON only, bounded input."""
+"""Trusted simulator financial ingress; never an LLM tool. JSON only, bounded input."""
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 from ..interactions.service import _strict_json
-from ..workflows.contracts import Prepare, Revision, Confirm, Cancel, OtpRequest
+from ..workflows.contracts import Prepare, Revision, Confirm, RemoteConfirm, Cancel, OtpRequest
 from ..contracts import Contract, NonNegativeInt
 from typing import Literal
 
@@ -13,13 +13,15 @@ from .agent_routes import RouteID, NO_STORE
 
 
 def install_financial_routes(router,runtime,service,principal,safe):
+    remote=runtime.settings.banking_provider=='omidbank'
     base='/conversations/{conversation_id}/financial-operations'
     async def bound(request,response,conversation_id):
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
         if not runtime.agent.ready or runtime.agent.financial is None:
-            raise HTTPException(503,'MOCK workflow unavailable',headers=NO_STORE)
+            raise HTTPException(503,'Financial workflow unavailable',headers=NO_STORE)
         if request.query_params: raise HTTPException(422,'Invalid workflow request',headers=NO_STORE)
+        response.headers.update(NO_STORE)
         return context,runtime.agent.financial
 
     async def parse(request,schema):
@@ -36,11 +38,12 @@ def install_financial_routes(router,runtime,service,principal,safe):
                 if len(data)>16000: raise ValueError()
             return schema.model_validate(_strict_json(data))
         except (ValueError,ValidationError,RecursionError,UnicodeError):
-            raise HTTPException(422,'Invalid MOCK workflow request',headers=NO_STORE) from None
+            raise HTTPException(422,'Invalid financial workflow request',headers=NO_STORE) from None
 
     @router.post('/conversations/{conversation_id}/mock-reset')
     async def reset(request:Request,response:Response,conversation_id:RouteID):
         ctx,workflow=await bound(request,response,conversation_id)
+        if remote: raise HTTPException(404,'Not Found')
         body=await parse(request,ResetBody)
         return await safe(workflow.reset_mock(ctx,body.expected_version))
 
@@ -64,7 +67,7 @@ def install_financial_routes(router,runtime,service,principal,safe):
         ctx,workflow=await bound(request,response,conversation_id)
         body=await parse(request,Prepare)
         try: return await safe(workflow.prepare(ctx,body))
-        except (ValueError,ValidationError): raise HTTPException(422,'Invalid MOCK operation',headers=NO_STORE) from None
+        except (ValueError,ValidationError): raise HTTPException(422,'Invalid financial operation',headers=NO_STORE) from None
 
     @router.post(base+'/{operation_id}/{action}')
     async def change(request:Request,response:Response,conversation_id:RouteID,operation_id:RouteID,action:str):
@@ -73,8 +76,8 @@ def install_financial_routes(router,runtime,service,principal,safe):
             body=await parse(request,OtpRequest)
             response.headers['Cache-Control']='no-store'
             return await safe(workflow.issue_otp(ctx,operation_id,body))
-        schemas={'revise':Revision,'confirm':Confirm,'cancel':Cancel}
+        schemas={'revise':Revision,'confirm':RemoteConfirm if remote else Confirm,'cancel':Cancel}
         if action not in schemas: raise HTTPException(404,'Not Found',headers=NO_STORE)
         body=await parse(request,schemas[action])
         try: return await safe(workflow.change(ctx,operation_id,body,action.upper()))
-        except (ValueError,ValidationError): raise HTTPException(422,'Invalid MOCK operation',headers=NO_STORE) from None
+        except (ValueError,ValidationError): raise HTTPException(422,'Invalid financial operation',headers=NO_STORE) from None

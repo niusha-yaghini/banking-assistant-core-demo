@@ -40,15 +40,24 @@ def prefix_for(customer_id):
 
 def directory(snapshot, metadata, customer_id):
     _, rows=semantic_view(snapshot,customer_id,metadata=metadata)
+    if metadata.get('remote'):
+        # Funding choices, reserves and shortfalls use withdrawable balances.
+        balances=metadata['available_balances']
+        rows['accounts']=[{**a,'balance_rial':balances[a['account_id']],
+                           'balance_toman':balances[a['account_id']]//10} for a in rows['accounts']]
     return {k:rows[k] for k in ('accounts','cards','installments','loans','destinations','transfer_methods')}
 
 def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     """Validate even supplied partial identifiers before reporting missing fields."""
     from .contracts import BatchPlan
+    if isinstance(plan,BatchPlan) and metadata.get('remote'):
+        raise Rejected('SEPARATE_CONFIRMATIONS_REQUIRED')
     if isinstance(plan,BatchPlan):
         from .batch import quote_batch
         return quote_batch(plan,snapshot,metadata,customer_id)
     plan=Plan.model_validate(plan.model_dump())
+    if not metadata.get('remote') and (plan.member_condition or plan.rail or plan.description):
+        raise Rejected('UNSUPPORTED_PARAMETER')
     rows=directory(snapshot,metadata,customer_id)
     source=find(rows['accounts'],'account_id',plan.source_account_id)
     dest_account=find(rows['accounts'],'account_id',plan.destination_account_id)
@@ -71,6 +80,8 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     if source and dest_account and source['account_id']==dest_account['account_id']:
         raise Rejected('SAME_ACCOUNT')
     loan_hint=find(rows['loans'],'loan_id',plan.loan_id)
+    if inst and plan.selection_due_date and inst['due_date']!=plan.selection_due_date:
+        raise Rejected('INSTALLMENT_DATE_MISMATCH')
     if inst and loan_hint and inst['loan_id']!=loan_hint['loan_id']:
         raise Rejected('INSTALLMENT_LOAN_MISMATCH')
     if plan.kind=='TRANSFER' and plan.transfer_method=='CARD_TO_CARD' and dest and dest['kind']!='SYNTHETIC_CARD':
@@ -80,7 +91,14 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     if plan.kind=='TRANSFER' and plan.transfer_method=='INTERNAL' and dest and dest['kind']=='SYNTHETIC_IBAN':
         raise Rejected('DESTINATION_METHOD_MISMATCH')
     condition={}
-    if plan.balance_condition:
+    if plan.member_condition:
+        from .batch import condition_view
+        if getattr(plan.member_condition,'entity',None) in ('recipients','destinations') or getattr(plan.member_condition,'entity',None) in metadata.get('unavailable',[]):
+            raise Rejected('UNSUPPORTED_CONDITION')
+        view=condition_view(plan.member_condition,snapshot,metadata,customer_id)
+        condition={'member_condition':view}
+        if not view['matched']: return {'missing':[],**condition},'FAILED'
+    if plan.balance_condition and plan.source_account_id:
         from .batch import condition_view
         view=condition_view(plan.balance_condition,snapshot,metadata,customer_id)
         condition={'balance_condition':view}
@@ -105,7 +123,13 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
     # Exact existing whole-toman bank contract. Never round an operation amount.
     if amount>MAX_AMOUNT_RIAL or amount%10: raise Rejected('INVALID_AMOUNT_OR_UNIT')
     fee=0  # explicit Stage A fixed policy, not a real fee schedule
-    if check_eligibility and source and source['balance_rial']<amount+fee: raise Rejected('INSUFFICIENT_FUNDS')
+    available=metadata.get('available_balances',{}).get(plan.source_account_id,source['balance_rial'] if source else 0)
+    if source and source['status']!='ACTIVE' or dest_account and dest_account['status']!='ACTIVE':
+        raise Rejected('ACCOUNT_INACTIVE')
+    if plan.require_sufficient_funds:
+        condition['funds_condition']={'observed_rial':available,'required_rial':amount+fee,'matched':available>=amount+fee}
+        if available<amount+fee: return {'missing':[],**condition},'FAILED'
+    if check_eligibility and source and available<amount+fee: raise Rejected('INSUFFICIENT_FUNDS')
     if check_eligibility and dest_account and dest_account['balance_rial']+amount>10**15: raise Rejected('BALANCE_LIMIT')
     method_details={}
     if plan.kind=='TRANSFER' and plan.transfer_method in ('INTERNAL','CARD_TO_CARD','INTERBANK'):
@@ -121,6 +145,7 @@ def quote(plan, snapshot, metadata, customer_id, *, check_eligibility=True):
 
 def apply(plan, approved_quote, snapshot, metadata, customer_id, operation_id, today):
     """Revalidate and mutate only a local copy. Caller atomically persists bank + receipt."""
+    if metadata.get('remote'): raise AccessDenied('REMOTE_EFFECT_REQUIRED')
     from .contracts import BatchPlan
     if isinstance(plan,BatchPlan):
         from .batch import apply_batch

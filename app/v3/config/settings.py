@@ -125,8 +125,13 @@ class V3Settings(BaseModel):
     def validate_budget(self):
         if self.banking_provider == 'omidbank':
             from ..banking.omidbank.identity import identities
-            if not self.omidbank_api_key or not self.omidbank_demo_users or not self.mock_banking_enabled or self.financial_workflows_enabled:
-                raise ValueError('OmidBank requires demo credentials, read banking enabled and financial workflows disabled')
+            if not self.omidbank_api_key or not self.omidbank_demo_users or not self.mock_banking_enabled:
+                raise ValueError('OmidBank requires demo credentials and banking enabled')
+            if self.financial_workflows_enabled and not self.workflow_first_enabled:
+                raise ValueError('OmidBank financial workflows require workflow-first mode')
+            from ..banking.omidbank.crypto import public_key
+            from pathlib import Path
+            public_key(self.omidbank_public_key or Path(__file__).parents[1]/'banking/omidbank/simulator-public.pem')
             if self.default_demo_user not in identities(self): raise ValueError('Unknown default demo user')
             from urllib.parse import urlsplit
             u=urlsplit(self.omidbank_base_url)

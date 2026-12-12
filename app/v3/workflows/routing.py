@@ -64,6 +64,7 @@ def continuation_capability(active):
         model_schema_adapter=schema,argument_normalizer=normalize,eager_schema=True)
 
 class InstallmentRequest(Contract):
+    require_sufficient_funds: bool | None = None
     source_alias: Alias | None = None
     loan_alias: Alias | None = None
     selector: Literal['FIRST_UNPAID','EXACT_DUE_DATE'] | None = None
@@ -97,7 +98,10 @@ class InstallmentContinuation(InstallmentRequest):
 
 class RankedInstallments(Contract):
     source_alias: Alias | None = None
-    count: Annotated[int, Field(strict=True,ge=2,le=5)]
+    count: Annotated[int, Field(strict=True,ge=1,le=5)]
+    rank_by: Literal['AMOUNT','DUE_DATE'] = 'AMOUNT'
+    overdue_only: bool = False
+    affordable_only: bool = False
     order: Literal['ASC','DESC'] = 'ASC'
 
 
@@ -176,7 +180,7 @@ def _compact_schema(schema):
     # means unknown, not an invented value. Hide constant kind from the model.
     schema['properties'].pop('kind',None)
     plan=schema.get('$defs',{}).get('Plan',{}).get('properties',{})
-    for key in ('source_hint','target_hint','destination_reference','balance_condition'): plan.pop(key,None)
+    for key in ('source_hint','target_hint','destination_reference','balance_condition','member_condition','rail','description','selection_due_date'): plan.pop(key,None)
     for key in list(schema['properties']):
         prop=schema['properties'][key]
         if 'anyOf' in prop:
@@ -194,10 +198,10 @@ def _compact_schema(schema):
 
 def capabilities():
     return [Capability('prepare_ranked_installments',
-        'List and pay N cheapest/largest unpaid installments from account/card, even if source is unknown (omit source_alias). Sole call; backend ranks, checks total and asks selection before sequential confirmation.',
+        'Select N unpaid installments ranked by amount or due date, optionally overdue only or cumulatively affordable from account/card, even if source is unknown (omit source_alias). Sole call; backend ranks, checks total and asks selection before sequential confirmation.',
         RankedInstallments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_conditional_transfer',
-        'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Exact source/target aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',
+        'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Omit unnamed accounts. Exact aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',
         ConditionalTransferRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=False),
         Capability('prepare_transfer',
@@ -260,10 +264,10 @@ def resolve_installment(request,bank,customer_id,*,memory=None):
                 identity=latest.rows[request.row_number-1].entity_id
                 candidates=[r for r in rows['installments'] if r['installment_id']==identity]
                 if len(candidates)==1: loans=[r for r in rows['loans'] if r['loan_id']==candidates[0]['loan_id']]
-    elif len(loans)==1:
-        candidates=[r for r in rows['installments'] if r['loan_id']==loans[0]['loan_id']]
+    elif len(loans)==1 or (bank['workflow_data'].get('remote') and not request.loan_alias and request.selector):
+        candidates=[r for r in rows['installments'] if not loans or r['loan_id']==loans[0]['loan_id']]
         if request.selector=='FIRST_UNPAID':
-            candidates=[r for r in candidates if r['status'] in ('UNPAID','OVERDUE')]
+            candidates=[r for r in candidates if r['status'] in ('UNPAID','OVERDUE') and r.get('due_date')]
             if candidates:
                 earliest=min(r['due_date'] for r in candidates)
                 candidates=[r for r in candidates if r['due_date']==earliest]
@@ -272,6 +276,14 @@ def resolve_installment(request,bank,customer_id,*,memory=None):
         else:
             # No implicit selection if multiple unpaid installments exist.
             candidates=[r for r in candidates if r['status'] in ('UNPAID','OVERDUE')]
-    return Plan(kind='PAY_INSTALLMENT',source_account_id=accounts[0]['account_id'] if len(accounts)==1 else None,
+    if len(candidates)==1 and not loans:
+        loans=[r for r in rows['loans'] if r['loan_id']==candidates[0]['loan_id']]
+    due=None
+    if bank['workflow_data'].get('remote') and request.selector and (not request.loan_alias or len(loans)==1):
+        if request.selector=='EXACT_DUE_DATE':
+            due=request.due_date
+        elif candidates:
+            due=candidates[0]['due_date']
+    return Plan(kind='PAY_INSTALLMENT',selection_due_date=due,require_sufficient_funds=request.require_sufficient_funds,source_account_id=accounts[0]['account_id'] if len(accounts)==1 else None,
                 installment_id=candidates[0]['installment_id'] if len(candidates)==1 else None,
                 loan_id=loans[0]['loan_id'] if len(loans)==1 else None)

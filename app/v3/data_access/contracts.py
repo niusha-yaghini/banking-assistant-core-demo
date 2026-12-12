@@ -1,7 +1,7 @@
 """Typed, bounded semantic query DSL and result envelopes."""
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
-from ..contracts import Contract, ValueReference, JsonObject, Identifier
+from ..contracts import Contract, ValueReference, JsonObject, Identifier, NonNegativeInt
 from .catalog import CATALOG, EntityName, field_spec, valid_value
 
 FieldName = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$')]
@@ -139,6 +139,7 @@ class DescribeResult(Contract):
 
 
 class QueryCoverage(Contract):
+    undated_count: NonNegativeInt | None = None
     complete: Annotated[bool,Field(strict=True)]
     note: Annotated[str,Field(max_length=200)]
     reason: Literal['SNAPSHOT','LIMITED_SYNTHETIC_SAMPLE','PARTIAL_ACCESS_WINDOW','OUTSIDE_ACCESS_WINDOW']
@@ -183,7 +184,7 @@ class QueryResult(Contract):
         except KeyError:
             raise ValueError('Unknown result field') from None
         for row in self.items:
-            if set(row)!=set(specs) or any(not valid_value(specs[f],v) for f,v in row.items()):
+            if set(row)!=set(specs) or any(not (v is None and f.split('.')[-1]=='due_date') and not valid_value(specs[f],v) for f,v in row.items()):
                 raise ValueError('Invalid result row')
         if self.row_identity_refs is not None:
             key=CATALOG[self.entity].key

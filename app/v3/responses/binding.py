@@ -145,7 +145,7 @@ def header(data, field):
 
 _LABELS = {'ACTIVE': 'فعال', 'PAID': 'پرداخت‌شده', 'OVERDUE': 'معوق',
            'UNPAID': 'پرداخت‌نشده', 'CREDIT': 'واریز', 'DEBIT': 'برداشت',
-           'SALARY':'حقوق','DEPOSIT':'سپرده‌گذاری','TRANSFER':'انتقال','PURCHASE':'خرید','BILL':'قبض',
+           'SALARY':'حقوق','DEPOSIT':'سپرده‌گذاری','TRANSFER':'انتقال','PURCHASE':'خرید','BILL':'قبض','INSTALLMENT':'قسط','UNKNOWN':'نامشخص',
            'SYNTHETIC_ACCOUNT':'حساب آزمایشی','SYNTHETIC_CARD':'کارت آزمایشی','SYNTHETIC_IBAN':'شبای آزمایشی'}
 _FA_DIGITS = str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹')
 _CURRENCY = re.compile(r'(?<!\w)(?:ریال|تومان|تومن|IRR|IRT)(?!\w)', re.I)
@@ -328,7 +328,8 @@ def _collection(data, part, request, displayed=None, blocks=None):
     if selection.sort_by is not None:
         if selection.sort_by not in numeric | (allowed & {'date','due_date'}):
             raise _invalid()
-        rows.sort(key=lambda r:r[selection.sort_by], reverse=selection.descending)
+        rows.sort(key=lambda r:(r.get(selection.sort_by) is not None,r.get(selection.sort_by)), reverse=selection.descending)
+        if selection.sort_by=='due_date': rows.sort(key=lambda r:r.get('due_date') is None)
     rows = rows[:selection.limit]
     if displayed is not None:
         indices = {id(row): i for i, row in enumerate(data['items'])}
@@ -533,6 +534,8 @@ def render_response(text, observations, context, run, *, banking_enabled):
                 note+=' بازه قابل نمایش: '+jalali_display(c['effective']['from'])+' تا '+jalali_display(c['effective']['to'])+'.'
             if c['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه درخواستی خارج از محدوده دسترسی است.'
             if c['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه درخواستی خارج از محدوده دسترسی است.'
+        if c.get('undated_count'):
+            note+=f" برای {c['undated_count']} قسط تاریخ سررسید ثبت نشده است. وضعیت معوق و ترتیب زمانی فقط برای اقساط تاریخ‌دار مشخص است."
         if page['offset'] or page['has_more']:
             note+=' این صفحه شامل '+_format('count',data['count'])+' از '+_format('count',page['total_matches'])+' رکورد منطبق در داده‌های در دسترس است.'
         if note not in notes: notes.append(note)

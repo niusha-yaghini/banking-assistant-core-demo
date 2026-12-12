@@ -64,10 +64,10 @@ def install_banking_routes(router: APIRouter, runtime, service, principal, safe)
         context,bank=await bound(request,response,conversation_id)
         if set(request.query_params)!={'alias'} or len(request.query_params.getlist('alias'))!=1:
             raise HTTPException(422,'Invalid mock query',headers=NO_STORE)
-        if runtime.settings.banking_provider=='omidbank':
-            raise HTTPException(503,'Card details unavailable',headers=NO_STORE)
-        from ..banking.mock_card_details import card_details as read_details
         response.headers.update(NO_STORE)
+        if getattr(getattr(runtime,'settings',None),'banking_provider',None)=='omidbank':
+            return await safe(bank.card_details(context,alias))
+        from ..banking.mock_card_details import card_details as read_details
         return await safe(read_details(bank,context,alias))
 
     @router.get('/conversations/{conversation_id}/mock-banking/{entity}')

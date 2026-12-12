@@ -72,7 +72,7 @@ function setControls() {
   $('v3-export-history').disabled=exporting||busy||runPending||!sessionReady||!active;
   $('v3-cancel-run').disabled=busy||!sessionReady||!agentReady||!active||!runPending||!activeRunRef;
   $('v3-recover-chat').disabled=busy||!sessionReady||!active;
-  $('v3-mock-reset').disabled=busy||runPending||!sessionReady||!active||!financialReady;
+  $('v3-mock-reset').hidden=omidBank; $('v3-mock-reset').disabled=omidBank||busy||runPending||!sessionReady||!active||!financialReady;
   $('v3-evaluate-run').disabled=exporting||busy||runPending||!sessionReady||!active||inspectedRun?.chatId!==active.conversation_id;
 }
 function closeWatch(){if(watcher){watcher.close();watcher=null;}}
@@ -298,7 +298,7 @@ function renderMockCardDetails(aliases){
         const data=await api('/conversations/'+encodeURIComponent(id)+'/mock-banking/card-details?alias='+encodeURIComponent(alias));
         if(attempt!==sequence||current!==generation||active?.conversation_id!==id)return;
         if(data.synthetic!==true||data.alias!==alias)throw new Error('Invalid mock card');
-        const fields=[['نام کارت','alias'],['حساب متصل','account_alias'],['شماره کارت آزمایشی','card_number'],['شماره حساب آزمایشی','account_number'],['شبای آزمایشی','iban'],['CVV2 آزمایشی','cvv2'],['تاریخ انقضا (شمسی)','expiry'],['وضعیت','status']];
+        const fields=data.provider==='omidbank'?[['نام کارت','alias'],['حساب متصل','account_alias'],['شماره کارت','card_number'],['انقضا','expiry'],['وضعیت','status']]:[['نام کارت','alias'],['حساب متصل','account_alias'],['شماره کارت آزمایشی','card_number'],['شماره حساب آزمایشی','account_number'],['شبای آزمایشی','iban'],['CVV2 آزمایشی','cvv2'],['تاریخ انقضا (شمسی)','expiry'],['وضعیت','status']];
         const list=document.createElement('dl');
         for(const [label,key] of fields){if(typeof data[key]!=='string')throw new Error('Invalid mock field');const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=data[key];dd.dir=['alias','account_alias'].includes(key)?'auto':'ltr';list.append(dt,dd);}
         const note=document.createElement('small');note.textContent='فقط داده نمایشی MOCK؛ برای پرداخت واقعی معتبر نیست.';
@@ -448,7 +448,7 @@ function renderMock(snapshot){
     if(result.coverage&&!result.coverage.complete){const coverage=document.createElement('p');coverage.className='mock-coverage';coverage.textContent='Partial sample: '+jalaliDate(result.coverage.from)+' — '+jalaliDate(result.coverage.to);section.append(coverage);}
     for(const row of result.items){const block=document.createElement('div');block.className='mock-row';const list=document.createElement('dl');
       for(const [field,value] of Object.entries(row)){const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=fieldLabel(field);dd.textContent=typeof value==='number'?value.toLocaleString('en-US'):displayDates(String(value));list.append(dt,dd);}
-      block.append(list);if(key==='cards'&&snapshot.source!=='omidbank-simulator-v1'&&typeof renderMockCardDetails==='function')block.append(renderMockCardDetails([row.alias]));section.append(block);
+      block.append(list);if(key==='cards'&&typeof renderMockCardDetails==='function')block.append(renderMockCardDetails([row.alias]));section.append(block);
     }
     if(result.summary){const p=document.createElement('p');p.textContent='Total: '+result.summary.total_balance_rial.toLocaleString('en-US')+' IRR';section.append(p);}
     const raw=document.createElement('details'),rawTitle=document.createElement('summary'),pre=document.createElement('pre');rawTitle.textContent='Raw API JSON';pre.textContent=JSON.stringify(result,null,2);raw.append(rawTitle,pre);section.append(raw);mockData.append(section);
@@ -504,7 +504,7 @@ async function refreshHealth(){
     if(![200,503].includes(response.status))throw new Error('Health unavailable');
     const data=await response.json();
     if(data.assistant_version!=='v3'||!['M01','M02','M03','M04','M05','M06','M07','M08','M09','M10','M11','M12','M13','M14','M15','M16','M17'].includes(data.milestone)||!Object.hasOwn(messages,data.status))throw new Error('Invalid health response');
-    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;interactionReady=data.interaction_available===true;financialReady=data.financial_workflows_available===true;$('v3-banking').textContent=bankingReady?(data.banking_provider==='omidbank'?'OmidBank · read only':(financialReady?'MOCK · financial workflows':'MOCK · read only')):'Disabled / unavailable';
+    $('v3-version').textContent='V3 · '+data.milestone;agentReady=data.agent_available===true; $('v3-agent').textContent=agentReady?'Runtime ready':'Disabled / unavailable';$('v3-provider').textContent=data.provider??'—';bankingReady=data.banking_available===true;semanticReady=data.semantic_query_available===true;computationReady=data.computation_available===true;memoryReady=data.memory_available===true;interactionReady=data.interaction_available===true;financialReady=data.financial_workflows_available===true;omidBank=data.banking_provider==='omidbank';$('v3-banking').textContent=bankingReady?(data.banking_provider==='omidbank'?(financialReady?'OmidBank · demo workflows':'OmidBank · read only'):(financialReady?'MOCK · financial workflows':'MOCK · read only')):'Disabled / unavailable';
     $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';$('v3-workflow-first').textContent=data.workflow_first_available===true?'Available':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
@@ -571,13 +571,21 @@ function watchRun(chatId,runId,refreshOnEnd){
   });
   source.addEventListener('end',async event=>{
     if(!valid())return;const result=JSON.parse(event.data);closeWatch();runPending=false;activeRunRef=null;
+    const bankError=({
+      OMIDBANK_ENTITY_UNAVAILABLE:'این نوع داده در رابط شبیه‌ساز امیدبانک در دسترس نیست.',
+      OMIDBANK_INCOMPLETE_SCHEDULE:'جدول اقساط کامل در دسترس نیست.',
+      OMIDBANK_READ_FAILED:'خواندن داده از شبیه‌ساز ناموفق بود.',
+      OMIDBANK_EXTENSION_FAILED:'پاسخ تکمیلی شبیه‌ساز قابل تأیید نیست.',
+      OMIDBANK_RECEIPT_MISMATCH:'تطبیق رسید بانک ناموفق بود.',
+      OMIDBANK_MAPPING_FAILED:'داده دریافتی شبیه‌ساز ناسازگار است.'
+    })[result.termination_reason];
     runStatus.textContent='Run: '+runId+' · '+result.status+(result.termination_reason?' · '+result.termination_reason:'');
     if(refreshOnEnd){
       await openChat(chatId,false);
-      if(active?.conversation_id===chatId){chatStatus.textContent=result.status==='COMPLETED'?(result.termination_reason==='VERIFIED_EVIDENCE_FALLBACK'?'پاسخ کامل تأیید نشد؛ نتیجه معتبر موجود ذخیره شد.':'پاسخ ذخیره شد.'):'درخواست تکمیل نشد: '+(result.termination_reason||result.status);}
+      if(active?.conversation_id===chatId){chatStatus.textContent=result.status==='COMPLETED'?(result.termination_reason==='VERIFIED_EVIDENCE_FALLBACK'?'پاسخ کامل تأیید نشد؛ نتیجه معتبر موجود ذخیره شد.':'پاسخ ذخیره شد.'):bankError||'درخواست تکمیل نشد: '+(result.termination_reason||result.status);}
       try{await loadChats();}catch(error){showError(error);}
     }else if(active?.conversation_id===chatId && result.status!=='COMPLETED'){
-      chatStatus.textContent='آخرین درخواست تکمیل نشد: '+(result.termination_reason||result.status);
+      chatStatus.textContent=bankError||'آخرین درخواست تکمیل نشد: '+(result.termination_reason||result.status);
     }
     setControls();
   });
@@ -673,8 +681,20 @@ async function loadMemory(){
 }
 // M11: trusted UI for synthetic financial operations. No model callbacks.
 const finNames=Object.freeze({TRANSFER:'انتقال وجه',PAY_INSTALLMENT:'پرداخت کامل قسط',REGISTER_DESTINATION:'ثبت مقصد مصنوعی',BATCH:'گروه عملیات'});
-const finStatuses=Object.freeze({WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی',FAILED_BATCH:'گروه ناموفق'});
-const finErrors=Object.freeze({CONDITION_NOT_MET:'شرط موجودی برقرار نیست؛ انتقال انجام نمی‌شود.',CONDITION_DEPENDENCY_CHANGED:'تغییر مبدأ یا مبلغ انتقال شرطی نیاز به درخواست جدید دارد.',SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INVALID_CARD_ACCOUNT:'کارت فعال و حساب مرتبط را بررسی کنید.',CARD_DESTINATION_REQUIRED:'برای کارت به کارت، کارت مقصد را انتخاب کنید.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',FUNDING_SHORTFALL:'موجودی حساب تأمین‌کننده برای جبران کسری کافی نیست.',FUNDING_DEPENDENCY_CHANGED:'اطلاعات تأمین کسری تغییر کرده است؛ پیش‌نمایش را دوباره بررسی کنید.',FUNDING_INSTALLMENT_CHANGED:'وضعیت قسط تغییر کرده است.',FUNDING_NO_LONGER_NEEDED:'دیگر نیازی به انتقال نیست.',FUNDING_PAYMENT_ACCOUNT_INACTIVE:'حساب پرداخت‌کننده فعال نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
+let omidBank=false;
+const finStatuses=Object.freeze({DISPATCHING:'در انتظار نتیجه بانک',UNKNOWN:'نتیجه نامشخص',WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی',FAILED_BATCH:'گروه ناموفق'});
+const finErrors=Object.freeze({
+  REQUOTE_REQUIRED:'شرایط بانکی تغییر کرده یا دوباره قابل تأیید نیست. فیش جدید بگیرید.',
+  RECONCILIATION_REQUIRED:'نتیجه بانک مشخص نیست. فقط استعلام کنید و درخواست را تکرار نکنید.',
+  BANK_REJECTED:'شبیه‌ساز درخواست را رد کرد. اطلاعات و اعتبار رمز را بررسی کنید.',
+  SEQUENCE_STOPPED:'این مرحله موفق بود. آماده‌سازی مرحله بعد متوقف شد.',
+  UNSUPPORTED_DESTINATION_REGISTRATION:'ثبت مستقل مقصد در این شبیه‌ساز پشتیبانی نمی‌شود.',
+  TRANSFER_LIMIT:'مبلغ یا زمان انتقال با محدودیت‌های روش انتخابی سازگار نیست.',
+  DESTINATION_INQUIRY_FAILED:'استعلام مقصد انجام نشد. شناسه و روش انتقال را بررسی کنید.',
+  DESTINATION_EXPIRED:'اعتبار شناسه مقصد پایان یافته است. آن را دوباره وارد کنید.',
+  DESTINATION_OWNERSHIP_CHANGED:'مالک مقصد با نوع انتقال انتخابی سازگار نیست.',
+  UNVERIFIED_DESTINATION:'مقصد تأیید نشد.',
+CONDITION_NOT_MET:'شرط موجودی برقرار نیست؛ انتقال انجام نمی‌شود.',CONDITION_DEPENDENCY_CHANGED:'تغییر مبدأ یا مبلغ انتقال شرطی نیاز به درخواست جدید دارد.',SAME_ACCOUNT:'مبدأ و مقصد یکسان‌اند.',INVALID_CARD_ACCOUNT:'کارت فعال و حساب مرتبط را بررسی کنید.',CARD_DESTINATION_REQUIRED:'برای کارت به کارت، کارت مقصد را انتخاب کنید.',INSTALLMENT_ALREADY_PAID:'قسط قبلاً پرداخت شده است.',INSTALLMENT_EXCEEDS_DEBT:'مبلغ قسط بیشتر از بدهی ثبت‌شده است.',DESTINATION_LIMIT:'سقف مقاصد آزمایشی پر شده است.',DESTINATION_ALIAS_EXISTS:'نام مقصد قبلاً ثبت شده است.',INVALID_AMOUNT_OR_UNIT:'مبلغ یا واحد معتبر نیست؛ ریال باید مضرب ده باشد.',INSUFFICIENT_FUNDS:'موجودی کافی نیست.',FUNDING_SHORTFALL:'موجودی حساب تأمین‌کننده برای جبران کسری کافی نیست.',FUNDING_DEPENDENCY_CHANGED:'اطلاعات تأمین کسری تغییر کرده است؛ پیش‌نمایش را دوباره بررسی کنید.',FUNDING_INSTALLMENT_CHANGED:'وضعیت قسط تغییر کرده است.',FUNDING_NO_LONGER_NEEDED:'دیگر نیازی به انتقال نیست.',FUNDING_PAYMENT_ACCOUNT_INACTIVE:'حساب پرداخت‌کننده فعال نیست.',BALANCE_LIMIT:'سقف موجودی آزمایشی رد شده است.',CONFIRMATION_EXPIRED:'زمان تأیید گذشته است.',DATASET_RESET:'داده آزمایشی بازنشانی شده است.'});
 function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=String(text??'');return el;}
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
@@ -732,11 +752,18 @@ function fundingSummary(parent,op){
   summary.append(dl);summary.append(finText('p','عملیات ۲: پس از انتقال موفق، همین قسط از '+f.payment_account+' برای تأیید آماده می‌شود.'));
   parent.append(summary);
 }
+function conditionText(c){
+  const summary=c.type==='CATALOG'?c.entity+' · '+c.quantifier+' · '+JSON.stringify(c.filter)+' · '+c.match_count:
+    c.account_label+' · '+c.observed_rial.toLocaleString('fa-IR')+' '+c.op+' '+c.amount_rial.toLocaleString('fa-IR')+' ریال';
+  return summary+' — '+(c.matched?'برقرار است':'برقرار نیست');
+}
 function financialSummary(op){
   if(!validFin(op))throw new Error('Invalid operation');
   const box=document.createElement('section');box.className='response-financial financial-receipt';
   box.append(finText('strong',(op.status==='AWAITING_CONFIRMATION'?'فیش ':op.status==='SUCCEEDED'?'رسید ':'')+finNames[op.plan.kind]+' — '+finStatuses[op.status],'financial-receipt-title'));
   const q=op.receipt?.quote||op.quote;
+  if(q?.funds_condition)box.append(finText('p','موجودی قابل برداشت '+q.funds_condition.observed_rial.toLocaleString('fa-IR')+' ریال، مبلغ لازم '+q.funds_condition.required_rial.toLocaleString('fa-IR')+' ریال — '+(q.funds_condition.matched?'کافی است':'کافی نیست')));
+  if(q?.member_condition)box.append(finText('p',conditionText(q.member_condition)));
   if(q?.balance_condition){const c=q.balance_condition;const fmt=v=>v.toLocaleString('fa-IR')+' ریال';box.append(finText('p','موجودی '+c.account_label+': '+fmt(c.observed_rial)),finText('p','شرط: '+({GT:'بیشتر از',GTE:'حداقل',EQ:'برابر',NE:'نابرابر',LT:'کمتر از',LTE:'حداکثر'}[c.op])+' '+fmt(c.amount_rial)+' — '+(c.matched?'برقرار است':'برقرار نیست')));}
   const scaleFactor=({UNIT:1,THOUSAND:1000,MILLION:1000000,BILLION:1000000000})[op.plan.scale]||1;
   if(q&&q.missing?.length&&op.plan.kind==='TRANSFER'){
@@ -751,6 +778,11 @@ function financialSummary(op){
     const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
     pair('مبدأ',q.source_label);pair('کارت مبدأ',q.source_card_label);pair('مقصد',q.target_label);pair('کارت مقصد',q.target_card_label);pair('روش انتقال',({INTERNAL:'انتقال داخلی',CARD_TO_CARD:'کارت به کارت',INTERBANK:'انتقال بین بانکی'})[q.transfer_method]);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',SYNTHETIC_IBAN:'شبای نمونه',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
     if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
+    if(omidBank){
+      pair('روش بانکی',q.rail);pair('گیرنده استعلام‌شده',q.beneficiary);pair('شناسه مقصد',q.destination_mask);
+      pair('کد علت آزمایشی',q.reason_code);pair('شرح',q.description||null);pair('شماره قسط',q.installment_position);
+      if(op.receipt)pair('شناسه تراکنش',op.receipt.transaction_id);
+    }
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
   }
@@ -790,7 +822,7 @@ async function loadFinancial(){
     if(last?.classList.contains('assistant')&&!last.querySelector('[data-fin-operation]')&&pending.length){
       renderFinancialResume(last,pending);setControls();return;
     }
-    const op=result.items.find(o=>visible.includes(o.operation_id)&&['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid)
+    const op=result.items.find(o=>['UNKNOWN','DISPATCHING'].includes(o.status))||result.items.find(o=>visible.includes(o.operation_id)&&['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid)
       ||result.items.find(o=>visible.includes(o.operation_id))
       ||result.items.find(o=>['WAITING_INPUT','AWAITING_CONFIRMATION'].includes(o.status)&&o.generation_valid);
     if(!op)return;
@@ -893,32 +925,74 @@ function renderFinancialDetail(op,demoCode=null){
       const label=finText('label',({CARD:'شماره کارت',ACCOUNT:'شماره حساب',IBAN:'شماره شبا'})[step.reference_kind]);
       const input=document.createElement('input');input.type='text';input.autocomplete='off';input.dir='ltr';input.maxLength=34;
       const demo=({CARD:'0000000000000123',ACCOUNT:'0000000123',IBAN:'IR000000000000000000000123'})[step.reference_kind];
-      input.placeholder=demo;label.append(input);choices.append(label,finText('small','فقط شناسه نمونه، مانند '+demo+'؛ شماره واقعی وارد نکنید.'),finButton('ثبت مقصد',()=>{
+      input.placeholder=omidBank?'':demo;label.append(input);choices.append(label,finText('small',omidBank?'فقط شناسه شبیه‌ساز امیدبانک را وارد کنید.':'فقط شناسه نمونه، مانند '+demo+'؛ شماره واقعی وارد نکنید.'),finButton('ثبت مقصد',()=>{
         const v=input.value.trim().replace(/[۰-۹]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.indexOf(c))).replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/[\s-]/g,'').toUpperCase();
-        const regex=({CARD:/^0000[0-9]{12}$/,ACCOUNT:/^0000[0-9]{6,14}$/,IBAN:/^IR00[0-9]{22}$/})[step.reference_kind];
-        if(!regex.test(v)||!/[1-9]/.test(v.slice(4))){input.setCustomValidity('شناسه نمونه معتبر نیست.');input.reportValidity();return;}
-        input.setCustomValidity('');void submitFinancial(op,'revise',{changes:{destination_input:v}});
+        const regex=omidBank?({CARD:/^[0-9]{16}$/,ACCOUNT:/^[0-9]{8,20}$/,IBAN:/^IR[0-9]{24}$/})[step.reference_kind]:({CARD:/^0000[0-9]{12}$/,ACCOUNT:/^0000[0-9]{6,14}$/,IBAN:/^IR00[0-9]{22}$/})[step.reference_kind];
+        if(!regex.test(v)||(!omidBank&&!/[1-9]/.test(v.slice(4)))){input.setCustomValidity('شناسه نمونه معتبر نیست.');input.reportValidity();return;}
+        input.setCustomValidity('');input.value='';void submitFinancial(op,'revise',{changes:{destination_input:v}});
       }));input.addEventListener('input',()=>input.setCustomValidity(''));
     }else if(!step.options.length&&!step.recovery)choices.append(finText('p','گزینه مناسبی در دسترس نیست. اطلاعات جدید را در چت وارد کنید.'));
     {
-      const stop=finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{}));
+      const stop=finButton(step.recovery&&op.plan.kind==='PAY_INSTALLMENT'?'فعلاً پرداخت نکن':'لغو عملیات',()=>void submitFinancial(op,'cancel',{}));
       stop.classList.add('financial-option','financial-recovery-stop');choices.append(stop);
     }
     question.append(choices);appendEditControls(question);financialDetail.replaceChildren(question);setControls();return;
   }
   // Final, validated preview/receipt is the only place for edit/cancel.
   const box=financialSummary(op);financialDetail.replaceChildren(box);
+  if(['UNKNOWN','DISPATCHING'].includes(op.status)){
+    box.append(finButton('استعلام نتیجه بانک',()=>void openFinancialOperation(op.operation_id)));
+  }
+  if(op.next_operation_id)box.append(finButton('مشاهده مرحله بعد',()=>void openFinancialOperation(op.next_operation_id)));
   if(op.status==='WAITING_INPUT'&&op.generation_valid){
     // Legacy/error drafts with no actionable step retain an explicit recovery
     // path; do not pretend they are a confirmable receipt.
     box.classList.remove('financial-receipt');box.classList.add('financial-question');
-    box.append(finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)),finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{})));appendEditControls(box);setControls();return;
+    box.append(omidBank?finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})):finButton('تکمیل اطلاعات',()=>void openFinancialForm(op)),finButton('لغو عملیات',()=>void submitFinancial(op,'cancel',{})));appendEditControls(box);setControls();return;
   }
   if(op.status==='AWAITING_CONFIRMATION'&&op.generation_valid){
     const actions=document.createElement('div');actions.className='interaction-actions financial-receipt-actions';
     if(op.confirmable===true&&typeof op.challenge==='string'&&typeof op.digest==='string'&&Date.parse(op.expires_at)>Date.now()){
       box.append(finText('p','فقط همین پیش‌نمایش تأیید می‌شود. اعتبار پیش‌نمایش تا: '+new Date(op.expires_at).toLocaleString('fa-IR-u-ca-persian',{timeZone:'UTC'})+' UTC'));
-      if(op.otp_status==='NOT_ISSUED'){
+      if(omidBank){
+        const approve=values=>submitFinancial(op,'confirm',{action:'CONFIRM_OMIDBANK',challenge:op.challenge,digest:op.digest,...values});
+        if(op.otp_status==='NOT_REQUIRED'&&op.quote.otp_required===false){
+          actions.append(finButton('تأیید و اجرا در شبیه‌ساز',()=>void approve({})));
+        }else if(op.otp_status==='NOT_ISSUED'){
+          actions.append(finButton('درخواست رمز از شبیه‌ساز',()=>void requestMockOtp(op)));
+        }else if(op.otp_status==='EXPIRED'){
+          box.append(finText('p','نشست رمز معتبر نیست. فیش را به‌روزرسانی کنید.'));
+        }else if(op.otp_status==='ISSUED'){
+          const fields={};
+          const add=(name,title,pattern,maxLength)=>{
+            const label=finText('label',title),input=document.createElement('input');
+            input.type='password';input.inputMode='numeric';input.autocomplete='off';input.required=true;
+            input.pattern=pattern;input.maxLength=maxLength;fields[name]=input;label.append(input);actions.append(label);
+          };
+          add('otp','رمز شبیه‌ساز','[0-9]{4,10}',10);
+          if(op.quote.rail==='CARD_TO_CARD'){
+            add('cvv2','CVV2 آزمایشی','[0-9]{3,4}',4);
+            add('expire_year','سال انقضا (دو رقم)','[0-9]{2}',2);
+            add('expire_month','ماه انقضا','0[1-9]|1[0-2]',2);
+          }
+          actions.append(finButton('تأیید و اجرا',()=>{
+            if(Date.parse(op.otp_expires_at)<=Date.now()){financialStatus.textContent='زمان رمز پایان یافته است.';return;}
+            const values={};
+            for(const [name,input] of Object.entries(fields)){
+              input.value=input.value.replace(/[۰-۹٠-٩]/g,c=>String(c.charCodeAt(0)%16));
+              if(!input.reportValidity())return;
+              values[name]=input.value;
+            }
+            for(const input of Object.values(fields))input.value='';
+            void approve(values);
+          }));
+        }
+        actions.append(finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})));
+        if(op.plan.kind==='TRANSFER'){
+          const desc=document.createElement('input');desc.maxLength=80;desc.placeholder='شرح انتقال آزمایشی';desc.value=op.quote.description||'';
+          actions.append(desc,finButton('ثبت شرح و بازبینی',()=>void submitFinancial(op,'revise',{changes:{description:desc.value||null}})));
+        }
+      }else if(op.otp_status==='NOT_ISSUED'){
         const confirm=finButton('تأیید',()=>void requestMockOtp(op));confirm.classList.add('financial-confirm');actions.append(confirm);
       }else if(op.otp_status==='ISSUED'&&Date.parse(op.otp_expires_at)>Date.now()){
         const inbox=finText('section','', 'response-financial');inbox.append(finText('strong','رمز تأیید'));
@@ -934,7 +1008,7 @@ function renderFinancialDetail(op,demoCode=null){
       box.append(finText('p','برای ادامه، اطلاعات و پیش‌نمایش را به‌روز کنید.'));
       actions.append(finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})));
     }
-    if(!op.funding_summary)actions.append(finButton('ویرایش',()=>void openFinancialForm(op)));
+    if(!omidBank&&!op.funding_summary)actions.append(finButton('ویرایش',()=>void openFinancialForm(op)));
     actions.append(finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
     box.append(actions);appendEditControls(box);
   }setControls();
@@ -960,7 +1034,7 @@ async function openFinancialForm(op=null){
     const opts=await api(finPath(chat)+'/options');if(serial!==financialSerial||active?.conversation_id!==chat)return;
     const form=document.createElement('form'),fields=document.createElement('div');form.className='response-financial';fields.className='financial-fields';
     const select=(label,choices,value='')=>{const l=finText('label',label),s=document.createElement('select');const empty=finText('option','انتخاب نشده');empty.value='';s.append(empty);for(const [v,t] of choices){const o=finText('option',t);o.value=v;s.append(o);}s.value=value||'';l.append(s);return [l,s];};
-    const [kindLabel,kind]=select('نوع عملیات',Object.entries(finNames),op?.plan.kind);if(op)kind.dataset.finLocked='true';form.append(kindLabel,fields);
+    const [kindLabel,kind]=select('نوع عملیات',Object.entries(finNames).filter(([k])=>!omidBank||['TRANSFER','PAY_INSTALLMENT'].includes(k)),op?.plan.kind);if(op)kind.dataset.finLocked='true';form.append(kindLabel,fields);
     let gather=()=>null;
     function build(){
       fields.replaceChildren();const k=kind.value,p=op?.plan||{};
@@ -999,7 +1073,7 @@ async function submitFinancial(op,action,extra){
   if(active?.conversation_id!==chat)return;
   financialSerial++;
   if(result&&validFin(result)&&result.next_operation_id&&result.status==='SUCCEEDED'){await openFinancialOperation(result.next_operation_id);return;}
-  if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?'وضعیت ثبت‌شده بازیابی شد.':'';}
+  if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?(omidBank?'درخواست تأیید نشد. وضعیت و پیش‌نمایش را بررسی کنید.':'وضعیت ثبت‌شده بازیابی شد.'):'';}
   else{if(id)attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure('نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
 }
 $('v3-financial-refresh').addEventListener('click',()=>{if(financialSelected)void openFinancialOperation(financialSelected);else void loadFinancial();});
@@ -1050,13 +1124,13 @@ async function loadProfiles(){
   const button=$('v3-profile'),select=$('v3-profile-users');
   button.hidden=!data.users.length;select.hidden=true;select.replaceChildren();
   for(const u of data.users){const option=document.createElement('option');option.value=u.username;option.textContent=u.display_name;select.append(option);}
-  if(data.active){$('v3-banking').textContent='OmidBank · read only';select.value=data.active;button.textContent='👤 '+select.selectedOptions[0].textContent;}
+  if(data.active){$('v3-banking').textContent=(financialReady?'OmidBank · demo workflows':'OmidBank · read only');select.value=data.active;button.textContent='👤 '+select.selectedOptions[0].textContent;}
 }
 $('v3-profile').addEventListener('click',()=>{$('v3-profile-users').hidden=!$('v3-profile-users').hidden;});
 $('v3-profile-users').addEventListener('change',async()=>{
   if(busy||runPending||semanticBusy||exporting){await loadProfiles();return;}
   busy=true;setControls();
-  try{await api('/demo-users/switch',json('POST',{username:$('v3-profile-users').value}));clearSelection();location.reload();}
+  try{await api('/demo-users/switch',json('POST',{username:$('v3-profile-users').value}));clearSelection();rememberChat(null);location.reload();}
   catch(error){showError(error);await loadProfiles();}
   finally{busy=false;setControls();}
 });
