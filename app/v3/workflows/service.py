@@ -342,7 +342,7 @@ class FinancialWorkflowService:
             return {'operation_id':row['operation_id'],'revision':row['revision'],
                     'summary':transfer_context(row,bank,context.customer_id)}
 
-    async def prepare_for_run(self,conn,context,state,run,plan,*,preview=False):
+    async def prepare_for_run(self,conn,context,state,run,plan,*,preview=False,argument_diagnostics=None):
         """Only called within the existing agent terminal transaction, no execution."""
         self._enabled(context)
         if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
@@ -359,6 +359,15 @@ class FinancialWorkflowService:
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
         from .transfer_slots import ground_transfer, ground_named_transfer
         from .referenced_amount import ground_referenced_amount
+        def diagnose(before,after,step_index=None):
+            if argument_diagnostics is not None and context.environment=='MOCK':
+                from ..observability.argument_stages import grounding_stage
+                try:
+                    argument_diagnostics.append(grounding_stage(before,after,
+                        directory(bank['data'],bank['workflow_data'],context.customer_id),step_index))
+                except Exception:
+                    # Optional diagnostics must never block financial preparation.
+                    argument_diagnostics.append({'step_index':step_index,'status':'UNAVAILABLE'})
         from .conditional_transfer import ConditionalTransferRequest, resolve as resolve_conditional
         if isinstance(plan,ConditionalTransferRequest):
             plan=resolve_conditional(plan,bank,context.customer_id,run.original_request)
@@ -380,12 +389,14 @@ class FinancialWorkflowService:
             first,*tail=plan.steps
             resolved=[]
             multiple=sum(member.kind=='TRANSFER' for member in plan.steps)>1
-            for member in plan.steps:
+            for step_index,member in enumerate(plan.steps):
                 req=member.request()
+                original=req
                 if isinstance(req,TransferRequest):
                     req=ground_transfer(req,run.original_request,multiple_transfers=multiple)
                     req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),
                                               multiple_transfers=multiple,source_dependency=bool(member.source_from_previous))
+                    diagnose(original,req,step_index)
                     p=resolve_transfer(req,bank,context.customer_id,require_method=True)
                 else:
                     p=resolve_installment(req,bank,context.customer_id,memory=state.memory)
@@ -406,6 +417,7 @@ class FinancialWorkflowService:
                 req=ground_transfer(plan,run.original_request,continuation=True)
                 req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
                 req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),continuation=True)
+                diagnose(plan,req)
                 changes=transfer_changes(req,bank,context.customer_id)
             else:
                 changes=installment_changes(plan,Plan.model_validate(draft['plan']),bank,context.customer_id,state.memory)
@@ -416,6 +428,7 @@ class FinancialWorkflowService:
             req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
             from .recipient_resolution import unauthorized_source
             req=unauthorized_source(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
+            diagnose(plan,req)
             plan=resolve_transfer(req,bank,context.customer_id,require_method=True)
         elif isinstance(plan,Plan) and plan.kind=='TRANSFER':
             # Legacy structured proposals do not bypass the new slot gates.

@@ -234,7 +234,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v14-workflow-slot-resolution' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v15-semantic-slot-extraction' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -377,6 +377,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     raise ProviderError('TOOL_BUDGET')
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
                 fingerprints.add(item.fingerprint)
+                if settings.capture and context.environment=='MOCK' and capability.source==financial_routing.SOURCE:
+                    from ..observability.argument_stages import model_stages
+                    await record('FINANCIAL_ARGUMENT_STAGES',{'iteration':iteration,'name':name,
+                        **model_stages(function.get('arguments'),item.proposed,item.normalized)})
                 if (bank_evidence and len(reply.calls)==1 and name=='available_capabilities'
                         and capability.source=='capability-metadata' and callable(getattr(provider,'finalize',None))):
                     redundant.append(name)

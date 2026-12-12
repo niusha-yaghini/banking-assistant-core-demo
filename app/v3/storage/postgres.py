@@ -538,13 +538,14 @@ class PostgresRepository:
             if assistant_response is not None and any(isinstance(b,FinancialBlock) for b in assistant_response.blocks):
                 raise ValueError('Financial blocks must be issued by backend preparation')
             financial_slots=None
+            argument_diagnostics=[] if self.settings.capture and context.environment=="MOCK" else None
             if financial_plan is not None:
                 from ..workflows.service import FinancialWorkflowService, historical_summary
                 from ..contracts import FinancialBlock, ResponseOrigin
                 if (status!=RunStatus.COMPLETED or assistant_response is None or memory is not None
                         or assistant_response.interaction_refs or assistant_response.binding_refs or termination_reason!='FINANCIAL_PREPARATION'):
                     raise VersionConflict('INVALID_FINANCIAL_TRANSITION')
-                row=await FinancialWorkflowService(self).prepare_for_run(conn,context,current,run,financial_plan)
+                row=await FinancialWorkflowService(self).prepare_for_run(conn,context,current,run,financial_plan,argument_diagnostics=argument_diagnostics)
                 assistant_content=historical_summary(row)
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
                     'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
@@ -601,6 +602,7 @@ class PostgresRepository:
                          **({"diagnostics":failure_diagnostics} if status==RunStatus.FAILED and failure_diagnostics else {}),
                          **({"memory_diff":memory_diff} if memory_diff else {}),
                          **({"financial_slots":financial_slots} if financial_slots is not None else {}),
+                         **({"argument_grounding":argument_diagnostics} if argument_diagnostics else {}),
                          **({"response":assistant_response.model_dump(mode="json")} if assistant_response else {})})
             await self._write_state(conn, current, state, event, message_added=assistant_content is not None)
             return updated

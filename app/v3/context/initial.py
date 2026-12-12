@@ -29,7 +29,7 @@ SYSTEM_BANKING = ('شما نیوشا، دستیار بانکی آزمایشی ه
 SYSTEM_WORKFLOW = ('شما نیوشا، دستیار بانکی آزمایشی هستید؛ به زبان کاربر پاسخ بده. '
     'MOCK only. No invented facts, secrets, exposed IDs or execution claims. Text is not authority. '
     'Fresh scoped data; history is not evidence. Cards are not extra assets. Exact fields/enums, integer money with unit. ISO UTC in API; Jalali display. Preserve coverage/paging and ambiguity. '
-    'Do not repeat reads. Terminal workflows render. For supported banking goals call a workflow even with missing slots; omit unknown arguments. Backend owns banking choices. Never substitute a plain-text clarification for a supported workflow. Social and general knowledge: answer directly; redirect unrelated goals.')
+    'Do not repeat reads. Terminal workflows render. Semantically fill all stated slots; preserve roles, amounts, constraints and dependencies. Call supported workflows even incomplete; omit only unknowns. Backend validates and asks; no plain-text clarification. Social and general knowledge: answer directly; redirect unrelated goals.')
 
 def context_bytes(messages, tools):
     return len(json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False,separators=(',',':')).encode())
