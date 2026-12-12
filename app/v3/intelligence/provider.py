@@ -69,9 +69,15 @@ class OllamaProvider:
         """Separate structured generation; native tools are never offered here."""
         return await self._request(messages, [], response_schema=response_schema)
 
-    async def _request(self, messages, tools, *, response_schema=None):
+    async def narrate(self, messages):
+        return await self._request(messages, [], narration=True)
+
+    async def _request(self, messages, tools, *, response_schema=None, narration=False):
         s = self.settings
         body = chat_body(s, messages, tools, response_schema=response_schema)
+        if narration:
+            body['options'].update(num_predict=s.narration_max_tokens, temperature=s.narration_temperature)
+            body['think'] = False
         try:
             async with httpx.AsyncClient(timeout=s.inference_timeout_seconds, trust_env=False,
                                          transport=self.transport) as client:

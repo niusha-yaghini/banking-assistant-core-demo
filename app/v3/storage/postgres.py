@@ -456,7 +456,7 @@ class PostgresRepository:
 
     async def transition_run(self, context, run_id, *, expected_run_version,
                              expected_state_version, status, assistant_content=None,
-                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None):
+                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None, narration=None):
         """Persist the run transition, accepted response snapshot and state together.
 
         M03 uses these primitives; actual scheduling and inference are not here.
@@ -534,8 +534,14 @@ class PostgresRepository:
                     raise VersionConflict('INVALID_FINANCIAL_TRANSITION')
                 row=await FinancialWorkflowService(self).prepare_for_run(conn,context,current,run,financial_plan)
                 assistant_content=historical_summary(row)
+                from ..responses.narration import fingerprint
+                prefix=()
+                if narration is not None and narration.fingerprint==fingerprint(row,financial_plan):
+                    prefix=(TextBlock(content=narration.text),)
+                financial_block=FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content)
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
-                    'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
+                    'blocks':(*prefix,financial_block)})
+                if prefix: assistant_content=narration.text+'\n'+assistant_content
                 checkpoint_ref=row['operation_id']
                 if row['plan']['kind']=='TRANSFER':
                     draft=row['plan']

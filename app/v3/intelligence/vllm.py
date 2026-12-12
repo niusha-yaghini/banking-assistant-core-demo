@@ -67,13 +67,18 @@ class VLLMProvider:
     async def finalize(self, messages, response_schema):
         return await self._request(messages, [], response_schema=response_schema)
 
-    async def _request(self, messages, tools, *, response_schema=None):
+    async def narrate(self, messages):
+        return await self._request(messages, [], narration=True)
+
+    async def _request(self, messages, tools, *, response_schema=None, narration=False):
         s = self.settings
         base = s.vllm_url.rstrip('/')
         if not base.endswith('/v1'):
             base += '/v1'
         headers = {'Authorization': 'Bearer ' + s.vllm_api_key.get_secret_value()} if s.vllm_api_key else {}
         body = vllm_chat_body(s, messages, tools, response_schema=response_schema)
+        if narration:
+            body.update(max_tokens=s.narration_max_tokens, temperature=s.narration_temperature)
         try:
             async with httpx.AsyncClient(timeout=s.inference_timeout_seconds, trust_env=False,
                                          follow_redirects=False, headers=headers, transport=self.transport) as client:

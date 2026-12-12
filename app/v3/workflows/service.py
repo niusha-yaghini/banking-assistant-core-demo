@@ -339,30 +339,39 @@ class FinancialWorkflowService:
             return {'operation_id':row['operation_id'],'revision':row['revision'],
                     'summary':transfer_context(row,bank,context.customer_id)}
 
-    async def prepare_for_run(self,conn,context,state,run,plan):
+    async def prepare_for_run(self,conn,context,state,run,plan,*,preview=False):
         """Only called within the existing agent terminal transaction, no execution."""
         self._enabled(context)
         if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
-        bank=await load_bank(conn,context,lock=True)
+        bank=await load_bank(conn,context,lock=not preview)
+        async def create(conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=None):
+            if not preview:
+                return await self._create(conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=sequence_tail)
+            plan=complete_card_slots(plan,bank,context.customer_id)
+            q,status,error=self._quote(plan,bank,context,sequence_tail)
+            return {'plan':plan.model_dump(mode='json'),'quote':q,'status':status,
+                    'error_code':error,'sequence_tail':sequence_tail,'bank_revision':bank['bank_revision'],
+                    'generation':bank['generation']}
+
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
         from .transfer_slots import ground_transfer, ground_named_transfer
         from .referenced_amount import ground_referenced_amount
         from .conditional_transfer import ConditionalTransferRequest, resolve as resolve_conditional
         if isinstance(plan,ConditionalTransferRequest):
             plan=resolve_conditional(plan,bank,context.customer_id,run.original_request)
-            return await self._create(conn,context,state,bank,plan,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE')
+            return await create(conn,context,state,bank,plan,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE')
         from .goal_tracking import conditional_money_clause
         if conditional_money_clause(run.original_request) and (isinstance(plan,(TransferRequest,SequenceRequest)) or isinstance(plan,Plan) and plan.kind=='TRANSFER'):
             # Structured legacy proposals must not silently discard the condition.
             raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
         if isinstance(plan,installment_funding.FundingRequest):
             first,tail=installment_funding.resolve(plan,bank,context.customer_id,run.original_request)
-            return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
+            return await create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
         from .routing import RankedInstallments
         if isinstance(plan,RankedInstallments):
             from .ranked_installments import resolve
             first,tail=resolve(plan,bank,context.customer_id)
-            return await self._create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
+            return await create(conn,context,state,bank,first,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=tail)
         if isinstance(plan,SequenceRequest):
             # Freeze ordinal identities now, not after the first operation changes state.
             first,*tail=plan.steps
@@ -383,7 +392,7 @@ class FinancialWorkflowService:
             queued=[{'plan':p.model_dump(mode='json'),'source_from_previous':m.source_from_previous,
                      'installment_request':m.request().model_dump(mode='json') if m.kind=='PAY_INSTALLMENT' and m.row_number is None else None}
                     for m,p in zip(tail,resolved[1:],strict=True)]
-            return await self._create(conn,context,state,bank,resolved[0],'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=queued)
+            return await create(conn,context,state,bank,resolved[0],'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=queued)
         if isinstance(plan,(TransferContinuation,InstallmentContinuation)):
             from .stateful import transfer_changes, installment_changes
             draft=await self._operation(conn,context,plan.operation_id)
@@ -423,6 +432,9 @@ class FinancialWorkflowService:
             if row['status'] not in PENDING or row['generation']!=bank['generation'] or row['revision']!=proposal.revision:
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
             plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,proposal.changes)
+            if preview:
+                return {**row,'plan':plan.model_dump(mode='json'),'quote':q,'status':status,'error_code':error,
+                        'bank_revision':bank['bank_revision'],'generation':bank['generation']}
             row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET revision=%s,status=%s,bank_revision=%s,state_version=%s,
                 plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,error_code=%s,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,updated_at=now()
                 WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
@@ -430,7 +442,7 @@ class FinancialWorkflowService:
                  *self._args(context),proposal.operation_id))).fetchone()
             await self._event(conn,context,'agent-'+run.run_id,digest(proposal.model_dump(mode='json')),'AGENT_REVISE',row)
             return row
-        return await self._create(conn,context,state,bank,plan,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE')
+        return await create(conn,context,state,bank,plan,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE')
 
     async def prepare(self,context,body):
         self._enabled(context); body=Prepare.model_validate(body.model_dump()); d=digest(body.model_dump(mode='json'))

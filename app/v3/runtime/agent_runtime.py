@@ -1,6 +1,7 @@
 """Single-process bounded scheduler. Durable state is owned by repositories."""
 import asyncio
 import logging
+import time
 from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -157,14 +158,49 @@ class AgentRuntime:
                 active_transfer=await self.financial.active_transfer(context,run) if self.financial is not None and self.settings.workflow_first_enabled and FINANCIAL_PERMISSION.issubset(context.permissions) else None
                 return await execute(self.provider, self.settings, run, history,
                     lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None, active_transfer=active_transfer)
+            deadline=time.monotonic()+self.settings.run_timeout_seconds
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
+            from ..responses.narration import enabled, generate, financial_facts, fingerprint, informational_facts, Narration
+            from ..contracts import TextBlock
+            from dataclasses import replace
+            narration=None
+            if enabled(self.settings) and hasattr(self.provider,'narrate'):
+                facts=None; signature=None
+                try:
+                    if rendered.financial_plan is not None and self.financial is not None:
+                        async def preview():
+                            state=await self.repo.state(context)
+                            async with self.repo.connection() as conn:
+                                return await self.financial.prepare_for_run(conn,context,state,run,rendered.financial_plan,preview=True)
+                        remaining=deadline-time.monotonic()
+                        if remaining>0:
+                            row=await asyncio.wait_for(preview(),min(remaining,self.settings.storage_timeout_seconds))
+                            facts=financial_facts(row,rendered.financial_plan)
+                            signature=fingerprint(row,rendered.financial_plan)
+                    else:
+                        facts=informational_facts(rendered,self.settings)
+                except Exception:
+                    facts=None
+                if facts is not None:
+                    started=time.monotonic()
+                    text,meta=await generate(self.provider,self.settings,run.original_request,facts,
+                        timeout=min(self.settings.narration_timeout_seconds,deadline-time.monotonic()))
+                    await self._record(context,run,'NARRATION_COMPLETED',{'name':'response_narration',
+                        'duration_ms':int((time.monotonic()-started)*1000),**meta})
+                    if text:
+                        if rendered.financial_plan is not None:
+                            narration=Narration(text,signature)
+                        elif len(rendered.blocks)<256 and len(text)+len(rendered.content)+1<=16000:
+                            rendered=replace(rendered,content=text+'\n'+rendered.content,
+                                blocks=(TextBlock(content=text),*rendered.blocks))
             response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
                 created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback or rendered.terminal_workflow else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
             changes = {'memory':memory.accepted} if memory.accepted is not None else {}
             if rendered.financial_plan is not None:
                 if self.financial is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
                 await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content,
-                    assistant_response=response, termination_reason='FINANCIAL_PREPARATION', financial_plan=rendered.financial_plan)
+                    assistant_response=response, termination_reason='FINANCIAL_PREPARATION', financial_plan=rendered.financial_plan,
+                    **({'narration':narration} if narration is not None else {}))
                 return
             await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "WORKFLOW_FINAL_RESPONSE" if rendered.terminal_workflow else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:

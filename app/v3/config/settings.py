@@ -24,6 +24,11 @@ class V3Settings(BaseModel):
     mock_banking_enabled: bool = False
     financial_workflows_enabled: bool = False
     workflow_first_enabled: bool = False
+    narration_enabled: bool = True
+    narration_mode: Literal["disabled", "adaptive", "always"] = "adaptive"
+    narration_max_tokens: int = Field(default=256, ge=32, le=1024)
+    narration_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    narration_temperature: float = Field(default=0.3, ge=0, le=1)
     capture: bool = False
     intelligence_provider: Literal["ollama", "vllm", "mock"] = "ollama"
     ollama_url: str = "http://127.0.0.1:11434"
