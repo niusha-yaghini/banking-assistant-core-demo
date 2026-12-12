@@ -169,6 +169,9 @@ def test_durable_unknown_duplicate_restart_then_dependency(settings,monkeypatch)
         body=confirm(op)
         first=await service.change(ctx,key,body,'CONFIRM')
         assert first['status']=='UNKNOWN' and not first.get('next_operation_id')
+        read_only_repo = PostgresRepository(service.repo.settings.model_copy(update={'financial_workflows_enabled': False}))
+        with pytest.raises(VersionConflict, match='RECONCILIATION_REQUIRED'):
+            await read_only_repo.delete(ctx, first['expected_version'])
         service=financial_service(PostgresRepository(service.repo.settings))
         assert (await service.change(ctx,key,body,'CONFIRM'))['status']=='UNKNOWN'
         with pytest.raises(VersionConflict):
@@ -261,4 +264,87 @@ def test_scoped_date_tie_excludes_other_installments_and_undated_rows(settings,m
         assert not plan.installment_id and len(step['options'])==2
         assert {o['changes']['installment_id'] for o in step['options']}=={i['installment_id'] for i in unpaid[:2]}
         assert not bank.sent
+    run(scenario())
+
+
+def test_late_dispatch_acknowledgement_preserves_terminal_evidence(settings, monkeypatch):
+    async def scenario():
+        service, ctx, opts, bank = await setup(settings, monkeypatch)
+        src, dest = [a['account_id'] for a in opts['accounts'][:2]]
+        plan = Plan(kind='TRANSFER', source_account_id=src, destination_account_id=dest,
+                    amount=1000, unit='IRR', transfer_method='INTERNAL')
+        op = await service.prepare(ctx, Prepare(expected_version=0, client_event_id='prepare', plan=plan))
+        key = (ctx.customer_id, ctx.conversation_id, op['operation_id'])
+        bank.proof = 'UNKNOWN'
+        await service.change(ctx, op['operation_id'], confirm(op), 'CONFIRM')
+        tracking = bank.sent[0][1]
+        # Exercise only the journal publication logic, never another bank debit.
+        async def late_response(*args, **kwargs):
+            return {'transactionId': '71'}
+        client = SimpleNamespace(financial_call=late_response)
+        await service.dispatch.send(ctx, tracking, client, 'transfer_to_own', {}, None)
+        async def journal():
+            async with service.repo.connection() as conn:
+                return await (await conn.execute('''SELECT status,transaction_id FROM niusha_v3.remote_dispatch
+                    WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s''', key)).fetchone()
+        assert await journal() == {'status': 'ACKNOWLEDGED', 'transaction_id': '71'}
+        bank.proof = 'REJECTED_FINAL'
+        assert (await service.get(ctx, op['operation_id']))['status'] == 'UNKNOWN'
+        bank.proof = 'SUCCEEDED'
+        assert (await service.get(ctx, op['operation_id']))['status'] == 'SUCCEEDED'
+        await service.dispatch.send(ctx, tracking, client, 'transfer_to_own', {}, None)
+        assert await journal() == {'status': 'SUCCEEDED', 'transaction_id': '71'}
+        assert len(bank.sent) == 1
+    run(scenario())
+
+
+def test_dispatch_publication_sql_without_postgres():
+    # SQLite exercises the conditional UPDATE predicates only; PostgreSQL
+    # concurrency and transaction behavior are covered by the integration test.
+    import sqlite3
+    from contextlib import asynccontextmanager
+    from app.v3.banking.omidbank.dispatch import RemoteDispatch
+    db = sqlite3.connect(':memory:')
+    db.execute("ATTACH DATABASE ':memory:' AS niusha_v3")
+    db.create_function('now', 0, lambda: 'now')
+    db.execute('CREATE TABLE niusha_v3.remote_dispatch (customer_id text, conversation_id text, operation_id text, status text, transaction_id text, updated_at text)')
+    db.execute("INSERT INTO niusha_v3.remote_dispatch VALUES ('c','chat','op','UNKNOWN',NULL,NULL)")
+    class Connection:
+        async def execute(self, sql, args):
+            return db.execute(sql.replace('%s', '?'), args)
+    @asynccontextmanager
+    async def connection():
+        yield Connection()
+    dispatch = RemoteDispatch(SimpleNamespace(connection=connection))
+    ctx = SimpleNamespace(customer_id='c', conversation_id='chat')
+    async def ack(*args, **kwargs):
+        return {'transactionId': '71'}
+    async def lost(*args, **kwargs):
+        raise OutcomeUnknown()
+    async def publish(call):
+        await dispatch.send(ctx, {'operation_ref':'op'}, SimpleNamespace(financial_call=call), 'transfer_to_own', {}, None)
+    def state():
+        return db.execute('SELECT status,transaction_id FROM niusha_v3.remote_dispatch').fetchone()
+    async def scenario():
+        await publish(ack)
+        assert state() == ('ACKNOWLEDGED','71')
+        await publish(lost)
+        assert state() == ('ACKNOWLEDGED','71')
+        db.execute("UPDATE niusha_v3.remote_dispatch SET status='SUCCEEDED'")
+        await publish(ack)
+        assert state() == ('SUCCEEDED','71')
+        await publish(lost)
+        assert state() == ('SUCCEEDED','71')
+    try:
+        run(scenario())
+    finally:
+        db.close()
+
+
+def test_local_reader_rejects_remote_configuration_before_connection():
+    from app.v3.banking.postgres import PostgresBankingReader
+    cfg, _ = config('postgresql://localhost/unused')
+    async def scenario():
+        with pytest.raises(StorageUnavailable, match='BANKING_PROVIDER_MISMATCH'):
+            await PostgresBankingReader(SimpleNamespace(settings=cfg)).snapshot_with_metadata(None)
     run(scenario())

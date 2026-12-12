@@ -128,7 +128,7 @@ class OmidBankWorkflow(FinancialWorkflowService):
         self._check_state(state, body.expected_version)
         if (row['status'] != 'AWAITING_CONFIRMATION' or row['revision'] != body.revision
                 or row['state_version'] != state.version or row['expires_at'] <= now()
-                or not compare_digest(row['challenge'], body.challenge)
+                or not row['challenge'] or not compare_digest(row['challenge'], body.challenge)
                 or not compare_digest(row['digest'], body.digest)):
             raise VersionConflict('INVALID_CONFIRMATION')
         plan = parse_plan(row['plan'])

@@ -457,7 +457,9 @@ class PostgresRepository:
             current = await self._state(conn, scope)
             if current.version != expected_version or current.active_run_ref:
                 raise VersionConflict("STATE_VERSION_CONFLICT_OR_PENDING_WORK")
-            if self.settings.banking_provider=='omidbank' and self.settings.financial_workflows_enabled:
+            if self.settings.banking_provider=='omidbank':
+                # Read-only mode still has schema >=11, including financial_operations.
+                # Disabling new writes must not hide an unresolved remote debit.
                 if await (await conn.execute("SELECT 1 FROM niusha_v3.financial_operations WHERE customer_id=%s AND conversation_id=%s AND status IN ('DISPATCHING','UNKNOWN')", (scope.customer_id,scope.conversation_id))).fetchone():
                     raise VersionConflict('RECONCILIATION_REQUIRED')
             state = ConversationState.model_validate({**current.model_dump(),

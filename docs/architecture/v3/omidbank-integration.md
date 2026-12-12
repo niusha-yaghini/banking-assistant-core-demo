@@ -81,3 +81,12 @@ For every supported row the typed mapping and client live in Niusha. The configu
 5. Exercise invalid and expired OTP, interrupted session, rejected beneficiary, insufficient funds and a false threshold. Verify no success is reported without bank proof. Start a fresh preview where requested.
 6. Approve a specific installment and verify the exact row and new loan remainder. Try a ranked group and a transfer followed by an installment funded from the previous destination. Confirm each step independently. Stop a later step and verify the first receipt remains accessible.
 7. Exercise lost responses and process interruption with an isolated bank double. Reopen the operation. Check that an unknown result cannot be resent and that late proof results in only one receipt and one successor. Inspect diagnostics and exports for accidental credential exposure.
+
+## Follow-up review checkpoint (R02–R05)
+
+- Late final HTTP acknowledgements now preserve the transaction reference even if a concurrent read has marked the dispatch UNKNOWN. Terminal evidence and conflicting references are not overwritten. A contradictory rejection after an acknowledged reference remains UNKNOWN. No mutation is retried.
+- Read-only OmidBank mode cannot delete a conversation containing an unresolved financial operation. The local PostgreSQL reader also rejects an OmidBank configuration before accessing the database.
+- Financial HTTP conflicts expose only allowlisted recovery codes; the UI explains OTP expiry and owner-wide reconciliation blocks without retrying a POST. Existing destination re-entry and status lookup remain unchanged.
+- No new migration, configuration option, model prompt or tool schema was introduced by this follow-up. Schema 13 remains required for financial mode.
+- Follow-up verification: focused dispatch/read tests and syntax checks; PostgreSQL-dependent cases require the dedicated local test database. Live writes, full browser regression and the full V3 suite remain acceptance work. Do not treat these changes as proof of live settlement.
+- Next: run the focused PostgreSQL tests, migrate the backed-up application database, then use the practical acceptance checklist above on an explicitly authorized mutable demo. If proof remains unknown, retain the original conversation and journal. Re-enable financial mode to reconcile; do not resend the operation.

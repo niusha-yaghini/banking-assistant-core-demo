@@ -13,7 +13,9 @@ async def lookup_receipt(settings, context, dispatch, amount):
                 or not proof.get('proof_id') or proof.get('record_revision', 0) < 1):
             return 'UNKNOWN', None
         if proof['outcome'] == 'REJECTED_FINAL' and proof['effect_committed'] is False:
-            return 'FAILED', None
+            # A final rejection contradicting a direct transaction reference
+            # needs investigation, not a terminal failure that unlocks dispatch.
+            return ('UNKNOWN', None) if dispatch.get('transaction_id') else ('FAILED', None)
         tid = proof['provider_ref']
         if (proof['outcome'] != 'SUCCEEDED' or proof['effect_committed'] is not True
                 or not isinstance(tid, str) or not tid.isascii() or not tid.isdecimal()

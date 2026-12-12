@@ -57,6 +57,8 @@ class PostgresBankingReader:
         self.repository=repository
 
     async def snapshot_with_metadata(self,context):
+        if getattr(self.repository.settings, 'banking_provider', 'local_mock') != 'local_mock':
+            raise StorageUnavailable('BANKING_PROVIDER_MISMATCH')
         async with self.repository.connection() as conn:
             row=await load_bank(conn,context)
             return row['data'],{**row.get('workflow_data',{}),

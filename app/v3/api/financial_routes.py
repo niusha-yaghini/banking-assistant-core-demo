@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from ..interactions.service import _strict_json
 from ..workflows.contracts import Prepare, Revision, Confirm, RemoteConfirm, Cancel, OtpRequest
 from ..contracts import Contract, NonNegativeInt
+from ..storage.ports import VersionConflict
 from typing import Literal
 
 class ResetBody(Contract):
@@ -23,6 +24,19 @@ def install_financial_routes(router,runtime,service,principal,safe):
         if request.query_params: raise HTTPException(422,'Invalid workflow request',headers=NO_STORE)
         response.headers.update(NO_STORE)
         return context,runtime.agent.financial
+
+    async def financial_result(awaitable):
+        async def checked():
+            try:
+                return await awaitable
+            except VersionConflict as exc:
+                # Expose only fixed, non-sensitive recovery codes.
+                code = str(exc)
+                if remote and code in {'RECONCILIATION_REQUIRED', 'OTP_SESSION_EXPIRED',
+                                       'OTP_ALREADY_ISSUED', 'OTP_UNAVAILABLE', 'REQUOTE_REQUIRED'}:
+                    raise HTTPException(409, code, headers=NO_STORE) from None
+                raise
+        return await safe(checked())
 
     async def parse(request,schema):
         try:
@@ -75,9 +89,9 @@ def install_financial_routes(router,runtime,service,principal,safe):
         if action=='issue-otp':
             body=await parse(request,OtpRequest)
             response.headers['Cache-Control']='no-store'
-            return await safe(workflow.issue_otp(ctx,operation_id,body))
+            return await financial_result(workflow.issue_otp(ctx,operation_id,body))
         schemas={'revise':Revision,'confirm':RemoteConfirm if remote else Confirm,'cancel':Cancel}
         if action not in schemas: raise HTTPException(404,'Not Found',headers=NO_STORE)
         body=await parse(request,schemas[action])
-        try: return await safe(workflow.change(ctx,operation_id,body,action.upper()))
+        try: return await financial_result(workflow.change(ctx,operation_id,body,action.upper()))
         except (ValueError,ValidationError): raise HTTPException(422,'Invalid financial operation',headers=NO_STORE) from None

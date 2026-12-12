@@ -45,8 +45,19 @@ class RemoteDispatch:
             logger.warning('OMIDBANK_DISPATCH_UNCERTAIN operation=%s error_type=%s', operation, type(exc).__name__)
             tid = None
         async with self.repository.connection() as conn:
-            await conn.execute("""UPDATE niusha_v3.remote_dispatch
-                SET status=%s,transaction_id=%s,updated_at=now()
-                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s AND status='DISPATCHING'""",
-                ('ACKNOWLEDGED' if tid else 'UNKNOWN', tid, context.customer_id,
-                 context.conversation_id, tracking['operation_ref']))
+            key = (context.customer_id, context.conversation_id, tracking['operation_ref'])
+            if tid is not None:
+                # A concurrent status lookup may have moved DISPATCHING to UNKNOWN.
+                # Preserve late evidence, but never overwrite terminal proof or a
+                # different transaction reference. ACKNOWLEDGED is not success.
+                await conn.execute("""UPDATE niusha_v3.remote_dispatch
+                    SET status='ACKNOWLEDGED',transaction_id=%s,updated_at=now()
+                    WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s
+                    AND status IN ('DISPATCHING','UNKNOWN','ACKNOWLEDGED')
+                    AND (transaction_id IS NULL OR transaction_id=%s)""", (tid, *key, tid))
+            else:
+                # A transport failure cannot invalidate evidence already recorded.
+                await conn.execute("""UPDATE niusha_v3.remote_dispatch
+                    SET status='UNKNOWN',updated_at=now()
+                    WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s
+                    AND status='DISPATCHING' AND transaction_id IS NULL""", key)

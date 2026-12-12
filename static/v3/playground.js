@@ -28,7 +28,7 @@ const messages=Object.freeze({
 });
 async function api(path, options={}) {
   const response=await fetch('/api/v3'+path,{cache:'no-store',credentials:'same-origin',...options});
-  if (!response.ok) { const error=new Error('Request failed'); error.status=response.status; throw error; }
+  if (!response.ok) { const error=new Error('Request failed'); error.status=response.status; if(response.status===409){try{const body=await response.json();if(typeof body.detail==='string')error.code=body.detail;}catch{}} throw error; }
   return response.json();
 }
 function json(method,body) { return {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}; }
@@ -685,7 +685,10 @@ let omidBank=false;
 const finStatuses=Object.freeze({DISPATCHING:'در انتظار نتیجه بانک',UNKNOWN:'نتیجه نامشخص',WAITING_INPUT:'نیاز به اطلاعات / اصلاح',AWAITING_CONFIRMATION:'در انتظار تأیید',SUCCEEDED:'موفق',FAILED:'ناموفق',CANCELLED:'لغو شده',EXPIRED:'منقضی شده',INVALIDATED:'نامعتبر شده',PARTIAL:'موفقیت جزئی',FAILED_BATCH:'گروه ناموفق'});
 const finErrors=Object.freeze({
   REQUOTE_REQUIRED:'شرایط بانکی تغییر کرده یا دوباره قابل تأیید نیست. فیش جدید بگیرید.',
-  RECONCILIATION_REQUIRED:'نتیجه بانک مشخص نیست. فقط استعلام کنید و درخواست را تکرار نکنید.',
+  RECONCILIATION_REQUIRED:'یک عملیات بانکی قبلی هنوز نتیجه قطعی ندارد. در گفت‌وگوی مربوط به آن، نتیجه بانک را استعلام کنید؛ درخواست مالی را تکرار نکنید.',
+  OTP_SESSION_EXPIRED:'نشست رمز منقضی شده است. پیش‌نمایش جدید بگیرید.',
+  OTP_ALREADY_ISSUED:'برای این پیش‌نمایش قبلاً رمز درخواست شده است. وضعیت رمز را بررسی کنید.',
+  OTP_UNAVAILABLE:'صدور رمز تأیید نشد. وضعیت و پیش‌نمایش را بررسی کنید.',
   BANK_REJECTED:'شبیه‌ساز درخواست را رد کرد. اطلاعات و اعتبار رمز را بررسی کنید.',
   SEQUENCE_STOPPED:'این مرحله موفق بود. آماده‌سازی مرحله بعد متوقف شد.',
   UNSUPPORTED_DESTINATION_REGISTRATION:'ثبت مستقل مقصد در این شبیه‌ساز پشتیبانی نمی‌شود.',
@@ -1017,15 +1020,15 @@ async function requestMockOtp(op){
   if(!active||busy||runPending||!financialReady)return;
   const chat=active.conversation_id;busy=true;setControls();financialDetail.replaceChildren();
   financialStatus.textContent='در حال آماده‌سازی رمز…';
-  let issued=null,fresh=null;
-  try{issued=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id)+'/issue-otp',json('POST',{expected_version:op.expected_version,revision:op.revision,digest:op.digest,challenge:op.challenge}));}catch{}
+  let issued=null,fresh=null,recoveryCode=null;
+  try{issued=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id)+'/issue-otp',json('POST',{expected_version:op.expected_version,revision:op.revision,digest:op.digest,challenge:op.challenge}));}catch(error){recoveryCode=error.code;}
   try{fresh=await api(finPath(chat)+'/'+encodeURIComponent(op.operation_id));}catch{}
   finally{busy=false;setControls();}
   if(active?.conversation_id!==chat)return;
   if(validFin(fresh)){
     const code=issued?.synthetic===true&&issued.operation_id===fresh.operation_id&&issued.revision===fresh.revision?issued.demo_code:null;
     renderFinancialDetail(fresh,code);
-    financialStatus.textContent=fresh.otp_status==='ISSUED'?'':'رمز صادر نشد؛ وضعیت را بررسی کنید.';
+    financialStatus.textContent=fresh.otp_status==='ISSUED'?'':(Object.hasOwn(finErrors,recoveryCode)?finErrors[recoveryCode]:'رمز صادر نشد؛ وضعیت را بررسی کنید.');
   }else financialFailure('وضعیت نامشخص است؛ فقط وضعیت را بازیابی کنید.');
 }
 async function openFinancialForm(op=null){
@@ -1065,16 +1068,16 @@ async function openFinancialForm(op=null){
 async function submitFinancial(op,action,extra){
   if(!active||busy||runPending||!financialReady)return;
   const chat=active.conversation_id,id=op?.operation_id;busy=true;setControls();financialDetail.replaceChildren();financialStatus.textContent='در حال ثبت…';
-  let result=null,uncertain=false;
+  let result=null,uncertain=false,recoveryCode=null;
   try{const path=finPath(chat)+(id?'/'+encodeURIComponent(id)+'/'+action:'');result=await api(path,json('POST',{client_event_id:clientId(),...(op?{expected_version:op.expected_version,revision:op.revision}:{}),...extra}));}
-  catch{uncertain=true;/* No automatic POST retry; reconcile only. */if(id)try{result=await api(finPath(chat)+'/'+encodeURIComponent(id));}catch{}}
+  catch(error){uncertain=true;recoveryCode=error.code;/* No automatic POST retry; reconcile only. */if(id)try{result=await api(finPath(chat)+'/'+encodeURIComponent(id));}catch{}}
   try{await openChat(chat,false);await loadChats();}catch{}
   finally{busy=false;setControls();}
   if(active?.conversation_id!==chat)return;
   financialSerial++;
   if(result&&validFin(result)&&result.next_operation_id&&result.status==='SUCCEEDED'){await openFinancialOperation(result.next_operation_id);return;}
-  if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?(omidBank?'درخواست تأیید نشد. وضعیت و پیش‌نمایش را بررسی کنید.':'وضعیت ثبت‌شده بازیابی شد.'):'';}
-  else{if(id)attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure('نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
+  if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=Object.hasOwn(finErrors,recoveryCode)?finErrors[recoveryCode]:result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?(omidBank?'درخواست تأیید نشد. وضعیت و پیش‌نمایش را بررسی کنید.':'وضعیت ثبت‌شده بازیابی شد.'):'';}
+  else{if(id)attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure(Object.hasOwn(finErrors,recoveryCode)?finErrors[recoveryCode]:'نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
 }
 $('v3-financial-refresh').addEventListener('click',()=>{if(financialSelected)void openFinancialOperation(financialSelected);else void loadFinancial();});
 
