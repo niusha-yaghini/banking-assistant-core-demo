@@ -22,6 +22,7 @@ NIUSHA_V2_MAX_TOKENS=1024
 NIUSHA_V2_NUM_CTX=8192
 ```
 
+
 The settings above illustrate the approved synthetic remote development configuration; keep your existing working model and settings. Literal loopback HTTP origins are supported as before. The defaults are `qwen3:4b-instruct-2507-q4_K_M`, `http://127.0.0.1:11434`, 512 output tokens and 4096 context tokens. `NIUSHA_V2_ENABLED=true` remains an explicit opt-in; old `LLM_*` and `OPENROUTER_*` settings no longer configure the app. Do not send real customer data to the simulator or the development model.
 
 ```powershell
