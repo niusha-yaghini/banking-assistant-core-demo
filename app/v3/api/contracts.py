@@ -35,6 +35,7 @@ class AgentHealth(StorageHealth):
     history_recovery_available: bool = False
     evaluation_available: bool = False
     workflow_first_available: bool = False
+    banking_provider: Literal["local_mock", "omidbank"] = "local_mock"
     financial_workflows_available: bool = False
     interaction_available: bool = False
     response_engine_available: bool = False

@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 def now():
@@ -91,6 +91,8 @@ class PostgresRepository:
                 required += ("mock_bank_snapshots",)
             if len(versions)>=3:
                 required += ("financial_operations", "financial_events")
+            if len(versions)>=12:
+                required += ("remote_dispatch",)
             relations = await (await conn.execute(
                 "SELECT count(*) AS present FROM unnest(%s::text[]) AS t(name) WHERE to_regclass(t.name) IS NOT NULL",
                 (["niusha_v3." + name for name in required],))).fetchone()
