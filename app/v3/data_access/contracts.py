@@ -169,6 +169,7 @@ class QueryResult(Contract):
     count: Annotated[int,Field(strict=True,ge=0,le=100)]
     coverage: QueryCoverage
     page: Page
+    empty_reason: Literal['OUTSIDE_ACCESS_WINDOW','NO_ROWS_IN_SCOPE','FILTER_NO_MATCH'] | None = None
     row_identity_refs: Annotated[list[Identifier],Field(max_length=100)] | None = None
 
     @model_validator(mode='after')

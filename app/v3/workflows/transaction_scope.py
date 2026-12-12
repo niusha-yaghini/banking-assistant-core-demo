@@ -192,7 +192,7 @@ async def before_dispatch(validated,executor,catalog,settings,context,run):
     return output,None,mode
 
 
-async def resume(block,body,bank,context,settings,run):
+async def resume(block,body,bank,context,settings,run,*,record=None):
     from ..banking.fixtures import authorize,select_entity
     from ..data_access.fixture_view import semantic_view
     from ..agent.registry import banking_registry,CapabilityRegistry
@@ -215,8 +215,10 @@ async def resume(block,body,bank,context,settings,run):
     # Count's normalized contract is the same computation as aggregate.
     name='aggregate_and_present' if pending.tool=='count_and_present' else pending.tool
     raw=apply_scope(name,pending.arguments,'ALL' if chosen==ALL_ACCOUNTS else 'ONE',account)
-    async def record(kind,payload): pass
-    ex=ReadExecutor(context,run,settings,ExecutionTrace(record))
+    async def capture(kind,payload):
+        if record is not None and kind!='GRAPH_STARTED':
+            await record(kind,payload)
+    ex=ReadExecutor(context,run,settings,ExecutionTrace(capture))
     await ex.trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_selection','status':'SUCCESS','parents':[]})
     call=ex.validate(catalog[name],raw)
     result,_= (await ex.batch([call],'request'))[0]

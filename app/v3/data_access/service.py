@@ -114,6 +114,15 @@ class SemanticBankingService:
                 source=[r for r in source if lower.isoformat()<=r['date']<=upper.isoformat()]
             else: source=[]
         joined=[]
+        scoped_count=0
+        # Only standalone conjunctive account restrictions define the scope.
+        def scope_predicates(node):
+            if isinstance(node,Predicate):
+                return [node] if node.field in ('account_id','account.account_id','account.alias') else []
+            if node is not None and node.op=='AND':
+                return [p for child in node.children for p in scope_predicates(child)]
+            return []
+        scope_filters=scope_predicates(args.filter) if args.entity=='transactions' else []
         indexes={n:{r[spec.relations[n].remote_key]:r for r in rows[spec.relations[n].target]} for n in args.include}
         for row in source:
             expanded=dict(row)
@@ -121,6 +130,7 @@ class SemanticBankingService:
                 rel=spec.relations[name]
                 target=indexes[name][row[rel.local_key]]
                 expanded.update({name+'.'+k:v for k,v in target.items()})
+            if all(_matches(expanded,p) for p in scope_filters): scoped_count+=1
             if _matches(expanded,args.filter): joined.append(expanded)
         # Stable deterministic tie order before projection/paging. For date-led
         # transaction history keep the persisted ledger order within a day:
@@ -131,20 +141,20 @@ class SemanticBankingService:
             joined.sort(key=lambda r:r[spec.key])
         for field,direction in reversed(order): joined.sort(key=lambda r:r[field],reverse=direction=='DESC')
         authorize(context)
-        return args,day,joined,fields,order,coverage,{"snapshot":snapshot,"metadata":metadata},limit
+        return args,day,joined,fields,order,coverage,{"snapshot":snapshot,"metadata":metadata},limit,scoped_count
 
     async def analysis_rows(self,context: SecurityContext,args: QueryArguments):
         """Full bounded matched set before projection and pagination. Never use a page as the whole set."""
         if args.limit is not None or args.cursor is not None:
             raise ValueError('Analysis cannot use a page limit or cursor')
-        args,day,joined,fields,order,coverage,_,_=await self._prepare(context,args)
+        args,day,joined,fields,order,coverage,_,_,_=await self._prepare(context,args)
         return args,day,joined,fields,order,coverage
 
     async def query_for_agent(self,context: SecurityContext,args: QueryArguments):
         return await self.query(context,args,retain_identity=True)
 
     async def query(self,context: SecurityContext,args: QueryArguments, *, retain_identity=False):
-        args,day,joined,fields,order,coverage,snapshot,limit=await self._prepare(context,args)
+        args,day,joined,fields,order,coverage,snapshot,limit,source_count=await self._prepare(context,args)
         identity=args.model_dump(mode='json',by_alias=True,exclude_none=True,exclude={'cursor','limit','fields','sort'})
         identity.update(fields=fields,limit=limit,sort=order)
         fingerprint=hashlib.sha256(canonical({'scope':context.scope.model_dump(), 'session':context.session_id,
@@ -158,6 +168,9 @@ class SemanticBankingService:
                 'fields':fields,'items':items,'count':len(items),'coverage':coverage,
                 'page':{'limit':limit,'offset':offset,'total_matches':len(joined),'has_more':more,
                         'next_cursor':self._cursor(fingerprint,offset+len(items)) if more else None}}
+        if not items:
+            result['empty_reason']=('OUTSIDE_ACCESS_WINDOW' if coverage['reason']=='OUTSIDE_ACCESS_WINDOW'
+                else 'NO_ROWS_IN_SCOPE' if not source_count else 'FILTER_NO_MATCH')
         if retain_identity and CATALOG[args.entity].key is not None:
             result['row_identity_refs']=[r[CATALOG[args.entity].key] for r in joined[offset:offset+limit]]
         authorize(context)

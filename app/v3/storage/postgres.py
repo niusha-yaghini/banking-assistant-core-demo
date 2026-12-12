@@ -15,7 +15,7 @@ from ..security.context import SecurityContext, Session, AccessDenied
 from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 def now():
@@ -349,9 +349,12 @@ class PostgresRepository:
                 status=RunStatus.COMPLETED if deterministic else RunStatus.QUEUED,
                 version=1 if deterministic else 0,termination_reason=reason if deterministic else None,
                 budget=ExecutionBudget(max_iterations=self.settings.max_iterations,max_tool_calls=self.settings.max_tool_calls))
+            trace_events=[]
+            async def record_resume(kind,payload):
+                trace_events.append((kind,payload))
             if transaction_pending:
                 from ..workflows.transaction_scope import resume
-                analytical_response=await resume(block,body,bank,context,self.settings,run)
+                analytical_response=await resume(block,body,bank,context,self.settings,run,record=record_resume)
             await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id)
                 VALUES (%s,%s,%s,'user',%s,%s,%s)""",(*args,run.message_id,continuation.display,stamp,run.run_id))
             await conn.execute("""INSERT INTO niusha_v3.runs(customer_id,conversation_id,run_id,message_id,status,version,created_at,data)
@@ -373,6 +376,15 @@ class PostgresRepository:
                 type='INTERACTION_ACCEPTED',run_id=run.run_id,timestamp=stamp,payload=payload)
             await self._write_state(conn,current,state,event,message_added=True)
             if deterministic:
+                response_parents=['request']
+                for kind,details in trace_events:
+                    stamp+=timedelta(microseconds=1)
+                    next_state=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
+                    trace_event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=next_state.last_event_sequence,
+                        type=kind,run_id=run.run_id,timestamp=stamp,payload=details)
+                    await self._write_state(conn,state,next_state,trace_event)
+                    state=next_state
+                    if kind=='OBSERVATION_CREATED': response_parents=[details['node_id']]
                 # No provider or task scheduler. Analytical choice uses a scoped read above.
                 stamp=stamp+timedelta(microseconds=1)
                 blocks=analytical_response.blocks if analytical_response is not None else (TextBlock(content=continuation.acknowledgement),)
@@ -386,7 +398,7 @@ class PostgresRepository:
                 next_state=state.model_copy(update={'version':state.version+1,'last_event_sequence':state.last_event_sequence+1})
                 graph_event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=next_state.last_event_sequence,
                     type='RESPONSE_VALIDATED',run_id=run.run_id,timestamp=stamp,payload={'node_id':'response',
-                        'node_type':'RESPONSE','name':'response','parents':['request'],'status':'PENDING','inference_count':0})
+                        'node_type':'RESPONSE','name':'response','parents':response_parents,'status':'PENDING','inference_count':0})
                 await self._write_state(conn,state,next_state,graph_event)
                 final=next_state.model_copy(update={'version':next_state.version+1,'last_event_sequence':next_state.last_event_sequence+1})
                 terminal=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=final.last_event_sequence,
@@ -456,7 +468,7 @@ class PostgresRepository:
 
     async def transition_run(self, context, run_id, *, expected_run_version,
                              expected_state_version, status, assistant_content=None,
-                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None, narration=None):
+                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None):
         """Persist the run transition, accepted response snapshot and state together.
 
         M03 uses these primitives; actual scheduling and inference are not here.
@@ -534,14 +546,8 @@ class PostgresRepository:
                     raise VersionConflict('INVALID_FINANCIAL_TRANSITION')
                 row=await FinancialWorkflowService(self).prepare_for_run(conn,context,current,run,financial_plan)
                 assistant_content=historical_summary(row)
-                from ..responses.narration import fingerprint
-                prefix=()
-                if narration is not None and narration.fingerprint==fingerprint(row,financial_plan):
-                    prefix=(TextBlock(content=narration.text),)
-                financial_block=FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content)
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
-                    'blocks':(*prefix,financial_block)})
-                if prefix: assistant_content=narration.text+'\n'+assistant_content
+                    'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
                 checkpoint_ref=row['operation_id']
                 if row['plan']['kind']=='TRANSFER':
                     draft=row['plan']

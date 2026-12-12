@@ -47,6 +47,8 @@ def semantic_view(snapshot, customer_id, *, metadata=None):
             suffix=r['transaction_id'].rsplit('-',1)[-1]
             # Preserve original seed category even after actual MOCK entries are prepended.
             seed_index=ord(suffix)-ord('a') if len(suffix)==1 and 'a'<=suffix<='l' else i
+            if suffix.startswith('v5_'):
+                seed_index=int(suffix.rsplit('_',1)[-1])
             r['category']=actual_categories.get(r['transaction_id'],categories[r['direction']][seed_index%3])
         # Fill older days of the approved three-calendar-month window. The
         # first twelve rows, amounts, dates and IDs remain exactly M04 data.

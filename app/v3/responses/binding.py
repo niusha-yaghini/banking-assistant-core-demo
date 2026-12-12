@@ -337,7 +337,8 @@ def _collection(data, part, request, displayed=None, blocks=None):
     if (semantic or computed or selection.where is None) and len(rows)<data['count']:
         coverage+='\nتنها بخشی از رکوردهای صفحه نمایش داده شده است.'
     if not rows:
-        empty = condition + 'رکوردی مطابق شرایط در داده‌های موجود یافت نشد.' + coverage
+        from .empty_results import explain_empty
+        empty = condition + explain_empty(data) + coverage
         if blocks is not None: blocks.append(block('text',content=empty))
         return '\n' + empty + '\n'
     cells = [[_format_data(data,f, r[f]) for f in fields] for r in rows]
