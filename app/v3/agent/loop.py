@@ -56,7 +56,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
-    if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each, omit loan for all.'
+    if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each; select MATCHING/NON_MATCHING/ALL by requested result scope; collective summary only for combined assessment; omit loan for all.'
     if 'compare_spending' in discovery.selected: system_extra+=' compare_spending: DEBIT/CREDIT; CURRENT_MONTH; EACH_ACCOUNT for per-account totals. Omit unknown account scope.'
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()

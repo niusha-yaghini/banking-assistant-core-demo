@@ -18,6 +18,7 @@ from ..responses.binding import RenderedResponse
 from .transfer_slots import matching_aliases
 from .contracts import Alias, Plan
 from .domain import quote, Rejected
+from .result_selection import ResultFilter, select_results
 
 SOURCE = 'analytical-workflow-v1'
 NAMES = ('installment_affordability', 'compare_spending')
@@ -38,11 +39,15 @@ class AffordabilityArguments(Contract):
     account_alias: Alias | None = None
     selector: Literal['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE'] = 'FIRST_UNPAID'
     evaluation: Literal['COLLECTIVE','INDIVIDUAL'] = 'COLLECTIVE'
+    result_filter: ResultFilter = "ALL"
+    include_collective_summary: bool | None = None
     due_date: str | None = None
     completion: Literal['final'] = 'final'
 
     @model_validator(mode='after')
     def date_selector(self):
+        if self.evaluation == 'COLLECTIVE' and (self.result_filter != 'ALL' or self.include_collective_summary is False):
+            raise ValueError('COLLECTIVE requires ALL and collective summary')
         if (self.selector=='EXACT_DUE_DATE') != (self.due_date is not None):
             raise ValueError('EXACT_DUE_DATE requires due_date; other selectors forbid it')
         if self.due_date is not None and date.fromisoformat(self.due_date).isoformat()!=self.due_date:
@@ -125,6 +130,10 @@ class AnalyticalResult(Contract):
     installment_rial: NonNegativeInt | None = None
     selector: Literal['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE'] = 'FIRST_UNPAID'
     evaluation: Literal['COLLECTIVE','INDIVIDUAL'] = 'COLLECTIVE'
+    result_filter: ResultFilter = "ALL"
+    include_collective_summary: bool | None = None
+    evaluated_count: NonNegativeInt | None = None
+    selected_total_rial: NonNegativeInt | None = None
     installments: list[InstallmentAffordabilityRow] = Field(default_factory=list,max_length=100)
     accounts: list[AffordabilityRow] = Field(default_factory=list,max_length=100)
     months: list[SpendingRow] = Field(default_factory=list,max_length=144)
@@ -178,7 +187,8 @@ def _explicit_aliases(rows, request, *, loan=False):
 
 async def affordability(reader,context,args):
     data,meta,day,rows=await snapshot(reader,context)
-    base=dict(kind='affordability',as_of=day.isoformat(),selector=args.selector,evaluation=args.evaluation)
+    base=dict(kind='affordability',as_of=day.isoformat(),selector=args.selector,evaluation=args.evaluation,result_filter=args.result_filter,
+        include_collective_summary=args.include_collective_summary if args.include_collective_summary is not None else args.evaluation=='COLLECTIVE')
     loans=rows['loans']
     request=getattr(args,'request_text','')
     # Exact explicit scope is a trusted constraint on the model's slots. If a
@@ -243,7 +253,8 @@ async def affordability(reader,context,args):
             payable=policy_ok and debt_ok and balance>=debits and a['balance_rial']>=debits,individually_payable=individually,total_debit_rial=required))
     details=[InstallmentAffordabilityRow(loan_alias=loan_by_id[i['loan_id']]['alias'],due_date=i['due_date'],amount_rial=i['amount_rial'],
         status=i['status'],eligible_accounts=eligible[i['installment_id']]) for i in candidates]
-    return AnalyticalResult(**base,due_date=candidates[0]['due_date'] if len(candidates)==1 else None,installment_rial=total,accounts=results,installments=details)
+    details=select_results(details,args.result_filter,lambda row: bool(row.eligible_accounts))
+    return AnalyticalResult(**base,evaluated_count=len(candidates),selected_total_rial=sum(i.amount_rial for i in details),due_date=candidates[0]['due_date'] if len(candidates)==1 else None,installment_rial=total,accounts=results,installments=details)
 
 def spending_from_rows(day,rows,args,window_months):
     base=dict(kind='spending',as_of=day.isoformat(),direction=args.direction)
@@ -348,7 +359,9 @@ def capabilities(reader,settings):
     def compact_aff(_): return {'type':'object','required':['selector','evaluation'],'additionalProperties':False,'properties':{
         'loan_alias':{'type':'string'},'account_alias':{'type':'string'},
         'selector':{'enum':['FIRST_UNPAID','OVERDUE','UNPAID','EXACT_DUE_DATE']},
-        'evaluation':{'enum':['COLLECTIVE','INDIVIDUAL']},'due_date':{'type':'string'}}}
+        'evaluation':{'enum':['COLLECTIVE','INDIVIDUAL']},
+        'result_filter':{'enum':['ALL','MATCHING','NON_MATCHING'],'description':'INDIVIDUAL: matching=payable from at least one scoped account; non_matching=not payable; ALL=all evaluated.'},
+        'include_collective_summary':{'type':'boolean','description':'Show collective assessment of original candidates only when requested; required true for COLLECTIVE.'},'due_date':{'type':'string'}}}
     def normalize_spend(raw,changes):
         from ..data_access.tool_arguments import normalize_period
         out=dict(raw)
@@ -360,7 +373,7 @@ def capabilities(reader,settings):
             'months':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['month'],'additionalProperties':False,'properties':{'month':{'type':'integer','minimum':1,'maximum':12},'year':{'type':'integer'}}}},
             'period':period_schema(), 'direction':{'enum':['DEBIT','CREDIT']},
             'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'},'account_scope':{'enum':['EACH_ACCOUNT']}}}
-    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together; INDIVIDUAL=each separately. Sole call. Copy named loan/account verbatim; never omit a named scope.',ModelAffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments,recoverable_statuses=frozenset({'ACCOUNT_SCOPE_MISMATCH','LOAN_SCOPE_MISMATCH','ACCOUNT_NOT_FOUND','NO_MATCH'})),
+    return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together; INDIVIDUAL=each separately. Set result_filter MATCHING for which are payable, NON_MATCHING for which are not, ALL for full assessment. Set include_collective_summary only for combined assessment. COLLECTIVE requires ALL. Sole call. Copy named loan/account verbatim; never omit a named scope.',ModelAffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments,recoverable_statuses=frozenset({'ACCOUNT_SCOPE_MISMATCH','LOAN_SCOPE_MISMATCH','ACCOUNT_NOT_FOUND','NO_MATCH'})),
             Capability('compare_spending','Expense/inflow DEBIT/CREDIT; months/last_n (Jalali incl current) or period; omit for available window. EACH_ACCOUNT=separate, all_accounts=combined, account_alias=one. Explicit scope only.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,argument_normalizer=normalize_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]
 
 def money(n): return f'{n:,}'.translate(str.maketrans('0123456789,','۰۱۲۳۴۵۶۷۸۹٬'))+' ریال'
@@ -383,7 +396,16 @@ def render_result(data,name,observation_nodes=()):
         else:
             subject={'FIRST_UNPAID':'اولین قسط پرداخت‌نشده','OVERDUE':'اقساط معوقه','UNPAID':'اقساط پرداخت‌نشده (شامل معوقه)','EXACT_DUE_DATE':'قسط با سررسید انتخابی'}[data.selector]
             if data.account_label and data.accounts: text(f'موجودی قابل برداشت {data.accounts[0].alias}: {money(data.accounts[0].balance_rial)}')
-            text(f'{subject} — {data.loan_alias}: مجموع {money(data.installment_rial)}')
+            collective=data.include_collective_summary if data.include_collective_summary is not None else data.evaluation=='COLLECTIVE'
+            if data.result_filter=='ALL':
+                text(f'{subject} — {data.loan_alias}: مجموع {money(data.installment_rial)}')
+            else:
+                label='قابل پرداخت به‌صورت مستقل' if data.result_filter=='MATCHING' else 'غیرقابل پرداخت به‌صورت مستقل'
+                text(f'{subject} — {data.loan_alias}: {len(data.installments)} قسط {label} از {data.evaluated_count} قسط بررسی‌شده.')
+                if data.installments:
+                    text(f'مجموع مبلغ اقساط نمایش‌داده‌شده: {money(data.selected_total_rial)}')
+                else:
+                    text('هیچ قسطی مطابق معیار انتخاب نتیجه وجود ندارد.')
             if data.installments:
                 headers=('وام','سررسید شمسی','مبلغ','وضعیت')
                 detail_rows=[(i.loan_alias,jalali_display(i.due_date),money(i.amount_rial),'معوقه' if i.status=='OVERDUE' else 'پرداخت‌نشده') for i in data.installments]
@@ -391,20 +413,23 @@ def render_result(data,name,observation_nodes=()):
                     headers+=('حساب‌های قابل پرداخت به‌تنهایی',)
                     detail_rows=[(*row,'، '.join(i.eligible_accounts) or 'هیچ‌کدام') for row,i in zip(detail_rows,data.installments)]
                 blocks.append(CollectionBlock(type='table',headers=headers,rows=tuple(detail_rows)))
-            if data.accounts:
-                blocks.append(CollectionBlock(type='table',headers=('حساب','موجودی قابل برداشت','کسری مبلغ مجموع','امکان پرداخت همه'),rows=tuple((a.alias,money(a.balance_rial),money(a.shortfall_rial),'قابل پرداخت' if a.payable else 'غیرقابل پرداخت') for a in data.accounts)))
             if data.evaluation=='INDIVIDUAL':
                 text('امکان پرداخت هر قسط مستقل از سایر اقساط و با موجودی فعلی بررسی شده است؛ این به معنای امکان پرداخت هم‌زمان همه اقساط نیست.')
-            eligible=[a.alias for a in data.accounts if a.payable]
-            if data.account_label and data.accounts:
-                a=data.accounts[0]
-                if a.payable:
-                    text(f'موجودی {a.alias} برای پرداخت همه اقساط انتخاب‌شده کافی است. موجودی پس از پرداخت فرضی: {money(a.balance_rial-a.total_debit_rial)}.')
-                elif a.shortfall_rial:
-                    text(f'{a.alias} برای پرداخت همه اقساط انتخاب‌شده {money(a.shortfall_rial)} کسری مبلغ دارد.')
-                else: text(f'پرداخت همه اقساط انتخاب‌شده از {a.alias} مطابق شرایط بانکی امکان‌پذیر نیست.')
-            else:
-                text('از '+ ' یا '.join(eligible)+' می‌توانید همه اقساط انتخاب‌شده را پرداخت کنید.' if eligible else 'هیچ حساب فعالی به تنهایی امکان پرداخت همه اقساط انتخاب‌شده را ندارد.')
+            if collective:
+                if data.result_filter!='ALL':
+                    text('تحلیل مجموع همه اقساط بررسی‌شده (پیش از فیلتر):')
+                if data.accounts:
+                    blocks.append(CollectionBlock(type='table',headers=('حساب','موجودی قابل برداشت','کسری مبلغ مجموع','امکان پرداخت همه'),rows=tuple((a.alias,money(a.balance_rial),money(a.shortfall_rial),'قابل پرداخت' if a.payable else 'غیرقابل پرداخت') for a in data.accounts)))
+                eligible=[a.alias for a in data.accounts if a.payable]
+                if data.account_label and data.accounts:
+                    a=data.accounts[0]
+                    if a.payable:
+                        text(f'موجودی {a.alias} برای پرداخت همه اقساط انتخاب‌شده کافی است. موجودی پس از پرداخت فرضی: {money(a.balance_rial-a.total_debit_rial)}.')
+                    elif a.shortfall_rial:
+                        text(f'{a.alias} برای پرداخت همه اقساط انتخاب‌شده {money(a.shortfall_rial)} کسری مبلغ دارد.')
+                    else: text(f'پرداخت همه اقساط انتخاب‌شده از {a.alias} مطابق شرایط بانکی امکان‌پذیر نیست.')
+                else:
+                    text('از '+ ' یا '.join(eligible)+' می‌توانید همه اقساط انتخاب‌شده را پرداخت کنید.' if eligible else 'هیچ حساب فعالی به تنهایی امکان پرداخت همه اقساط انتخاب‌شده را ندارد.')
             text('این بررسی صرفاً اطلاعاتی است؛ هیچ پرداختی انجام نشده است.')
     elif data.status=='CHOOSE_ACCOUNT':
         subject='مبالغ ورودی' if data.direction=='CREDIT' else 'خرج و مخارج'
