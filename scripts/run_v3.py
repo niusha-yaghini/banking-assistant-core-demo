@@ -49,7 +49,7 @@ if __name__ == '__main__':
         settings,overrides=launch_settings(dotenv_values(Path(__file__).resolve().parents[1]/'.env',interpolate=False),os.environ,legacy_agent=args.legacy_agent)
     except ValueError as exc:
         parser.error(str(exc))
-    print(f'V3 config: enabled={str(settings.enabled).lower()}, banking={str(settings.mock_banking_enabled).lower()}, workflow_first={str(settings.workflow_first_enabled).lower()}, financial={str(settings.financial_workflows_enabled).lower()}, catalog={settings.tool_catalog_mode}, context={settings.context_profile}, provider={settings.intelligence_provider}, model={settings.model}',flush=True)
+    print(f'V3 config: enabled={str(settings.enabled).lower()}, banking={str(settings.mock_banking_enabled).lower()}, banking_provider={settings.banking_provider}, workflow_first={str(settings.workflow_first_enabled).lower()}, financial={str(settings.financial_workflows_enabled).lower()}, catalog={settings.tool_catalog_mode}, context={settings.context_profile}, provider={settings.intelligence_provider}, model={settings.model}',flush=True)
     if args.check_config:
         raise SystemExit(0)
     os.environ.update(overrides)

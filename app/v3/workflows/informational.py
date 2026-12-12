@@ -211,7 +211,7 @@ def render_terminal(call, observation, observations, context, run):
     def ref(path): return ValueReference(observation_id=observation.observation_id,path=path)
     parts=[]
     if call.capability.name=='account_overview':
-        if data['source']!='mock-banking-v1' or data['entity']!='accounts':
+        if data['source'] not in ('mock-banking-v1','omidbank-simulator-v1') or data['entity']!='accounts':
             raise ProviderError('INVALID_RESPONSE_BINDING')
         if display!='metric':
             parts.append(CollectionPart(ref=ref(('items',)),display=display,

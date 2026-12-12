@@ -85,6 +85,8 @@ class PostgresRepository:
                     or (self.settings.financial_workflows_enabled and len(versions)<6)):
                 raise StorageUnavailable("SCHEMA_VERSION_MISMATCH")
             required = ("demo_identities", "conversations", "conversation_states", "messages", "runs", "events", "outbox_events")
+            if self.settings.banking_provider == "omidbank":
+                required += ("bank_demo_sessions",)
             if len(versions)>=2:
                 required += ("mock_bank_snapshots",)
             if len(versions)>=3:
@@ -350,7 +352,12 @@ class PostgresRepository:
                 from ..workflows.analytical import account_choice
                 if not self.settings.mock_banking_enabled or not self.settings.workflow_first_enabled:
                     raise AccessDenied('ACCESS_DENIED')
-                bank=await local_transactions(self).load(conn,context)
+                if self.settings.banking_provider == 'omidbank':
+                    from ..banking.omidbank.reader import OmidBankReader
+                    data, metadata = await OmidBankReader(self.settings).snapshot_with_metadata(context)
+                    bank = {'data': data, 'workflow_data': metadata}
+                else:
+                    bank=await local_transactions(self).load(conn,context)
                 transaction_pending=block.analysis_request.get('kind')=='transaction_scope'
                 if not transaction_pending:
                     analytical_response=account_choice(block,body,bank['data'],bank.get('workflow_data',{}),context,self.settings.transaction_window_months)

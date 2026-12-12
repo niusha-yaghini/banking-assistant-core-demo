@@ -3,6 +3,11 @@
 Opaque token is server-issued and stored only as a hash; session validity is
 checked from PostgreSQL on each request. Losing the cookie loses demo access.
 """
+import logging
+from ..storage.ports import StorageUnavailable
+
+logger = logging.getLogger("uvicorn.error")
+
 from datetime import datetime, timezone, timedelta
 from ..security.context import Session
 from hashlib import sha256
@@ -38,11 +43,21 @@ class ConversationService:
         settings=self.runtime.settings
         identity=identities(settings).get(username or settings.default_demo_user)
         if not identity: raise AccessDenied('ACCESS_DENIED')
-        async with Client(settings,identity) as bank:
-            profile=await bank.call('get_customer_info',{'nationalCode':identity['national_code']})
-            if profile['nationalCode']!=identity['national_code']: raise AccessDenied('ACCESS_DENIED')
-        expires=datetime.now(timezone.utc)+timedelta(days=settings.demo_identity_days)
-        return await self.repo.issue_bank_identity(owner(identity),expires,previous)
+        stage='bank_login'
+        try:
+            async with Client(settings,identity) as bank:
+                stage='customer_info'
+                profile=await bank.call('get_customer_info',{'nationalCode':identity['national_code']})
+                stage='identity_verification'
+                if not isinstance(profile,dict) or profile.get('nationalCode')!=identity['national_code']:
+                    raise AccessDenied('ACCESS_DENIED')
+            stage='session_storage'
+            expires=datetime.now(timezone.utc)+timedelta(days=settings.demo_identity_days)
+            return await self.repo.issue_bank_identity(owner(identity),expires,previous)
+        except Exception as exc:
+            logger.warning('DEMO_SESSION_FAILED stage=%s error_type=%s',stage,type(exc).__name__)
+            if isinstance(exc,AccessDenied): raise
+            raise StorageUnavailable('BANK_DEMO_SESSION_FAILED') from None
 
     async def issue(self):
         expires=datetime.now(timezone.utc)+timedelta(days=self.runtime.settings.demo_identity_days)

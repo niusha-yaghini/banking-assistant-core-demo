@@ -1,5 +1,8 @@
 """Async, allowlisted client; no automatic retries or financial effects."""
 import json
+import logging
+
+logger = logging.getLogger("uvicorn.error")
 from pathlib import Path
 import httpx
 from jsonschema import Draft202012Validator
@@ -28,16 +31,28 @@ class Client:
     async def __aexit__(self,*args):
         await self.http.aclose()
     async def call(self,name,payload=None):
+        stage="request_build"
+        status=None
         try:
             op=OPS[name]; payload=payload or {}; key=None; wire=payload
             if op['encrypted']: wire,key=seal(payload,self.key,'nonce-tag-ciphertext')
             kwargs=({'params':payload} if op.get('request_location')=='query' else {}) if op['method']=='GET' else {'json':wire}
+            stage="http_request"
             r=await self.http.request(op['method'],op['path'],headers=self.headers,**kwargs)
+            status=r.status_code
+            stage='http_status'
+            if status!=200: raise ValueError()
+            stage='simulator_mode'
+            if r.headers.get('X-Bank-Mode')!='simulator': raise ValueError()
+            stage='response_decode'
             result=decode_response(r.json(),key,'nonce-tag-ciphertext','encryptedData')
-            if r.headers.get('X-Bank-Mode')!='simulator' or r.status_code!=200 or result.get('isSuccess') is not True: raise ValueError()
+            stage='bank_outcome'
+            if not isinstance(result,dict) or result.get('isSuccess') is not True: raise ValueError()
+            stage='response_schema'
             if not Draft202012Validator(op['response_schema']).is_valid(result): raise ValueError()
             return result['data']
-        except Exception:
+        except Exception as exc:
+            logger.warning('OMIDBANK_READ_FAILED operation=%s stage=%s http_status=%s error_type=%s', name if name in OPS else 'unknown', stage, status, type(exc).__name__)
             raise StorageUnavailable('OMIDBANK_READ_FAILED') from None
     async def schedule(self,number):
         import secrets

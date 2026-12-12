@@ -511,7 +511,7 @@ async function refreshHealth(){
     feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
     if(storageReady){
       try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadProfiles();await loadChats();const preferred=active?.conversation_id||rememberedChat();if(preferred){if(!await openChat(preferred)&&sessionReady&&conversations.length)await openChat(conversations[0].conversation_id);}else if(conversations.length)await openChat(conversations[0].conversation_id);}
-      catch(error){sessionReady=false;showError(error);}
+      catch(error){sessionReady=false;showError(error);if(error.status===503)historyStatus.textContent='Demo session unavailable (503). Check backend session and OmidBank diagnostics, then refresh health.';}
     }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
   }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
   finally{busy=false;refreshButton.disabled=false;setControls();}

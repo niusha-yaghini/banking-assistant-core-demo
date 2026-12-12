@@ -48,7 +48,9 @@ class CardSelectionResult(Contract):
 def capabilities(reader):
     async def totals(ctx,args):
         authorize(ctx)
-        data=await reader.snapshot(ctx)
+        method=getattr(reader,'snapshot_with_metadata',None)
+        if callable(method): data,_=await method(ctx)
+        else: data=await reader.snapshot(ctx)
         authorize(ctx)
         measures={'LOAN_DEBT':sum(row['remaining_debt_rial'] for row in data['loans']['items']),
                   'ACCOUNT_BALANCE':sum(row['balance_rial'] for row in data['accounts']['items'])}

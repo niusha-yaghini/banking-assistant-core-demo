@@ -58,6 +58,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
     if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each; select MATCHING/NON_MATCHING/ALL by requested result scope; collective summary only for combined assessment; omit loan for all.'
     if 'compare_spending' in discovery.selected: system_extra+=' compare_spending: DEBIT/CREDIT; CURRENT_MONTH; EACH_ACCOUNT for per-account totals. Omit unknown account scope.'
+    if getattr(settings,'banking_provider',None)=='omidbank':
+        system_extra += '\nRemote simulator: read-only. No payment, transfer, card secrets, or financial preparation. Explain unsupported actions. Use account_overview for account balances and totals; use existing authoritative summary rather than recomputing. Remote schedules may be incomplete; never infer missing rows.'
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:

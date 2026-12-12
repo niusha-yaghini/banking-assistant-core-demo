@@ -125,7 +125,7 @@ class V3Settings(BaseModel):
     def validate_budget(self):
         if self.banking_provider == 'omidbank':
             from ..banking.omidbank.identity import identities
-            if not self.omidbank_api_key or not self.omidbank_demo_users or not self.mock_banking_enabled or self.financial_workflows_enabled or self.workflow_first_enabled:
+            if not self.omidbank_api_key or not self.omidbank_demo_users or not self.mock_banking_enabled or self.financial_workflows_enabled:
                 raise ValueError('OmidBank requires demo credentials, read banking enabled and financial workflows disabled')
             if self.default_demo_user not in identities(self): raise ValueError('Unknown default demo user')
             from urllib.parse import urlsplit
@@ -196,6 +196,6 @@ class V3Settings(BaseModel):
         # false switch for deliberate legacy A/B benchmarking, not silent opt-out.
         if ("workflow_first_enabled" not in values
                 and str(values.get("mock_banking_enabled", "false")).strip().lower() == "true"
-                and values.get("tool_catalog_mode") == "hybrid" and values.get("banking_provider") != "omidbank"):
+                and values.get("tool_catalog_mode") == "hybrid"):
             values["workflow_first_enabled"] = True
         return cls.model_validate({"enabled": True, **values})
