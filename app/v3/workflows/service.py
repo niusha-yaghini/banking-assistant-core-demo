@@ -106,7 +106,7 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
             'preparation':row['status'],'execution':'COMPLETED' if row['status']=='SUCCEEDED' else 'SKIPPED' if row['status'] in TERMINAL else 'PENDING'}
     if row.get('sequence_tail'):
         from .ranked_installments import selection_view
-        ranked=selection_view(row,bank,state.customer_id)
+        ranked=selection_view(row,bank,state.customer_id) if include_step and result['generation_valid'] and not state.active_run_ref and row['status']=='WAITING_INPUT' else None
         if ranked is not None and row['status']=='WAITING_INPUT':
             result['next_step']=ranked; result['edit_controls']=[]
         else: result['sequence_remaining']=len(row['sequence_tail'])
@@ -222,6 +222,8 @@ class FinancialWorkflowService:
         return await event(state,'RUN_COMPLETED',{'reason':reason,'response':snapshot.model_dump(mode='json')},message=True)
 
     def _quote(self,plan,bank,context,sequence_tail=None):
+        if sequence_tail and sequence_tail[0].get('ranked_candidates'):
+            return {'missing':plan.missing()},'WAITING_INPUT',None
         payment=installment_funding.payment_for(sequence_tail)
         if payment:
             info,reason=installment_funding.details(plan,payment,bank,context.customer_id)
@@ -336,6 +338,7 @@ class FinancialWorkflowService:
             if len(rows)!=1 or rows[0]['plan']['kind'] not in ('TRANSFER','PAY_INSTALLMENT'): return None
             from .stateful import transfer_context
             row=rows[0]
+            if row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates'): return None
             return {'operation_id':row['operation_id'],'revision':row['revision'],
                     'summary':transfer_context(row,bank,context.customer_id)}
 
@@ -522,9 +525,15 @@ class FinancialWorkflowService:
                 from .ranked_installments import select
                 changes=body.changes
                 if row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates'):
-                    changes,tail=select(row,bank,context.customer_id,changes)
-                    row={**row,'sequence_tail':tail}
-                    await conn.execute('UPDATE niusha_v3.financial_operations SET sequence_tail=%s WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s',(Jsonb(tail),*self._args(context),operation_id))
+                    from .ranked_installments import selection_view
+                    view=selection_view(row,bank,context.customer_id)
+                    if view['slot']=='source_account_id':
+                        if not any(changes==option['changes'] for option in view['options']):
+                            raise ValueError('Invalid ranked payment source')
+                    else:
+                        changes,tail=select(row,bank,context.customer_id,changes)
+                        row={**row,'sequence_tail':tail}
+                        await conn.execute('UPDATE niusha_v3.financial_operations SET sequence_tail=%s WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s',(Jsonb(tail),*self._args(context),operation_id))
                 elif 'ranked_selection' in changes: raise ValueError('Unexpected selection')
                 plan,rev,expiry,q,status,error,challenge,new_digest=self._revision(context,state,bank,row,changes)
             elif action=='CANCEL': status='CANCELLED'

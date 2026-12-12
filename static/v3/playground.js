@@ -310,6 +310,29 @@ function renderMockCardDetails(aliases){
   section.append(controls,detail);return section;
 }
 
+// A chart's fallback table is redundant only when a nearby explicit table
+// contains every plotted label/value pair under matching column headings.
+// Keep matching local to the same chart section (never across period headings).
+function chartHasExplicitTable(blocks,index){
+  const chart=blocks[index];
+  if(!Array.isArray(chart.points)||!chart.points.length)return false;
+  const normalize=v=>typeof v==='string'?displayDates(displayRial(v)).trim().replace(/[۰-۹٠-٩]/g,c=>String('۰۱۲۳۴۵۶۷۸۹'.includes(c)?'۰۱۲۳۴۵۶۷۸۹'.indexOf(c):'٠١٢٣٤٥٦٧٨٩'.indexOf(c))).replace(/٬/g,','):null;
+  const header=v=>normalize(v)?.replace(/\s*\(ریال\)\s*$/,'').trim();
+  const x=header(chart.x_label),y=header(chart.y_label);
+  for(const direction of [-1,1]){
+    for(let i=index+direction;i>=0&&i<blocks.length;i+=direction){
+      const b=blocks[i];if(!b||b.type!=='table')break;
+      if(!Array.isArray(b.headers)||!Array.isArray(b.rows)||!b.rows.every(r=>Array.isArray(r)&&r.length===b.headers.length))continue;
+      const xi=b.headers.findIndex(h=>header(h)===x||(x==='ماه'&&header(h)==='ماه / بازه'));
+      const yi=b.headers.findIndex(h=>header(h)===y);
+      if(xi<0||yi<0||xi===yi)continue;
+      const remaining=b.rows.map(r=>JSON.stringify([normalize(r[xi]),normalize(r[yi])]));
+      if(chart.points.every(p=>{const j=remaining.indexOf(JSON.stringify([normalize(p.label),normalize(p.value)]));if(j<0)return false;remaining.splice(j,1);return true;}))return true;
+    }
+  }
+  return false;
+}
+
 // M09: render only versioned backend-owned informational snapshots. Never
 // interpret model text, component values or labels as HTML, scripts or events.
 function renderResponseSnapshot(el, response){
@@ -325,7 +348,7 @@ function renderResponseSnapshot(el, response){
   };
   const svgNode=(tag,attrs={},value)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));if(value!==undefined)e.textContent=displayDates(displayRial(value));return e;};
   try{
-    for(const b of response.blocks){
+    for(const [blockIndex,b] of response.blocks.entries()){
       if(!b||typeof b.type!=='string')throw new Error('Invalid response block');
       if(['text','heading','summary'].includes(b.type))frag.append(textNode(b.type==='heading'?'h3':'div',b.content.replace(/\*\*([^*\n]+)\*\*/g,'$1').replaceAll('**',''),'response-'+b.type,Boolean(response.binding_refs?.length)||response.origin==='BACKEND'||response.origin==='WORKFLOW'));
       else if(b.type==='divider')frag.append(document.createElement('hr'));
@@ -357,7 +380,7 @@ function renderResponseSnapshot(el, response){
           const ul=document.createElement('ol');ul.className='response-list';const shown=displayCollection(b.headers,b.rows);for(const [index,r] of shown.rows.entries())ul.append(textNode('li',(index+1).toLocaleString('fa-IR')+'. '+r.map((v,i)=>shown.headers[i]+': '+v).join('؛ ')));ul.style.listStyle='none';frag.append(ul);
         }
       }else if(b.type==='chart'){
-        frag.append(renderComparisonChart(b,table,textNode,svgNode,b.chart_type==='bar'&&b.x_label==='ماه'&&b.y_label==='مجموع برداشت‌ها (ریال)'));
+        frag.append(renderComparisonChart(b,table,textNode,svgNode,chartHasExplicitTable(response.blocks,blockIndex)));
       }else throw new Error('Unsupported response block');
     }
   }catch(_){return false;}

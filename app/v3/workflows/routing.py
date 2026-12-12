@@ -20,7 +20,7 @@ from .conditional_transfer import ConditionalTransferRequest
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
 POLICY = ('\nMOCK prepare only. Transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
-          'Fraction: copy amount_phrase. Shortfall then pay: prepare_installment_funding. Ranked multiple installment payments: prepare_ranked_installments, sole call, preserve source. Ordered actions: prepare_sequence. '
+          'Fraction: copy amount_phrase. Shortfall then pay: prepare_installment_funding. Ranked multiple installment payments: prepare_ranked_installments, sole call, omit unknown source; backend asks. Ordered actions: prepare_sequence. '
           'Balance condition: prepare_conditional_transfer (discover if hidden), exact comparator/threshold/amount spans. Other conditions/groups: prepare_batch. '
           'Never drop conditions or finalize a pending action as a read. Copy FROM/TO aliases with prefixes. Omit unknown unit/method. Row: row_number. IRR display; UI confirms, no chat OTP or execution claims.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
@@ -96,7 +96,7 @@ class InstallmentContinuation(InstallmentRequest):
 
 
 class RankedInstallments(Contract):
-    source_alias: Alias
+    source_alias: Alias | None = None
     count: Annotated[int, Field(strict=True,ge=2,le=5)]
     order: Literal['ASC','DESC'] = 'ASC'
 
@@ -194,7 +194,7 @@ def _compact_schema(schema):
 
 def capabilities():
     return [Capability('prepare_ranked_installments',
-        'List and pay N cheapest/largest unpaid installments from named account/card. Sole call; backend ranks, checks total and asks selection before sequential confirmation.',
+        'List and pay N cheapest/largest unpaid installments from account/card, even if source is unknown (omit source_alias). Sole call; backend ranks, checks total and asks selection before sequential confirmation.',
         RankedInstallments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_conditional_transfer',
         'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Exact source/target aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',

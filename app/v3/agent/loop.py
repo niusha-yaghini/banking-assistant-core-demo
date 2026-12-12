@@ -234,7 +234,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v13-goal-orchestration' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v14-workflow-slot-resolution' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -323,6 +323,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     return await repair(provider,settings,run,messages,executor.observations,context,trace,record,
                                         iteration+1,inference,error,memory=memory,return_rendered=return_rendered)
                 raise ProviderError(error) from None
+            if workflow_selection and rendered.mode=='TEXT' and not response_replan_used and iteration<max_iterations:
+                response_replan_used=True; response_replan=True
+                if settings.capture:
+                    await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='WORKFLOW_ROUTING_REVIEW')})
+                await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE','name':'routing review','parents':[inference],'status':'FAILED','error_code':'WORKFLOW_ROUTING_REVIEW','repair_scheduled':True})
+                pending_feedback=('\nReview the original goal. For supported banking reads or actions call the appropriate workflow even with missing slots; discover its schema if necessary. Backend supplies banking choices. Social and general knowledge questions may be answered directly. Never invent parameters.')
+                dependencies=[inference]; data_parents=[]
+                continue
             if settings.capture:
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,rendered=rendered,diagnostics=diagnostics(reply.content))})
             payload={'node_id':'response','node_type':'RESPONSE','name':'response',
