@@ -268,7 +268,7 @@ def test_observed_amounts_require_binding_and_unknown_numbers_and_otp_rejected()
 def test_scoped_http_mock_banking_and_durable_event_graph(monkeypatch,agent_repo):
     reader=MockBankingReader(DAY)
     # Explicit fake adapter and fake repository; never silently fallback in runtime.
-    monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
+    monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider(reader))
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
         health=c.get('/api/v3/health').json();assert health['milestone']=='M15' and health['banking_available'] and health['semantic_query_available']

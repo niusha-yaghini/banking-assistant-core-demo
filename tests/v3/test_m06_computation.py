@@ -140,7 +140,7 @@ def test_composed_agent_graph_and_binding():
 
 def test_direct_compute_api(monkeypatch,agent_repo):
     from app.v3.banking.fixtures import MockBankingReader
-    reader=MockBankingReader(DAY);monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
+    reader=MockBankingReader(DAY);monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider(reader))
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
         establish(c);a=create(c);path='/api/v3/conversations/'+a['conversation_id']+'/semantic-banking/compute'

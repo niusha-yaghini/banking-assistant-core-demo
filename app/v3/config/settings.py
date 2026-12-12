@@ -21,6 +21,7 @@ class V3Settings(BaseModel):
     allowed_hosts: tuple[str, ...] = ()
     storage_enabled: bool = False
     agent_enabled: bool = False
+    banking_provider: Literal["local_mock"] = "local_mock"
     mock_banking_enabled: bool = False
     financial_workflows_enabled: bool = False
     workflow_first_enabled: bool = False

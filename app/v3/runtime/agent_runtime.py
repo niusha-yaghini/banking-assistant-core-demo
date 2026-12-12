@@ -12,7 +12,7 @@ from ..intelligence.vllm import VLLMProvider
 from ..agent.loop import execute
 from ..agent.registry import banking_registry, CapabilityRegistry
 from ..agent.capabilities import initial_capabilities
-from ..banking.postgres import PostgresBankingReader
+from ..banking.provider import build_banking_provider, BankingProvider
 from ..data_access.service import SemanticBankingService
 from ..computation.engine import ComputationService
 from ..security.synthetic_text import safe_text
@@ -26,11 +26,12 @@ class AgentRuntime:
         self.settings = settings
         self.repo = repository
         self.provider = provider if provider is not None else (MockProvider() if settings.intelligence_provider == 'mock' else VLLMProvider(settings) if settings.intelligence_provider == 'vllm' else OllamaProvider(settings))
-        self.bank = (bank if bank is not None else PostgresBankingReader(repository)) if settings.mock_banking_enabled else None
+        banking = (BankingProvider(bank) if bank is not None else build_banking_provider(repository)) if settings.mock_banking_enabled else None
+        self.bank = banking.reader if banking is not None else None
         self.semantic = SemanticBankingService(self.bank, settings=settings) if self.bank is not None else None
         self.computation = ComputationService(self.semantic) if self.semantic is not None else None
         from ..workflows.service import FinancialWorkflowService
-        self.financial = FinancialWorkflowService(repository) if settings.financial_workflows_enabled and isinstance(self.bank,PostgresBankingReader) else None
+        self.financial = FinancialWorkflowService(repository, banking.local_transactions) if settings.financial_workflows_enabled and banking is not None and banking.local_transactions is not None else None
         self.capabilities = banking_registry(self.bank, service=self.semantic,computation=self.computation,settings=settings) if self.bank else initial_capabilities()
         if self.financial is not None:
             self.capabilities=CapabilityRegistry([*self.capabilities.values(),self.financial.directory_capability()])

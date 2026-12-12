@@ -11,8 +11,7 @@ from ..contracts import ConversationState, ExecutionEvent, FinancialBlock, Respo
 from ..storage.ports import NotFound, VersionConflict, StorageUnavailable
 from ..security.context import AccessDenied
 from ..intelligence.provider import ProviderError
-from ..banking.postgres import load_bank, current_fixture_version
-from ..banking.fixtures import make_snapshot
+from ..banking.provider import local_transactions
 from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
 from .domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
 
@@ -117,7 +116,9 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
     return result
 
 class FinancialWorkflowService:
-    def __init__(self,repo): self.repo=repo
+    def __init__(self,repo,bank=None):
+        self.repo=repo
+        self.bank=bank if bank is not None else local_transactions(repo)
 
     def _enabled(self,context,*,confirm=False):
         if not self.repo.settings.financial_workflows_enabled: raise AccessDenied('ACCESS_DENIED')
@@ -126,7 +127,7 @@ class FinancialWorkflowService:
     async def _locked(self,conn,context):
         await self.repo._get(conn,context.scope,lock=True)
         state=await self.repo._state(conn,context.scope)
-        bank=await load_bank(conn,context,lock=True)
+        bank=await self.bank.load(conn,context,lock=True)
         if 'generation' not in bank: raise StorageUnavailable('FINANCIAL_SCHEMA_REQUIRED')
         return state,bank
 
@@ -346,7 +347,7 @@ class FinancialWorkflowService:
         """Only called within the existing agent terminal transaction, no execution."""
         self._enabled(context)
         if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
-        bank=await load_bank(conn,context,lock=not preview)
+        bank=await self.bank.load(conn,context,lock=not preview)
         async def create(conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=None):
             if not preview:
                 return await self._create(conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=sequence_tail)
@@ -581,10 +582,7 @@ class FinancialWorkflowService:
                     else:
                         status=receipt['status'];bank_rev+=1
                         self._enabled(context,confirm=True)
-                        result=await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,workflow_data=%s,bank_revision=%s
-                            WHERE customer_id=%s AND generation=%s AND bank_revision=%s''',
-                            (Jsonb(data),Jsonb(metadata),bank_rev,context.customer_id,bank['generation'],bank['bank_revision']))
-                        if result.rowcount!=1: raise VersionConflict('BANK_REVISION_CONFLICT')
+                        await self.bank.commit_effect(conn,context,bank,data,metadata,bank_rev)
                         bank={**bank,'data':data,'workflow_data':metadata,'bank_revision':bank_rev}
             # Revisions and terminal outcomes consume old challenges atomically.
             row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET revision=%s,status=%s,bank_revision=%s,state_version=%s,
@@ -617,9 +615,7 @@ class FinancialWorkflowService:
         from psycopg.types.json import Jsonb
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context);self._check_state(state,expected_version)
-            today=now().date(); version=await current_fixture_version(conn); data=make_snapshot(context,today,version=version)
-            await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,as_of=%s,fixture_version=%s,workflow_data='{}',generation=generation+1,bank_revision=0
-                WHERE customer_id=%s''',(Jsonb(data),today,version,context.customer_id))
+            await self.bank.reset(conn,context,now().date())
             await conn.execute('''UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,error_code='DATASET_RESET',updated_at=now()
                 WHERE customer_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')''',(context.customer_id,))
             state=await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')

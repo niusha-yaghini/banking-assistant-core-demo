@@ -328,7 +328,7 @@ def test_semantic_response_repair_and_no_raw_internal_id_or_cursor_binding():
 
 def test_scoped_http_catalog_query_pagination_no_inference(monkeypatch,agent_repo):
     reader=MockBankingReader(DAY)
-    monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:reader)
+    monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider(reader))
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:
         h=c.get('/api/v3/health').json();assert h['milestone']=='M15' and h['semantic_query_available']

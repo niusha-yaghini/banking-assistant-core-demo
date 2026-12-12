@@ -90,7 +90,7 @@ def test_same_chat_list_filter_empty_and_sum_all_one_call(monkeypatch,agent_repo
             return call(name,args)
         return choose
     provider=Scenario(*(step(name,args) for _,name,args,_ in plans))
-    monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:MockBankingReader(DAY))
+    monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider(MockBankingReader(DAY)))
     monkeypatch.setattr(agent_runtime,'MockProvider',lambda:provider)
     with client(app_for(monkeypatch,env=HYBRID_ENV)) as c:
         health=c.get('/api/v3/health').json()

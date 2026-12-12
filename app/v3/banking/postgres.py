@@ -68,3 +68,25 @@ class PostgresBankingReader:
 
     async def read(self,context,entity,*,account_id=None,loan_id=None):
         return select_entity(context,await self.snapshot(context),entity,account_id=account_id,loan_id=loan_id)
+
+
+class PostgresTransactionalBank:
+    """Local-only bank writes in the caller's existing transaction."""
+    async def load(self, conn, context, *, lock=False):
+        return await load_bank(conn, context, lock=lock)
+
+    async def commit_effect(self, conn, context, bank, data, metadata, revision):
+        from psycopg.types.json import Jsonb
+        from ..storage.ports import VersionConflict
+        result = await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,workflow_data=%s,bank_revision=%s
+            WHERE customer_id=%s AND generation=%s AND bank_revision=%s''',
+            (Jsonb(data),Jsonb(metadata),revision,context.customer_id,bank['generation'],bank['bank_revision']))
+        if result.rowcount != 1:
+            raise VersionConflict('BANK_REVISION_CONFLICT')
+
+    async def reset(self, conn, context, today):
+        from psycopg.types.json import Jsonb
+        version = await current_fixture_version(conn)
+        data = make_snapshot(context,today,version=version)
+        await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,as_of=%s,fixture_version=%s,workflow_data='{}',generation=generation+1,bank_revision=0
+            WHERE customer_id=%s''',(Jsonb(data),today,version,context.customer_id))

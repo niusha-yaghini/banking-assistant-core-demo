@@ -332,11 +332,11 @@ class PostgresRepository:
                 raise VersionConflict('STALE_INTERACTION')
             analytical_response=None; transaction_pending=False; bank=None
             if block.analysis_request is not None and body.action=='submit':
-                from ..banking.postgres import load_bank
+                from ..banking.provider import local_transactions
                 from ..workflows.analytical import account_choice
                 if not self.settings.mock_banking_enabled or not self.settings.workflow_first_enabled:
                     raise AccessDenied('ACCESS_DENIED')
-                bank=await load_bank(conn,context)
+                bank=await local_transactions(self).load(conn,context)
                 transaction_pending=block.analysis_request.get('kind')=='transaction_scope'
                 if not transaction_pending:
                     analytical_response=account_choice(block,body,bank['data'],bank.get('workflow_data',{}),context,self.settings.transaction_window_months)

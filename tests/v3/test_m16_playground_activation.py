@@ -41,7 +41,7 @@ def workflow_app(monkeypatch, agent_repo):
             'entity': 'accounts', 'fields': ['alias', 'balance_toman'],
             'presentation': 'table', 'completion': 'final'}),))
     provider = Scenario(choose)
-    monkeypatch.setattr(agent_runtime, 'PostgresBankingReader', lambda repo: MockBankingReader(DAY))
+    monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider( MockBankingReader(DAY)))
     monkeypatch.setattr(agent_runtime, 'MockProvider', lambda: provider)
     return app_for(monkeypatch, env=ENV_M16), provider
 

@@ -157,7 +157,7 @@ def test_capture_bounds_and_history_redaction():
 
 
 def test_capture_scoped_exports_sse_and_history(monkeypatch,agent_repo):
-    monkeypatch.setattr(agent_runtime,'PostgresBankingReader',lambda repo:MockBankingReader(DAY))
+    monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider(MockBankingReader(DAY)))
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock',
          'NIUSHA_V3_MOCK_BANKING_ENABLED':'true','NIUSHA_V3_CAPTURE':'true'}
     with client(app_for(monkeypatch,env=env)) as c:

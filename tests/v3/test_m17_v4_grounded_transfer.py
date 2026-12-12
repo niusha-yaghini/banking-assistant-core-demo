@@ -45,7 +45,7 @@ def test_original_sequence_recovers_endpoints_and_unknown_currency(monkeypatch,b
     r,ctx,seed=fixture();r=r.model_copy(update={'original_request':QUESTION})
     state=ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id)
     bank={'data':seed,'workflow_data':{},'generation':1,'bank_revision':0}
-    monkeypatch.setattr('app.v3.workflows.service.load_bank',AsyncMock(return_value=bank))
+    monkeypatch.setattr('app.v3.banking.postgres.load_bank',AsyncMock(return_value=bank))
     service=FinancialWorkflowService(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
     service._create=AsyncMock(return_value={})
     asyncio.run(service.prepare_for_run(None,ctx,state,r,rendered.financial_plan))
