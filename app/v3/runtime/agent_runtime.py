@@ -144,10 +144,12 @@ class AgentRuntime:
 
     async def _run(self, context, run):
         acquired = False
+        stage = 'QUEUE'
         try:
             await asyncio.wait_for(self.slots.acquire(), self.settings.queue_timeout_seconds)
             acquired = True
             run = await self._transition(context, run, RunStatus.RUNNING)
+            stage = 'AGENT_EXECUTION'
             memory = MemorySession(context,run,await self.repo.state(context))
             async def process():
                 history = await self.repo.messages(context, 100)
@@ -160,49 +162,53 @@ class AgentRuntime:
                     lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None, active_transfer=active_transfer)
             deadline=time.monotonic()+self.settings.run_timeout_seconds
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
-            from ..responses.narration import enabled, generate, financial_facts, fingerprint, informational_facts, Narration
-            from ..contracts import TextBlock
-            from dataclasses import replace
-            narration=None
-            if enabled(self.settings) and hasattr(self.provider,'narrate'):
-                facts=None; signature=None
-                try:
-                    if rendered.financial_plan is not None and self.financial is not None:
-                        async def preview():
-                            state=await self.repo.state(context)
-                            async with self.repo.connection() as conn:
-                                return await self.financial.prepare_for_run(conn,context,state,run,rendered.financial_plan,preview=True)
-                        remaining=deadline-time.monotonic()
-                        if remaining>0:
-                            row=await asyncio.wait_for(preview(),min(remaining,self.settings.storage_timeout_seconds))
-                            facts=financial_facts(row,rendered.financial_plan)
-                            signature=fingerprint(row,rendered.financial_plan)
-                    else:
-                        facts=informational_facts(rendered,self.settings)
-                except Exception:
-                    facts=None
-                if facts is not None:
-                    started=time.monotonic()
-                    text,meta=await generate(self.provider,self.settings,run.original_request,facts,
-                        timeout=min(self.settings.narration_timeout_seconds,deadline-time.monotonic()))
-                    await self._record(context,run,'NARRATION_COMPLETED',{'name':'response_narration',
-                        'duration_ms':int((time.monotonic()-started)*1000),**meta})
-                    if text:
-                        if rendered.financial_plan is not None:
-                            narration=Narration(text,signature)
-                        elif len(rendered.blocks)<256 and len(text)+len(rendered.content)+1<=16000:
-                            rendered=replace(rendered,content=text+'\n'+rendered.content,
-                                blocks=(TextBlock(content=text),*rendered.blocks))
+            stage = 'RESPONSE_COMPOSITION'
             response = Response(**run.scope.model_dump(), response_id=uuid4().hex, run_id=run.run_id,
                 created_at=datetime.now(timezone.utc), origin=ResponseOrigin.BACKEND if rendered.fallback or rendered.terminal_workflow else ResponseOrigin.HYBRID if rendered.proposal or rendered.interaction_refs else ResponseOrigin.AGENT, blocks=rendered.blocks,binding_refs=rendered.binding_refs,interaction_refs=rendered.interaction_refs)
+            content=rendered.content
+            narration=None
+            try:
+                from ..responses.narration import enabled, generate, financial_facts, fingerprint, informational_facts, Narration, attach
+                if enabled(self.settings) and hasattr(self.provider,'narrate'):
+                    facts=None; signature=None
+                    try:
+                        if rendered.financial_plan is not None and self.financial is not None:
+                            async def preview():
+                                state=await self.repo.state(context)
+                                async with self.repo.connection() as conn:
+                                    return await self.financial.prepare_for_run(conn,context,state,run,rendered.financial_plan,preview=True)
+                            remaining=deadline-time.monotonic()
+                            if remaining>0:
+                                row=await asyncio.wait_for(preview(),min(remaining,self.settings.storage_timeout_seconds))
+                                facts=financial_facts(row,rendered.financial_plan)
+                                signature=fingerprint(row,rendered.financial_plan)
+                        else:
+                            facts=informational_facts(rendered,self.settings)
+                    except Exception:
+                        facts=None
+                    if facts is not None:
+                        started=time.monotonic()
+                        text,meta=await generate(self.provider,self.settings,run.original_request,facts,
+                            timeout=min(self.settings.narration_timeout_seconds,deadline-time.monotonic()))
+                        await self._record(context,run,'NARRATION_COMPLETED',{'name':'response_narration',
+                            'duration_ms':int((time.monotonic()-started)*1000),**meta})
+                        if text:
+                            if rendered.financial_plan is not None:
+                                narration=Narration(text,signature)
+                            else:
+                                response,content=attach(response,content,text)
+            except Exception as exc:
+                narration=None
+                logging.getLogger('niusha.v3.agent').warning('NARRATION_FALLBACK: %s',type(exc).__name__)
+            stage = 'RESPONSE_PERSISTENCE'
             changes = {'memory':memory.accepted} if memory.accepted is not None else {}
             if rendered.financial_plan is not None:
                 if self.financial is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
-                await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content,
+                await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content,
                     assistant_response=response, termination_reason='FINANCIAL_PREPARATION', financial_plan=rendered.financial_plan,
                     **({'narration':narration} if narration is not None else {}))
                 return
-            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=rendered.content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "WORKFLOW_FINAL_RESPONSE" if rendered.terminal_workflow else "FINAL_RESPONSE_ACCEPTED", **changes)
+            await self._transition(context, run, RunStatus.COMPLETED, assistant_content=content, assistant_response=response, termination_reason="VERIFIED_EVIDENCE_FALLBACK" if rendered.fallback else "PENDING_INTERACTION" if rendered.interaction_refs else "WORKFLOW_FINAL_RESPONSE" if rendered.terminal_workflow else "FINAL_RESPONSE_ACCEPTED", **changes)
         except asyncio.CancelledError:
             fresh=await self.repo.get_run(context,run.run_id)
             if fresh.status not in TERMINAL:
@@ -216,10 +222,19 @@ class AgentRuntime:
                     'INCOMPLETE_RESPONSE','INVALID_RESPONSE','INVALID_TOOL_CALL','INVALID_METRICS',
                     'PROVIDER_UNAVAILABLE_OR_INVALID','CONTEXT_BUDGET','UNSAFE_OR_EMPTY_RESPONSE','EMPTY_RESPONSE','SENSITIVE_CONTENT_DETECTED','UNVERIFIED_NUMERIC_VALUE','RESPONSE_LENGTH_EXCEEDED','INVALID_RESPONSE_FORMAT','INVALID_RESPONSE_BINDING','RESPONSE_REPAIR_FAILED',
                     'COMPUTATION_OVERFLOW','COMPUTATION_INPUT_BUDGET','COMPUTATION_RESULT_BUDGET','INVALID_COMPUTATION_UNIT','INVALID_COMPUTATION_VALUE','TOOL_BUDGET','REPEATED_TOOL_CALL','REDUNDANT_CAPABILITY_CALL','INVALID_REFERENCE','ACCESS_DENIED','TOOL_TIMEOUT','INVALID_TOOL_RESULT','TOOL_RESULT_BUDGET','TOOL_FAILED','STORAGE_UNAVAILABLE','ITERATION_BUDGET','REMOTE_MODEL_DENIED','NATIVE_TOOLS_UNAVAILABLE','UNSAFE_INPUT','CONTEXT_SCOPE_MISMATCH','INVALID_FINANCIAL_PROPOSAL'} else 'RUN_FAILED')
+            # Never log exception values, locals or chained provider payloads.
+            import traceback
+            frames=traceback.extract_tb(exc.__traceback__)
+            logger=logging.getLogger('niusha.v3.agent')
+            logger.error('Run failed at %s (%s): %s',stage,type(exc).__name__,
+                ' -> '.join(f'{frame.name}:{frame.lineno}' for frame in frames))
+            diagnostics={'error_type':type(exc).__name__,'error_stage':stage,
+                'error_component':'StorageAdapter' if stage=='RESPONSE_PERSISTENCE' else 'AgentRuntime',
+                'error_message':reason,'recoverable':False,'fallback_applied':False}
             # A durable cancellation/completion may have won the race.
             fresh=await self.repo.get_run(context,run.run_id)
             if fresh.status not in TERMINAL:
-                try: await self._transition(context, fresh, RunStatus.FAILED, termination_reason=reason)
+                try: await self._transition(context, fresh, RunStatus.FAILED, termination_reason=reason, failure_diagnostics=diagnostics)
                 except VersionConflict:
                     if (await self.repo.get_run(context,run.run_id)).status not in TERMINAL: raise
         finally:

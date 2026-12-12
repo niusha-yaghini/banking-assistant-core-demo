@@ -3,7 +3,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
-from ..contracts import TextBlock
+from ..contracts import TextBlock, Response
 from ..security.synthetic_text import safe_text
 
 
@@ -72,3 +72,18 @@ def informational_facts(rendered, settings):
         elif b.type in ('table','list','key_value','collapsible'): blocks.append({'type':b.type,'headers':b.headers,'displayed_row_count':len(b.rows)})
         else: blocks.append({'type':b.type})
     return {'blocks':blocks}
+
+
+def attach(response, content, text):
+    """Optional presentation only; never mutate the authoritative snapshot."""
+    try:
+        if not isinstance(text,str) or not safe_text(text) or len(text)>320 or any(c.isnumeric() or c in '<>`\r\n' for c in text):
+            return response,content
+        combined=text+'\n'+content
+        if len(combined)>16000 or len(response.blocks)>=256:
+            return response,content
+        candidate=Response.model_validate({**response.model_dump(),
+            'blocks':(TextBlock(content=text),*response.blocks)})
+        return candidate,combined
+    except Exception:
+        return response,content

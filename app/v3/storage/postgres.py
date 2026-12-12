@@ -468,7 +468,7 @@ class PostgresRepository:
 
     async def transition_run(self, context, run_id, *, expected_run_version,
                              expected_state_version, status, assistant_content=None,
-                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None):
+                             termination_reason=None, memory=None, assistant_response=None, financial_plan=None, narration=None, failure_diagnostics=None):
         """Persist the run transition, accepted response snapshot and state together.
 
         M03 uses these primitives; actual scheduling and inference are not here.
@@ -548,6 +548,14 @@ class PostgresRepository:
                 assistant_content=historical_summary(row)
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
                     'blocks':(FinancialBlock(operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})
+                if narration is not None:
+                    try:
+                        from ..responses.narration import fingerprint, attach
+                        if narration.fingerprint is not None and narration.fingerprint==fingerprint(row,financial_plan):
+                            assistant_response,assistant_content=attach(assistant_response,assistant_content,narration.text)
+                    except Exception:
+                        # Optional presentation must not invalidate prepared state.
+                        pass
                 checkpoint_ref=row['operation_id']
                 if row['plan']['kind']=='TRANSFER':
                     draft=row['plan']
@@ -590,6 +598,7 @@ class PostgresRepository:
             event = ExecutionEvent(**scope.model_dump(), event_id=new_id(), sequence=state.last_event_sequence,
                 type="RUN_"+status.value, run_id=run_id, timestamp=stamp,
                 payload={**({"reason": termination_reason} if termination_reason else {}),
+                         **({"diagnostics":failure_diagnostics} if status==RunStatus.FAILED and failure_diagnostics else {}),
                          **({"memory_diff":memory_diff} if memory_diff else {}),
                          **({"financial_slots":financial_slots} if financial_slots is not None else {}),
                          **({"response":assistant_response.model_dump(mode="json")} if assistant_response else {})})

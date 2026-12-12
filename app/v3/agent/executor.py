@@ -154,7 +154,8 @@ class ReadExecutor:
                 return previous,node
             await self.trace.emit('TOOL_STARTED',{'node_id':node,'node_type':cap.node_type,'parents':dependencies,
                 'data_parents':data_parents,'name':cap.name,'tool_version':cap.version,
-                'argument_fields':sorted(call.normalized),'status':'RUNNING',
+                'argument_fields':sorted(call.normalized),'argument_validation':'ACCEPTED',
+                'argument_values_redacted':not cap.trace_arguments,'status':'RUNNING',
                 **({'argument_normalization':list(call.normalization)} if call.normalization else {})})
             started=monotonic()
             try:
