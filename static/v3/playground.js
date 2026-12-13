@@ -81,6 +81,7 @@ function resetSemantic(){
   semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
 }
 function clearSelection(){
+  stopWait();
   resetMemory();resetSemantic();resetFinancial();
   closeWatch();runPending=false;activeRunRef=null;rememberChat(null);resetEvaluation();inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
@@ -407,7 +408,19 @@ function renderComparisonChart(b,table,textNode,svgNode,separateTable=false){
         });
         scroll.append(svg);figure.append(scroll);if(b.chart_type==='line')figure.append(textNode('small','محور افقی ترتیب رکوردها را نشان می‌دهد، نه فاصله زمانی.'));if(!separateTable)figure.append(table([b.x_label,b.y_label],rows));return figure;
 }
-function renderMessages(items,prepend=false){
+let waitTimer=null, waitStarted=null, waitNode=null;
+function stopWait(){
+  if(waitTimer!==null)clearInterval(waitTimer);
+  waitTimer=null;waitStarted=null;waitNode?.remove();waitNode=null;
+}
+function showWait(group,started){
+  stopWait();waitStarted=Number.isFinite(started)?started:Date.now();
+  waitNode=document.createElement('span');waitNode.className='message-wait-timer';group.append(waitNode);
+  const tick=()=>{const seconds=Math.max(0,Math.floor((Date.now()-waitStarted)/1000));
+    waitNode.textContent='زمان انتظار: '+Math.floor(seconds/60).toLocaleString('fa-IR')+':'+String(seconds%60).padStart(2,'0').replace(/[0-9]/g,d=>'۰۱۲۳۴۵۶۷۸۹'[Number(d)]);};
+  tick();waitTimer=setInterval(tick,250);
+}
+function renderMessages(items,prepend=false,submitted=null){
   const scroll=$('v3-history'),beforeHeight=scroll.scrollHeight,beforeTop=scroll.scrollTop;
   const nodes=items.map(item=>{
     const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');if(item.role==='assistant'){if(!renderResponseSnapshot(el,item.response))renderAssistantContent(el,item.content);}else el.textContent=item.content;group.append(el);
@@ -415,6 +428,7 @@ function renderMessages(items,prepend=false){
       const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.textContent='Inspect run';
       inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
     }
+    if(!prepend&&runPending&&item.role==='user'&&item.run_id===activeRunRef)showWait(group,submitted?.runId===item.run_id?submitted.started:Date.parse(item.created_at));
     return group;
   });
   if(prepend){messageList.prepend(...nodes);scroll.scrollTop=beforeTop+scroll.scrollHeight-beforeHeight;}
@@ -465,7 +479,8 @@ async function loadBankData(id,current=generation){
   try{const snapshot=await api('/conversations/'+encodeURIComponent(id)+'/mock-banking');if(current===generation&&active?.conversation_id===id)renderMock(snapshot);}
   catch{if(current===generation&&active?.conversation_id===id)mockStatus.textContent='Mock data unavailable. Refresh to retry.';}
 }
-async function openChat(id,inspect=true){
+async function openChat(id,inspect=true,submitted=null){
+  stopWait();
   resetMemory();resetFinancial();closeWatch();runPending=false;activeRunRef=null;resetEvaluation();pendingInteractions.clear();
   if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
@@ -483,7 +498,7 @@ async function openChat(id,inspect=true){
     // State and chat versions must agree before controls become enabled.
     pendingInteractions=new Set(state.version===chat.state_version&&Array.isArray(state.pending_interaction_refs)?state.pending_interaction_refs:[]);
     activeRunRef=state.active_run_ref||null;runPending=Boolean(activeRunRef);
-    renderMessages(data.items); olderCursor=data.next_cursor; older.hidden=!olderCursor;
+    renderMessages(data.items,false,submitted); olderCursor=data.next_cursor; older.hidden=!olderCursor;
     chatStatus.textContent=runPending?'در حال پردازش درخواست…':agentReady?(data.items.length?'':'این مکالمه هنوز پیامی ندارد.'):'Agent فعال نیست.';
     if(agentReady && (inspect || state.active_run_ref)){
       const lastRun=state.active_run_ref||data.items.at(-1)?.run_id;
@@ -570,7 +585,7 @@ function watchRun(chatId,runId,refreshOnEnd){
     if(runPending)chatStatus.textContent=item.type==='RUN_QUEUED'?'در صف پردازش…':'در حال پردازش درخواست…';
   });
   source.addEventListener('end',async event=>{
-    if(!valid())return;const result=JSON.parse(event.data);closeWatch();runPending=false;activeRunRef=null;
+    if(!valid())return;const result=JSON.parse(event.data);closeWatch();runPending=false;activeRunRef=null;stopWait();
     const bankError=({
       INVALID_TOOL_CALL: "درخواست با محدودیت‌های واردشده قابل پردازش نبود؛ لطفاً آن را دقیق‌تر بیان کنید.",
       OMIDBANK_ENTITY_UNAVAILABLE:'این نوع داده در رابط شبیه‌ساز امیدبانک در دسترس نیست.',
@@ -590,8 +605,8 @@ function watchRun(chatId,runId,refreshOnEnd){
     }
     setControls();
   });
-  source.addEventListener('unavailable',()=>{if(valid()){closeWatch();runStatus.textContent='Run status unavailable. Refresh health.';chatStatus.textContent='وضعیت اجرا نامشخص است؛ Refresh health را بزنید.';}});
-  source.onerror=()=>{if(!valid())return;if(++failures>=3){closeWatch();runStatus.textContent='Event stream unavailable. Refresh health.';chatStatus.textContent='ارتباط با رویدادها قطع شد؛ Refresh health را بزنید.';}else{runStatus.textContent='Reconnecting…';}};
+  source.addEventListener('unavailable',()=>{if(valid()){closeWatch();stopWait();runStatus.textContent='Run status unavailable. Refresh health.';chatStatus.textContent='وضعیت اجرا نامشخص است؛ Refresh health را بزنید.';}});
+  source.onerror=()=>{if(!valid())return;if(++failures>=3){closeWatch();stopWait();runStatus.textContent='Event stream unavailable. Refresh health.';chatStatus.textContent='ارتباط با رویدادها قطع شد؛ Refresh health را بزنید.';}else{runStatus.textContent='Reconnecting…';}};
 }
 async function exportTrace(runOnly){
   if(exporting||!active||!sessionReady)return;
@@ -617,18 +632,22 @@ async function submitMessage(){
   const chat=active,content=composer.value;
   if(!pendingDraft||pendingDraft.chatId!==chat.conversation_id||pendingDraft.content!==content){pendingDraft={chatId:chat.conversation_id,content,id:clientId()};}
   const draft=pendingDraft;
+  const provisional=document.createElement('div'),bubble=document.createElement('article');
+  bubble.className='history-message user';bubble.textContent=content;provisional.append(bubble);messageList.append(provisional);
+  const started=Date.now();showWait(provisional,started);$('v3-history').scrollTop=$('v3-history').scrollHeight;
   busy=true;setControls();
   try{
     const run=await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'/messages',json('POST',{content,client_message_id:draft.id,expected_version:chat.state_version}));
     composer.value='';pendingDraft=null;
-    await openChat(chat.conversation_id);
+    await openChat(chat.conversation_id,true,{runId:run.run_id,started});
     // If run completed between admission and read, historical inspection still shows its events.
     if(!watcher&&active?.conversation_id===chat.conversation_id)watchRun(chat.conversation_id,run.run_id,runPending);
     await loadChats();
   }catch(error){
+    stopWait();provisional.remove();
     showError(error,chatStatus);
     if(error.status===409){await openChat(chat.conversation_id);if(active?.conversation_id===chat.conversation_id){composer.value=content;pendingDraft=draft;chatStatus.textContent='وضعیت مکالمه تغییر کرده است. وضعیت را بررسی کنید.';}}
-  }finally{busy=false;setControls();}
+  }finally{provisional.remove();if(!runPending)stopWait();busy=false;setControls();}
 }
 composer.addEventListener('input',setControls);
 composer.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();submitMessage();}});

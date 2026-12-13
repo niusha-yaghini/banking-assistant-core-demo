@@ -4,7 +4,7 @@ import re
 from ..agent.argument_normalization import (
     ArgumentNormalizationError, decode_container, check_budget, shape,
 )
-from .catalog import field_spec
+from .catalog import field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
 
 PREDICATE_OPS = ('EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'IN', 'BETWEEN', 'IS_NULL', 'IN_PERIOD')
 GROUP_OPS = ('AND', 'OR')
@@ -99,6 +99,11 @@ def normalize_query_arguments(raw, changes):
             spec = field_spec(entity, field, includes)
         except (KeyError, TypeError):
             return value
+        if (installment_status_field(entity,field,includes) and value.isascii()
+                and value.upper() in ('UNPAID',*INSTALLMENT_STATUS_GROUPS)):
+            candidate='OUTSTANDING' if value.upper()=='UNPAID' else value.upper()
+            if candidate!=value: mark(path,'semantic_installment_status',value,candidate)
+            return candidate
         if spec.kind == 'enum' and value.isascii():
             matches=[v for v in spec.values if v.casefold()==value.casefold()]
             if len(matches)==1 and value!=matches[0]:
@@ -146,7 +151,7 @@ def normalize_query_arguments(raw, changes):
                     except (KeyError,TypeError):
                         spec=None
                     candidate=canonical_operand(node.get('field'),operand,path+('value',))
-                    if spec is not None and spec.kind=='enum' and candidate in spec.values:
+                    if spec is not None and spec.kind=='enum' and (candidate in spec.values or (installment_status_field(result['entity'],node['field'],result.get('include',[])) and candidate in INSTALLMENT_STATUS_GROUPS)):
                         mark(path+('value',),'wrap_single_enum_operand',operand,[candidate])
                         operand=[candidate]
                 operand = decode_container(operand, path + ('value',), 'array', changes)

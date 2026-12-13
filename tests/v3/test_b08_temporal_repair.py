@@ -44,7 +44,7 @@ def test_temporal_query_and_analysis(entity,field):
 
 def test_enum_singleton_and_bad_multi_value():
     q=normalize_query_arguments({**Q,'filter':{**FILTER,'value':'UNPAID'}},[])
-    assert QueryArguments.model_validate(q).filter.value==['UNPAID']
+    assert QueryArguments.model_validate(q).filter.value==['OUTSTANDING']
     with pytest.raises(Exception): normalize_query_arguments({**Q,'filter':{**FILTER,'value':'UNPAID,OVERDUE'}},[])
 
 def test_repair_cannot_drop_period_or_filter():

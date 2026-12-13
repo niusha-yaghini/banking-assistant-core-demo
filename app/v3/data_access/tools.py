@@ -29,7 +29,7 @@ def semantic_capabilities(service):
         Capability('query_banking',
         'Scoped banking read. Only entity is required, e.g. {"entity":"accounts"}. Omit unused optional arguments. Select fields, filter (AND/OR), sort, include one-hop relations, period, limit/cursor. '
         'Filter object example: {"field":"balance_toman","op":"GT","value":1000000} (example only). '
-        'Use catalog field names; money is integer in the named field unit. Dotted fields require include. '
+        'Installment status filter: OUTSTANDING includes overdue; NOT_OVERDUE excludes overdue. Use catalog field names; money is integer in the named field unit. Dotted fields require include. '
         'Page total_matches is only within coverage. For next page repeat query with page.next_cursor.',
         QueryArguments,service.query_for_agent,permissions=PERMISSION,source=QUERY_SOURCE,
         result_schema=QueryResult,reuse_seconds=30,trace_arguments=True,

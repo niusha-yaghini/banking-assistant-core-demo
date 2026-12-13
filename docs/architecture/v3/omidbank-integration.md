@@ -90,3 +90,27 @@ For every supported row the typed mapping and client live in Niusha. The configu
 - No new migration, configuration option, model prompt or tool schema was introduced by this follow-up. Schema 13 remains required for financial mode.
 - Follow-up verification: focused dispatch/read tests and syntax checks; PostgreSQL-dependent cases require the dedicated local test database. Live writes, full browser regression and the full V3 suite remain acceptance work. Do not treat these changes as proof of live settlement.
 - Next: run the focused PostgreSQL tests, migrate the backed-up application database, then use the practical acceptance checklist above on an explicitly authorized mutable demo. If proof remains unknown, retain the original conversation and journal. Re-enable financial mode to reconcile; do not resend the operation.
+
+### B08 installment status semantics and waiting indicator
+
+Model-facing installment status filters use `OUTSTANDING` for both `UNPAID`
+and `OVERDUE`, `OVERDUE` for overdue only, and `NOT_OVERDUE` for unpaid
+non-overdue only. Legacy model `UNPAID` operands normalize to `OUTSTANDING`;
+explicit raw typed query `UNPAID` remains exact. These are query operands, not
+new bank statuses. The shared query/analysis executor preserves original row
+statuses, applies the requested date period, and supports nested AND/OR filters.
+Existing ranked payment and funding workflows already select both unpaid states;
+financial authorization and execution are unchanged. Undated rows cannot be
+assigned to a requested period.
+
+The Playground shows a small elapsed waiting indicator below the submitted user
+message, starting before HTTP admission, retaining the start on admission, and
+recovering from the persisted message timestamp for an active run after reload.
+It is removed on terminal events, submission failure, conversation changes, or
+unavailable event streams (use the existing recovery control). No server-side
+state or schema changes are required.
+
+Focused local verification: 243 Python tests passed, one PostgreSQL-dependent
+funding test skipped (no test database URL); Chromium Playground test passed;
+JavaScript syntax and 10 chart/table regression assertions passed. Live OmidBank
+and company LLM acceptance remain owner-side checks.

@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
 from ..contracts import Contract, ValueReference, JsonObject, Identifier, NonNegativeInt
-from .catalog import CATALOG, EntityName, field_spec, valid_value, PERIOD_FIELDS
+from .catalog import CATALOG, EntityName, field_spec, valid_value, PERIOD_FIELDS, installment_status_field, INSTALLMENT_STATUS_GROUPS
 
 FieldName = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$')]
 Scalar = Annotated[int, Field(strict=True, ge=0, le=9_223_372_036_854_775_807)] | Annotated[str, Field(strict=True, min_length=1, max_length=160)] | Annotated[bool, Field(strict=True)]
@@ -121,6 +121,8 @@ class QueryArguments(Contract):
             values=pred.value if isinstance(pred.value,list) else [pred.value]
             for value in values:
                 if pred.op=='IS_NULL' or isinstance(value,ValueReference): continue
+                if (pred.op in ('EQ','NE','IN') and isinstance(value,str) and value in INSTALLMENT_STATUS_GROUPS
+                        and installment_status_field(self.entity,pred.field,self.include)): continue
                 if not valid_value(f,value): raise ValueError('Invalid operand type')
             if pred.op in ('BETWEEN','IN_PERIOD') and not any(isinstance(v,ValueReference) for v in values):
                 if values[0]>values[1]: raise ValueError('Invalid range')

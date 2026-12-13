@@ -78,6 +78,7 @@ footer { padding-block: 6px 10px; }
 .empty-state { padding: clamp(12px,3vh,40px) 20px; }
 .history-messages { scrollbar-gutter: stable; }
 .history-message { margin-bottom: 4px; }
+.message-wait-timer { display: inline-block; margin: 3px 8px 10px; font-size: 11px; color: #647777; font-variant-numeric: tabular-nums; }
 .inspect-run-button { font-size: 11px; padding: 3px 7px; margin-bottom: 10px; direction: ltr; }
 .mobile-panel-nav { display: none; }
 @media (max-width: 1100px) {

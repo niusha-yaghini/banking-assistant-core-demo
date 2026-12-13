@@ -116,7 +116,7 @@ CATALOG = MappingProxyType({
         'installment_id': id_field('قسط','installments'), 'loan_id': id_field('تسهیلات','loans'),
         **amounts('amount','مبلغ','Scheduled installment amount'),
         'due_date': FieldSpec('date','سررسید شمسی','Gregorian due date; independent of transaction window'),
-        'status': enum('وضعیت','Installment state','PAID','OVERDUE','UNPAID')},
+        'status': enum('وضعیت','Actual installment state; filter OUTSTANDING includes UNPAID and OVERDUE; NOT_OVERDUE selects UNPAID only','PAID','OVERDUE','UNPAID')},
         {'loan': Relation('loans','loan_id','loan_id')}, (('due_date','ASC'),)),
     'recipients': entity('Synthetic saved recipient aliases, no actual identity or credentials', 'recipient_id', {
         'recipient_id': id_field('گیرنده','recipients'), 'alias': ALIAS}),
@@ -148,6 +148,17 @@ def field_spec(entity_name, field, includes=()):
     if relation not in includes or '.' in name:
         raise KeyError('Unknown relation field')
     return CATALOG[spec.relations[relation].target].fields[name]
+
+
+def installment_status_field(entity_name, field, includes=()):
+    if field == 'status':
+        return entity_name == 'installments'
+    relation, _, name = field.partition('.')
+    return (name == 'status' and relation in includes
+            and CATALOG[entity_name].relations[relation].target == 'installments')
+
+
+INSTALLMENT_STATUS_GROUPS = {'OUTSTANDING': ('UNPAID', 'OVERDUE'), 'NOT_OVERDUE': ('UNPAID',)}
 
 
 def field_label(entity_name, field):

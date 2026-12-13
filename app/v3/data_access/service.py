@@ -16,7 +16,7 @@ from ..banking.ports import BankingReader
 from ..contracts import ValueReference
 from ..storage.ports import StorageUnavailable
 from ..security.context import AccessDenied, SecurityContext
-from .catalog import CATALOG, CATALOG_VERSION, describe, field_spec
+from .catalog import CATALOG, CATALOG_VERSION, describe, field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
 from .contracts import QueryArguments, DescribeArguments, DescribeResult, QueryResult, Predicate, predicates, PERIOD_FIELDS
 from .fixture_view import semantic_view, subtract_months
 
@@ -25,14 +25,18 @@ def canonical(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
 
 
-def _matches(row,node):
+def _matches(row,node,entity=None,includes=()):
     if node is None: return True
     if not isinstance(node,Predicate):
-        values=(_matches(row,child) for child in node.children)
+        values=(_matches(row,child,entity,includes) for child in node.children)
         return all(values) if node.op=='AND' else any(values)
     actual=row[node.field]; value=node.value
     if node.op=='IS_NULL': return actual is None
     if actual is None: return False
+    if entity and node.op in ('EQ','NE','IN') and installment_status_field(entity,node.field,includes):
+        operands=value if node.op=='IN' else [value]
+        members={member for operand in operands for member in INSTALLMENT_STATUS_GROUPS.get(operand,(operand,))}
+        return actual not in members if node.op=='NE' else actual in members
     if node.op=='IN': return actual in value
     if node.op in ('BETWEEN','IN_PERIOD'): return value[0]<=actual<=value[1]
     return {'EQ':operator.eq,'NE':operator.ne,'GT':operator.gt,'GTE':operator.ge,'LT':operator.lt,'LTE':operator.le}[node.op](actual,value)
@@ -150,7 +154,7 @@ class SemanticBankingService:
                 target=indexes[name][row[rel.local_key]]
                 expanded.update({name+'.'+k:v for k,v in target.items()})
             if all(_matches(expanded,p) for p in scope_filters): scoped_count+=1
-            if _matches(expanded,args.filter): joined.append(expanded)
+            if _matches(expanded,args.filter,args.entity,args.include): joined.append(expanded)
         # Stable deterministic tie order before projection/paging. For date-led
         # transaction history keep the persisted ledger order within a day:
         # new mock debits/credits are prepended by the financial workflow.

@@ -93,6 +93,7 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app):
             page.set_content(html)
             page.evaluate("""() => {
                 window.fetch = async (path, options={}) => {
+                    if (options.method === "POST" && path.endsWith("/messages")) await new Promise(resolve=>setTimeout(resolve,1500));
                     const r = await window.testRequest(path, options);
                     return new Response(r.body, {status:r.status});
                 };
@@ -118,7 +119,11 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app):
             composer = page.locator('#v3-message')
             composer.fill(QUESTION, timeout=6000)
             page.locator('#v3-send').click(timeout=6000)
+            timer=page.locator('.message-wait-timer')
+            timer.wait_for(state='visible',timeout=1000)
+            page.wait_for_function("document.querySelector('.message-wait-timer')?.textContent.includes('۰۱')",timeout=1400)
             page.wait_for_function("document.getElementById('v3-message-list').textContent.includes('۸۰۰٬۰۰۰٬۰۰۰ ریال')", timeout=10000)
+            timer.wait_for(state='detached',timeout=6000)
             assert page.locator('#v3-version').inner_text() == 'V3 · M17'
             assert page.locator('#v3-workflow-first').text_content() == 'Available'
             assert len(provider.requests) == 1
