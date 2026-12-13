@@ -129,6 +129,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     dependencies=['request']; data_parents=[]; count=0; optional_history=len(messages)-2
     max_iterations=min(settings.max_iterations,run.budget.max_iterations)
     tool_repair_used=False; tool_repairs=0; max_repairs=2 if workflow_names else 1; pending_repair=None; pending_feedback=''; schema_recovery=False
+    from .repair_constraints import constraints, enforce
+    rejected_read_constraints=[]
     repair_targets=frozenset()
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
@@ -245,7 +247,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v15-semantic-slot-extraction' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v16-temporal-read-repair' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -373,6 +375,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 name=capability.name
                 if active_semantic_target and name!=active_semantic_target:
                     raise CallEnvelopeError('SEMANTIC_REPAIR_SCOPE')
+                enforce(rejected_read_constraints,reply.calls)
                 capability.authorize(context,run.scope)
                 if name in ('propose_task_change','propose_memory_note') and (len(reply.calls)!=1 or memory is None or memory.proposal is not None or memory.note_proposal):
                     raise CallEnvelopeError('MEMORY_PROPOSAL_CONFLICT')
@@ -414,6 +417,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     partial=await partial_or_none(code)
                     if partial is not None: return partial
                     raise ProviderError(code) from None
+                rejected_read_constraints=constraints(reply.calls) if details.get('stage')!='CALL_ENVELOPE' else []
                 rejected=node
                 tool_repair_used=True; tool_repairs+=1
                 count+=len(reply.calls)  # rejected proposals consume budget too
@@ -436,6 +440,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 break
         if rejected:
             continue
+        rejected_read_constraints=[]
         if repeated or redundant:
             # Never dispatch any siblings of a rejected batch. Recover only
             # if every proposed call was already blocked and scoped evidence exists.

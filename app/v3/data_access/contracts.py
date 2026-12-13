@@ -2,7 +2,7 @@
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
 from ..contracts import Contract, ValueReference, JsonObject, Identifier, NonNegativeInt
-from .catalog import CATALOG, EntityName, field_spec, valid_value
+from .catalog import CATALOG, EntityName, field_spec, valid_value, PERIOD_FIELDS
 
 FieldName = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$')]
 Scalar = Annotated[int, Field(strict=True, ge=0, le=9_223_372_036_854_775_807)] | Annotated[str, Field(strict=True, min_length=1, max_length=160)] | Annotated[bool, Field(strict=True)]
@@ -24,7 +24,7 @@ class Period(Contract):
 
 
 class SemanticPeriod(Contract):
-    kind: Literal['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','CURRENT_MONTH','CURRENT_WEEK','PREVIOUS_WEEK','YEAR_TO_DATE']
+    kind: Literal['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','CURRENT_MONTH','NEXT_MONTH','CURRENT_WEEK','PREVIOUS_WEEK','YEAR_TO_DATE']
     amount: Annotated[int,Field(strict=True,ge=1,le=365)] | None = None
     unit: Literal['DAY','WEEK','MONTH'] | None = None
     month: Annotated[int,Field(strict=True,ge=1,le=12)] | None = None
@@ -102,8 +102,8 @@ class QueryArguments(Contract):
         spec=CATALOG[self.entity]
         if len(set(self.include))!=len(self.include) or not set(self.include)<=set(spec.relations):
             raise ValueError('Invalid include')
-        if self.period is not None and self.entity!='transactions':
-            raise ValueError('Period is only for transactions')
+        if self.period is not None and self.entity not in PERIOD_FIELDS:
+            raise ValueError('Period is not supported for entity')
         def field(name):
             try:
                 return field_spec(self.entity,name,self.include)
@@ -142,7 +142,7 @@ class QueryCoverage(Contract):
     undated_count: NonNegativeInt | None = None
     complete: Annotated[bool,Field(strict=True)]
     note: Annotated[str,Field(max_length=200)]
-    reason: Literal['SNAPSHOT','LIMITED_SYNTHETIC_SAMPLE','PARTIAL_ACCESS_WINDOW','OUTSIDE_ACCESS_WINDOW']
+    reason: Literal['SNAPSHOT','LIMITED_SYNTHETIC_SAMPLE','PARTIAL_ACCESS_WINDOW','OUTSIDE_ACCESS_WINDOW','UNKNOWN_DATES']
     calendar: Literal['GREGORIAN'] = 'GREGORIAN'
     timezone: Literal['UTC'] = 'UTC'
     requested: Period | None = None
@@ -210,6 +210,12 @@ class QueryResult(Contract):
             if c.effective is None and self.count:
                 raise ValueError('Rows outside coverage')
             if 'date' in self.fields and c.effective and any(not c.effective.from_date<=r['date']<=c.effective.to for r in self.items):
+                raise ValueError('Rows outside coverage')
+        elif self.entity in ('installments','payment_records') and c.requested is not None:
+            if c.accessible is not None or c.effective!=c.requested or c.complete!=(c.reason=='SNAPSHOT') or c.reason not in ('SNAPSHOT','UNKNOWN_DATES') or (c.reason=='UNKNOWN_DATES')!=bool(c.undated_count):
+                raise ValueError('Invalid temporal coverage')
+            field=PERIOD_FIELDS[self.entity]
+            if field in self.fields and any(r[field] is None or not c.requested.from_date<=r[field]<=c.requested.to for r in self.items):
                 raise ValueError('Rows outside coverage')
         elif not c.complete or c.reason!='SNAPSHOT' or any((c.requested,c.accessible,c.effective)):
             raise ValueError('Invalid snapshot coverage')

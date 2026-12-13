@@ -17,7 +17,7 @@ from ..contracts import ValueReference
 from ..storage.ports import StorageUnavailable
 from ..security.context import AccessDenied, SecurityContext
 from .catalog import CATALOG, CATALOG_VERSION, describe, field_spec
-from .contracts import QueryArguments, DescribeArguments, DescribeResult, QueryResult, Predicate, predicates
+from .contracts import QueryArguments, DescribeArguments, DescribeResult, QueryResult, Predicate, predicates, PERIOD_FIELDS
 from .fixture_view import semantic_view, subtract_months
 
 
@@ -123,6 +123,15 @@ class SemanticBankingService:
                 coverage['effective']=period(lower,upper)
                 source=[r for r in source if lower.isoformat()<=r['date']<=upper.isoformat()]
             else: source=[]
+        elif args.period is not None:
+            from ..calendar import resolve_period
+            lower,upper=resolve_period(args.period,day,full_current=args.entity=='installments')
+            field=PERIOD_FIELDS[args.entity]
+            coverage['requested']={'from':lower.isoformat(),'to':upper.isoformat()}
+            coverage['effective']=dict(coverage['requested'])
+            if coverage.get('undated_count'):
+                coverage.update(complete=False,reason='UNKNOWN_DATES',note='Undated installments excluded from temporal results.')
+            source=[r for r in source if r.get(field) is not None and lower.isoformat()<=r[field]<=upper.isoformat()]
         joined=[]
         scoped_count=0
         # Only standalone conjunctive account restrictions define the scope.

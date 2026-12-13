@@ -185,6 +185,9 @@ def visible_fields(entity_name, fields):
     return {f for f in fields if field_spec(entity_name,f,includes).displayable}
 
 
+PERIOD_FIELDS = {'transactions': 'date', 'installments': 'due_date', 'payment_records': 'paid_date'}
+
+
 def describe(entity_name=None):
     if entity_name is None:
         # Compact discovery: only one entity's full metadata per call.
@@ -196,7 +199,7 @@ def describe(entity_name=None):
             fields.append({'name':name,'type':f.kind,'label':f.label,'meaning':f.meaning,
                            'unit':f.unit,'values':list(f.values),'operators':list(f.operators),
                            'sortable':f.sortable,'displayable':f.displayable,'target':f.target})
-        entities=[{'entity':entity_name,'meaning':spec.meaning,'key':spec.key,'fields':fields,
+        entities=[{'entity':entity_name,'meaning':spec.meaning,'key':spec.key,'fields':fields,'period_field':PERIOD_FIELDS.get(entity_name),
                    'relations':[{'name':name,'target':r.target,'local_key':r.local_key,'remote_key':r.remote_key}
                                 for name,r in spec.relations.items()]}]
     return {'status':'SUCCESS','source':'semantic-catalog-v1','catalog_version':CATALOG_VERSION,'entities':entities}

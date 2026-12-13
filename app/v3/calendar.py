@@ -44,7 +44,7 @@ def jalali_to_date(year, month, day):
     raise ValueError('Invalid Jalali date')
 
 
-def resolve_period(period, anchor):
+def resolve_period(period, anchor, *, full_current=False):
     """Resolve semantic dates against the authoritative snapshot day, never model clock."""
     from datetime import timedelta
     from calendar import monthrange
@@ -64,8 +64,12 @@ def resolve_period(period, anchor):
     if kind in ('CURRENT_WEEK','PREVIOUS_WEEK'):
         # Iranian calendar week begins Saturday. Current period is through the snapshot day.
         start=anchor-timedelta(days=(anchor.weekday()-5)%7)
-        return (start,anchor) if kind=='CURRENT_WEEK' else (start-timedelta(days=7),start-timedelta(days=1))
-    if kind == 'CURRENT_MONTH': return jalali_to_date(y,m,1),anchor
+        return (start,start+timedelta(days=6) if full_current else anchor) if kind=='CURRENT_WEEK' else (start-timedelta(days=7),start-timedelta(days=1))
+    if kind == 'CURRENT_MONTH':
+        return jalali_to_date(y,m,1), (jalali_to_date(y+(m==12),m%12+1,1)-timedelta(days=1) if full_current else anchor)
+    if kind == 'NEXT_MONTH':
+        y,m0=divmod(y*12+m,12); m=m0+1
+        return jalali_to_date(y,m,1),jalali_to_date(y+(m==12),m%12+1,1)-timedelta(days=1)
     if kind == 'YEAR_TO_DATE': return jalali_to_date(y,1,1),anchor
     if kind == 'PREVIOUS_MONTH':
         y,m0 = divmod(y*12+m-2,12); m=m0+1

@@ -510,6 +510,8 @@ def render_response(text, observations, context, run, *, banking_enabled):
                     if ev.get('effective'): note+=' بازه داده: '+jalali_display(ev['effective']['from'])+' تا '+jalali_display(ev['effective']['to'])+'.'
                     if ev['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه خارج از دسترسی است.'
                     if ev['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه خارج از دسترسی است؛ نبود داده معادل صفر واقعی نیست.'
+                if ev['entity']!='transactions' and ev.get('effective'): note+=' بازه داده: '+jalali_display(ev['effective']['from'])+' تا '+jalali_display(ev['effective']['to'])+'.'
+                if ev.get('undated_count'): note+=f" برای {ev['undated_count']} قسط تاریخ سررسید ثبت نشده است."
                 if ev['page_partial']: note+=' یکی از ورودی‌ها از صفحه محدود داده آمده است.'
             if not data['complete']: note+=' پوشش داده کامل نیست؛ نتیجه فقط بر مبنای داده‌های در دسترس است.'
             if data['rounded']: note+=' گرد کردن نیم به زوج اعمال شده (مبلغ به نزدیک‌ترین ریال و نسبت تا شش رقم اعشار).'
@@ -534,6 +536,8 @@ def render_response(text, observations, context, run, *, banking_enabled):
                 note+=' بازه قابل نمایش: '+jalali_display(c['effective']['from'])+' تا '+jalali_display(c['effective']['to'])+'.'
             if c['reason']=='PARTIAL_ACCESS_WINDOW': note+=' بخشی از بازه درخواستی خارج از محدوده دسترسی است.'
             if c['reason']=='OUTSIDE_ACCESS_WINDOW': note+=' بازه درخواستی خارج از محدوده دسترسی است.'
+        if data['entity']!='transactions' and c.get('effective'):
+            note+=' بازه درخواستی: '+jalali_display(c['effective']['from'])+' تا '+jalali_display(c['effective']['to'])+'.'
         if c.get('undated_count'):
             note+=f" برای {c['undated_count']} قسط تاریخ سررسید ثبت نشده است. وضعیت معوق و ترتیب زمانی فقط برای اقساط تاریخ‌دار مشخص است."
         if page['offset'] or page['has_more']:

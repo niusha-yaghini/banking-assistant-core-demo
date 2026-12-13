@@ -13,7 +13,7 @@ INTEGER = re.compile(r'(?:0|[1-9][0-9]{0,18})\Z', re.ASCII)
 
 def period_schema():
     return {'type':'object','additionalProperties':False,'description':'kind or ISO from/to; never both.',
-        'properties':{'kind':{'enum':['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','CURRENT_MONTH','CURRENT_WEEK','PREVIOUS_WEEK','YEAR_TO_DATE']},
+        'properties':{'kind':{'enum':['TODAY','YESTERDAY','LAST_N','JALALI_MONTH','PREVIOUS_MONTH','CURRENT_MONTH','NEXT_MONTH','CURRENT_WEEK','PREVIOUS_WEEK','YEAR_TO_DATE']},
         'amount':{'type':'integer'},'unit':{'enum':['DAY','WEEK','MONTH']},'month':{'type':'integer'},'year':{'type':'integer'},
         'from':{'type':'string'},'to':{'type':'string'}}}
 
@@ -40,7 +40,7 @@ def query_native_schema(schema):
                     'children':{'type':'array','maxItems':8,'items':{'$ref':'#/properties/filter'}}}},
             'sort':{'type':'array','maxItems':3,'items':{'type':'object','required':['field'],
                 'additionalProperties':False,'properties':{'field':s,'direction':{'enum':['ASC','DESC']}}}},
-            'period':{'type':'object','required':['from','to'],'additionalProperties':False,'properties':{'from':s,'to':s}},
+            'period':{'type':'object','additionalProperties':False,'properties':{'from':s,'to':s,'kind':{'type':'string'},'amount':integer,'unit':s,'month':integer,'year':integer}},
             'limit':{'type':'integer','minimum':1,'maximum':100},
             'cursor':{'anyOf':[s,ref]}}}
 
@@ -138,6 +138,17 @@ def normalize_query_arguments(raw, changes):
             operand = node['value']
             # IN/BETWEEN/IN_PERIOD explicitly require a list, unlike EQ text.
             if op in ('IN', 'BETWEEN', 'IN_PERIOD'):
+                # A single exact enum member is equivalent to singleton IN.
+                # Never split free text or guess multiple operands/range endpoints.
+                if op=='IN' and type(operand) is str:
+                    try:
+                        spec=field_spec(result.get('entity'),node.get('field'),result.get('include',[]))
+                    except (KeyError,TypeError):
+                        spec=None
+                    candidate=canonical_operand(node.get('field'),operand,path+('value',))
+                    if spec is not None and spec.kind=='enum' and candidate in spec.values:
+                        mark(path+('value',),'wrap_single_enum_operand',operand,[candidate])
+                        operand=[candidate]
                 operand = decode_container(operand, path + ('value',), 'array', changes)
             if type(operand) is list:
                 if len(operand) > 20:

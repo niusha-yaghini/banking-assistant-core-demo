@@ -34,7 +34,7 @@ class ToolArgumentError(ProviderError):
             'Numeric field required': 'NUMERIC_FIELD_REQUIRED',
             'Metric must be a numeric base-entity field': 'INVALID_METRIC_FIELD',
             'RATIO requires other_field': 'RATIO_FIELD_REQUIRED',
-            'Period is only for transactions': 'PERIOD_NOT_SUPPORTED',
+            'Period is not supported for entity': 'PERIOD_NOT_SUPPORTED',
             'Unknown query field': 'UNKNOWN_QUERY_FIELD',
             'Duplicate fields': 'DUPLICATE_FIELDS',
             'Duplicate sort field': 'DUPLICATE_SORT_FIELD',
@@ -77,8 +77,10 @@ def repair_feedback(name, details):
     if any(i.get('reason')=='INVALID_INCLUDE' for i in details.get('issues',[])):
         from ..data_access.catalog import CATALOG
         hint+=' Valid relation names by entity: '+ '; '.join(n+': '+', '.join(v.relations) for n,v in CATALOG.items() if v.relations)+'. Do not invent include names.'
-    if any('period' in i.get('path',[]) for i in details.get('issues',[])):
+    if any('period' in i.get('path',[]) or i.get('reason')=='PERIOD_NOT_SUPPORTED' for i in details.get('issues',[])):
         hint+=' This month = {kind:CURRENT_MONTH}; a named Jalali month = {kind:JALALI_MONTH,month:N}; never mix kind with from/to.'
+    if any(i.get('expected_type')=='array' or i.get('reason')=='INVALID_LIST_OPERAND' for i in details.get('issues',[])):
+        hint+=' IN requires a JSON array of exact operands; BETWEEN/IN_PERIOD require two endpoints. EQ/NE use a scalar. Never send comma-separated text as an array.'
     if details.get('stage')=='CALL_ENVELOPE':
         hint=' Terminal final workflows, read plans and financial proposals must be the sole call. For intermediate reads use completion=continue, then finalize; for a compound goal choose one sufficient workflow or discover execute_read_plan. Preserve requested filters and account scope.'
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '

@@ -572,6 +572,7 @@ function watchRun(chatId,runId,refreshOnEnd){
   source.addEventListener('end',async event=>{
     if(!valid())return;const result=JSON.parse(event.data);closeWatch();runPending=false;activeRunRef=null;
     const bankError=({
+      INVALID_TOOL_CALL: "درخواست با محدودیت‌های واردشده قابل پردازش نبود؛ لطفاً آن را دقیق‌تر بیان کنید.",
       OMIDBANK_ENTITY_UNAVAILABLE:'این نوع داده در رابط شبیه‌ساز امیدبانک در دسترس نیست.',
       OMIDBANK_INCOMPLETE_SCHEDULE:'جدول اقساط کامل در دسترس نیست.',
       OMIDBANK_READ_FAILED:'خواندن داده از شبیه‌ساز ناموفق بود.',

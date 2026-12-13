@@ -130,7 +130,7 @@ def _wrap(cap, spec):
     if spec.name=='aggregate_and_present':
         description='All matches, never a page. Flat entity/filter/operation/field. RATIO=sum(field)/sum(other_field). ALLOCATE hypothetical; exact allocation_target_phrase.'
     if spec.name=='query_and_present':
-        description+=' Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include (loan.alias: loan). Preserve scope/coverage/cursor.'
+        description+=' Period: transactions.date, installments.due_date (full month), payment_records.paid_date. Outstanding: status IN [UNPAID,OVERDUE]. IN/BETWEEN/IN_PERIOD arrays; EQ scalar. Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include (loan.alias: loan). Preserve scope/coverage/cursor.'
     return replace(cap,name=spec.name,description=description+(field_hint() if spec.name=='query_and_present' else ''),
         arguments=arguments,execute=execute,model_schema_adapter=schema,argument_normalizer=normalize,
         resolved_arguments=resolved,reference_adapter=references if resolved else None,

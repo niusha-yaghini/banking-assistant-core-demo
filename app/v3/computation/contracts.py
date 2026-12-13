@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fractions import Fraction
 from datetime import date
 from pydantic import Field, model_validator
-from ..contracts import Contract, JsonObject, ValueReference
+from ..contracts import Contract, JsonObject, ValueReference, NonNegativeInt
 from ..data_access.catalog import CATALOG, EntityName, field_spec, valid_value
 from ..data_access.contracts import QueryArguments, FieldName, ISODate, Period
 
@@ -100,10 +100,11 @@ class Evidence(Contract):
     entity: EntityName
     as_of: ISODate
     complete: Annotated[bool,Field(strict=True)]
-    reason: Literal['SNAPSHOT','LIMITED_SYNTHETIC_SAMPLE','PARTIAL_ACCESS_WINDOW','OUTSIDE_ACCESS_WINDOW']
+    reason: Literal['SNAPSHOT','LIMITED_SYNTHETIC_SAMPLE','PARTIAL_ACCESS_WINDOW','OUTSIDE_ACCESS_WINDOW','UNKNOWN_DATES']
     requested: Period | None = None
     accessible: Period | None = None
     effective: Period | None = None
+    undated_count: NonNegativeInt | None = None
     page_partial: Annotated[bool,Field(strict=True)] = False
 
     @model_validator(mode='after')
@@ -116,6 +117,9 @@ class Evidence(Contract):
                 raise ValueError('Invalid transaction evidence')
             if self.effective and not (self.requested.from_date<=self.effective.from_date<=self.effective.to<=self.requested.to and self.accessible.from_date<=self.effective.from_date<=self.effective.to<=self.accessible.to):
                 raise ValueError('Invalid evidence period')
+        elif self.entity in ('installments','payment_records') and self.requested is not None:
+            if self.accessible is not None or self.effective!=self.requested or self.reason not in ('SNAPSHOT','UNKNOWN_DATES') or (self.reason=='UNKNOWN_DATES')!=bool(self.undated_count):
+                raise ValueError('Invalid temporal evidence')
         elif self.reason!='SNAPSHOT' or any((self.requested,self.accessible,self.effective)):
             raise ValueError('Invalid snapshot evidence')
         return self
