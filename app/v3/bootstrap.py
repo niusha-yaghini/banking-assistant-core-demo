@@ -13,9 +13,9 @@ from .runtime.foundation import FoundationRuntime
 def build_foundation(environment: Mapping[str, str | None], *,
                      local_development: bool) -> FoundationRuntime:
     try:
-        settings = V3Settings.from_environment(environment if local_development else {})
+        settings = V3Settings.from_environment(environment if local_development else {"NIUSHA_V3_ENABLED": "false"})
     except ValueError:
-        # V3 configuration errors must not break the existing V2 application.
+        # Configuration errors must preserve safe diagnostics.
         # Pydantic errors may contain raw secret values, so never log them.
         settings = None
     return FoundationRuntime(settings, telemetry=FoundationTelemetry(

@@ -21,6 +21,7 @@ def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_developmen
         if not local_development or not allow_local(request, runtime.settings):
             raise HTTPException(status_code=404, detail="Not Found", headers=_NO_STORE)
 
+    @router.get("/", include_in_schema=False)
     @router.get("/v3", include_in_schema=False)
     def playground(request: Request):
         require_local(request)

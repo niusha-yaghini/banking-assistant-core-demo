@@ -18,12 +18,12 @@ Set-Location D:\Workspaces\banking-assistant-core
 docker compose --env-file .env -f compose.v3.yml up -d --wait postgres-v3
 $env:NIUSHA_V3_ALLOW_LAN='false'
 $env:NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED='true'
-.\.venv\Scripts\python.exe -m scripts.run_v3 --check-config
+.\.venv\Scripts\python.exe -m scripts.run --check-config
 .\.venv\Scripts\python.exe -m app.v3.storage.migrate
-.\.venv\Scripts\python.exe -m scripts.run_v3 --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m scripts.run --host 127.0.0.1 --port 8000
 ```
 
-Open [V3 Chat](http://127.0.0.1:8000/v3). For read-only sessions use `$env:NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED='false'` before launch. The shell overrides last for the current process environment. Keep the existing V2 opt-in independent. The simulator and Ollama must already be reachable on the trusted private network. Do not expose this demo selector, developer endpoints or exports to untrusted clients. Every allowed visitor can deliberately switch to either demo profile.
+Open [V3 Chat](http://127.0.0.1:8000/). For read-only sessions use `$env:NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED='false'` before launch. The shell overrides last for the current process environment. V3 is the sole runtime. The simulator and Ollama must already be reachable on the trusted private network. Do not expose this demo selector, developer endpoints or exports to untrusted clients. Every allowed visitor can deliberately switch to either demo profile.
 
 ## Audit and runtime path
 

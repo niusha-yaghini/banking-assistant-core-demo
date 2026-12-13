@@ -10,13 +10,9 @@
 
 Read `docs/architecture/v3/architecture-overview.md`, `architecture-decisions.md`,
 `component-contracts.md`, `security-invariants.md`, `implementation-roadmap.md`
-and `testing-strategy.md` before implementing a milestone. The V2-specific
-single-inference, tool and lifecycle rules in the root guide apply to frozen V2,
-not to V3's approved adaptive agent. Preserve the shared development principles.
+and `testing-strategy.md` before implementing a milestone. V3 is the sole runtime; historical V2 references in milestone notes are not current requirements. Preserve the shared development principles.
 
-- V2 remains frozen. Never import V2 runtime, state, workflows, banking or
-  provider internals from V3. Shared application wiring changes must be minimal
-  and accompanied by relevant V2 regression checks.
+- Do not reintroduce retired runtimes. Preserve the guarded root and versioned API.
 - Build only the current milestone. No scenario-based natural-language routing,
   keyword or regex intent classifiers, or per-example prompt fixes.
 - The agent interprets goals and composes approved tools; deterministic backend
@@ -44,8 +40,8 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   rebind this context in agent tools. The browser demo credential is not bank
   authentication and never grants any banking permission.
 - Explicit migration precedes enabling storage. The new dependency list is
-  `requirements-v3.txt`; do not change frozen V2 dependencies. On Windows use
-  `python -m scripts.run_v3` for the compatible selector loop.
+  `requirements-v3.txt`; preserve required shared dependencies. On Windows use
+  `python -m scripts.run` for the compatible selector loop.
 - M02 storage primitives are reused by the opt-in M03 Agent Runtime. Keep
   message admission, response persistence and event sequencing transactional.
 - Use only synthetic text. Before exposing natural-language writes in M03,
@@ -56,7 +52,7 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
 - Only enable `NIUSHA_V3_AGENT_ENABLED=true` with migrated PostgreSQL in MOCK.
   Use the single-worker launcher; a database session advisory lock prevents
   overlapping startup recovery, not a distributed fencing guarantee.
-- V3 config is independent of V2; explicitly configure the authorized local or
+- V3 config is authoritative; explicitly configure the authorized local or
   private Ollama origin and installed model tag. Mock provider is explicit, never
   a silent fallback. Check native tools metadata and reject remote/cloud models.
 - The initial capability is read-only capability metadata, not a bank adapter.
@@ -207,11 +203,11 @@ not to V3's approved adaptive agent. Preserve the shared development principles.
   replay a debit or invoke the model from replay. Unknown token usage is null;
   context bytes are a proxy, completed runs do not establish goal correctness.
 - M15: do not release/tag or enable beyond isolated MOCK until all acceptance
-  gates pass. V2 is frozen. Read the combined implementation report for real
+  gates pass. V2 is retired. Read the combined implementation report for real
   database/provider/browser limitations, regression blockers and test evidence.
 
 ## M16 workflow-first optimization boundary
-- Hybrid MOCK banking uses Workflow-First by default. `scripts.run_v3` refuses
+- Hybrid MOCK banking uses Workflow-First by default. `scripts.run` refuses
   an explicitly disabled workflow or full catalog on ordinary banking launches;
   `--legacy-agent` deliberately opts into M15 for A/B. `--check-config` validates
   effective settings without service connections. Process environment overrides `.env`.

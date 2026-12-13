@@ -28,6 +28,7 @@ def client_for(monkeypatch, *, overrides=None, host=HOST, peer="192.168.250.20",
 @pytest.mark.parametrize("peer", [HOST, "192.168.250.20", "10.20.30.7", "::ffff:192.168.250.20"])
 def test_approved_lan_peer(monkeypatch, peer):
     with client_for(monkeypatch, peer=peer) as client:
+        assert client.get("/").status_code == 200
         assert client.get("/v3").status_code == 200
         assert client.get("/api/v3/health", headers={"Origin": f"http://{HOST}:8000", "Sec-Fetch-Site": "same-origin"}).json()["status"] == "foundation_ready"
         assert client.get("/static/v3/playground.js").status_code == 200
@@ -39,6 +40,7 @@ def test_approved_lan_peer(monkeypatch, peer):
 @pytest.mark.parametrize("peer", ["192.168.251.20", "10.20.31.7", "8.8.8.8", "::ffff:8.8.8.8", "fd00::7"])
 def test_unapproved_peer(monkeypatch, peer):
     with client_for(monkeypatch, peer=peer) as client:
+        assert client.get("/").status_code == 404
         assert client.get("/v3").status_code == 404
         assert client.get("/api/v3/health").status_code == 404
 
@@ -65,12 +67,14 @@ def test_unsafe_ingress_rejected(monkeypatch, headers):
 ])
 def test_lan_requires_valid_enabled_mock_configuration(monkeypatch, overrides):
     with client_for(monkeypatch, overrides=overrides) as client:
+        assert client.get("/").status_code == 404
         assert client.get("/v3").status_code == 404
         assert client.get("/api/v3/health").status_code == 404
 
 
 def test_non_development_disables_lan(monkeypatch):
     with client_for(monkeypatch, local_development=False) as client:
+        assert client.get("/").status_code == 404
         assert client.get("/v3").status_code == 404
         assert client.get("/api/v3/health").status_code == 404
 
@@ -113,9 +117,9 @@ def test_direct_socket_boundary(server, host, peer, expected):
     assert allow_local(request, V3Settings.from_environment(LAN)) is expected
 
 
-def test_invalid_config_local_diagnostics_and_v2_unaffected(monkeypatch):
+def test_invalid_config_local_diagnostics_and_root_available(monkeypatch):
     with client_for(monkeypatch, host="127.0.0.1", peer="127.0.0.1",
                     overrides={"NIUSHA_V3_ALLOWED_NETWORKS": "0.0.0.0/0"}) as client:
         assert client.get("/api/v3/health").status_code == 503
         assert client.get("/api/v3/health").json()["status"] == "invalid_configuration"
-        assert client.get("/v2").status_code == 200
+        assert client.get("/").status_code == 200

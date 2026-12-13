@@ -188,8 +188,8 @@ class V3Settings(BaseModel):
     @classmethod
     def from_environment(cls, environment: Mapping[str, str | None]) -> "V3Settings":
         # Do not parse unrelated settings, and do not let an invalid dormant
-        # option break V2 when V3 is explicitly disabled.
-        enabled = environment.get("NIUSHA_V3_ENABLED", "false")
+        # option break startup when V3 is explicitly disabled.
+        enabled = environment.get("NIUSHA_V3_ENABLED", "true")
         if not isinstance(enabled, str) or enabled.strip().lower() not in {"true", "false"}:
             raise ValueError("Invalid V3 enable flag")
         if enabled.strip().lower() == "false":

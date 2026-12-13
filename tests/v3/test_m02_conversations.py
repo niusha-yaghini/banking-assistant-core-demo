@@ -186,12 +186,12 @@ def test_keyset_pagination_and_message_order(monkeypatch,fake):
         assert c.get(path,params={'cursor':'invalid'}).status_code==422
         assert c.get(path,params={'limit':101}).status_code==422
 
-def test_database_outage_keeps_v2_and_recovers(monkeypatch,fake):
+def test_database_outage_keeps_root_and_recovers(monkeypatch,fake):
     fake.available=False
     with client(app_for(monkeypatch)) as c:
         h=c.get('/api/v3/health');assert h.status_code==503
         assert h.json()['status']=='storage_unavailable' and not h.json()['persistence_available']
-        assert c.get('/v2').status_code==200
+        assert c.get('/').status_code==200
         assert c.post('/api/v3/demo-session',json={}).status_code==503
         fake.available=True
         assert c.get('/api/v3/health').json()['persistence_available']

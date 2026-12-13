@@ -24,7 +24,7 @@ def local_client(app, *, base_url="http://127.0.0.1", client=("127.0.0.1", 50000
 
 def test_defaults_and_namespace_isolation():
     settings = V3Settings.from_environment({"NIUSHA_V2_ENABLED": "true", "NIUSHA_V2_MODEL": "other"})
-    assert not settings.enabled
+    assert settings.enabled
     assert settings.model == "qwen3.8:27b"
     settings = V3Settings.from_environment({"NIUSHA_V3_ENABLED": "true", "NIUSHA_V3_NUM_CTX": "8192",
                                            "NIUSHA_V3_MAX_OUTPUT_TOKENS": "1024", "NIUSHA_V2_NUM_CTX": "4096"})
@@ -84,18 +84,18 @@ def test_no_lifespan_no_readiness(monkeypatch):
         client.close()
 
 
-@pytest.mark.parametrize("environment,status", [({}, "disabled"),
+@pytest.mark.parametrize("environment,status", [({"NIUSHA_V3_ENABLED": "false"}, "disabled"),
                                                ({"NIUSHA_V3_ENABLED": "true", "NIUSHA_V3_NUM_CTX": "PRIVATE-INVALID-VALUE"},
                                                 "invalid_configuration")])
-def test_not_ready_does_not_leak_configuration_or_break_v2(monkeypatch, caplog, environment, status):
+def test_not_ready_does_not_leak_configuration_or_break_diagnostics(monkeypatch, caplog, environment, status):
     with local_client(app_for(monkeypatch, environment)) as client:
         response = client.get("/api/v3/health")
         assert response.status_code == 503 and response.json()["status"] == status
         assert not response.json()["ready"]
         assert "PRIVATE-INVALID-VALUE" not in response.text + caplog.text
         assert client.get("/v3").status_code == 200
-        assert client.get("/api/v2/readiness").json() == {"status": "disabled"}
-        assert client.get("/v2").status_code == 200
+        assert client.get("/api/v2/readiness").status_code == 404
+        assert client.get("/v2").status_code == 404
 
 
 @pytest.mark.parametrize("headers", [{"Origin": "http://attacker.invalid"}, {"Host": "attacker.invalid"},
@@ -106,6 +106,7 @@ def test_not_ready_does_not_leak_configuration_or_break_v2(monkeypatch, caplog, 
 def test_reject_untrusted_local_ingress(monkeypatch, headers):
     app = app_for(monkeypatch, {"NIUSHA_V3_ENABLED": "true"})
     with local_client(app) as client:
+        assert client.get("/", headers=headers).status_code == 404
         assert client.get("/v3", headers=headers).status_code == 404
         assert client.get("/api/v3/health", headers=headers).status_code == 404
 
@@ -115,8 +116,8 @@ def test_lan_opt_in_v2_does_not_enable_v3_remote_access(monkeypatch):
                                 "NIUSHA_V2_MODEL": "", "NIUSHA_V2_ALLOW_LAN": "true",
                                 "NIUSHA_V2_ALLOWED_NETWORKS": "192.168.1.0/24", "NIUSHA_V2_ALLOWED_HOSTS": "192.168.1.10"})
     with local_client(app, base_url="http://192.168.1.10", client=("192.168.1.20", 50000)) as client:
-        assert client.get("/v2").status_code == 200
-        assert client.get("/api/v2/readiness").json() == {"status": "invalid_model"}
+        assert client.get("/v2").status_code == 404
+        assert client.get("/api/v2/readiness").status_code == 404
         assert client.get("/v3").status_code == 404
         assert client.get("/api/v3/health").status_code == 404
 
@@ -127,28 +128,18 @@ def test_local_development_false_hides_foundation(monkeypatch):
         assert client.get("/api/v3/health").status_code == 404
 
 
-def test_v2_wiring_and_root_remain_independent(monkeypatch):
-    # Compare existing routes with V3 disabled/enabled, no provider connection.
-    snapshots = []
-    for enabled in ("false", "true"):
-        app = app_for(monkeypatch, {"NIUSHA_V3_ENABLED": enabled, "NIUSHA_V2_ENABLED": "false"})
-        with local_client(app) as client:
-            redirect = client.get("/", follow_redirects=False)
-            assert redirect.status_code == 307 and redirect.headers["location"] == "/v2"
-            paths = client.get("/openapi.json").json()["paths"]
-            snapshots.append((client.get("/v2").content, client.get("/api/v2/readiness").json(),
-                              {p: value for p, value in paths.items() if p.startswith("/api/v2/")}))
-    assert snapshots[0] == snapshots[1]
-
-
-def test_v3_never_initializes_v2_or_connects_provider(monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("M01 must not initialize a V2 provider or Playground")
-    monkeypatch.setattr(main, "V2OllamaProvider", forbidden)
-    monkeypatch.setattr(main, "V2Playground", forbidden)
-    transport = httpx.MockTransport(forbidden)
-    with local_client(app_for(monkeypatch, {"NIUSHA_V3_ENABLED": "true"}, v2_transport=transport)) as client:
+def test_default_root_and_retired_routes(monkeypatch):
+    with local_client(app_for(monkeypatch, {})) as client:
         assert client.get("/api/v3/health").status_code == 200
+        root = client.get("/")
+        assert root.status_code == 200
+        assert root.content == client.get("/v3").content
+        assert root.headers["content-security-policy"] == client.get("/v3").headers["content-security-policy"]
+        assert client.get("/v2").status_code == 404
+        assert client.get("/api/v2/readiness").status_code == 404
+        assert client.get("/static/v2.js").status_code == 404
+        assert client.get("/static/app/v3/calendar.py").status_code == 404
+        assert not any(p.startswith("/api/v2/") for p in client.get("/openapi.json").json()["paths"])
 
 
 def test_no_v2_imports_in_v3_packages():
