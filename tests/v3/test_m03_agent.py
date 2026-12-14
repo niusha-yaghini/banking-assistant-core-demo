@@ -117,8 +117,8 @@ def test_ollama_transport_and_reuse():
             assert 'must not retain' not in repr(reply)
     asyncio.run(scenario())
     assert [path for path,_ in requests]==['/api/show','/api/chat','/api/chat']
-    assert requests[1][1]['stream'] is False and requests[1][1]['options']['num_predict']==SETTINGS.max_output_tokens
-    assert 'think' not in requests[1][1]
+    assert requests[1][1]['stream'] is True and requests[1][1]['options']['num_predict']==SETTINGS.max_output_tokens
+    assert requests[1][1]['think'] is False
 
 
 @pytest.mark.parametrize('metadata,reply,reason',[
@@ -129,7 +129,7 @@ def test_ollama_transport_and_reuse():
     ({'capabilities':['tools']},{'done':True,'message':{'role':'assistant','content':'','tool_calls':{}}},'INVALID_TOOL_CALL')])
 def test_ollama_rejects_bad_metadata_and_output(metadata,reply,reason):
     def transport(request):return httpx.Response(200,json=metadata if request.url.path=='/api/show' else reply)
-    with pytest.raises(ProviderError,match=reason):asyncio.run(OllamaProvider(SETTINGS,httpx.MockTransport(transport)).infer([],[]))
+    with pytest.raises(ProviderError,match=reason):asyncio.run(OllamaProvider(SETTINGS.model_copy(update={'llm_streaming':False}),httpx.MockTransport(transport)).infer([],[]))
 
 
 @pytest.mark.parametrize('url',['https://example.com','http://user:pass@127.0.0.1:11434','http://8.8.8.8','http://127.0.0.1:11434/api'])
@@ -316,3 +316,58 @@ def test_runtime_queued_job_and_conversation_conflict():
             assert provider.calls==2 and (await repo.get_run(cb,rb.run_id)).status==RunStatus.COMPLETED
         finally:await runtime.close()
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('streaming', [True, False])
+def test_ollama_performance_flags(streaming):
+    settings = V3Settings.from_environment({'NIUSHA_V3_LLM_STREAMING':str(streaming).lower(),
+                                            'NIUSHA_V3_LLM_THINKING':'false'})
+    assert settings.llm_streaming is streaming and settings.llm_thinking is False
+    from app.v3.intelligence.provider import chat_body
+    assert chat_body(settings, [], [])['stream'] is streaming
+    assert chat_body(settings, [], [])['think'] is False
+
+
+def _stream_provider(chunks, settings=SETTINGS):
+    def transport(request):
+        if request.url.path == '/api/show':
+            return httpx.Response(200, json={'capabilities':['tools']})
+        return httpx.Response(200, content='\n'.join(json.dumps(c) for c in chunks),
+                              headers={'content-type':'application/x-ndjson'})
+    return OllamaProvider(settings, httpx.MockTransport(transport))
+
+
+def test_ollama_stream_aggregates_text_calls_and_metrics():
+    second = {'function':{'name':'other','arguments':{'x':1}}}
+    chunks = [
+        {'message':{'role':'assistant','content':'سلام ','thinking':'private'},'done':False},
+        {'message':{'role':'assistant','content':'دنیا','tool_calls':[CALL]},'done':False},
+        {'message':{'role':'assistant','content':'','tool_calls':[second]},'done':False},
+        {'message':{'role':'assistant','content':''},'done':True,'done_reason':'stop',
+         'prompt_eval_count':10,'eval_count':5,'total_duration':12000000}]
+    reply = asyncio.run(_stream_provider(chunks).infer([], []))
+    assert reply == Reply('سلام دنیا',(CALL,second),10,5)
+    assert reply.reasoning_present and 'private' not in repr(reply)
+    assert reply.provider_metrics['provider_total_ms'] == 12
+    assert reply.provider_metrics['provider_ttft_ms'] >= 0
+    from app.v3.observability.llm_capture import output_capture
+    assert output_capture(reply)['provider_metrics']['provider_ttft_ms'] >= 0
+
+
+@pytest.mark.parametrize('chunks,reason', [
+    ([{'message':{'role':'assistant','content':'partial'},'done':False}], 'INCOMPLETE_RESPONSE'),
+    ([{'done':True,'done_reason':'length'}], 'INCOMPLETE_RESPONSE'),
+    ([{'remote_host':'example.invalid','done':False}], 'REMOTE_MODEL_DENIED'),
+    ([{'message':{'role':'assistant','tool_calls':{}},'done':True}], 'INVALID_TOOL_CALL'),
+    ([{'error':'private error'}], 'PROVIDER_UNAVAILABLE_OR_INVALID'),
+])
+def test_ollama_stream_rejects_bad_chunks(chunks, reason):
+    with pytest.raises(ProviderError, match=reason):
+        asyncio.run(_stream_provider(chunks).infer([], []))
+
+
+def test_ollama_stream_structured_finalization():
+    chunks = [{'message':{'role':'assistant','content':'{"ok":'},'done':False},
+              {'message':{'role':'assistant','content':'true}'},'done':True,'done_reason':'stop'}]
+    reply = asyncio.run(_stream_provider(chunks).finalize([], {'type':'object'}))
+    assert json.loads(reply.content) == {'ok':True}

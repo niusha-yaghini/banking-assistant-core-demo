@@ -48,6 +48,8 @@ class V3Settings(BaseModel):
     demo_identity_days: int = Field(default=30, ge=1, le=90)
     # Approved starting values, not benchmark results. Used by later milestones.
     model: Annotated[str, Field(min_length=1, max_length=200)] = "qwen3.8:27b"
+    llm_thinking: bool = False
+    llm_streaming: bool = True
     num_ctx: int = Field(default=16384, ge=1024, le=1048576)
     max_output_tokens: int = Field(default=2048, ge=1, le=1048575)
     max_iterations: int = Field(default=8, ge=1, le=100)
@@ -73,7 +75,7 @@ class V3Settings(BaseModel):
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
 
-    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "financial_workflows_enabled", "workflow_first_enabled", "capture", mode="before")
+    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "financial_workflows_enabled", "workflow_first_enabled", "capture", "llm_thinking", "llm_streaming", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):

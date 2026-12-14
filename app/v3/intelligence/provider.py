@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from typing import Protocol
 import httpx
 import json
+import time
+import asyncio
 
 
 class ProviderError(RuntimeError):
@@ -41,7 +43,8 @@ class Provider(Protocol):
 
 def chat_body(s, messages, tools, *, response_schema=None):
     """Shared exact request shape for provider and sanitized capture."""
-    body = {'model': s.model, 'messages': messages, 'tools': tools, 'stream': False,
+    body = {'model': s.model, 'messages': messages, 'tools': tools, 'stream': s.llm_streaming,
+            'think': s.llm_thinking,
             'keep_alive': '30m', 'options': {'num_ctx': s.num_ctx, 'num_predict': s.max_output_tokens,
             'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
     if response_schema is not None:
@@ -72,6 +75,53 @@ class OllamaProvider:
     async def narrate(self, messages):
         return await self._request(messages, [], narration=True)
 
+    async def _read_stream(self, response, started):
+        """Collect native Ollama NDJSON; never expose partial tool calls or thinking."""
+        content, calls = [], []
+        reasoning_present = False
+        ttft = None
+        last = {}
+        async for line in response.aiter_lines():
+            if not line.strip():
+                continue
+            chunk = json.loads(line)
+            if not isinstance(chunk, dict) or chunk.get('error'):
+                raise ProviderError('PROVIDER_UNAVAILABLE_OR_INVALID')
+            if chunk.get('remote_host') or chunk.get('remote_model'):
+                raise ProviderError('REMOTE_MODEL_DENIED')
+            last = chunk
+            message = chunk.get('message')
+            if message is not None:
+                if (not isinstance(message, dict) or message.get('role') != 'assistant'
+                        or not isinstance(message.get('content', ''), str)):
+                    raise ProviderError('INVALID_RESPONSE')
+                text = message.get('content', '')
+                batch = message.get('tool_calls', [])
+                if not isinstance(batch, list) or any(not isinstance(c, dict) for c in batch):
+                    raise ProviderError('INVALID_TOOL_CALL')
+                thinking = message.get('thinking')
+                if ttft is None and (text or batch or (isinstance(thinking, str) and thinking)):
+                    ttft = int((time.monotonic() - started) * 1000)
+                reasoning_present |= isinstance(thinking, str) and bool(thinking.strip())
+                content.append(text)
+                # Native Ollama sends complete tool-call objects, not OpenAI SSE deltas.
+                calls.extend(batch)
+            if chunk.get('done') is True:
+                break
+        metrics = ollama_metrics(last)
+        if ttft is not None:
+            metrics['provider_ttft_ms'] = ttft
+        if last.get('done') is not True or last.get('done_reason') not in (None, 'stop'):
+            error = ProviderError('INCOMPLETE_RESPONSE')
+            error.provider_metrics = metrics
+            raise error
+        if not content:
+            raise ProviderError('INVALID_RESPONSE')
+        data = {k: last[k] for k in ('done', 'done_reason', 'prompt_eval_count', 'eval_count',
+                'total_duration', 'load_duration', 'prompt_eval_duration', 'eval_duration') if k in last}
+        data['message'] = {'role': 'assistant', 'content': ''.join(content), 'tool_calls': calls}
+        return data, reasoning_present, metrics
+
     async def _request(self, messages, tools, *, response_schema=None, narration=False):
         s = self.settings
         body = chat_body(s, messages, tools, response_schema=response_schema)
@@ -91,9 +141,19 @@ class OllamaProvider:
                     if not isinstance(capabilities, list) or 'tools' not in capabilities:
                         raise ProviderError('NATIVE_TOOLS_UNAVAILABLE')
                     self._verified = True
-                response = await client.post(s.ollama_url.rstrip('/') + '/api/chat', json=body)
-                response.raise_for_status()
-                data = response.json()
+                url = s.ollama_url.rstrip('/') + '/api/chat'
+                streamed_reasoning = False
+                stream_metrics = {}
+                if body['stream']:
+                    started = time.monotonic()
+                    async with asyncio.timeout(s.inference_timeout_seconds):
+                        async with client.stream('POST', url, json=body) as response:
+                            response.raise_for_status()
+                            data, streamed_reasoning, stream_metrics = await self._read_stream(response, started)
+                else:
+                    response = await client.post(url, json=body)
+                    response.raise_for_status()
+                    data = response.json()
             if data.get('remote_host') or data.get('remote_model'):
                 raise ProviderError('REMOTE_MODEL_DENIED')
             if data.get('done') is not True or data.get('done_reason') not in (None, 'stop'):
@@ -111,9 +171,9 @@ class OllamaProvider:
                 raise ProviderError('INVALID_METRICS')
             return Reply(message.get('content', ''), tuple(calls), *counts,
                          finish_reason=data.get('done_reason'),
-                         reasoning_present=isinstance(message.get('thinking'),str) and bool(message['thinking'].strip()),
-                         provider_metrics=ollama_metrics(data))
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+                         reasoning_present=streamed_reasoning or (isinstance(message.get('thinking'),str) and bool(message['thinking'].strip())),
+                         provider_metrics={**ollama_metrics(data), **stream_metrics})
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError, AttributeError):
             raise ProviderError('PROVIDER_UNAVAILABLE_OR_INVALID') from None
 
 

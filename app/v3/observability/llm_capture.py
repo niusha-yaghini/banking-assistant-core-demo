@@ -60,6 +60,13 @@ def output_capture(reply, *, error=None, validated_calls=(), rendered=None, diag
         'finish_reason':reply.finish_reason if reply.finish_reason in ('stop','tool_calls',None) else None,
         'content_status':content_status,'reasoning_present':reply.reasoning_present,'visible_content_present':isinstance(reply.content,str) and bool(reply.content.strip()),
         'validation':{'status':'REJECTED' if error else 'ACCEPTED','error_code':error},'sanitized':True}
+    # Only bounded technical timings; never retain raw chunks or reasoning.
+    timings = {key: value for key, value in reply.provider_metrics.items()
+               if key in ('provider_ttft_ms', 'provider_total_ms', 'provider_load_ms',
+                          'provider_prefill_ms', 'provider_decode_ms')
+               and type(value) is int and 0 <= value <= 2**63-1}
+    if timings:
+        result['provider_metrics'] = timings
     if not error and rendered is not None and rendered.proposal is not None:
         # Only the already validated proposal and deterministic display text.
         result['response_binding']={'proposal':rendered.proposal,'rendered_content':rendered.content,
