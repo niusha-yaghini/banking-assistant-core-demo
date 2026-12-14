@@ -20,7 +20,7 @@ def field_hint():
     return ' Fields (money suffix _rial or _toman): ' + '; '.join(
         name + ':' + ','.join(field for field, spec in entity.fields.items() if spec.displayable and not (field.endswith('_toman') and field[:-6]+'_rial' in entity.fields))
         for name, entity in CATALOG.items()) + '. Enum operands: ' + '; '.join(
-        name + '.' + field + '=' + ('PAID|OVERDUE|OUTSTANDING|NOT_OVERDUE' if name=='installments' and field=='status' else '|'.join(spec.values))
+        name + '.' + field + '=' + '|'.join(spec.values)
         for name, entity in CATALOG.items() for field, spec in entity.fields.items() if spec.values) + '. Relations: ' + '; '.join(
         name + ':' + ','.join(r + '->' + rel.target for r, rel in entity.relations.items())
         for name, entity in CATALOG.items() if entity.relations) + '.'
@@ -130,7 +130,7 @@ def _wrap(cap, spec):
     if spec.name=='aggregate_and_present':
         description='All matches, never a page. Flat entity/filter/operation/field. RATIO=sum(field)/sum(other_field). ALLOCATE hypothetical; exact allocation_target_phrase.'
     if spec.name=='query_and_present':
-        description+=' Period: transactions.date, installments.due_date (full month), payment_records.paid_date. Installment status EQ OUTSTANDING=unpaid incl. overdue; OVERDUE only; NOT_OVERDUE=unpaid non-overdue. Keep due period. IN/BETWEEN/IN_PERIOD arrays; EQ scalar. Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include (loan.alias: loan). Preserve scope/coverage/cursor.'
+        description+=' Period: transactions.date, installments.due_date (full month), payment_records.paid_date. Outstanding: status IN [UNPAID,OVERDUE]; NOT_OVERDUE for unpaid non-overdue. IN/BETWEEN/IN_PERIOD arrays; EQ scalar. Filter={field,op,value} or {op:AND/OR,children:[...]}; sort ASC/DESC; top N limit. Dotted fields need include (loan.alias: loan). Preserve scope/coverage/cursor.'
     return replace(cap,name=spec.name,description=description+(field_hint() if spec.name=='query_and_present' else ''),
         arguments=arguments,execute=execute,model_schema_adapter=schema,argument_normalizer=normalize,
         resolved_arguments=resolved,reference_adapter=references if resolved else None,
@@ -156,10 +156,10 @@ def account_overview(cap):
         return cap.execute(context,cap.arguments())
     def schema(_):
         return {'type':'object','additionalProperties':False,'properties':{
-            'presentation':{'enum':['table','list','metric'],'description':'metric: total only'},
+            'presentation':{'enum':['table','list','metric'],'description':'table (default): balances and total; list: balances; metric: explicitly requested total only'},
             'include_total':{'type':'boolean','default':True},
             'completion':{'enum':['final','continue']}}}
-    return replace(cap,name='account_overview',description='All accounts and current balances in IRR; optional total from the same snapshot. metric for total only.',
+    return replace(cap,name='account_overview',description='All accounts and current balances in IRR; cards are not separate assets. Default table with total; metric only for an explicit total-only request.',
         arguments=AccountOverviewArguments,execute=execute,model_schema_adapter=schema,
         eager_schema=True,node_type='WORKFLOW',fingerprint_adapter=lambda _: {})
 

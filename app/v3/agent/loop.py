@@ -62,7 +62,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each; select MATCHING/NON_MATCHING/ALL by requested result scope; collective summary only for combined assessment; omit loan for all.'
     if 'compare_spending' in discovery.selected: system_extra+=' compare_spending: DEBIT/CREDIT; CURRENT_MONTH; EACH_ACCOUNT for per-account totals. Omit unknown account scope.'
     if getattr(settings,'banking_provider',None)=='omidbank':
-        system_extra += ('\nOmidBank simulator. Use account_overview for balances and totals. Reuse verified summaries. '
+        system_extra += ('\nOmidBank simulator. Use account_overview for general account/card balance requests, with table and total by default; metric only for explicit total-only requests. Use card_details for metadata, not balances. Reuse verified summaries. '
                          'Use bank_details for transfer limits, account and loan details and receipts. Undated installments have unknown maturity. Never infer a due date. Never request credentials in chat. '
                          + ('Prepare only. UI collects destination identifiers and any bank OTP. No destination registration. '
                             'Use prepare_installment_payment with require_sufficient_funds=true for conditional affordability. '
@@ -247,7 +247,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v16-temporal-read-repair' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v17-read-presentation' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},

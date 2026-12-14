@@ -82,7 +82,7 @@ def repair_feedback(name, details):
     if any(i.get('expected_type')=='array' or i.get('reason')=='INVALID_LIST_OPERAND' for i in details.get('issues',[])):
         hint+=' IN requires a JSON array of exact operands; BETWEEN/IN_PERIOD require two endpoints. EQ/NE use a scalar. Never send comma-separated text as an array.'
     if details.get('stage')=='CALL_ENVELOPE':
-        hint=' Terminal final workflows, read plans and financial proposals must be the sole call. For intermediate reads use completion=continue, then finalize; for a compound goal choose one sufficient workflow or discover execute_read_plan. Preserve requested filters and account scope.'
+        hint=' Terminal final workflows, read plans and financial proposals must be the sole call. For intermediate reads use completion=continue, then finalize; for a compound goal choose one sufficient workflow or discover execute_read_plan. Preserve requested filters, account scope, result granularity and presentation. Do not replace a requested breakdown with a total.'
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
             'Replan the original user request using the provided tool schemas and existing observations. '
             'Submit a complete corrected batch or a single sufficient workflow; omit unused optional arguments. '

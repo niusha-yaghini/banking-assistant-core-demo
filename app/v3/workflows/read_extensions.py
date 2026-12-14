@@ -116,7 +116,7 @@ def capabilities(reader):
         DetailArguments,details,permissions=PERMISSION,source=SOURCE,result_schema=DetailResult,node_type='WORKFLOW',
         trace_arguments=False)] if hasattr(reader,'transaction_details') else []
     return [*extra,Capability('compare_financial_totals','Compare total outstanding loan debt and total account balances from one snapshot. DIVIDE left/right, SUBTRACT left-right, or COMPARE. Final.',TotalsArguments,totals,permissions=PERMISSION,source=SOURCE,result_schema=TotalsResult,node_type='WORKFLOW',model_schema_adapter=total_schema,eager_schema=False),
-            Capability('card_details','Show own masked card details, linked account and expiry in scoped UI. Omit card_alias to choose. No secrets.',CardArguments,cards,permissions=PERMISSION,source=SOURCE,result_schema=CardSelectionResult,node_type='WORKFLOW',model_schema_adapter=card_schema,eager_schema=False)]
+            Capability('card_details','Show masked card metadata, linked account and expiry; not balances. Omit card_alias to choose. No secrets.',CardArguments,cards,permissions=PERMISSION,source=SOURCE,result_schema=CardSelectionResult,node_type='WORKFLOW',model_schema_adapter=card_schema,eager_schema=False)]
 
 
 def render(call,obs,context,run):
