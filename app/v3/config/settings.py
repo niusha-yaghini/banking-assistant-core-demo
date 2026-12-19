@@ -30,6 +30,7 @@ class V3Settings(BaseModel):
     mock_banking_enabled: bool = False
     financial_workflows_enabled: bool = False
     workflow_first_enabled: bool = False
+    interaction_fast_path_enabled: bool = False
     narration_enabled: bool = True
     narration_mode: Literal["disabled", "adaptive", "always"] = "adaptive"
     narration_max_tokens: int = Field(default=256, ge=32, le=1024)
@@ -75,7 +76,7 @@ class V3Settings(BaseModel):
     def empty_optional_dsn(cls, value):
         return None if value == "" else value
 
-    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "financial_workflows_enabled", "workflow_first_enabled", "capture", "llm_thinking", "llm_streaming", mode="before")
+    @field_validator("allow_lan", "storage_enabled", "agent_enabled", "mock_banking_enabled", "financial_workflows_enabled", "workflow_first_enabled", "interaction_fast_path_enabled", "capture", "llm_thinking", "llm_streaming", mode="before")
     @classmethod
     def parse_lan_flag(cls, value):
         if isinstance(value, bool):

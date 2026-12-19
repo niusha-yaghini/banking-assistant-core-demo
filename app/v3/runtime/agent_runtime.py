@@ -65,13 +65,13 @@ class AgentRuntime:
         finally:
             await self.ownership.aclose()
 
-    async def submit(self, context, client_id, content, version):
+    async def submit(self, context, client_id, content, version, *, selection_token=None):
         if not safe_text(content):
             raise ValueError("Invalid synthetic message")
         async with self.admission:
             if not self.ready or len(self.tasks) >= 32:
                 raise StorageUnavailable('AGENT_UNAVAILABLE_OR_QUEUE_FULL')
-            run = await self.repo.accept_message(context, client_id, content, version)
+            run = await self.repo.accept_message(context, client_id, content, version, **({"selection_token": selection_token} if selection_token and self.settings.interaction_fast_path_enabled else {}))
             if run.status == RunStatus.QUEUED and run.run_id not in self.tasks:
                 task = asyncio.create_task(self._run(context, run))
                 self.tasks[run.run_id] = task
@@ -154,7 +154,21 @@ class AgentRuntime:
             run = await self._transition(context, run, RunStatus.RUNNING)
             stage = 'AGENT_EXECUTION'
             memory = MemorySession(context,run,await self.repo.state(context))
+            fast_path = False
             async def process():
+                nonlocal fast_path
+                if self.settings.interaction_fast_path_enabled and run.selection_token and self.financial is not None:
+                    started=time.monotonic()
+                    status, choice=await self.financial.resolve_text_choice(context,run)
+                    if status != "NO_MATCH":
+                        from ..responses.binding import RenderedResponse
+                        from ..contracts import TextBlock
+                        fast_path=True
+                        await self._record(context,run,"GRAPH_STARTED",{"node_id":"request","node_type":"USER_INTERACTION","name":"user_request","status":"SUCCESS","parents":[]})
+                        await self._record(context,run,"DETERMINISTIC_SELECTION",{"node_id":"fast-path","node_type":"WORKFLOW","name":"deterministic_selection","status":"SUCCESS","parents":["request"],"resolution":status,"rule":choice.rule if choice else "none","llm_bypassed":True,"duration_ms":int((time.monotonic()-started)*1000)})
+                        text={"STALE":"گزینه‌ها تغییر کرده‌اند. لطفاً گزینه موردنظر را دوباره بررسی و انتخاب کنید.","AMBIGUOUS":"انتخاب مبهم است؛ لطفاً گزینه دقیق را مشخص کنید.","INVALID_SELECTION":"این گزینه قابل انتخاب نیست؛ لطفاً گزینه دیگری انتخاب کنید."}.get(status,"انتخاب شما ثبت شد؛ عملیات هنوز انجام نشده است.")
+                        await self._record(context,run,"RESPONSE_VALIDATED",{"node_id":"response","node_type":"RESPONSE","name":"response","status":"PENDING","parents":["fast-path"]})
+                        return RenderedResponse(text,blocks=(TextBlock(type="text",content=text),),financial_plan=choice,terminal_workflow="deterministic_selection")
                 history = await self.repo.messages(context, 100)
                 # The agent has no execution/confirmation permission, even when
                 # a trusted HTTP principal can confirm a synthetic operation.
@@ -172,7 +186,7 @@ class AgentRuntime:
             narration=None
             try:
                 from ..responses.narration import enabled, generate, financial_facts, fingerprint, informational_facts, Narration, attach
-                if enabled(self.settings) and hasattr(self.provider,'narrate'):
+                if not fast_path and enabled(self.settings) and hasattr(self.provider,'narrate'):
                     facts=None; signature=None
                     try:
                         if rendered.financial_plan is not None and self.financial is not None:

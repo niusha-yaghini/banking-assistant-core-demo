@@ -111,6 +111,9 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
             result['next_step']=ranked; result['edit_controls']=[]
         else: result['sequence_remaining']=len(row['sequence_tail'])
     if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
+    if result.get('next_step') and row['expires_at']>now():
+        from .fast_path import choice_token
+        result['selection_token']=choice_token(row,result['next_step'])
     if live and include_challenge:
         result.update(digest=row['digest'],challenge=row['challenge'])
         if bank.get('remote'):
@@ -373,6 +376,27 @@ class FinancialWorkflowService:
             return {'operation_id':row['operation_id'],'revision':row['revision'],
                     'summary':transfer_context(row,bank,context.customer_id)}
 
+    async def resolve_text_choice(self,context,run):
+        self._enabled(context)
+        async with self.repo.connection() as conn:
+            await self.repo._get(conn,context.scope,lock=True)
+            state=await self.repo._state(conn,context.scope)
+            if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
+            rows=await (await conn.execute("""SELECT * FROM niusha_v3.financial_operations
+                WHERE customer_id=%s AND conversation_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')
+                AND expires_at>now() LIMIT 2""",self._args(context))).fetchall()
+            if len(rows)!=1 or rows[0]['status']!='WAITING_INPUT': return 'STALE',None
+            bank=await self.bank.load(conn,context)
+            return self._match_text_choice(rows[0],bank,state,run)
+
+    @staticmethod
+    def _match_text_choice(row,bank,state,run):
+        from .fast_path import match
+        if row['status']!='WAITING_INPUT' or row['expires_at']<=now() or row['generation']!=bank['generation']:
+            return 'STALE',None
+        view=public(row,bank,state.model_copy(update={'active_run_ref':None}),include_challenge=False)
+        return match(row,view.get('next_step'),run.selection_token,run.original_request)
+
     async def prepare_for_run(self,conn,context,state,run,plan,*,preview=False,argument_diagnostics=None):
         """Only called within the existing agent terminal transaction, no execution."""
         self._enabled(context)
@@ -471,6 +495,13 @@ class FinancialWorkflowService:
                                      'transfer_method':req.transfer_method or 'UNSELECTED'})
         if isinstance(plan,InstallmentRequest):
             plan=resolve_installment(plan,bank,context.customer_id,memory=state.memory)
+        from .fast_path import TextChoice
+        if isinstance(plan,TextChoice):
+            if not self.repo.settings.interaction_fast_path_enabled: raise VersionConflict('FAST_PATH_DISABLED')
+            row=await self._operation(conn,context,plan.operation_id)
+            status,verified=self._match_text_choice(row,bank,state,run)
+            if status!='RESOLVED' or verified!=plan: raise VersionConflict('STALE_TEXT_SELECTION')
+            plan=DraftRevision(kind='financial_revision',operation_id=plan.operation_id,revision=plan.revision,changes=plan.changes)
         if isinstance(plan,DraftRevision):
             from psycopg.types.json import Jsonb
             if 'destination_input' in plan.changes or 'destination_reference' in plan.changes: raise ValueError('Destination input requires UI')

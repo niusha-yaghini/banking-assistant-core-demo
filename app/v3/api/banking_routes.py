@@ -41,7 +41,8 @@ async def inspect_snapshot(bank, context):
                       'alias': destination['alias'], 'kind': destination['kind'],
                       'masked_reference': masked})
     return {'source': snapshot['customer']['source'], 'synthetic': True, 'entities': {k:v for k,v in snapshot.items() if k not in metadata.get('unavailable',[])}, 'unavailable_entities':sorted(set(metadata.get('unavailable',[]))), 'loan_summaries':metadata.get('loan_summaries',[]),
-            'saved_destinations': {'as_of': day.isoformat(), 'count': len(items), 'items': items}}
+            'saved_destinations': {'as_of': day.isoformat(), 'count': len(items), 'items': items,
+                                   **({'availability': 'UNAVAILABLE'} if metadata.get('remote') else {})}}
 
 def install_banking_routes(router: APIRouter, runtime, service, principal, safe):
     async def bound(request,response,conversation_id):

@@ -428,6 +428,10 @@ function renderMessages(items,prepend=false,submitted=null){
       const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.textContent='Inspect run';
       inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
     }
+    if(item.role==='user'&&Number.isFinite(item.response_duration_ms)&&item.response_duration_ms>=0){
+      const duration=document.createElement('span');duration.className='message-wait-timer';
+      const seconds=Math.floor(item.response_duration_ms/1000);duration.textContent='زمان پاسخ: '+Math.floor(seconds/60).toLocaleString('fa-IR')+':'+String(seconds%60).padStart(2,'0').replace(/[0-9]/g,d=>'۰۱۲۳۴۵۶۷۸۹'[Number(d)]);group.append(duration);
+    }
     if(!prepend&&runPending&&item.role==='user'&&item.run_id===activeRunRef)showWait(group,submitted?.runId===item.run_id?submitted.started:Date.parse(item.created_at));
     return group;
   });
@@ -439,9 +443,9 @@ function renderSavedDestinations(directory){
   if(!directory||!Array.isArray(directory.items))return null;
   const section=document.createElement('details');section.className='mock-destinations';
   const summary=document.createElement('summary');summary.textContent='Saved Destinations · '+directory.items.length;section.append(summary);
-  const note=document.createElement('p');note.className='mock-coverage';note.textContent='Synthetic saved recipients · Masked references only';section.append(note);
+  const note=document.createElement('p');note.className='mock-coverage';note.textContent=directory.availability==='UNAVAILABLE'?'Transfer recipient directory is not exposed by the bank simulator API.':'Synthetic saved recipients · Masked references only';section.append(note);
   const labels={SYNTHETIC_CARD:'Card',SYNTHETIC_ACCOUNT:'Account',SYNTHETIC_IBAN:'IBAN'};
-  if(!directory.items.length){const empty=document.createElement('p');empty.textContent='No saved destinations.';section.append(empty);}
+  if(!directory.items.length&&directory.availability!=='UNAVAILABLE'){const empty=document.createElement('p');empty.textContent='No saved destinations.';section.append(empty);}
   for(const item of directory.items){
     const row=document.createElement('div');row.className='mock-row mock-destination';
     const heading=document.createElement('div');heading.className='mock-destination-heading';
@@ -630,14 +634,14 @@ function clientId(){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes)
 async function submitMessage(){
   if(send.disabled||!active)return;
   const chat=active,content=composer.value;
-  if(!pendingDraft||pendingDraft.chatId!==chat.conversation_id||pendingDraft.content!==content){pendingDraft={chatId:chat.conversation_id,content,id:clientId()};}
+  if(!pendingDraft||pendingDraft.chatId!==chat.conversation_id||pendingDraft.content!==content){pendingDraft={chatId:chat.conversation_id,content,id:clientId(),selectionToken:financialDetail.querySelector("[data-selection-token]")?.dataset.selectionToken};}
   const draft=pendingDraft;
   const provisional=document.createElement('div'),bubble=document.createElement('article');
   bubble.className='history-message user';bubble.textContent=content;provisional.append(bubble);messageList.append(provisional);
   const started=Date.now();showWait(provisional,started);$('v3-history').scrollTop=$('v3-history').scrollHeight;
   busy=true;setControls();
   try{
-    const run=await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'/messages',json('POST',{content,client_message_id:draft.id,expected_version:chat.state_version}));
+    const run=await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'/messages',json('POST',{content,client_message_id:draft.id,expected_version:chat.state_version,...(draft.selectionToken?{selection_token:draft.selectionToken}:{})}));
     composer.value='';pendingDraft=null;
     await openChat(chat.conversation_id,true,{runId:run.run_id,started});
     // If run completed between admission and read, historical inspection still shows its events.
@@ -905,6 +909,7 @@ function renderFinancialDetail(op,demoCode=null){
   const step=op.status==='WAITING_INPUT'&&op.generation_valid?op.next_step:null;
   if(step&&typeof step.prompt==='string'&&Array.isArray(step.options)){
     const question=finText('div','','financial-question');
+    if(op.selection_token)question.dataset.selectionToken=op.selection_token;
     const parts=[];let prompt=step.prompt;
     if(op.funding_summary)fundingSummary(question,op);
     if(op.plan.kind==='TRANSFER'){

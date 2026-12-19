@@ -90,6 +90,7 @@ class Message(ScopedContract):
     run_id: Identifier | None = None
     response_id: Identifier | None = None
     response: "Response | None" = None
+    response_duration_ms: NonNegativeInt | None = None
 
     @model_validator(mode="after")
     def response_scope(self):
@@ -117,6 +118,7 @@ class Run(ScopedContract):
     run_id: Identifier
     message_id: Identifier
     original_request: Text
+    selection_token: Identifier | None = None
     status: RunStatus = RunStatus.QUEUED
     version: NonNegativeInt = 0
     execution_owner: ExecutionOwner = ExecutionOwner.AGENT

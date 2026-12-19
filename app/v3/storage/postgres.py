@@ -202,7 +202,10 @@ class PostgresRepository:
             (SELECT e.payload->'response' FROM niusha_v3.events e
              WHERE e.customer_id=m.customer_id AND e.conversation_id=m.conversation_id AND e.run_id=m.run_id
                AND e.type='RUN_COMPLETED' AND e.payload->'response'->>'response_id'=m.response_id
-             ORDER BY e.sequence DESC LIMIT 1) AS response
+             ORDER BY e.sequence DESC LIMIT 1) AS response,
+            CASE WHEN m.role='user' THEN (SELECT GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (e.timestamp-m.created_at))*1000))::bigint
+             FROM niusha_v3.events e WHERE e.customer_id=m.customer_id AND e.conversation_id=m.conversation_id
+               AND e.run_id=m.run_id AND e.type='RUN_COMPLETED' ORDER BY e.sequence DESC LIMIT 1) END AS response_duration_ms
             FROM niusha_v3.messages m WHERE m.customer_id=%s AND m.conversation_id=%s"""
         if cursor:
             sql += " AND (created_at,message_id)<(%s,%s)"
@@ -272,7 +275,7 @@ class PostgresRepository:
             await self._get(conn,context.scope)
             return await self._get_run(conn,context.scope,run_id)
 
-    async def accept_message(self, context, client_message_id, content, expected_version):
+    async def accept_message(self, context, client_message_id, content, expected_version, *, selection_token=None):
         """Atomically admit an authorized message and reserve its conversation."""
         scope=context.scope
         scoped(context,"conversation.write")
@@ -291,7 +294,7 @@ class PostgresRepository:
             if current.version != expected_version or current.active_run_ref:
                 raise VersionConflict("STATE_VERSION_CONFLICT_OR_ACTIVE_RUN")
             stamp=now()
-            run=Run(**scope.model_dump(),run_id=new_id(),message_id=new_id(),original_request=content,created_at=stamp,
+            run=Run(**scope.model_dump(),run_id=new_id(),message_id=new_id(),original_request=content,selection_token=selection_token,created_at=stamp,
                     budget=ExecutionBudget(max_iterations=self.settings.max_iterations,max_tool_calls=self.settings.max_tool_calls))
             await conn.execute("""INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id,client_message_id)
                 VALUES (%s,%s,%s,'user',%s,%s,%s,%s)""",(scope.customer_id,scope.conversation_id,run.message_id,content,stamp,run.run_id,client_message_id))

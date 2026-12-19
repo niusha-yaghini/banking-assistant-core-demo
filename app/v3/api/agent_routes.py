@@ -21,6 +21,7 @@ class MessageBody(Contract):
     client_message_id: Identifier
     content: Annotated[str, Field(strict=True, min_length=1, max_length=16000)]
     expected_version: NonNegativeInt
+    selection_token: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
 
 
 RouteID = Annotated[str, Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$', max_length=128)]
@@ -54,7 +55,7 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
                 raise ValueError()
         except (ValueError, ValidationError, UnicodeError, RecursionError):
             raise HTTPException(422, 'Invalid or sensitive synthetic message', headers=NO_STORE) from None
-        run = await safe(runtime.agent.submit(context, body.client_message_id, body.content, body.expected_version))
+        run = await safe(runtime.agent.submit(context, body.client_message_id, body.content, body.expected_version, **({"selection_token":body.selection_token} if body.selection_token else {})))
         return public_run(run)
 
     @router.post('/conversations/{conversation_id}/interactions/{interaction_id}/events')
