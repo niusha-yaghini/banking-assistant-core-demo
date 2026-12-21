@@ -49,7 +49,9 @@ class BankDouble:
         self.low = False
         self.issued = None
 
-    async def snapshot(self, context, *, private):
+    async def snapshot(self, context, *, private=None):
+        if private is None:
+            private={}
         data = make_snapshot(context, now().date())
         for entity in data.values():
             entity['source'] = 'omidbank-simulator-v1'
@@ -258,6 +260,7 @@ def test_unbound_condition_is_preserved_and_false_stops_before_dispatch(settings
         assert plan.balance_condition.amount_rial==100_000_000 and not plan.source_account_id
         draft=await service.prepare(ctx,Prepare(expected_version=0,client_event_id='prepare',plan=plan))
         assert not draft['confirmable']
+        assert draft['next_step']['slot']=='source_account_id'
         bank.low=True
         src=opts['accounts'][0]['account_id']
         result=await service.change(ctx,draft['operation_id'],Revision(expected_version=draft['expected_version'],

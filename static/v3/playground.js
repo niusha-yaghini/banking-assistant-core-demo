@@ -1391,6 +1391,12 @@ function renderFinancialDetail(op,demoCode=null){
     const parts=[];let prompt=step.prompt;
     if(op.funding_summary)fundingSummary(question,op);
     if(op.plan.kind==='TRANSFER'){
+      const condition=op.quote?.balance_condition||op.plan.balance_condition;
+      if(condition){
+        const comparison={GT:'بیشتر از',GTE:'حداقل',EQ:'برابر با',NE:'نابرابر با',LT:'کمتر از',LTE:'حداکثر'}[condition.op];
+        parts.push('شرط انتقال، موجودی مبدأ '+comparison+' '+condition.amount_rial.toLocaleString('fa-IR')+' ریال.');
+        if(typeof condition.matched==='boolean')parts.push(condition.matched?'شرط در بررسی فعلی برقرار است.':'شرط برقرار نیست.');
+      }
       const a=op.draft_labels?.source_alias,b=op.draft_labels?.target_alias;
       const route=[a?'از '+a:'',b?'به '+b:''].filter(Boolean).join(' ');
       if(op.sequence_remaining)parts.push('ابتدا انتقال وجه'+(route?' '+route:'')+' را تکمیل می‌کنیم.');

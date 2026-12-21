@@ -18,6 +18,14 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     if plan.kind=='PAY_INSTALLMENT' and error in ('INSTALLMENT_ALREADY_PAID','INSTALLMENT_EXCEEDS_DEBT','INVALID_AMOUNT_OR_UNIT'):
         missing.add('installment_id')
     if plan.kind=='TRANSFER' and error=='INVALID_AMOUNT_OR_UNIT': missing.add('amount')
+    # Bind the condition to the chosen source before collecting destination
+    # details. A false condition terminates on this revision without a send.
+    if plan.balance_condition and not plan.source_account_id:
+        accounts=directory(snapshot,metadata,customer_id)['accounts']
+        return {'slot':'source_account_id','prompt':'شرط موجودی را برای کدام حساب مبدأ بررسی کنم؟',
+                'options':[{'label':a['alias'],'changes':{'source_account_id':a['account_id']}}
+                           for a in accounts if a['status']=='ACTIVE' and a['account_id']!=plan.destination_account_id],
+                'can_stop':True}
     if metadata.get('remote') and plan.transfer_method=='INTERBANK' and not plan.rail:
         return {'slot':'rail','prompt':'روش بین بانکی را انتخاب کنید.','options':[
             {'label':label,'changes':{'rail':rail}} for rail,label in [('PAYA','پایا'),('SATNA','ساتنا'),('POL','پل')]]}

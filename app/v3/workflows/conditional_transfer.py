@@ -25,7 +25,7 @@ def grounded_terms(request, text):
     """Pure validation available both before dispatch and under the bank lock."""
     from .service import alias_key
     text=alias_key(text)
-    def exact_span(phrase, *, currency=False):
+    def exact_span(phrase):
         phrase=alias_key(phrase)
         if not phrase:
             return []
@@ -33,17 +33,33 @@ def grounded_terms(request, text):
         start=text.find(phrase)
         while start>=0:
             end=start+len(phrase)
-            # An attached copula may follow a currency unit.
-            boundary=end+int(currency and text.startswith('ه',end))
             if ((not start or not (text[start-1].isalnum() or text[start-1]=='_'))
-                    and (boundary==len(text) or not (text[boundary].isalnum() or text[boundary]=='_'))):
+                    and (end==len(text) or not (text[end].isalnum() or text[end]=='_'))):
                 spans.append((start,end))
             start=text.find(phrase,start+1)
         return spans
     def literal(phrase):
-        spans=exact_span(phrase,currency=True)
-        match=_MONEY.fullmatch(alias_key(phrase).removesuffix('ه'))
-        if len(spans)!=1 or match is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+        # Match only the model-selected literal. A different spelling of
+        # the same currency is acceptable, a conversion or changed scale isn't.
+        phrase=alias_key(phrase).removesuffix('ه')
+        match=_MONEY.fullmatch(phrase)
+        if not match or not match['unit']:
+            raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+        spans=[]
+        prefix=phrase[:match.start('unit')]
+        start=text.find(prefix)
+        while start>=0:
+            end=start+len(prefix)
+            while end<len(text) and text[end].isalpha():
+                end+=1
+            candidate=text[start:end].removesuffix('ه')
+            actual=_MONEY.fullmatch(candidate)
+            if (actual and _literal(actual)==_literal(match)
+                    and (not start or not (text[start-1].isalnum() or text[start-1]=='_'))
+                    and (end==len(text) or not (text[end].isalnum() or text[end]=='_'))):
+                spans.append((start,end,candidate))
+            start=text.find(prefix,start+1)
+        if len(spans)!=1: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
         coefficient,scale,expanded,unit=_literal(match)
         if unit is None or expanded<=0 or expanded>10**12: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
         return spans[0],coefficient,scale,unit,amount_in_rial(coefficient,unit,scale)
@@ -57,7 +73,7 @@ def grounded_terms(request, text):
         or request.target_alias and not any(m[0]>=threshold[1] for v in alias_variants(request.target_alias) for m in exact_span(v))):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     req=TransferRequest(kind='financial_transfer_request',source_alias=request.source_alias,target_alias=request.target_alias,
-        amount=coefficient,scale=scale,unit=unit,amount_phrase=request.amount_phrase,transfer_method=request.transfer_method)
+        amount=coefficient,scale=scale,unit=unit,amount_phrase=amount[2],transfer_method=request.transfer_method)
     req=ground_transfer(req,text)
     if req.amount is None or req.unit is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     return req,threshold_rial

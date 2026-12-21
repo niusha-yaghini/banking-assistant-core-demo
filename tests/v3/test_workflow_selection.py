@@ -113,3 +113,17 @@ def test_plan_repair_identifies_invalid_step_without_replaying_its_arguments():
     rejected=next(v for k,v in events if k=='TOOL_REJECTED')
     assert rejected['tool_diagnostics']['issues'][0]['path'][:2]==['steps',1]
     assert len([k for k,_ in events if k=='TOOL_STARTED'])==3
+
+
+def test_equivalent_currency_spelling_preserves_both_conditional_amounts():
+    from app.v3.workflows.conditional_transfer import ConditionalTransferRequest,grounded_terms
+    terms=ConditionalTransferRequest(threshold_phrase='ده میلیون تومان',amount_phrase='دو میلیون تومان',
+                                     comparison_phrase='بیشتر از',op='GT')
+    text='اگر موجودی بیشتر از ده میلیون تومنه، دو میلیون تومن منتقل کن'
+    transfer,threshold=grounded_terms(terms,text)
+    assert threshold==100_000_000
+    assert (transfer.amount,transfer.scale,transfer.unit)==(2,'MILLION','TOMAN')
+    for replacement in ('دو میلیون ریال','سه میلیون تومان','دو هزار تومان',
+                        'دو میلیون تومان یا دو میلیون تومن','بیست‌ودو میلیون تومن'):
+        with pytest.raises(ProviderError):
+            grounded_terms(terms,text.replace('دو میلیون تومن',replacement))

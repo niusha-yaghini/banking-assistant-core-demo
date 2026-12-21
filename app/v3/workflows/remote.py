@@ -45,11 +45,13 @@ class OmidBankWorkflow(FinancialWorkflowService):
             return {'missing': []}, 'FAILED', 'UNSUPPORTED_DESTINATION_REGISTRATION'
         if plan.kind == 'PAY_INSTALLMENT' and bank['workflow_data']['unavailable']:
             raise StorageUnavailable('OMIDBANK_INCOMPLETE_SCHEDULE')
-        if plan.transfer_method == 'INTERBANK' and not plan.rail:
+        if plan.transfer_method == 'INTERBANK' and not plan.rail and not plan.balance_condition:
             return {'missing': ['rail']}, 'WAITING_INPUT', None
         if plan.kind == 'TRANSFER' and not plan.transfer_method:
             raise Rejected('TRANSFER_METHOD_REQUIRED')
         q, status, error = self._quote(plan, bank, context, sequence_tail)
+        if plan.transfer_method == 'INTERBANK' and not plan.rail and status!='FAILED':
+            return {**q,'missing':['rail']}, 'WAITING_INPUT', error
         if status != 'AWAITING_CONFIRMATION':
             return q, status, 'CONDITION_NOT_MET' if status == 'FAILED' and not error else error
         try:
