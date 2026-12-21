@@ -42,6 +42,13 @@ running, start from the repository root in PowerShell.
 docker compose up -d --build
 ```
 
+Each `--build` refreshes the final app image so even a cached rebuild starts
+a new worker and ends all OmidBank browser sessions. The build-only `source`
+service has zero replicas and keeps dependency layers cacheable. The last
+image layer contains a unique build marker. Signing keys are generated in
+memory at startup. Running `docker compose up -d` without a rebuild can reuse
+the current container and its sessions. Avoid rebuilding during active runs.
+
 Open [V3 Chat](http://127.0.0.1:8000/) or [health](http://127.0.0.1:8000/api/v3/health).
 Use `docker compose ps` to check readiness and `docker compose down` to stop.
 Rebuild after editing the UI. The container runs one worker with financial

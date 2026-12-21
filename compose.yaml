@@ -1,7 +1,20 @@
 name: niusha-desktop
 services:
-  app:
+  # Build the dependency layers once. This service never runs a container.
+  source:
     build: .
+    scale: 0
+    network_mode: none
+  app:
+    # Give each explicit rebuild a fresh image, even when all source layers are cached.
+    build:
+      context: .
+      additional_contexts:
+        niusha_source: service:source
+      dockerfile_inline: |
+        FROM niusha_source
+        RUN python -c "from pathlib import Path; from uuid import uuid4; Path('/tmp/niusha-build').write_text(uuid4().hex)"
+      no_cache: true
     ports:
       - "127.0.0.1:8000:8000"
     networks:
