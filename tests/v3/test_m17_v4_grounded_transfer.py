@@ -151,4 +151,28 @@ def test_browser_question_is_plain_and_only_preview_has_actions():
             assert page.locator('.financial-receipt').count()==1
             assert page.locator('.financial-question').count()==0
             for label in ('تأیید','ویرایش','لغو'): assert page.get_by_role('button',name=label,exact=True).is_visible()
+            page.add_style_tag(content=(root/'static/v3/omid/tokens.css').read_text('utf-8'))
+            confirm=page.get_by_role('button',name='تأیید',exact=True)
+            confirm.hover()
+            confirm.evaluate('b=>Promise.all(b.getAnimations().map(a=>a.finished))')
+            assert confirm.evaluate('b=>getComputedStyle(b).backgroundColor')=='rgb(23, 78, 143)'
+            assert '۲٬۰۰۰٬۰۰۰ تومان' in page.locator('.financial-receipt').inner_text()
+            assert '۲۰٬۰۰۰٬۰۰۰ ریال' in page.locator('.financial-total').inner_text()
+            page.set_viewport_size({'width':360,'height':740})
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            page.evaluate('o=>renderFinancialDetail(o)',op(Plan(kind='TRANSFER',transfer_method='UNSELECTED')))
+            amount=page.locator('.financial-amount')
+            amount.locator('input').fill('۲٬۰۰۰٬۰۰۰')
+            amount.get_by_role('button').click()
+            assert len(page.evaluate('events'))==1
+            amount.locator('select').select_option('TOMAN')
+            assert '۲۰٬۰۰۰٬۰۰۰ ریال' in amount.locator('output').inner_text()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            for invalid in ('۲٬۴','1e6','۱.۵','۰'):
+                amount.locator('input').fill(invalid)
+                amount.get_by_role('button').click()
+            assert len(page.evaluate('events'))==1
+            amount.locator('input').fill('٢٬٠٠٠٬٠٠٠')
+            amount.get_by_role('button').click()
+            assert page.evaluate('events')[-1]==['revise',{'changes':{'amount':2000000,'unit':'TOMAN','scale':None}}]
         finally: browser.close()

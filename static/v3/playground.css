@@ -352,18 +352,47 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .financial-question-context{color:var(--muted);font-size:.92em;}
 .financial-question-text{font-weight:500;}
 .financial-question .financial-step-options{gap:8px;margin:.6rem 0 0;align-items:stretch;}
-.financial-question .financial-option{border:1px solid #c9dedb;border-radius:10px;background:var(--surface);color:var(--primary);padding:10px 16px;min-height:42px;font-size:14px;transition:background .15s,border-color .15s;}
+.financial-question .financial-option{border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--primary);padding:10px 16px;min-height:42px;font-size:14px;transition:background .15s,border-color .15s;}
 .financial-question .financial-option:not(:disabled):hover{background:var(--primary-soft);border-color:var(--primary);}
-.inline-financial .financial-receipt{max-width:560px;border:1px solid var(--line);border-radius:14px;background:var(--surface);padding:18px;margin:2px 0;white-space:normal;}
-.financial-receipt-title{display:block;font-size:16px;padding-bottom:12px;border-bottom:1px solid var(--line);}
-.financial-receipt .response-key-values{gap:12px;padding:8px 0;}
-.financial-receipt-actions{border-top:1px solid var(--line);padding-top:12px;gap:8px;}
-.financial-receipt-actions button{flex:1;min-width:76px;}
-.financial-confirm:not(:disabled){background:var(--primary);color:var(--on-primary);border-color:var(--primary);}
+.inline-financial .financial-receipt{
+  width:min(100%,520px);border:1px solid var(--line);border-radius:20px;
+  background:var(--surface);padding:0 18px 16px;margin:2px 0;white-space:normal;box-shadow:var(--shadow);
+}
+.financial-receipt-title,.financial-total{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:space-between;align-items:center}
+.financial-receipt .financial-receipt-title{
+  margin:0 -18px 12px;border-radius:19px 19px 0 0;background:var(--surface-2);
+  padding:14px 18px;font-size:16px;
+}
+.financial-badge{border-radius:999px;font-size:12px;font-weight:600;background:var(--primary-soft);color:var(--primary);padding:4px 11px}
+.financial-receipt[data-status="SUCCEEDED"] .financial-badge{background:var(--success-soft);color:var(--success)}
+.financial-receipt:is([data-status="UNKNOWN"],[data-status="DISPATCHING"]) .financial-badge{background:var(--warning-soft);color:var(--warning)}
+.financial-receipt[data-status="FAILED"] .financial-badge,.financial-receipt-actions .financial-cancel{background:var(--danger-soft);color:var(--danger);border-color:transparent}
+.financial-receipt .response-key-values{grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:10px 16px;padding:6px 0;font-size:14px}
+.financial-receipt .response-key-values dt{color:var(--muted)}
+.financial-receipt .response-key-values dd{text-align:end;unicode-bidi:isolate;font-weight:600}
+.financial-total{border-top:1px dashed var(--line);margin-top:12px;padding-top:13px;font-weight:600}
+.financial-total strong{font-size:21px;color:var(--primary)}
+.financial-receipt-actions{display:flex;flex-wrap:wrap;align-items:end;border-top:1px solid var(--line);padding-top:12px;gap:8px}
+.financial-receipt-actions button{flex:1 1 auto;min-width:76px;min-height:44px}
+.financial-receipt-actions label{flex:1 1 130px;min-width:0}
+.financial-receipt-actions .financial-confirm{flex-basis:100%}
+.inline-financial button.financial-confirm:enabled{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}
+.inline-financial button.financial-confirm:enabled:hover{filter:brightness(1.1)}
+.financial-amount{flex:1 1 100%;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:end}
+.financial-step-options .financial-amount label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.financial-step-options .financial-amount :is(input,select){width:100%;max-width:none;color:var(--ink);background:var(--surface);font-size:16px}
+.financial-amount :is(input,select,button){min-height:46px;text-align:center;border-radius:12px}
+.financial-amount-preview{grid-column:1/-1;font-size:14px;color:var(--primary);font-weight:600}
+.financial-amount-preview:empty{display:none}
+@media(max-width:520px){
+  .financial-amount{grid-template-columns:minmax(0,1fr) auto;flex-basis:auto}
+  .financial-amount button{grid-column:1/-1;text-align:center}
+  .financial-amount-preview{grid-row:2}
+}
 @media (max-width:600px){.financial-question .financial-step-options{flex-direction:column;align-items:stretch}.financial-question .financial-option{text-align:start;}}
 
 /* M17-v5: the blocked step has a plain conversational exit, not a receipt. */
-.financial-question .financial-recovery-stop{background:transparent;color:var(--muted);border-color:#dbe3e3;}
+.financial-question .financial-recovery-stop{background:transparent;color:var(--muted);border-color:var(--line);}
 
 /* M17-v6: an interrupted draft remains separate from the read-only answer. */
 .financial-resume{margin-top:1rem;padding-top:.8rem;border-top:1px solid #dbe3e3;color:var(--muted);font-size:.92em;white-space:normal}
@@ -372,10 +401,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .financial-resume-action{padding:.45rem .75rem;border:1px solid #c9dedb;border-radius:8px;color:var(--primary);background:transparent}
 
 /* Targeted edits are secondary to the current conversational question. */
-.financial-edit-controls{border-top:1px solid #dbe5e4;margin-top:1rem;padding-top:.7rem;}
+.financial-edit-controls{border-top:1px solid var(--line);margin-top:1rem;padding-top:.7rem;}
 .financial-edit-label{color:var(--muted);font-size:.82rem;margin:0 0 .45rem!important;font-weight:400;}
 .financial-edit-actions{display:flex;flex-wrap:wrap;gap:.45rem;}
-.financial-edit-action,.financial-edit-back{background:transparent!important;color:var(--primary);border:1px solid #d4e4e2!important;border-radius:20px!important;padding:5px 12px!important;font-size:.82rem!important;min-height:32px;}
+.financial-edit-action,.financial-edit-back{background:transparent!important;color:var(--primary);border:1px solid var(--line)!important;border-radius:20px!important;padding:5px 12px!important;font-size:.82rem!important;min-height:32px;}
 .financial-edit-action:not(:disabled):hover,.financial-edit-back:not(:disabled):hover{background:var(--primary-soft)!important;border-color:var(--primary)!important;}
 .financial-edit-question .financial-edit-back{align-self:center;}
 

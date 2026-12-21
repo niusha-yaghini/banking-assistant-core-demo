@@ -1182,10 +1182,56 @@ function conditionText(c){
     c.account_label+' · '+c.observed_rial.toLocaleString('fa-IR')+' '+c.op+' '+c.amount_rial.toLocaleString('fa-IR')+' ریال';
   return summary+' — '+(c.matched?'برقرار است':'برقرار نیست');
 }
+function financialAmountField(parent,op,initial){
+  const form=finText('form','','financial-amount');
+  const label=finText('label','مبلغ انتقال'),input=document.createElement('input');
+  input.type='text';input.inputMode='numeric';input.dir='ltr';input.required=true;input.autocomplete='off';
+  input.maxLength=18;input.placeholder='۰';
+  if(Number.isSafeInteger(initial))input.value=initial.toLocaleString('fa-IR');
+  label.append(input);
+  const unitLabel=finText('label','واحد مبلغ'),unit=document.createElement('select');
+  unit.required=true;
+  unit.add(new Option('انتخاب واحد',''));
+  unit.add(new Option('ریال','IRR'));unit.add(new Option('تومان','TOMAN'));
+  unit.value=op.plan.unit||'';unitLabel.append(unit);
+  const hint=finText('output','','financial-amount-preview');
+  hint.setAttribute('aria-live','polite');
+  const submit=finText('button','ثبت مبلغ','financial-confirm');
+  submit.type='submit';
+  function validate(){
+    const digits=Array.from(input.value.trim(),c=>{
+      const index='۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c);
+      return index<0?c:String(index%10);
+    }).join('');
+    const groups=digits.replaceAll('٬',',').split(',');
+    const valid=groups.every((g,i)=>g.length>0&&Array.from(g).every(c=>'0123456789'.includes(c))&&
+      (groups.length===1||(i===0?g.length<=3:g.length===3)));
+    const amount=valid?Number(groups.join('')):0;
+    const error=!Number.isSafeInteger(amount)||amount<1||amount>1000000000000;
+    input.setCustomValidity(error?'مبلغ را به صورت عدد صحیح مثبت تا یک تریلیون وارد کنید.':'');
+    const rial=amount*(unit.value==='TOMAN'?10:1);
+    hint.textContent=error||!unit.value?'':rial.toLocaleString('fa-IR')+' ریال'+
+      (rial%10===0?' معادل '+(rial/10).toLocaleString('fa-IR')+' تومان':'');
+    return amount;
+  }
+  input.addEventListener('input',validate);unit.addEventListener('change',validate);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    const amount=validate();
+    if(submit.disabled||!form.reportValidity())return;
+    void submitFinancial(op,'revise',{changes:{amount,scale:null,unit:unit.value}});
+  });
+  form.append(label,unitLabel,submit,hint);parent.append(form);
+  if(input.value)validate();
+}
 function financialSummary(op){
   if(!validFin(op))throw new Error('Invalid operation');
   const box=document.createElement('section');box.className='response-financial financial-receipt';
-  box.append(finText('strong',(op.status==='AWAITING_CONFIRMATION'?'فیش ':op.status==='SUCCEEDED'?'رسید ':'')+finNames[op.plan.kind]+' — '+finStatuses[op.status],'financial-receipt-title'));
+  const header=finText('div','','financial-receipt-title');
+  const title=(op.status==='AWAITING_CONFIRMATION'?'فیش ':op.status==='SUCCEEDED'?'رسید ':'')+finNames[op.plan.kind];
+  const status=op.status==='AWAITING_CONFIRMATION'&&op.otp_status==='ISSUED'?'در انتظار رمز یک‌بارمصرف':finStatuses[op.status];
+  header.append(finText('strong',title),finText('span',status,'financial-badge'));
+  box.dataset.status=op.status;box.append(header);
   const q=op.receipt?.quote||op.quote;
   if(q?.funds_condition)box.append(finText('p','موجودی قابل برداشت '+q.funds_condition.observed_rial.toLocaleString('fa-IR')+' ریال، مبلغ لازم '+q.funds_condition.required_rial.toLocaleString('fa-IR')+' ریال — '+(q.funds_condition.matched?'کافی است':'کافی نیست')));
   if(q?.member_condition)box.append(finText('p',conditionText(q.member_condition)));
@@ -1202,7 +1248,11 @@ function financialSummary(op){
     const pair=(key,v)=>{if(v!==null&&v!==undefined)dl.append(finText('dt',key),finText('dd',v));};
     const amount=v=>{if(!Number.isSafeInteger(v)||v<0)throw new Error('Invalid financial amount');return v.toLocaleString('fa-IR')+' ریال';};
     pair('مبدأ',q.source_label);pair('کارت مبدأ',q.source_card_label);pair('مقصد',q.target_label);pair('کارت مقصد',q.target_card_label);pair('روش انتقال',({INTERNAL:'انتقال داخلی',CARD_TO_CARD:'کارت به کارت',INTERBANK:'انتقال بین بانکی'})[q.transfer_method]);pair('نوع مقصد',({OWN_ACCOUNT:'حساب خودم',SYNTHETIC_ACCOUNT:'حساب مصنوعی',SYNTHETIC_CARD:'کارت مصنوعی',SYNTHETIC_IBAN:'شبای نمونه',INSTALLMENT:'قسط'})[q.target_type]);pair('سررسید',jalaliDate(q.installment_due_date));
-    if(op.plan.kind!=='REGISTER_DESTINATION'){pair('مبلغ',amount(q.amount_rial));pair('کارمزد',amount(q.fee_rial));pair('مجموع برداشت',amount(q.total_debit_rial));}
+    if(op.plan.kind!=='REGISTER_DESTINATION'){
+      pair('مبلغ',amount(q.amount_rial));
+      if(q.amount_rial%10===0)pair('معادل تومان',(q.amount_rial/10).toLocaleString('fa-IR')+' تومان');
+      pair('کارمزد',amount(q.fee_rial));
+    }
     if(omidBank){
       pair('روش بانکی',q.rail);pair('گیرنده استعلام‌شده',q.beneficiary);pair('شناسه مقصد',q.destination_mask);
       pair('کد علت آزمایشی',q.reason_code);pair('شرح',q.description||null);pair('شماره قسط',q.installment_position);
@@ -1210,6 +1260,11 @@ function financialSummary(op){
     }
     if(op.receipt)pair('تاریخ نتیجه ثبت‌شده',jalaliDate(op.receipt.executed_date));
     box.append(dl);
+    if(op.plan.kind!=='REGISTER_DESTINATION'){
+      const total=finText('div','','financial-total');
+      total.append(finText('span','مجموع برداشت'),finText('strong',amount(q.total_debit_rial)));
+      box.append(total);
+    }
   }
   if(op.funding_summary)fundingSummary(box,op);
   if(op.sequence_remaining&&op.status==='AWAITING_CONFIRMATION'&&!op.funding_summary)box.append(finText('p','پس از انجام این عملیات، مرحله بعدی را شروع می‌کنیم.','financial-question-context'));
@@ -1290,13 +1345,7 @@ function renderFinancialDetail(op,demoCode=null){
       button.classList.add('financial-option');choices.append(button);
     }
     if(control.slot==='amount'&&control.input_kind==='amount'){
-      const label=finText('label',op.plan.unit==='TOMAN'?'مبلغ (تومان)':op.plan.unit==='IRR'?'مبلغ (ریال)':'مبلغ');
-      const input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';
-      if(Number.isSafeInteger(control.input_value))input.value=String(control.input_value);
-      label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{
-        const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}
-        void submitFinancial(op,'revise',{changes:{amount,scale:null}});
-      }));
+      financialAmountField(choices,op,control.input_value);
     }else if(!control.options.some(option=>option.disabled!==true)){
       choices.append(finText('p','در حال حاضر گزینه جایگزین قابل انتخابی وجود ندارد.','financial-question-context'));
     }
@@ -1346,7 +1395,7 @@ function renderFinancialDetail(op,demoCode=null){
       button.classList.add('financial-option');choices.append(button);
     }
     if(step.input_kind==='amount'&&step.slot==='amount'){
-      const label=finText('label','مبلغ'),input=document.createElement('input');input.type='number';input.min='1';input.max='1000000000000';input.step='1';label.append(input);choices.append(label,finButton('ثبت مبلغ',()=>{const amount=Number(input.value);if(!Number.isSafeInteger(amount)||amount<1||amount>1000000000000){input.reportValidity();return;}void submitFinancial(op,'revise',{changes:{amount,scale:null}});}));
+      financialAmountField(choices,op);
     }else if(step.input_kind==='destination'&&['CARD','ACCOUNT','IBAN'].includes(step.reference_kind)){
       const label=finText('label',({CARD:'شماره کارت',ACCOUNT:'شماره حساب',IBAN:'شماره شبا'})[step.reference_kind]);
       const input=document.createElement('input');input.type='text';input.autocomplete='off';input.dir='ltr';input.maxLength=34;
@@ -1435,7 +1484,11 @@ function renderFinancialDetail(op,demoCode=null){
       actions.append(finButton('به‌روزرسانی فیش',()=>void submitFinancial(op,'revise',{changes:{}})));
     }
     if(!omidBank&&!op.funding_summary)actions.append(finButton('ویرایش',()=>void openFinancialForm(op)));
-    actions.append(finButton('لغو',()=>void submitFinancial(op,'cancel',{})));
+    const cancel=finButton('لغو',()=>void submitFinancial(op,'cancel',{}));
+    cancel.classList.add('financial-cancel');actions.append(cancel);
+    if(omidBank&&op.confirmable&&['NOT_REQUIRED','NOT_ISSUED','ISSUED'].includes(op.otp_status)){
+      actions.querySelector('button')?.classList.add('financial-confirm');
+    }
     box.append(actions);appendEditControls(box);
   }setControls();
 }
