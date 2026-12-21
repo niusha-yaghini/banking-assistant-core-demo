@@ -194,6 +194,13 @@ def _compact_schema(schema):
             schema['properties'][key].pop(attr,None)
     for key,description in (('source_alias','FROM account/card.'),('target_alias','TO account/card/person.')):
         if key in schema['properties']: schema['properties'][key]['description']=description
+    if 'threshold_phrase' in schema['properties']:
+        for field,description in (
+            ('threshold_phrase','Exact balance threshold substring including original unit.'),
+            ('amount_phrase','Exact transfer amount substring including original unit.'),
+            ('comparison_phrase','Exact comparison words before the threshold, excluding the amount.'),
+        ):
+            schema['properties'][field]['description']=description
     return schema
 
 
@@ -202,7 +209,7 @@ def capabilities():
         'Rank N unpaid installments by amount or due date, optionally overdue or cumulatively affordable. Omit unknown source. UI asks before each payment.',
         RankedInstallments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_conditional_transfer',
-        'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Omit unnamed accounts. Exact aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',
+        'Transfer only if the source balance meets a condition. Copy named source and destination aliases. Copy phrases verbatim in the user language, no conversions. UI asks for missing accounts. Sole call.',
         ConditionalTransferRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=False),
         Capability('prepare_transfer',

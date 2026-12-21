@@ -21,15 +21,25 @@ class ConditionalTransferRequest(Contract):
 # Literal validation of a model-selected comparison slot, not intent routing.
 _COMPARISONS={'GT':{'بیشتر از','بالاتر از','بزرگتر از','بزرگ تر از'},'GTE':{'حداقل','بیشتر یا مساوی','بیشتر یا مساوی با'},'LT':{'کمتر از','پایین تر از'},'LTE':{'حداکثر','کمتر یا مساوی','کمتر یا مساوی با'},'EQ':{'برابر','برابر با','مساوی','مساوی با'},'NE':{'نابرابر با','مساوی نبود با'}}
 
-def resolve(request,bank,owner,text):
-    import re
-    from .service import alias_key, resolve_transfer, complete_card_slots
+def grounded_terms(request, text):
+    """Pure validation available both before dispatch and under the bank lock."""
+    from .service import alias_key
     text=alias_key(text)
     def exact_span(phrase, *, currency=False):
         phrase=alias_key(phrase)
-        # A colloquial attached copula can follow an explicit currency unit.
-        end=r'(?=ه?(?!\w))' if currency else r'(?!\w)'
-        return list(re.finditer(r'(?<!\w)'+re.escape(phrase)+end,text))
+        if not phrase:
+            return []
+        spans=[]
+        start=text.find(phrase)
+        while start>=0:
+            end=start+len(phrase)
+            # An attached copula may follow a currency unit.
+            boundary=end+int(currency and text.startswith('ه',end))
+            if ((not start or not (text[start-1].isalnum() or text[start-1]=='_'))
+                    and (boundary==len(text) or not (text[boundary].isalnum() or text[boundary]=='_'))):
+                spans.append((start,end))
+            start=text.find(phrase,start+1)
+        return spans
     def literal(phrase):
         spans=exact_span(phrase,currency=True)
         match=_MONEY.fullmatch(alias_key(phrase).removesuffix('ه'))
@@ -40,17 +50,23 @@ def resolve(request,bank,owner,text):
     threshold,_,_,_,threshold_rial=literal(request.threshold_phrase)
     amount,coefficient,scale,unit,_=literal(request.amount_phrase)
     comparator=alias_key(request.comparison_phrase)
-    if comparator not in _COMPARISONS[request.op] or not exact_span(comparator) or threshold.start()>=amount.start():
+    if comparator not in _COMPARISONS[request.op] or not exact_span(comparator) or threshold[0]>=amount[0]:
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
-    if not text[:threshold.start()].rstrip().endswith(comparator): raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
-    rows=directory(bank['data'],bank['workflow_data'],owner)
-    if (request.source_alias and not any(m.end()<=threshold.start() for v in alias_variants(request.source_alias) for m in exact_span(v))
-        or request.target_alias and not any(m.start()>=threshold.end() for v in alias_variants(request.target_alias) for m in exact_span(v))):
+    if not text[:threshold[0]].rstrip().endswith(comparator): raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+    if (request.source_alias and not any(m[1]<=threshold[0] for v in alias_variants(request.source_alias) for m in exact_span(v))
+        or request.target_alias and not any(m[0]>=threshold[1] for v in alias_variants(request.target_alias) for m in exact_span(v))):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     req=TransferRequest(kind='financial_transfer_request',source_alias=request.source_alias,target_alias=request.target_alias,
         amount=coefficient,scale=scale,unit=unit,amount_phrase=request.amount_phrase,transfer_method=request.transfer_method)
     req=ground_transfer(req,text)
     if req.amount is None or req.unit is None: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
+    return req,threshold_rial
+
+
+def resolve(request,bank,owner,text):
+    from .service import resolve_transfer, complete_card_slots
+    req,threshold_rial=grounded_terms(request,text)
+    rows=directory(bank['data'],bank['workflow_data'],owner)
     p=complete_card_slots(resolve_transfer(req,bank,owner,require_method=True),bank,owner)
     source=next((a for a in rows['accounts'] if a['account_id']==p.source_account_id and a['status']=='ACTIVE'),None)
     if source is None and (request.source_alias or not bank['workflow_data'].get('remote')): raise ProviderError('INVALID_FINANCIAL_PROPOSAL')

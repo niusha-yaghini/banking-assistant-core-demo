@@ -33,3 +33,26 @@ def test_ungrounded_answer_is_never_accepted_and_review_is_bounded():
     with pytest.raises(ProviderError,match='UNVERIFIED_NUMERIC_VALUE'):
         asyncio.run(run_case(provider,question='مجموع دارایی من چقدره؟'))
     assert len(provider.requests)==2
+
+
+@pytest.mark.parametrize('drop_condition',[False,True])
+def test_conditional_terms_checked_before_proposal_and_cannot_be_downgraded(drop_condition):
+    from test_m17_v13_goal_orchestration import QUESTION, ARGS
+    def corrected(messages,tools):
+        assert names(tools)=={'prepare_conditional_transfer'}
+        if drop_condition:
+            return call('prepare_transfer',{})
+        return call('prepare_conditional_transfer',ARGS)
+
+    provider=Recovering(call('prepare_conditional_transfer',{**ARGS,'amount_phrase':'400000 IRR'}),corrected)
+    events=[]
+    if drop_condition:
+        with pytest.raises(ProviderError,match='INVALID_TOOL_CALL'):
+            asyncio.run(run_case(provider,question=QUESTION,events=events))
+        assert not any(k=='TOOL_STARTED' for k,_ in events)
+    else:
+        response,_,_=asyncio.run(run_case(provider,question=QUESTION,events=events))
+        assert response.financial_plan.amount_phrase==ARGS['amount_phrase']
+        assert [v['name'] for k,v in events if k=='TOOL_STARTED']==['prepare_conditional_transfer']
+    assert len(provider.requests)==2
+    assert '400000 IRR' not in str(events)

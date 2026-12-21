@@ -135,6 +135,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     tool_repair_used=False; tool_repairs=0; max_repairs=2 if workflow_names else 1; pending_repair=None; pending_feedback=''; schema_recovery=False
     from .repair_constraints import constraints, enforce
     rejected_read_constraints=[]
+    conditional_repair=False
     repair_targets=frozenset()
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
@@ -302,6 +303,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 from ..workflows.service import parse_proposal, NOTICE as FINANCIAL_NOTICE
                 financial=parse_proposal(reply.content,allowed=financial_allowed,context=context,run=run,observations=executor.observations)
                 interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run) if financial is None else None
+                if conditional_repair and financial is not None:
+                    raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
                 if financial is not None:
                     from ..responses.binding import RenderedResponse
                     from ..contracts import TextBlock
@@ -388,6 +391,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 name=capability.name
                 if active_semantic_target and name!=active_semantic_target:
                     raise CallEnvelopeError('SEMANTIC_REPAIR_SCOPE')
+                if conditional_repair and name!='prepare_conditional_transfer':
+                    raise CallEnvelopeError('CONDITION_REQUIRED')
                 enforce(rejected_read_constraints,reply.calls)
                 capability.authorize(context,run.scope)
                 if name in ('propose_task_change','propose_memory_note') and (len(reply.calls)!=1 or memory is None or memory.proposal is not None or memory.note_proposal):
@@ -400,6 +405,12 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     continue
                 if (name in workflow_names and item.normalized['completion']=='final' or capability.source in (financial_routing.SOURCE,read_plan.SOURCE)) and (len(reply.calls)!=1 or (memory is not None and (memory.proposal is not None or memory.note_proposal))):
                     raise CallEnvelopeError('TERMINAL_REQUIRES_SOLE_CALL' if len(reply.calls)!=1 else 'STAGED_MEMORY_PROPOSAL')
+                if isinstance(item.arguments,financial_routing.ConditionalTransferRequest):
+                    from ..workflows.conditional_transfer import grounded_terms
+                    try:
+                        grounded_terms(item.arguments, run.original_request)
+                    except ProviderError:
+                        raise CallEnvelopeError('UNBOUND_CONDITIONAL_TERMS') from None
                 if capability.source==read_plan.SOURCE and count+1+len(item.arguments.steps)>min(settings.max_tool_calls,run.budget.max_tool_calls):
                     raise ProviderError('TOOL_BUDGET')
                 if item.fingerprint in fingerprints: raise ProviderError('REPEATED_TOOL_CALL')
@@ -449,6 +460,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                         if 'aggregate_and_present' in repair_targets and 'query_and_present' not in repair_targets:
                             from ..workflows.informational import field_hint
                             pending_feedback+=field_hint()
+                if name=='prepare_conditional_transfer' and name in exposed:
+                    # A correction cannot replace a conditional action with an
+                    # unconditional one, even if a provider ignores tool exposure.
+                    conditional_repair=True
+                    repair_targets=frozenset({name})
+                    pending_feedback=('\nThe conditional terms were invalid. Copy the exact original comparison words, '
+                        'threshold and transfer amount phrases including currency. Keep original digits, aliases, '
+                        'wording and roles. No conversion. If ambiguous, ask for clarification without preparing anything.')
                 dependencies=list(dict.fromkeys([inference,*data_parents])); pending_repair=node
                 break
         if rejected:
