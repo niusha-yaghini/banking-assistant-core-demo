@@ -7,17 +7,18 @@
   <meta name="robots" content="noindex,nofollow">
   <link rel="icon" href="/static/v3/omid/favicon.png">
   <link rel="stylesheet" href="/static/v3/omid/tokens.css">
-  <link rel="stylesheet" href="/static/v3/playground.css?v=omid-1">
+  <link rel="stylesheet" href="/static/v3/playground.css?v=omid-3">
   <script src="/static/v3/execution-graph.js?v=m15-poc1" defer></script>
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
+  <link rel="stylesheet" href="/static/v3/omid/profiles.css">
   <script src="/static/v3/omid/dashboard.js" defer></script>
-  <script src="/static/v3/playground.js?v=omid-2" defer></script>
+  <script src="/static/v3/playground.js?v=omid-3" defer></script>
 </head>
 <body>
   <main class="workspace">
     <aside id="v3-inspector" class="sidebar inspector-sidebar" lang="en" dir="ltr" aria-label="Niusha V3 Playground" hidden>
       <header class="bar"><strong>Niusha V3 Playground</strong><span class="version" id="v3-version">V3</span>
-        <button class="icon-button" type="button" id="v3-inspector-close" title="Close inspector" aria-label="Close inspector" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
+        <button class="icon-button" type="button" id="v3-inspector-close" title="Close inspector" aria-label="Close inspector"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
       </header>
       <details open>
         <summary>Foundation Inspector</summary>
@@ -146,7 +147,7 @@
           <button class="icon-button" type="button" id="v3-home" title="گفت‌وگوی جدید" aria-label="گفت‌وگوی جدید" disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#plus"/></svg></button>
           <button class="icon-button" type="button" id="v3-recover-chat" title="بازیابی وضعیت گفت‌وگو" aria-label="بازیابی وضعیت گفت‌وگو" disabled hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6"/></svg></button>
           <button class="icon-button" type="button" id="v3-privacy" title="پنهان کردن مبالغ صفحهٔ اصلی" aria-label="پنهان کردن مبالغ صفحهٔ اصلی" hidden><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#eye"/></svg></button>
-          <button class="icon-button" type="button" id="v3-theme" title="تغییر پوسته" aria-label="تغییر پوسته" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#moon"/></svg></button>
+          <button class="icon-button" type="button" id="v3-theme" title="تغییر پوسته" aria-label="تغییر پوسته"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#moon"/></svg></button>
           <button class="icon-button" type="button" id="v3-inspect" title="ابزارهای توسعه" aria-label="ابزارهای توسعه" aria-controls="v3-inspector" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#info"/></svg></button>
         </div>
       </header>
@@ -179,7 +180,7 @@
             <section class="starters" aria-labelledby="starters-title">
               <h3 id="starters-title">کارهای پرتکرار</h3>
               <div class="quick-grid">
-                <button type="button" id="v3-quick-transfer" disabled data-prompt="می‌خواهم به حساب کسی پول واریز کنم."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg></span>انتقال وجه</button>
+                <button type="button" id="v3-quick-transfer" hidden disabled data-prompt="می‌خواهم به حساب کسی پول واریز کنم."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg></span>انتقال وجه</button>
                 <button type="button" disabled data-prompt="موجودی حسابم را بگو."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#bank"/></svg></span>موجودی حساب</button>
                 <button type="button" disabled data-prompt="فهرست کارت‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg></span>کارت‌های من</button>
                 <button type="button" disabled data-prompt="فهرست حساب‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#list"/></svg></span>حساب‌های من</button>
@@ -223,7 +224,7 @@
       <header class="bar">
         <img src="/static/v3/omid/logo.webp" width="32" height="32" alt="">
         <div class="headings"><strong>امیدبانک</strong><small>دستیار بانکی امید</small></div>
-        <button class="icon-button" type="button" id="v3-collapse" title="بستن فهرست گفت‌وگوها" aria-label="بستن فهرست گفت‌وگوها" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#sidebar"/></svg></button>
+        <button class="icon-button" type="button" id="v3-collapse" title="بستن فهرست گفت‌وگوها" aria-label="بستن فهرست گفت‌وگوها"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#sidebar"/></svg></button>
       </header>
       <button id="v3-new-chat" class="primary" disabled type="button"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#plus"/></svg>گفت‌وگوی جدید</button>
       <label class="search"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#search"/></svg><input id="v3-search" type="search" aria-label="جست‌وجو در گفت‌وگوهای بارگذاری‌شده" placeholder="جست‌وجوی گفت‌وگوها" autocomplete="off"></label>
@@ -236,23 +237,57 @@
         <summary>مدیریت گفت‌وگوی فعلی</summary>
         <div class="chat-actions">
           <input id="v3-title" aria-label="نام گفت‌وگو" maxlength="160" dir="auto" autocomplete="off">
-          <button class="icon-button" type="button" id="v3-save-title" title="ذخیره نام" aria-label="ذخیره نام" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#check"/></svg></button>
+          <button class="icon-button" type="button" id="v3-save-title" title="ذخیره نام" aria-label="ذخیره نام"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#check"/></svg></button>
           <button class="icon-button" type="button" id="v3-export-history" title="دانلود تاریخچه" aria-label="دانلود تاریخچه" disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#download"/></svg></button>
           <button class="icon-button" type="button" id="v3-delete-chat" title="حذف گفت‌وگو" aria-label="حذف گفت‌وگو" disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#trash"/></svg></button>
         </div>
       </details>
       <div class="identity">
-        <button id="v3-profile" type="button" hidden aria-label="انتخاب کاربر آزمایشی" aria-expanded="false"></button>
-        <select id="v3-profile-users" hidden aria-label="تغییر حساب کاربری"></select>
+        <button id="v3-profile" type="button" hidden aria-label="انتخاب کاربر آزمایشی" aria-haspopup="dialog" aria-controls="v3-profiles" title="تغییر کاربر آزمایشی"></button>
         <small id="v3-demo-label">محیط آزمایشی</small>
       </div>
     </aside>
     <button type="button" class="scrim" aria-label="بستن پنل" hidden></button>
   </main>
+  <dialog id="v3-profiles" aria-labelledby="v3-profiles-title">
+    <div class="welcome-screen">
+      <header class="bar">
+        <img src="/static/v3/omid/logo.webp" width="34" height="34" alt="">
+        <strong>امیدبانک</strong><span>بانک سپه</span>
+        <button class="icon-button" type="button" id="v3-profile-theme" title="تغییر پوسته" aria-label="تغییر پوسته"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#moon"/></svg></button>
+      </header>
+      <div class="welcome-layout">
+        <form id="v3-select-profile">
+          <button class="icon-button" type="button" id="v3-profiles-close" title="بازگشت" aria-label="بازگشت"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
+          <h2 id="v3-profiles-title">ورود به دستیار بانکی امید</h2>
+          <p>برای دیدن حساب‌ها و گفت‌وگوها، کاربر آزمایشی را انتخاب کنید.</p>
+          <label for="v3-profile-users">کاربر آزمایشی</label>
+          <select id="v3-profile-users" required autofocus></select>
+          <p role="alert" id="v3-profile-error"></p>
+          <button type="submit" class="primary" id="v3-continue">ادامه <svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#chevronStart"/></svg></button>
+          <small><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#info"/></svg> این نسخه با داده‌های آزمایشی کار می‌کند.</small>
+        </form>
+        <div class="card-stage" aria-hidden="true">
+          <div class="card-stack">
+            <div data-design="red"></div>
+            <div data-design="black"></div>
+            <div data-design="blue">
+              <strong>امیدبانک</strong>
+              <b dir="ltr">•••• •••• •••• ••••</b>
+              <small>با امید زندگی کن</small>
+            </div>
+          </div>
+          <span>موجودی حسابم چقدره؟</span>
+          <span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg> گردش حساب این هفته رو نشون بده</span>
+        </div>
+      </div>
+      <footer>بانک سپه · امیدبانک</footer>
+    </div>
+  </dialog>
   <dialog id="v3-overview-dialog" aria-labelledby="v3-overview-title">
     <header class="bar">
       <h2 id="v3-overview-title"></h2>
-      <form method="dialog"><button class="icon-button" type="submit" id="v3-overview-close" title="بستن" aria-label="بستن" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button></form>
+      <form method="dialog"><button class="icon-button" type="submit" id="v3-overview-close" title="بستن" aria-label="بستن"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button></form>
     </header>
     <div id="v3-overview-content"></div>
   </dialog>

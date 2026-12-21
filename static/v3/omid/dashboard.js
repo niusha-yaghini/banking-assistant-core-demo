@@ -41,7 +41,7 @@ function createDashboard({formatDate, refresh}) {
   function renderActivity(rows) {
     const latest = rows[0];
     get('last-activity').textContent = latest
-      ? 'آخرین ' + (latest.direction === 'CREDIT' ? 'واریز' : 'برداشت') + ' در نمونه · ' + formatDate(latest.date)
+      ? 'آخرین تراکنش در نمونه · ' + formatDate(latest.date)
       : '';
     recent.replaceChildren(...rows.slice(0, 3).map(transactionRow));
     if (!latest) recent.append(text('p', 'فعالیتی برای نمایش نیست.'));
@@ -59,8 +59,10 @@ function createDashboard({formatDate, refresh}) {
     for (const [i, button] of Array.from(tabs.children).entries()) {
       button.setAttribute('aria-pressed', String(i === index));
     }
-    if (tabs.scrollWidth > tabs.clientWidth) {
-      tabs.children[index].scrollIntoView({block:'nearest', inline:'nearest'});
+    if (tabs.scrollHeight > tabs.clientHeight) {
+      const button = tabs.children[index];
+      const top = button.offsetTop - tabs.scrollTop;
+      if (top < 0 || top + button.offsetHeight > tabs.clientHeight) tabs.scrollTop = button.offsetTop;
     }
     renderActivity(transactions.filter(tx => tx.account_id === account.account_id));
   }

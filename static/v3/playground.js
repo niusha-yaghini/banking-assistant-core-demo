@@ -134,18 +134,21 @@ showPanels(!compact.matches, false);
 
 function applyTheme(dark) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  const toggle = $('v3-theme');
-  toggle.title = dark ? 'حالت روشن' : 'حالت تیره';
-  toggle.setAttribute('aria-label', toggle.title);
-  toggle.querySelector('use').setAttribute('href', '/static/v3/omid/icons.svg#' + (dark ? 'sun' : 'moon'));
+  for (const toggle of [$('v3-theme'), $('v3-profile-theme')]) {
+    toggle.title = dark ? 'حالت روشن' : 'حالت تیره';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.querySelector('use').setAttribute('href', '/static/v3/omid/icons.svg#' + (dark ? 'sun' : 'moon'));
+  }
 }
 let savedTheme;
 try { savedTheme = localStorage.getItem('niusha-theme'); } catch {}
 applyTheme(savedTheme ? savedTheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
-$('v3-theme').addEventListener('click', () => {
+$('v3-profile-theme').addEventListener('click', toggleTheme);
+$('v3-theme').addEventListener('click', toggleTheme);
+function toggleTheme() {
   applyTheme(document.documentElement.dataset.theme !== 'dark');
   try { localStorage.setItem('niusha-theme', document.documentElement.dataset.theme); } catch {}
-});
+}
 $('v3-date').textContent = new Date().toLocaleDateString('fa-IR-u-ca-persian', {dateStyle:'full'});
 
 function historyGroup(stamp) {
@@ -168,7 +171,7 @@ function setControls() {
   $('v3-quick-transfer').hidden = !financialReady;
   $('v3-quick-payments').hidden = financialReady;
   $('v3-load-accounts').disabled = $('v3-refresh-balance').disabled = newChat.disabled;
-  $('v3-profile').disabled = $('v3-profile-users').disabled = busy || runPending || exporting || semanticBusy;
+  $('v3-profile').disabled = busy || runPending || exporting || semanticBusy;
   $('v3-recover-chat').hidden = !active || onHome;
   $('v3-cancel-run').hidden = !runPending;
   send.hidden = runPending;
@@ -225,8 +228,10 @@ function resetSemantic(){
 function clearSelection(keepList=false){
   resetOverview();
   if (!keepList) {
+    profileName = null;
+    $('v3-profile').removeAttribute('data-initial');
     $('v3-welcome').textContent='سلام، از کجا شروع کنیم؟';
-    $('v3-profile').hidden = $('v3-profile-users').hidden = true;
+    $('v3-profile').hidden = true;
     $('v3-profile').textContent = '';
     $('v3-profile-users').replaceChildren();
   }
@@ -238,6 +243,7 @@ function clearSelection(keepList=false){
   if(!keepList) { conversations=[];nextCursor=null; }
   search.value=''; titleInput.value=''; rename.open=false; chatStatus.textContent='';
   rename.hidden=true;messageList.replaceChildren();older.hidden=true;
+  $('v3-empty').scrollTop = 0;
   $('chat-heading').textContent='دستیار امید'; $('v3-history').hidden=true; $('v3-empty').hidden=false;
   renderList();
 }
@@ -308,8 +314,14 @@ function renderList() {
     const button = document.createElement('button');
     button.type = 'button';
     button.setAttribute('aria-current', String(active?.conversation_id === chat.conversation_id));
-    button.title = new Date(chat.updated_at).toLocaleString('fa-IR-u-ca-persian');
-    button.textContent = chat.title;
+    const updated = new Date(chat.updated_at);
+    button.title = updated.toLocaleString('fa-IR-u-ca-persian');
+    const label = document.createElement('bdi'), stamp = document.createElement('time');
+    label.textContent = chat.title;
+    stamp.dateTime = chat.updated_at;
+    stamp.textContent = updated.toLocaleString('fa-IR-u-ca-persian',
+      {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
+    button.append(label,stamp);
     button.addEventListener('click', () => {
       if (busy) return;
       if (compact.matches) closePanels();
@@ -713,6 +725,9 @@ async function refreshHealth(){
         if (identity.new_identity) clearSelection();
         sessionReady = true;
         await loadProfiles();
+        if (identity.new_identity && profileName) {
+          await chooseProfile(true);
+        }
         await loadChats();
         const preferred = active?.conversation_id || rememberedChat();
         if (preferred && !await openChat(preferred) && sessionReady) clearSelection(true);
@@ -728,11 +743,12 @@ async function refreshHealth(){
       clearSelection();
       historyStatus.textContent=feedbackNode.textContent;
     }
-  }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
+  }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='ارتباط با سرور برقرار نشد. صفحه را تازه کنید.';}
   finally{busy=false;refreshButton.disabled=false;setControls();}
 }
 async function goHome() {
   if (newChat.disabled) return;
+  if (composer.value.trim() && !window.confirm('پیام ارسال‌نشده کنار گذاشته شود؟')) return;
   if (compact.matches) closePanels();
   clearSelection(true);
   if (!agentReady) {
@@ -826,8 +842,8 @@ function watchRun(chatId,runId,refreshOnEnd){
     }
     setControls();
   });
-  source.addEventListener('unavailable',()=>{if(valid()){closeWatch();stopWait();runStatus.textContent='Run status unavailable. Refresh health.';chatStatus.textContent='وضعیت اجرا نامشخص است؛ Refresh health را بزنید.';}});
-  source.onerror=()=>{if(!valid())return;if(++failures>=3){closeWatch();stopWait();runStatus.textContent='Event stream unavailable. Refresh health.';chatStatus.textContent='ارتباط با رویدادها قطع شد؛ Refresh health را بزنید.';}else{runStatus.textContent='Reconnecting…';}};
+  source.addEventListener('unavailable',()=>{if(valid()){closeWatch();stopWait();runStatus.textContent='Run status unavailable. Refresh health.';chatStatus.textContent='وضعیت اجرا مشخص نیست. دکمهٔ بازیابی وضعیت گفت‌وگو را بزنید.';}});
+  source.onerror=()=>{if(!valid())return;if(++failures>=3){closeWatch();stopWait();runStatus.textContent='Event stream unavailable. Refresh health.';chatStatus.textContent='ارتباط قطع شد. دکمهٔ بازیابی وضعیت گفت‌وگو را بزنید.';}else{runStatus.textContent='Reconnecting…';}};
 }
 async function exportTrace(runOnly){
   if(exporting||!active||!sessionReady)return;
@@ -869,6 +885,7 @@ async function submitMessage(){
   }
   $('v3-empty').hidden = true;
   $('v3-history').hidden = false;
+  chatStatus.textContent = '';
   const chat=active;
   if(!pendingDraft||pendingDraft.chatId!==chat.conversation_id||pendingDraft.content!==content){pendingDraft={chatId:chat.conversation_id,content,id:clientId(),selectionToken:financialDetail.querySelector("[data-selection-token]")?.dataset.selectionToken};}
   const draft=pendingDraft;
@@ -1368,7 +1385,7 @@ $('v3-mock-reset').addEventListener('click',async()=>{
 $('v3-export-history').addEventListener('click',async()=>{
   if(!active||exporting||busy)return;const chat=active.conversation_id,current=generation;exporting=true;setControls();
   try{const data=await api('/conversations/'+encodeURIComponent(chat)+'/history-export');if(current!==generation)return;const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='niusha-v3-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-  catch{if(current===generation)historyStatus.textContent='History export failed or exceeded limits.';}finally{exporting=false;setControls();}
+  catch{if(current===generation)historyStatus.textContent='دریافت تاریخچه ممکن نشد.';}finally{exporting=false;setControls();}
 });
 // M14 sanitized recorded-event replay. The timeline slider never calls a tool.
 function resetEvaluation(){evaluationRows=[];$('v3-evaluation').hidden=true;$('v3-evaluation-json').textContent='';$('v3-replay-event').textContent='';$('v3-replay-position').disabled=true;}
@@ -1385,23 +1402,66 @@ $('v3-evaluate-run').addEventListener('click',async()=>{
 
 memoryRefresh.addEventListener('click',()=>void loadMemory());
 memoryPanel.addEventListener('toggle',()=>{if(memoryPanel.open)void loadMemory();});
-refreshButton.addEventListener('click',refreshHealth);refreshHealth();
-
-async function loadProfiles(){
-  const data=await api('/demo-users');
-  const button=$('v3-profile'),select=$('v3-profile-users');
-  button.hidden=!data.users.length;select.hidden=true;button.setAttribute('aria-expanded','false');select.replaceChildren();
-  for(const u of data.users){const option=document.createElement('option');option.value=u.username;option.textContent=u.display_name;select.append(option);}
-  if(data.active){$('v3-banking').textContent=(financialReady?'OmidBank · demo workflows':'OmidBank · read only');select.value=data.active;const name=select.selectedOptions[0].textContent;
-    button.textContent=name;
-    button.dataset.initial=name.trim().charAt(0);
-    $('v3-welcome').textContent='سلام '+name+'، از کجا شروع کنیم؟';}
+// V3 owns the demo identity. This screen never requests a phone, PIN or login OTP.
+const profileDialog = $('v3-profiles'), profileSelect = $('v3-profile-users');
+let profileName = null;
+async function loadProfiles() {
+  const data = await api('/demo-users');
+  profileName = data.active;
+  profileSelect.replaceChildren();
+  const button = $('v3-profile');
+  button.hidden = !data.users.length;
+  for (const user of data.users) {
+    const option = document.createElement('option');
+    option.value = user.username;
+    option.textContent = user.display_name;
+    profileSelect.append(option);
+  }
+  if (!profileName) return;
+  profileSelect.value = profileName;
+  const display = profileSelect.selectedOptions[0].textContent;
+  button.textContent = display;
+  button.dataset.initial = display.trim().charAt(0);
+  $('v3-welcome').textContent = 'سلام ' + display + '، از کجا شروع کنیم؟';
 }
-$('v3-profile').addEventListener('click',()=>{const select=$('v3-profile-users');select.hidden=!select.hidden;$('v3-profile').setAttribute('aria-expanded',String(!select.hidden));if(!select.hidden)select.focus();});
-$('v3-profile-users').addEventListener('change',async()=>{
-  if(busy||runPending||semanticBusy||exporting){await loadProfiles();return;}
-  busy=true;setControls();
-  try{await api('/demo-users/switch',json('POST',{username:$('v3-profile-users').value}));clearSelection();rememberChat(null);location.reload();}
-  catch(error){showError(error);await loadProfiles();}
-  finally{busy=false;setControls();}
+function chooseProfile(firstVisit) {
+  profileSelect.value = profileName;
+  $('v3-profile-error').textContent = '';
+  $('v3-profiles-close').hidden = firstVisit;
+  profileDialog.showModal();
+  return new Promise(resolve => profileDialog.addEventListener('close', resolve, {once:true}));
+}
+$('v3-profile').addEventListener('click', () => chooseProfile(false));
+$('v3-profiles-close').addEventListener('click', () => profileDialog.close());
+profileDialog.addEventListener('cancel', event => {
+  if ($('v3-profiles-close').hidden || profileSelect.disabled) event.preventDefault();
 });
+$('v3-select-profile').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (profileSelect.disabled) return;
+  if (profileSelect.value === profileName) {
+    profileDialog.close();
+    return;
+  }
+  const firstVisit = $('v3-profiles-close').hidden;
+  if (!firstVisit && (busy || runPending || semanticBusy || exporting)) {
+    $('v3-profile-error').textContent = 'تا پایان پردازش صبر کنید.';
+    return;
+  }
+  profileSelect.disabled = $('v3-continue').disabled = $('v3-profiles-close').disabled = true;
+  try {
+    await api('/demo-users/switch', json('POST', {username:profileSelect.value}));
+    clearSelection();
+    location.reload();
+  } catch {
+    $('v3-profile-error').textContent = 'تغییر کاربر تأیید نشد. برای بررسی کاربر فعلی صفحه را تازه کنید.';
+    // An interrupted response can still have changed the session cookie.
+    $('v3-profiles-close').hidden = true;
+    $('v3-continue').disabled = false;
+    $('v3-continue').textContent = 'تازه کردن صفحه';
+    $('v3-continue').type = 'button';
+    $('v3-continue').addEventListener('click', () => location.reload(), {once:true});
+  }
+});
+refreshButton.addEventListener('click',refreshHealth);
+refreshHealth();

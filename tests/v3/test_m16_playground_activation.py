@@ -146,7 +146,7 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app, chromium):
 
 
 @pytest.fixture
-def omid_page(workflow_app, chromium):
+def omid_page(workflow_app, chromium, request):
     """Use the real guarded routes, CSP and static assets with an isolated synthetic session."""
     app, provider = workflow_app
     with client(app) as c:
@@ -163,8 +163,11 @@ def omid_page(workflow_app, chromium):
 
         page.route('**/*', bridge)
         page.set_default_timeout(6000)
+        profiles = getattr(request, 'param', None)
+        if profiles:
+            page.route('**/demo-users', lambda route: route.fulfill(json=profiles))
         page.goto('http://127.0.0.1/v3')
-        page.wait_for_selector('#v3-new-chat:enabled')
+        page.wait_for_selector('#v3-profiles[open]' if profiles else '#v3-new-chat:enabled')
         try:
             yield page, c, provider
         finally:
@@ -251,4 +254,35 @@ def test_dashboard_drops_stale_render_and_handles_unavailable_bank(omid_page):
     assert not page.locator('#v3-balance-value').text_content()
     assert not page.locator('#v3-transactions').text_content()
     assert page.locator('#v3-message').is_enabled()
+    assert not provider.requests
+
+
+@pytest.mark.parametrize('omid_page', [{
+    'users': [{'username':'first', 'display_name':'کاربر اول'},
+              {'username':'second', 'display_name':'<em>کاربر دوم</em>'}],
+    'active':'first',
+}], indirect=True)
+def test_profile_choice_uses_demo_session_only(omid_page):
+    page, c, provider = omid_page
+    assert not page.locator('#v3-profiles input').count()
+    assert page.locator('#v3-profile-users').input_value() == 'first'
+    page.locator('#v3-continue').click()
+    page.wait_for_selector('#v3-profile:enabled')
+    assert 'کاربر اول' in page.locator('#v3-welcome').text_content()
+    page.locator('#v3-profile').click()
+    page.locator('#v3-profile-users').select_option('second')
+    switched = []
+
+    def switch(route):
+        switched.append(route.request.post_data_json)
+        route.fulfill(json={'ready': True})
+
+    page.route('**/demo-users/switch', switch)
+    page.route('**/demo-users', lambda route: route.fulfill(json={
+        'users': [{'username':'second', 'display_name':'<em>کاربر دوم</em>'}], 'active':'second'}))
+    page.locator('#v3-continue').click()
+    page.locator('#v3-welcome').filter(has_text='کاربر دوم').wait_for()
+    assert not page.locator('#v3-welcome em').count()
+    assert switched == [{'username':'second'}]
+    assert not c.get('/api/v3/conversations').json()['items']
     assert not provider.requests

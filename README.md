@@ -1,5 +1,30 @@
 # Niusha Banking Assistant
 
+## OmidBank interface
+
+Open `/` or `/v3` in a current browser. On the first OmidBank visit, choose a
+synthetic profile. The profile button at the bottom of the history sidebar
+reopens the selector. This is a demo identity picker. There is no phone login.
+
+- Start typing or select a suggested prompt. The first message creates a
+  conversation. Choose **گفت‌وگوی جدید** to return to the dashboard. A page
+  reload restores the selected conversation in the same tab.
+- The dashboard reads a fresh snapshot within a conversation owned by the
+  current profile. Without a conversation, choose **ساخت گفت‌وگو و نمایش حساب‌ها**
+  to create one before reading balances. Switching cards selects the linked
+  account. The statement can be a partial sample. The eye button hides amounts
+  on the dashboard and its statement, leaving chat and developer views unchanged.
+- History search covers loaded titles. Use **گفت‌وگوهای بیشتر** to load more.
+  The info button opens the V3 inspector. All existing confirmation, OTP,
+  recovery and interaction controls remain in the conversation.
+
+The shared UI in the supplied OmidBank front and mock archives is adapted to
+the existing V3 HTML, CSS and JavaScript. Assets in `static/v3/omid` include
+the supplied logo, icon paths and color tokens, and the Arabic subset of
+Vazirmatn Variable from `@fontsource-variable/vazirmatn` 5.3.1 (see `OFL.txt`).
+The server delivers these assets locally. No mock server, external CDN, service
+worker or Node build is required. The API remains under `/api/v3`.
+
 ## Docker Desktop on the configured Windows workstation
 
 Stop the native Python worker with Ctrl+C before switching to Docker. Two V3

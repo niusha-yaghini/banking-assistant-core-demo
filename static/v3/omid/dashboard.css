@@ -39,7 +39,7 @@
 .mini-card i { width: 20px; height: 15px; flex: none; border-radius: 3px; background: linear-gradient(135deg,#f0d48e,#b88a2e); }
 #v3-card-mask { letter-spacing: 1.5px; }
 .hero-info { display: flex; flex-direction: column; gap: 2px; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
-#v3-accounts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 100px; overflow-y: auto; }
+#v3-accounts { position: relative; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 100px; overflow-y: auto; }
 #v3-accounts button { padding: 4px 9px; font-size: 12px; border-radius: 20px; background: #ffffff10; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #v3-accounts button[aria-pressed="true"], #v3-accounts button:hover { background: #ffffff38; }
 #v3-accounts button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; background: var(--dot); box-shadow: 0 0 0 1.5px #ffffffb3; border-radius: 50%; }

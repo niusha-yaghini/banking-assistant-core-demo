@@ -66,7 +66,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 #v3-history-status, .chat-group { color: var(--muted); padding: 6px 10px; font-size: 12px; }
 #v3-history-status:empty { display: none; }
 .chat-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
-.chat-list button { font-size: 14px; text-align: right; color: var(--text-2); padding: 10px; }
+.chat-list button bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-list button time { color: var(--muted); font-size: 10px; direction: rtl; }
+.chat-list button { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px; font-size: 14px; text-align: right; color: var(--text-2); padding: 10px; }
 .chat-list button[aria-current="true"] { background: var(--primary-soft); color: var(--primary); font-weight: 650; }
 .chat-list button, #chat-heading, #v3-profile { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .chat-group { margin-top: 8px; font-weight: 550; }
@@ -76,7 +78,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .identity { padding-top: 12px; border-top: 1px solid var(--line); }
 #v3-profile { width: 100%; text-align: start; color: var(--text); font-weight: 650; padding: 5px; }
 #v3-profile::before { content: attr(data-initial); display: inline-grid; place-items: center; border-radius: 50%; width: 34px; height: 34px; margin-inline-end: 10px; background: var(--primary-soft); color: var(--primary); }
-#v3-profile-users { width: 100%; margin-block: 6px; }
+#v3-profile::after { content: '⌄'; float: left; color: var(--muted); padding: 3px; }
 #v3-profile:not([hidden]) ~ small { margin-inline-start: 50px; }
 .conversation {
   grid-area: chat; min-width: 0; min-height: 0; display: flex; flex-direction: column; direction: rtl;
@@ -218,10 +220,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Backend-rendered read-only collections; keep the chat's fixed-height scroll. */
 .response-table-wrap { max-width:100%; overflow-x:auto; margin:8px 0; white-space:normal; border-radius:14px; background:var(--surface); border:1px solid var(--border); }
 .response-table { width:100%; border-collapse:collapse; font-size:13px; text-align:start; }
-.response-table th, .response-table td { padding:8px 10px; text-align:start; border-bottom:1px solid var(--line); vertical-align:top; }
+.response-table th, .response-table td { padding:8px 10px; text-align:right; border-bottom:1px solid var(--line); vertical-align:top; }
 .response-table th { background:var(--primary-soft); color:var(--primary); font-weight:600; }
 .response-table td { unicode-bidi:plaintext; }
-.response-table th, .response-table td { text-align: right; }
 .response-table tbody tr:last-child td { border-bottom:0; }
 
 /* M05 scoped read-only query lab. Keep sidebar/chat scrolling independent. */
