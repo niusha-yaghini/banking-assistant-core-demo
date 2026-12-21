@@ -127,6 +127,7 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app, chromium):
                 };
             }""")
             page.add_script_tag(content=(ROOT / 'static/v3/execution-graph.js').read_text('utf-8'))
+            page.add_script_tag(content=(ROOT / 'static/v3/omid/dashboard.js').read_text('utf-8'))
             page.add_script_tag(content=(ROOT / 'static/v3/playground.js').read_text('utf-8'))
             page.locator('#v3-new-chat').click(timeout=6000)
             composer = page.locator('#v3-message')
@@ -144,7 +145,8 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app, chromium):
             page.close()
 
 
-def test_omid_shell_in_browser(workflow_app, chromium):
+@pytest.fixture
+def omid_page(workflow_app, chromium):
     """Use the real guarded routes, CSP and static assets with an isolated synthetic session."""
     app, provider = workflow_app
     with client(app) as c:
@@ -163,33 +165,90 @@ def test_omid_shell_in_browser(workflow_app, chromium):
         page.set_default_timeout(6000)
         page.goto('http://127.0.0.1/v3')
         page.wait_for_selector('#v3-new-chat:enabled')
-        assert not c.get('/api/v3/conversations').json()['items']
-        assert page.locator('#v3-sidebar').is_visible()
-        page.locator('#v3-theme').click()
-        assert page.locator('html').get_attribute('data-theme') == 'dark'
-        page.locator('#v3-theme').click()
-        page.locator('#v3-collapse').click()
-        assert not page.locator('#v3-sidebar').is_visible()
-        page.locator('#v3-menu').click()
-        page.locator('#v3-inspect').click()
-        assert page.locator('#v3-graph-stage').is_visible()
-        page.locator('#v3-inspector-close').click()
-        page.locator('#v3-message').fill(QUESTION)
-        page.locator('#v3-message').press('Enter')
-        page.wait_for_selector('.response-table')
-        page.wait_for_selector('#v3-new-chat:enabled')
-        assert len(provider.requests) == 1
-        assert len(c.get('/api/v3/conversations').json()['items']) == 1
-        page.reload()
-        page.wait_for_selector('.response-table')
-        page.set_viewport_size({'width': 375, 'height': 740})
-        page.locator('#v3-menu').click()
-        page.locator('#v3-search').fill('no match')
-        assert page.locator('#v3-chat-list button').count() == 0
-        page.locator('#v3-search').fill('')
-        page.locator('#v3-chat-list button').first.click()
-        page.wait_for_selector('.response-table')
-        assert not page.locator('#v3-sidebar').is_visible()
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        assert not errors
-        page.close()
+        try:
+            yield page, c, provider
+        finally:
+            page.close()
+            assert not errors
+
+
+def test_omid_shell_in_browser(omid_page):
+    page, c, provider = omid_page
+    assert not c.get('/api/v3/conversations').json()['items']
+    assert page.locator('#v3-sidebar').is_visible()
+    page.locator('#v3-theme').click()
+    assert page.locator('html').get_attribute('data-theme') == 'dark'
+    page.locator('#v3-theme').click()
+    page.locator('#v3-collapse').click()
+    assert not page.locator('#v3-sidebar').is_visible()
+    page.locator('#v3-menu').click()
+    page.locator('#v3-inspect').click()
+    assert page.locator('#v3-graph-stage').is_visible()
+    page.locator('#v3-inspector-close').click()
+    page.locator('#v3-message').fill(QUESTION)
+    page.locator('#v3-message').press('Enter')
+    page.wait_for_selector('.response-table')
+    page.wait_for_selector('#v3-new-chat:enabled')
+    assert len(provider.requests) == 1
+    assert len(c.get('/api/v3/conversations').json()['items']) == 1
+    page.reload()
+    page.wait_for_selector('.response-table')
+    page.set_viewport_size({'width': 375, 'height': 740})
+    page.locator('#v3-menu').click()
+    page.locator('#v3-search').fill('no match')
+    assert page.locator('#v3-chat-list button').count() == 0
+    page.locator('#v3-search').fill('')
+    page.locator('#v3-chat-list button').first.click()
+    page.wait_for_selector('.response-table')
+    assert not page.locator('#v3-sidebar').is_visible()
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_dashboard_is_scoped_and_read_only(omid_page):
+    page, c, provider = omid_page
+    assert not c.get('/api/v3/conversations').json()['items']
+    page.locator('#v3-load-accounts').click()
+    page.wait_for_selector('#v3-privacy')
+    assert len(c.get('/api/v3/conversations').json()['items']) == 1
+    assert '۲۵۰٬۰۰۰٬۰۰۰ ریال' in page.locator('#v3-balance-value').inner_text()
+    assert not page.locator('#v3-transfer').is_visible()
+    assert not page.locator('#v3-quick-transfer').is_visible()
+    assert 'نمونه' in page.locator('#v3-coverage').inner_text()
+    page.locator('#v3-privacy').click()
+    page.locator('#v3-next-card').click()
+    assert 'حقوق' in page.locator('#v3-balance-label').inner_text()
+    assert 'ریال' not in page.locator('#v3-empty').inner_text()
+    page.locator('#v3-statement').click()
+    assert 'ریال' not in page.locator('#v3-overview-content').inner_text()
+    page.keyboard.press('Escape')
+    page.locator('#v3-privacy').click()
+    assert '۱۲۰٬۰۰۰٬۰۰۰ ریال' in page.locator('#v3-balance-value').inner_text()
+    page.locator('#v3-cards').click()
+    assert page.locator('.card-row').count() == 3
+    assert 'SYN-' not in page.locator('#v3-overview-content').inner_text()
+    page.locator('#v3-overview-close').click()
+    page.reload()
+    page.wait_for_selector('#v3-privacy')
+    assert not provider.requests
+    page.set_viewport_size({'width': 360, 'height': 760})
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.get_by_role('button', name='موجودی حساب', exact=True).click()
+    page.wait_for_selector('.response-table')
+    assert len(c.get('/api/v3/conversations').json()['items']) == 1
+    assert len(provider.requests) == 1
+    assert not page.locator('#v3-privacy').is_visible()
+    assert not page.locator('#v3-balance-value').text_content()
+
+
+def test_dashboard_drops_stale_render_and_handles_unavailable_bank(omid_page):
+    page, c, provider = omid_page
+    page.locator('#v3-load-accounts').click()
+    page.wait_for_selector('#v3-privacy')
+    page.route('**/mock-banking', lambda route: route.fulfill(status=503, json={}))
+    page.locator('#v3-refresh-balance').click()
+    page.wait_for_selector('#v3-load-accounts')
+    assert 'دسترس نیست' in page.locator('#v3-balance-label').inner_text()
+    assert not page.locator('#v3-balance-value').text_content()
+    assert not page.locator('#v3-transactions').text_content()
+    assert page.locator('#v3-message').is_enabled()
+    assert not provider.requests

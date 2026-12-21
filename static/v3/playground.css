@@ -282,7 +282,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 
 /* M17-v4: slot questions are ordinary chat; only complete previews use a card. */
 .response-financial.financial-active-anchor{padding:0;margin:0;border:0;background:transparent;white-space:normal;}
-.history-message.assistant:has(.financial-active-anchor .financial-question){background:transparent;padding:10px 6px;white-space:normal;}
+.history-message.assistant:has(.financial-active-anchor .financial-question){background:transparent;padding-block:10px;white-space:normal;}
 .financial-question{border:0!important;padding:0!important;margin:0;white-space:normal;line-height:1.9;max-width:680px;}
 .financial-question p{margin:0 0 .45rem;}
 .financial-question-context{color:var(--muted);font-size:.92em;}

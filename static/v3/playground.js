@@ -37,6 +37,63 @@ const sidebar = $('v3-sidebar'), inspector = $('v3-inspector');
 const compact = matchMedia('(max-width: 959px)'), overlayTools = matchMedia('(max-width: 1279px)');
 const scrim = document.querySelector('.scrim');
 const search = $('v3-search');
+const dashboard = createDashboard({formatDate: jalaliDate, refresh: () => loadOverview(true)});
+let overviewRequest;
+
+function resetOverview() {
+  overviewRequest?.abort();
+  overviewRequest = null;
+  dashboard.reset();
+}
+
+async function createFromHome() {
+  active = await api('/conversations', json('POST', {}));
+  conversations.unshift(active);
+  rememberChat(active.conversation_id);
+  titleInput.value = $('chat-heading').textContent = active.title;
+  rename.hidden = false;
+  renderList();
+}
+
+async function loadOverview(requested = false) {
+  resetOverview();
+  if (!sessionReady || !bankingReady || $('v3-empty').hidden) return;
+  // Read only within an existing, session-owned conversation. A first-time
+  // visitor explicitly opts in before creating a scope for the overview.
+  if (!conversations.length && !active) {
+    if (!requested || busy) {
+      dashboard.notice('برای دیدن موجودی و گردش حساب، یک گفت‌وگو بسازید.', 'ساخت گفت‌وگو و نمایش حساب‌ها');
+      return;
+    }
+    busy = true;
+    setControls();
+    try {
+      await createFromHome();
+    } catch (error) {
+      showError(error, feedbackNode);
+      if (sessionReady) dashboard.notice('گفت‌وگو ساخته نشد.', 'تلاش دوباره');
+      return;
+    } finally {
+      busy = false;
+      setControls();
+    }
+  }
+  const id = (active || conversations[0]).conversation_id;
+  const controller = new AbortController();
+  overviewRequest = controller;
+  dashboard.notice('در حال دریافت اطلاعات حساب‌ها…');
+  try {
+    const snapshot = await api('/conversations/' + encodeURIComponent(id) + '/mock-banking',
+                               {signal: controller.signal});
+    if (controller !== overviewRequest) return;
+    dashboard.render(snapshot, financialReady);
+    setControls();
+  } catch (error) {
+    if (controller !== overviewRequest) return;
+    if (error.status === 401) showError(error);
+    else dashboard.notice('اطلاعات حساب‌ها در دسترس نیست.', 'تلاش دوباره');
+  }
+}
 function showPanels(historyOpen, toolsOpen) {
   sidebar.hidden = !historyOpen;
   inspector.hidden = !toolsOpen;
@@ -108,8 +165,11 @@ function setControls() {
   const onHome = !$('v3-empty').hidden;
   composer.disabled=!agentReady||!storageReady||!sessionReady||busy||(!active&&!onHome)||runPending;
   $('v3-home').disabled = newChat.disabled;
+  $('v3-quick-transfer').hidden = !financialReady;
+  $('v3-quick-payments').hidden = financialReady;
+  $('v3-load-accounts').disabled = $('v3-refresh-balance').disabled = newChat.disabled;
   $('v3-profile').disabled = $('v3-profile-users').disabled = busy || runPending || exporting || semanticBusy;
-  $('v3-recover-chat').hidden = !active;
+  $('v3-recover-chat').hidden = !active || onHome;
   $('v3-cancel-run').hidden = !runPending;
   send.hidden = runPending;
   for (const button of document.querySelectorAll('[data-prompt]')) {
@@ -163,6 +223,13 @@ function resetSemantic(){
   semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
 }
 function clearSelection(keepList=false){
+  resetOverview();
+  if (!keepList) {
+    $('v3-welcome').textContent='سلام، از کجا شروع کنیم؟';
+    $('v3-profile').hidden = $('v3-profile-users').hidden = true;
+    $('v3-profile').textContent = '';
+    $('v3-profile-users').replaceChildren();
+  }
   stopWait();
   resetMemory();resetSemantic();resetFinancial();
   closeWatch();runPending=false;activeRunRef=null;rememberChat(null);resetEvaluation();inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
@@ -586,14 +653,16 @@ async function loadBankData(id,current=generation){
   catch{if(current===generation&&active?.conversation_id===id)mockStatus.textContent='Mock data unavailable. Refresh to retry.';}
 }
 async function openChat(id,inspect=true,submitted=null){
+  resetOverview();
   stopWait();
   resetMemory();resetFinancial();closeWatch();runPending=false;activeRunRef=null;resetEvaluation();pendingInteractions.clear();
   if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
   resetSemantic();
   const current=++generation;
+  $('v3-empty').hidden=true;
   active=null; rename.hidden=true; renderList();mockData.replaceChildren();mockStatus.textContent='Loading conversation…';
-  $('v3-empty').hidden=true; $('v3-history').hidden=false; messageList.replaceChildren(); older.hidden=true; olderCursor=null;
+  $('v3-history').hidden=false; messageList.replaceChildren(); older.hidden=true; olderCursor=null;
   $('chat-heading').textContent='در حال بازیابی مکالمه…';chatStatus.textContent='در حال بازیابی مکالمه…';
   try{
     const path='/conversations/'+encodeURIComponent(id);
@@ -610,8 +679,15 @@ async function openChat(id,inspect=true,submitted=null){
       const lastRun=state.active_run_ref||data.items.at(-1)?.run_id;
       if(lastRun)watchRun(id,lastRun,Boolean(state.active_run_ref)||data.items.at(-1)?.role==='user');
     }
+    const emptyChat = !data.items.length && !runPending && !olderCursor && !pendingInteractions.size && agentReady;
+    if (emptyChat) {
+      $('v3-empty').hidden = false;
+      $('v3-history').hidden = true;
+      void loadOverview();
+    } else {
+      void loadBankData(id,current);
+    }
     renderList();
-    void loadBankData(id,current);
     if(financialReady)void loadFinancial();
     if(memoryPanel.open)void loadMemory();
     return true;
@@ -640,6 +716,7 @@ async function refreshHealth(){
         await loadChats();
         const preferred = active?.conversation_id || rememberedChat();
         if (preferred && !await openChat(preferred) && sessionReady) clearSelection(true);
+        if (!active) void loadOverview();
       } catch (error) {
         sessionReady=false;
         clearSelection();
@@ -671,6 +748,7 @@ async function goHome() {
     return;
   }
   feedbackNode.textContent='';
+  void loadOverview();
   composer.focus();
 }
 newChat.addEventListener('click',goHome);
@@ -690,8 +768,11 @@ deleteChat.addEventListener('click',async()=>{
   busy=true;setControls();
   try{
     await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'?expected_version='+encodeURIComponent(chat.state_version),{method:'DELETE'});
-    clearSelection();
+    clearSelection(true);
+    conversations=conversations.filter(row=>row.conversation_id!==chat.conversation_id);
+    renderList();
     await loadChats();
+    void loadOverview();
     historyStatus.textContent='گفت‌وگو حذف شد.';
   }catch(error){showError(error);}
   finally{busy=false;setControls();}
@@ -772,25 +853,22 @@ async function submitMessage(){
   const content = composer.value;
   // A home visit does not create an empty conversation. Admit the first
   // message through the same versioned, idempotent path as later messages.
+  resetOverview();
   if (!active) {
     busy = true;
     setControls();
     try {
-      active = await api('/conversations',json('POST',{}));
-      conversations.unshift(active);
-      rememberChat(active.conversation_id);
-      titleInput.value = $('chat-heading').textContent = active.title;
-      rename.hidden = false;
-      $('v3-empty').hidden = true;
-      $('v3-history').hidden = false;
-      renderList();
+      await createFromHome();
     } catch (error) {
       busy = false;
       showError(error,feedbackNode);
       setControls();
+      void loadOverview();
       return;
     }
   }
+  $('v3-empty').hidden = true;
+  $('v3-history').hidden = false;
   const chat=active;
   if(!pendingDraft||pendingDraft.chatId!==chat.conversation_id||pendingDraft.content!==content){pendingDraft={chatId:chat.conversation_id,content,id:clientId(),selectionToken:financialDetail.querySelector("[data-selection-token]")?.dataset.selectionToken};}
   const draft=pendingDraft;
@@ -1312,7 +1390,7 @@ refreshButton.addEventListener('click',refreshHealth);refreshHealth();
 async function loadProfiles(){
   const data=await api('/demo-users');
   const button=$('v3-profile'),select=$('v3-profile-users');
-  button.hidden=!data.users.length;select.hidden=true;select.replaceChildren();
+  button.hidden=!data.users.length;select.hidden=true;button.setAttribute('aria-expanded','false');select.replaceChildren();
   for(const u of data.users){const option=document.createElement('option');option.value=u.username;option.textContent=u.display_name;select.append(option);}
   if(data.active){$('v3-banking').textContent=(financialReady?'OmidBank · demo workflows':'OmidBank · read only');select.value=data.active;const name=select.selectedOptions[0].textContent;
     button.textContent=name;

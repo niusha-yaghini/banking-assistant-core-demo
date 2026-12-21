@@ -9,7 +9,9 @@
   <link rel="stylesheet" href="/static/v3/omid/tokens.css">
   <link rel="stylesheet" href="/static/v3/playground.css?v=omid-1">
   <script src="/static/v3/execution-graph.js?v=m15-poc1" defer></script>
-  <script src="/static/v3/playground.js?v=omid-1" defer></script>
+  <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
+  <script src="/static/v3/omid/dashboard.js" defer></script>
+  <script src="/static/v3/playground.js?v=omid-2" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -143,6 +145,7 @@
         <div class="bar tools">
           <button class="icon-button" type="button" id="v3-home" title="گفت‌وگوی جدید" aria-label="گفت‌وگوی جدید" disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#plus"/></svg></button>
           <button class="icon-button" type="button" id="v3-recover-chat" title="بازیابی وضعیت گفت‌وگو" aria-label="بازیابی وضعیت گفت‌وگو" disabled hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 6M4 5v6h6"/></svg></button>
+          <button class="icon-button" type="button" id="v3-privacy" title="پنهان کردن مبالغ صفحهٔ اصلی" aria-label="پنهان کردن مبالغ صفحهٔ اصلی" hidden><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#eye"/></svg></button>
           <button class="icon-button" type="button" id="v3-theme" title="تغییر پوسته" aria-label="تغییر پوسته" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#moon"/></svg></button>
           <button class="icon-button" type="button" id="v3-inspect" title="ابزارهای توسعه" aria-label="ابزارهای توسعه" aria-controls="v3-inspector" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#info"/></svg></button>
         </div>
@@ -154,17 +157,46 @@
             <div><h2 id="v3-welcome">سلام، از کجا شروع کنیم؟</h2><time id="v3-date"></time></div>
           </header>
           <p id="v3-feedback" role="status" aria-live="polite">در حال اتصال به دستیار…</p>
-          <section class="starters" aria-labelledby="starters-title">
-            <h3 id="starters-title">کارهای پرتکرار</h3>
-            <div class="quick-grid">
-              <button type="button" disabled data-prompt="می‌خواهم به حساب کسی پول واریز کنم."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg></span>انتقال وجه</button>
-              <button type="button" disabled data-prompt="موجودی حسابم را بگو."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#bank"/></svg></span>موجودی حساب</button>
-              <button type="button" disabled data-prompt="فهرست کارت‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg></span>کارت‌های من</button>
-              <button type="button" disabled data-prompt="شماره حساب و شبای حسابم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#list"/></svg></span>شماره حساب و شبا</button>
-              <button type="button" disabled data-prompt="فهرست وام‌ها و تسهیلاتم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#loan"/></svg></span>وام‌ها و تسهیلات</button>
-              <button type="button" disabled data-prompt="گردش حساب هفتهٔ اخیرم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg></span>گردش حساب</button>
+          <section id="v3-balance" class="hero" aria-label="نمای حساب‌ها" hidden>
+            <button id="v3-next-card" class="mini-card" type="button" aria-label="کارت بعدی" disabled>
+              <span><b id="v3-card-name">امیدبانک</b><i></i></span>
+              <span dir="ltr" id="v3-card-mask"></span>
+            </button>
+            <div class="hero-info">
+              <div id="v3-accounts" aria-label="انتخاب حساب"></div>
+              <span id="v3-balance-label"></span>
+              <strong id="v3-balance-value" aria-live="polite"></strong>
+              <span id="v3-last-activity"></span>
+              <button type="button" id="v3-load-accounts" hidden></button>
+            </div>
+            <div id="v3-account-actions" hidden>
+              <button type="button" id="v3-transfer" data-prompt="می‌خواهم انتقال وجه انجام بدهم." hidden><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg>انتقال</button>
+              <button type="button" id="v3-statement"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg>گردش</button>
+              <button type="button" id="v3-cards"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg>کارت‌ها</button>
             </div>
           </section>
+          <div class="overview">
+            <section class="starters" aria-labelledby="starters-title">
+              <h3 id="starters-title">کارهای پرتکرار</h3>
+              <div class="quick-grid">
+                <button type="button" id="v3-quick-transfer" disabled data-prompt="می‌خواهم به حساب کسی پول واریز کنم."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg></span>انتقال وجه</button>
+                <button type="button" disabled data-prompt="موجودی حسابم را بگو."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#bank"/></svg></span>موجودی حساب</button>
+                <button type="button" disabled data-prompt="فهرست کارت‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg></span>کارت‌های من</button>
+                <button type="button" disabled data-prompt="فهرست حساب‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#list"/></svg></span>حساب‌های من</button>
+                <button type="button" id="v3-quick-payments" disabled data-prompt="قسط‌های پرداخت‌نشده‌ام را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#deposit"/></svg></span>اقساط من</button>
+                <button type="button" disabled data-prompt="فهرست وام‌ها و تسهیلاتم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#loan"/></svg></span>وام‌ها و تسهیلات</button>
+                <button type="button" disabled data-prompt="گردش حساب هفتهٔ اخیرم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg></span>گردش حساب</button>
+              </div>
+            </section>
+            <section class="recent" id="v3-recent" aria-labelledby="recent-title" hidden>
+              <header class="bar">
+                <h3 id="recent-title">فعالیت اخیر</h3>
+                <button id="v3-refresh-balance" type="button">به‌روزرسانی</button>
+              </header>
+              <div id="v3-transactions"></div>
+              <small id="v3-coverage"></small>
+            </section>
+          </div>
         </div>
       </div>
       <section id="v3-history" class="history-messages" hidden aria-label="پیام‌های ذخیره‌شده">
@@ -217,6 +249,13 @@
     </aside>
     <button type="button" class="scrim" aria-label="بستن پنل" hidden></button>
   </main>
+  <dialog id="v3-overview-dialog" aria-labelledby="v3-overview-title">
+    <header class="bar">
+      <h2 id="v3-overview-title"></h2>
+      <form method="dialog"><button class="icon-button" type="submit" id="v3-overview-close" title="بستن" aria-label="بستن" ><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button></form>
+    </header>
+    <div id="v3-overview-content"></div>
+  </dialog>
   <dialog id="v3-graph-dialog" class="graph-dialog" lang="en" dir="ltr" aria-label="Expanded execution graph">
     <header class="graph-dialog-header"><strong>Execution Graph</strong><button id="v3-graph-close" type="button">Close</button></header>
     <div id="v3-graph-dialog-body"></div>
