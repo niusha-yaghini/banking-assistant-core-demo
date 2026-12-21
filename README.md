@@ -52,8 +52,13 @@ the current container and its sessions. Avoid rebuilding during active runs.
 
 Open [V3 Chat](http://127.0.0.1:8000/) or [health](http://127.0.0.1:8000/api/v3/health).
 Use `docker compose ps` to check readiness and `docker compose down` to stop.
-Rebuild after editing the UI. The container runs one worker with financial
-workflows disabled. Keep the configured V3 settings in the ignored `.env`.
+Rebuild after editing the UI. The container runs one worker and defaults to
+read-only access. Set `NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED=true` explicitly
+in the ignored `.env` to enable financial workflows. OmidBank requires schema
+13, workflow-first and the hybrid catalog. Check `financial_workflows_available`
+on the health endpoint after rebuilding. Every trusted LAN visitor can choose
+either demo profile and initiate simulator actions. Each step still needs UI
+confirmation and any OTP required by the simulator.
 Compose forwards only listed V3 variables. Avoid printing resolved Compose
 configuration because it includes credentials.
 

@@ -8,6 +8,32 @@ from app.v3.security.local_access import allow_local
 from scripts.container import DesktopPort, desktop_url
 
 
+@pytest.mark.parametrize("opt_in", [None, "false", "true"])
+def test_desktop_uses_explicit_financial_setting_before_health(monkeypatch, opt_in):
+    from scripts import container
+
+    env = dict(DESKTOP_BIND="127.0.0.1", NIUSHA_V3_ENABLED="true",
+               NIUSHA_V3_STORAGE_ENABLED="true", NIUSHA_V3_DATABASE_URL="postgresql://localhost/unused",
+               NIUSHA_V3_AGENT_ENABLED="true", NIUSHA_V3_INTELLIGENCE_PROVIDER="mock",
+               NIUSHA_V3_MOCK_BANKING_ENABLED="true", NIUSHA_V3_WORKFLOW_FIRST_ENABLED="true",
+               NIUSHA_V3_TOOL_CATALOG_MODE="hybrid")
+    if opt_in is not None:
+        env["NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED"] = opt_in
+    monkeypatch.setattr(container.os, "environ", env)
+
+    class HealthChecked(Exception):
+        pass
+
+    async def health(repo):
+        assert repo.settings.financial_workflows_enabled == (opt_in == "true")
+        assert repo.settings.workflow_first_enabled
+        raise HealthChecked
+
+    monkeypatch.setattr(container.PostgresRepository, "health", health)
+    with pytest.raises(HealthChecked):
+        asyncio.run(container.main())
+
+
 def test_desktop_urls():
     assert desktop_url("postgresql://demo:a%40b@127.0.0.1:5433/demo?sslmode=prefer") == (
         "postgresql://demo:a%40b@host.docker.internal:5433/demo?sslmode=prefer"

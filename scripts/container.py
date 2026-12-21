@@ -41,7 +41,9 @@ async def main():
             if os.environ.get(key):
                 os.environ[key] = desktop_url(os.environ[key])
         settings, overrides = launch_settings({}, os.environ)
-        if not settings.enabled or not settings.storage_enabled or settings.financial_workflows_enabled:
+        # launch_settings validates provider, workflow-first and hybrid catalog.
+        # Repository health below enforces the schema for the selected mode.
+        if not settings.enabled or not settings.storage_enabled:
             raise ValueError
         if bind != "127.0.0.1" and not (
             settings.allow_lan and bind in settings.allowed_hosts
