@@ -27,7 +27,8 @@ returning to the tab. Signing in again restores access to that user's history.
 
 The shared UI in the supplied OmidBank front and mock archives is adapted to
 the existing V3 HTML, CSS and JavaScript. Assets in `static/v3/omid` include
-the supplied logo, icon paths and color tokens, and the Arabic subset of
+the supplied logo, icon paths and color tokens, the Sepah mark from the
+OmidBank_V04 login cards, and the Arabic subset of
 Vazirmatn Variable from `@fontsource-variable/vazirmatn` 5.3.1 (see `OFL.txt`).
 The server delivers these assets locally. No mock server, external CDN, service
 worker or Node build is required. The API remains under `/api/v3`.

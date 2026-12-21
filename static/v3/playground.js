@@ -1545,7 +1545,7 @@ memoryRefresh.addEventListener('click',()=>void loadMemory());
 memoryPanel.addEventListener('toggle',()=>{if(memoryPanel.open)void loadMemory();});
 // Only the selected demo alias crosses the login boundary. The simulator owns credentials.
 const profileDialog = $('v3-profiles'), profileSelect = $('v3-profile-users');
-let profileName = null, defaultProfile = null;
+let profileName = null, defaultProfile = null, exitLogin;
 async function loadProfiles() {
   const data = await api('/demo-session');
   if (!data.active || (profileName && data.active !== profileName)) clearSelection();
@@ -1578,6 +1578,7 @@ function previewProfile() {
 }
 profileSelect.addEventListener('change', previewProfile);
 function chooseProfile(firstVisit) {
+  exitLogin ??= createLoginMotion(profileDialog);
   profileSelect.value = profileName || defaultProfile;
   previewProfile();
   $('v3-profiles-title').textContent = firstVisit ? 'ورود به دستیار بانکی امید' : 'تغییر کاربر آزمایشی';
@@ -1623,13 +1624,16 @@ $('v3-select-profile').addEventListener('submit', async event => {
     return;
   }
   profileSelect.disabled = $('v3-continue').disabled = $('v3-profiles-close').disabled = true;
+  $('v3-continue').setAttribute('aria-busy', 'true');
   $('v3-continue').textContent = 'در حال ورود…';
   $('v3-profile-error').textContent = '';
   try {
     const username = profileSelect.value;
     await api(firstVisit ? '/demo-login' : '/demo-users/switch', json('POST', {username}));
+    await exitLogin();
     leaveWorkspace();
   } catch {
+    $('v3-continue').removeAttribute('aria-busy');
     if (firstVisit) {
       $('v3-profile-error').textContent = 'ورود به شبیه‌ساز تأیید نشد. دوباره تلاش کنید.';
       profileSelect.disabled = $('v3-continue').disabled = $('v3-profiles-close').disabled = false;

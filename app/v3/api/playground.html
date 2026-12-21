@@ -10,9 +10,10 @@
   <link rel="stylesheet" href="/static/v3/playground.css?v=omid-6">
   <script src="/static/v3/execution-graph.js?v=omid-6" defer></script>
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
-  <link rel="stylesheet" href="/static/v3/omid/profiles.css?v=omid-7">
+  <link rel="stylesheet" href="/static/v3/omid/profiles.css?v=omid-8">
   <script src="/static/v3/omid/dashboard.js" defer></script>
-  <script src="/static/v3/playground.js?v=omid-7" defer></script>
+  <script src="/static/v3/omid/login.js?v=omid-8" defer></script>
+  <script src="/static/v3/playground.js?v=omid-8" defer></script>
 </head>
 <body>
   <main class="workspace" hidden>
@@ -273,7 +274,11 @@
     <button type="button" class="scrim" aria-label="بستن پنل" hidden></button>
   </main>
   <dialog id="v3-profiles" aria-labelledby="v3-profiles-title">
-    <div class="welcome-screen">
+    <div class="welcome-screen" tabindex="-1" autofocus>
+      <div class="login-background" aria-hidden="true">
+        <div class="login-tint"></div>
+        <div class="login-particles"></div>
+      </div>
       <header class="bar">
         <img src="/static/v3/omid/logo.webp" width="34" height="34" alt="">
         <strong>امیدبانک</strong><span>بانک سپه</span>
@@ -289,7 +294,7 @@
           <label class="sr-only" for="v3-profile-users">کاربر آزمایشی</label>
           <select id="v3-profile-users" required></select>
           <div class="login-fields">
-            <label>شماره همراه<output dir="ltr" id="v3-profile-mobile"></output></label>
+            <label>شماره همراه<output dir="ltr" id="v3-profile-mobile" tabindex="0"></output></label>
             <label>کد ملی آزمایشی<output dir="ltr" id="v3-profile-national"></output></label>
             <label>نام کاربری<output dir="ltr" id="v3-profile-username"></output></label>
             <label>رمز عبور<output dir="ltr" aria-label="رمز روی سرور نگهداری می‌شود">••••••••</output></label>
@@ -304,12 +309,31 @@
         </form>
         <div class="card-stage" aria-hidden="true">
           <div class="card-stack">
-            <div data-design="red"></div>
-            <div data-design="black"></div>
+            <div data-design="red">
+              <div class="card-front">
+                <strong>بانک سپه</strong>
+                <b dir="ltr">۵۸۹۲ ۱۰•• •••• ۱۰۰۱</b>
+                <small>کارت قرمز<em>نام شما</em></small>
+              </div>
+            </div>
+            <div data-design="black">
+              <div class="card-front">
+                <strong>بانک سپه</strong>
+                <b dir="ltr">۵۸۹۲ ۱۰•• •••• ۸۸۰۳</b>
+                <small>کارت مشکی<em>نام شما</em></small>
+              </div>
+            </div>
             <div data-design="blue">
-              <strong>امیدبانک</strong>
-              <b dir="ltr">5892 10•• •••• 4217</b>
-              <small>نام شما</small>
+              <div class="card-front">
+                <span class="card-sheen"></span>
+                <strong>بانک سپه</strong>
+                <b dir="ltr">۵۸۹۲ ۱۰•• •••• ۴۲۱۷</b>
+                <small>کارت آبی<em>نام شما</em></small>
+              </div>
+              <div class="card-back">
+                <span>خوش آمدی</span><strong>دستیار بانکی امید</strong>
+                <small>امیدبانک · دستیار بانکی امید</small>
+              </div>
             </div>
           </div>
           <span class="hero-ask">موجودی حسابم چقدره؟</span>

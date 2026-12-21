@@ -360,6 +360,41 @@ def test_dashboard_drops_stale_render_and_handles_unavailable_bank(omid_page):
 
 
 @pytest.mark.parametrize('omid_page', [True], indirect=True)
+def test_login_pointer_light_cards_and_reduced_motion(omid_page):
+    page, _, logins = omid_page
+    screen = page.locator('.welcome-screen')
+    card = page.locator('.card-stack > [data-design="blue"]')
+    assert page.locator('.login-particles span').count() == 26
+    page.mouse.move(120, 180)
+    page.wait_for_function("""() => {
+        const el = document.querySelector('.welcome-screen');
+        return el.dataset.pointer === 'on' && el.style.getPropertyValue('--px') === '120px'
+            && getComputedStyle(el.querySelector('.login-background'), '::after').opacity === '1';
+    }""")
+    card.evaluate('el => Promise.all(el.getAnimations().map(a => a.finished))')
+    initial = card.evaluate('el => getComputedStyle(el).transform')
+    box = card.bounding_box()
+    page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2, steps=6)
+    page.wait_for_selector('.login-tint.active[data-design="blue"]')
+    page.wait_for_function("""before =>
+        getComputedStyle(document.querySelector('.card-stack > [data-design="blue"]')).transform !== before
+    """, arg=initial)
+    page.mouse.move(1200, 745)
+    page.wait_for_selector('.login-tint.active', state='detached')
+    page.locator('#v3-profile-mobile').focus()
+    page.wait_for_function("""() =>
+        new DOMMatrix(getComputedStyle(document.querySelector('.card-back')).transform).m11 > .99
+    """)
+    page.emulate_media(reduced_motion='reduce')
+    page.mouse.move(210, 400)
+    page.wait_for_selector('.welcome-screen[data-pointer]', state='detached')
+    assert not page.locator('.login-particles').is_visible()
+    assert card.evaluate('el => getComputedStyle(el).animationName') == 'none'
+    assert screen.evaluate('el => el.scrollWidth <= el.clientWidth')
+    assert not logins
+
+
+@pytest.mark.parametrize('omid_page', [True], indirect=True)
 def test_profile_choice_uses_demo_session_only(omid_page):
     page, c, logins = omid_page
     assert not logins and not page.locator('#v3-profiles input').count()
@@ -370,6 +405,7 @@ def test_profile_choice_uses_demo_session_only(omid_page):
     assert page.locator('#v3-profiles').is_visible()
     assert c.get('/api/v3/conversations').status_code == 401
     page.locator('#v3-continue').click()
+    page.wait_for_selector('.welcome-screen.leaving', state='attached')
     page.wait_for_selector('#v3-profile:enabled')
     assert 'کاربر اول' in page.locator('#v3-welcome').text_content()
     page.reload()
