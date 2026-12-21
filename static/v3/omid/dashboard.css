@@ -16,13 +16,24 @@
   --dot: #e0262c;
 }
 .hero {
-  display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
-  min-width: 0; min-height: 185px; padding: 26px;
-  background: radial-gradient(circle at 90px 6px,#ffffff0f 130px,transparent 131px),
-              radial-gradient(circle at 150px calc(100% + 30px),#d6a5431f 90px,transparent 91px),
-              var(--hero);
-  border-radius: 26px; color: white; box-shadow: 0 12px 28px #0a132422;
+  position: relative; isolation: isolate; background: #0a1324;
+  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+  min-width: 0; min-height: 185px; padding: 20px;
+  border-radius: 24px; color: white; box-shadow: 0 20px 44px #0a132440;
   touch-action: pan-y pinch-zoom;
+}
+.hero-surfaces, .hero-surfaces span, .hero-surfaces::after {
+  position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+}
+.hero-surfaces { z-index: -1; }
+.hero-surfaces span { opacity: 0; background: var(--hero); }
+.hero[data-design="blue"] .hero-surfaces [data-design="blue"],
+.hero[data-design="red"] .hero-surfaces [data-design="red"],
+.hero[data-design="black"] .hero-surfaces [data-design="black"] { opacity: 1; }
+.hero-surfaces::after {
+  content: "";
+  background: radial-gradient(circle at 50px 10px,#ffffff0f 130px,transparent 131px),
+              radial-gradient(circle at 150px calc(100% + 30px),#d6a5431f 90px,transparent 91px);
 }
 .hero button { color: inherit; border: 0; }
 .hero :focus-visible { outline-color: white; }
@@ -41,7 +52,8 @@
 .hero-info { display: flex; flex-direction: column; gap: 2px; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 #v3-accounts { position: relative; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 100px; overflow-y: auto; }
 #v3-accounts button { padding: 4px 9px; font-size: 12px; border-radius: 20px; background: #ffffff10; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#v3-accounts button[aria-pressed="true"], #v3-accounts button:hover { background: #ffffff38; }
+#v3-accounts button:hover { background: #ffffff1f; }
+#v3-accounts button[aria-pressed="true"] { background: #ffffff38; }
 #v3-accounts button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; background: var(--dot); box-shadow: 0 0 0 1.5px #ffffffb3; border-radius: 50%; }
 #v3-balance-label { font-size: 13px; opacity: .87; }
 #v3-balance-value { line-height: 1.55; font-size: clamp(23px, 4cqw, 32px); font-weight: 800; }
@@ -87,6 +99,15 @@
   .starters { min-width: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .greeting, .hero, .overview { animation: appear .42s cubic-bezier(.22,1,.36,1) both; }
-  @keyframes appear { from { opacity: 0; transform: translateY(8px); } }
+  .hero-surfaces span { transition: opacity .5s; }
+  .greeting, .hero, .recent, .quick-grid button { animation: appear .8s cubic-bezier(.22,1,.36,1) backwards; }
+  .hero { animation-delay: .15s; }
+  .recent { animation-delay: .4s; }
+  .quick-grid button { animation-duration: .6s; animation-delay: .35s; }
+  .quick-grid button:nth-child(2 of :not([hidden])) { animation-delay: .41s; }
+  .quick-grid button:nth-child(3 of :not([hidden])) { animation-delay: .47s; }
+  .quick-grid button:nth-child(4 of :not([hidden])) { animation-delay: .53s; }
+  .quick-grid button:nth-child(5 of :not([hidden])) { animation-delay: .59s; }
+  .quick-grid button:nth-child(6 of :not([hidden])) { animation-delay: .65s; }
+  @keyframes appear { from { opacity: 0; transform: translateY(14px); } }
 }

@@ -319,8 +319,13 @@ def test_dashboard_is_scoped_and_read_only(omid_page):
     assert not page.locator('#v3-transfer').is_visible()
     assert not page.locator('#v3-quick-transfer').is_visible()
     assert 'نمونه' in page.locator('#v3-coverage').inner_text()
+    assert page.locator('.quick-grid button:visible').evaluate_all(
+        'buttons => buttons.map(el => getComputedStyle(el).animationDelay)'
+    ) == ['0.35s', '0.41s', '0.47s', '0.53s', '0.59s', '0.65s']
     page.locator('#v3-privacy').click()
     page.locator('#v3-next-card').click()
+    page.wait_for_function("""() => [...document.querySelectorAll('.hero-surfaces span')]
+        .map(el => getComputedStyle(el).opacity).join() === '0,1,0'""")
     assert 'حقوق' in page.locator('#v3-balance-label').inner_text()
     assert 'ریال' not in page.locator('#v3-empty').inner_text()
     page.locator('#v3-statement').click()
