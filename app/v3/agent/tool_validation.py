@@ -28,6 +28,9 @@ class ToolArgumentError(ProviderError):
         # Root model validators use fixed backend messages. Translate only an
         # explicit allowlist to stable codes, never serialize exception text.
         reasons = {
+            'Invalid plan outputs': 'INVALID_OUTPUT_STEP_IDS',
+            'Duplicate plan step': 'DUPLICATE_STEP_ID',
+            'Invalid plan dependency': 'INVALID_STEP_REFERENCE',
             'Invalid include': 'INVALID_INCLUDE',
             'Invalid computation unit': 'INVALID_COMPUTATION_UNIT',
             'Analysis cannot aggregate a page; omit limit/cursor': 'ANALYSIS_PAGE_NOT_ALLOWED',
@@ -74,6 +77,8 @@ def repair_feedback(name, details):
             if name in ('query_banking','query_and_present') else
             ' compute_banking uses query:{entity,filter,include,period,sort}, operation, field/group_by as appropriate. For AND/OR use children, exact enum values from catalog (e.g. ACTIVE); COUNT omits field. Omit limit/cursor. For ALLOCATE ground target_rial in allocation_target_phrase exactly from the user; constraints are hypothetical only.' if name in ('compute_banking','aggregate_and_present') else
             ' compute_values needs left observation_id/path and right another reference or exact user phrase/unit; use compatible units.' if name in ('compute_values','calculate_and_present') else '')
+    if details.get('stage')=='READ_PLAN':
+        hint+=' Use distinct short ASCII IDs. Copy each displayed step id exactly into outputs once. References require an earlier step id and a path. Never use descriptions or generated labels as references.'
     if any(i.get('reason')=='INVALID_INCLUDE' for i in details.get('issues',[])):
         from ..data_access.catalog import CATALOG
         hint+=' Valid relation names by entity: '+ '; '.join(n+': '+', '.join(v.relations) for n,v in CATALOG.items() if v.relations)+'. Do not invent include names.'

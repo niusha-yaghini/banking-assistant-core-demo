@@ -101,6 +101,26 @@ def observation_refs(value):
     return []
 
 
+def normalize_outputs(raw, changes):
+    """Resolve a unique tool label only for display, never for a dependency."""
+    outputs,steps=raw.get('outputs'),raw.get('steps')
+    if not isinstance(outputs,list) or not isinstance(steps,list) or not 1<=len(steps)<=5:
+        return raw
+    if any(not isinstance(s,dict) or not isinstance(s.get('id'),str) for s in steps):
+        return raw
+    ids={s['id'] for s in steps}
+    resolved=list(outputs)
+    for index,label in enumerate(outputs):
+        if not isinstance(label,str) or label in ids:
+            continue
+        matches=[s['id'] for s in steps if s.get('tool')==label]
+        if len(matches)==1:
+            resolved[index]=matches[0]
+            changes.append({'path':['outputs',index],'operation':'resolve_unique_output_tool',
+                            'received_type':'string','normalized_type':'string'})
+    return {**raw,'outputs':resolved}
+
+
 def capability(catalog):
     if not all(name in catalog for name in ALLOWED[:3]): return None
     allowed=tuple(name for name in ALLOWED if name in catalog)
@@ -109,7 +129,7 @@ def capability(catalog):
         model=ReadPlan
         index=None
         try:
-            plan=ReadPlan.model_validate(raw)
+            plan=ReadPlan.model_validate(normalize_outputs(raw,changes))
             canonical=plan.model_dump(mode='json')
             earlier=set()
             for index,step in enumerate(plan.steps):

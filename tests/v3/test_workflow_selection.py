@@ -173,3 +173,21 @@ def test_batch_composition_never_combines_mixed_authority_or_periods():
     assert combine_terminal_reads([native('account_overview'),native('prepare_transfer')],exposed) is None
     assert combine_terminal_reads([native('compare_spending',{'direction':'CREDIT','last_n':2}),
                                    native('compare_spending',{'direction':'DEBIT','last_n':3})],exposed) is None
+
+
+def test_plan_output_may_reference_one_unambiguous_tool_but_not_guess_a_label():
+    steps=[{'id':'a','tool':'account_overview','arguments':{}},
+           {'id':'b','tool':'query_and_present','arguments':{'entity':'loans'}}]
+    result,_,_=asyncio.run(run_case(Recovering(call('execute_read_plan',{
+        'steps':steps,'outputs':['account_overview','b']}))))
+    assert result.terminal_workflow=='execute_read_plan'
+    assert [b.type for b in result.blocks].count('table')==2
+    from test_m08_hybrid_context import Scenario
+    for outputs in (['invented'],['a','account_overview'],['query_and_present']):
+        events=[]
+        batch=steps+[{'id':'c','tool':'query_and_present','arguments':{'entity':'cards'}}]
+        provider=Scenario(call('execute_read_plan',{'steps':batch,'outputs':outputs}))
+        with pytest.raises(ProviderError,match='INVALID_TOOL_CALL'):
+            asyncio.run(run_case(provider,events=events))
+        assert not any(k=='TOOL_STARTED' for k,_ in events)
+        assert next(v for k,v in events if k=='TOOL_REJECTED')['tool_diagnostics']['issues'][0]['reason']=='INVALID_OUTPUT_STEP_IDS'
