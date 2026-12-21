@@ -1,4 +1,5 @@
 """Scoped conversation navigation, agent and optional synthetic read API."""
+import hmac
 from typing import Annotated
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -55,10 +56,30 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         if not runtime.settings.enabled or runtime.status.value!='foundation_ready':
             raise HTTPException(503,'V3 unavailable',headers=NO_STORE)
 
+    def browser_token(request):
+        cookie = request.cookies.get(COOKIE)
+        if not cookie or runtime.settings.banking_provider != 'omidbank':
+            return cookie
+        token, _, signature = cookie.partition('.')
+        if (len(token) != 64 or len(signature) != 64 or not cookie.isascii()
+                or runtime.demo_cookie_key is None):
+            return None
+        expected = hmac.digest(runtime.demo_cookie_key, token.encode(), 'sha256').hex()
+        return token if hmac.compare_digest(signature, expected) else None
+
+    def set_session(request, response, token):
+        # The database and financial confirmation still use the original opaque token.
+        if runtime.settings.banking_provider == 'omidbank':
+            signature = hmac.digest(runtime.demo_cookie_key, token.encode(), 'sha256').hex()
+            token = f'{token}.{signature}'
+        response.set_cookie(COOKIE, token, max_age=runtime.settings.demo_identity_days * 86400,
+                            httponly=True, samesite='strict', secure=request.url.scheme == 'https',
+                            path='/api/v3')
+
     async def principal(request,response):
         guard(request,response)
         try:
-            session=await service.identify(request.cookies.get(COOKIE))
+            session=await service.identify(browser_token(request))
         except StorageUnavailable:
             raise HTTPException(503,'Storage unavailable',headers=NO_STORE) from None
         if session is None:
@@ -78,13 +99,55 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
     @router.post('/demo-session')
     async def demo_session(request:Request,response:Response,body:EmptyBody):
         guard(request,response)
-        existing=await safe(service.identify(request.cookies.get(COOKIE)))
+        existing=await safe(service.identify(browser_token(request)))
         if existing is None:
             token=await safe(service.issue_bank() if runtime.settings.banking_provider=="omidbank" else service.issue())
             # HTTP is allowed for synthetic LAN development only. No real data.
-            response.set_cookie(COOKIE,token,max_age=runtime.settings.demo_identity_days*86400,
-                                httponly=True,samesite='strict',secure=request.url.scheme=='https',path='/api/v3')
+            set_session(request, response, token)
         return {'mode':'MOCK_BROWSER','ready':True,'new_identity':existing is None}
+
+    @router.get('/demo-session')
+    async def demo_status(request: Request, response: Response):
+        """Inspect the session without opening a new simulator login or reading a bank account."""
+        guard(request, response)
+        if runtime.settings.banking_provider != 'omidbank':
+            raise HTTPException(404, 'Not Found', headers=NO_STORE)
+        from ..banking.omidbank.identity import identities, owner
+        session = await safe(service.identify(browser_token(request)))
+        users = identities(runtime.settings)
+        active = next((k for k, v in users.items() if session and owner(v) == session.customer_id), None)
+        def suffix(value):
+            return value[-2:] if len(value) >= 10 and value.isdecimal() else '••'
+
+        return {
+            'active': active,
+            'default': runtime.settings.default_demo_user,
+            'users': [{'username': k, 'display_name': v['display_name'],
+                       'masked_mobile': '09•• ••• ••' + suffix(v['mobile_number']),
+                       'masked_national_code': '••••••••' + suffix(v['national_code'])}
+                      for k, v in users.items()],
+        }
+
+    @router.post('/demo-login')
+    async def demo_login(request: Request, response: Response, body: SwitchBody):
+        guard(request, response)
+        if runtime.settings.banking_provider != 'omidbank':
+            raise HTTPException(404, 'Not Found', headers=NO_STORE)
+        token = await safe(service.issue_bank(body.username, browser_token(request)))
+        set_session(request, response, token)
+        return {'ready': True}
+
+    @router.post('/demo-logout')
+    async def demo_logout(request: Request, response: Response, body: EmptyBody):
+        guard(request, response)
+        if runtime.settings.banking_provider != 'omidbank':
+            raise HTTPException(404, 'Not Found', headers=NO_STORE)
+        token = browser_token(request)
+        if token:
+            await safe(service.repo.revoke_bank_identity(token))
+        response.delete_cookie(COOKIE, path='/api/v3', httponly=True, samesite='strict',
+                               secure=request.url.scheme == 'https')
+        return {'ready': False}
 
     @router.get('/demo-users')
     async def demo_users(request:Request,response:Response):
@@ -98,10 +161,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
     @router.post('/demo-users/switch')
     async def switch_user(request:Request,response:Response,body:SwitchBody):
         await principal(request,response)
-        if runtime.settings.banking_provider!='omidbank': raise HTTPException(404,'Not Found')
-        token=await safe(service.issue_bank(body.username,request.cookies.get(COOKIE)))
-        response.set_cookie(COOKIE,token,max_age=runtime.settings.demo_identity_days*86400,httponly=True,samesite='strict',secure=request.url.scheme=='https',path='/api/v3')
-        return {'ready':True}
+        return await demo_login(request, response, body)
 
     @router.post('/conversations',response_model=Conversation,status_code=201)
     async def create(request:Request,response:Response,body:EmptyBody):

@@ -121,6 +121,11 @@ class PostgresRepository:
         async with self.connection() as conn:
             return await (await conn.execute("SELECT customer_id,expires_at FROM niusha_v3.bank_demo_sessions WHERE token_hash=%s AND expires_at>now()",(hashlib.sha256(token.encode()).hexdigest(),))).fetchone()
 
+    async def revoke_bank_identity(self, token):
+        async with self.connection() as conn:
+            await conn.execute("DELETE FROM niusha_v3.bank_demo_sessions WHERE token_hash=%s",
+                               (hashlib.sha256(token.encode()).hexdigest(),))
+
     async def issue_bank_identity(self, customer_id, expires_at, previous=None):
         token=secrets.token_hex(32)
         async with self.connection() as conn:

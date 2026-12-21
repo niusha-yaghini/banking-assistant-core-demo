@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 from enum import StrEnum
+from secrets import token_bytes
 
 from ..config.settings import V3Settings
 from ..observability.foundation import FoundationTelemetry
@@ -24,6 +25,7 @@ class FoundationRuntime:
         self.settings = settings
         self._telemetry = telemetry
         self._started = False
+        self.demo_cookie_key: bytes | None = None
         self.storage = StorageRuntime(settings, telemetry=telemetry) if settings and settings.enabled and settings.storage_enabled else None
         self.agent = AgentRuntime(settings, self.storage.repository) if self.storage and settings.agent_enabled else None
 
@@ -40,6 +42,8 @@ class FoundationRuntime:
         if self.settings is None:
             self._telemetry.emit("CONFIGURATION_REJECTED")
         elif self.settings.enabled:
+            # V3 runs a single worker. A new lifespan ends OmidBank browser sessions.
+            self.demo_cookie_key = token_bytes(32)
             self._started = True
             self._telemetry.emit("FOUNDATION_STARTED")
         try:
@@ -48,6 +52,7 @@ class FoundationRuntime:
                     await self.agent.start()
             yield
         finally:
+            self.demo_cookie_key = None
             if self.agent:
                 await self.agent.close()
             if self.storage:
