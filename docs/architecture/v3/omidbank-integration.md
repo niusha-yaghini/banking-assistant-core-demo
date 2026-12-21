@@ -18,6 +18,12 @@ ends browser sessions. Every permitted LAN visitor can select a demo profile.
   Amounts and units are explicit. Verify the full preview, fee and total debit.
   A false balance condition stops preparation. Each sequential step requires
   separate approval after the preceding result is verified.
+- Before dispatch, Ollama can use the existing routing retry to return a
+  structured proposal when plain text or a lost condition needs review.
+  Look for `selection_protocol=STRUCTURED_REVIEW`. Only advertised tools
+  are eligible and the normal validation pipeline applies. When the format
+  exceeds the input budget, the review uses native tools. Unverified numeric
+  answers are never restored.
 - Independent final reads can share a validated read plan of up to five steps.
   An account choice applies to all transaction steps on a fresh snapshot.
   Paired inflow and outflow totals share a scope and period. Transaction

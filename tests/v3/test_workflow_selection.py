@@ -1,5 +1,6 @@
 """General routing and recovery using synthetic requests and scoped readers."""
 import asyncio
+import json
 
 import pytest
 
@@ -191,3 +192,85 @@ def test_plan_output_may_reference_one_unambiguous_tool_but_not_guess_a_label():
             asyncio.run(run_case(provider,events=events))
         assert not any(k=='TOOL_STARTED' for k,_ in events)
         assert next(v for k,v in events if k=='TOOL_REJECTED')['tool_diagnostics']['issues'][0]['reason']=='INVALID_OUTPUT_STEP_IDS'
+
+
+def test_conditional_schema_requests_both_roles_and_accepts_unknown_names():
+    from test_m17_v13_goal_orchestration import QUESTION, ARGS
+    args={**ARGS,'source_alias':None,'target_alias':None}
+    provider=Recovering(call('prepare_conditional_transfer',args))
+    result,_,_=asyncio.run(run_case(provider,question=QUESTION))
+    schema=next(t['function']['parameters'] for t in provider.requests[0][1]
+                if t['function']['name']=='prepare_conditional_transfer')
+    for field in ('source_alias','target_alias'):
+        assert field in schema['required'] and 'null' in schema['properties'][field]['type']
+        assert getattr(result.financial_plan,field) is None
+
+
+class StructuredReview(Recovering):
+    async def review_workflow(self,messages,schema):
+        assert set(schema['properties']['tool']['enum'])==names(self.requests[0][1])|{'NO_TOOL'}
+        assert messages[-1]==self.requests[0][0][-1]
+        self.requests.append((messages,schema))
+        return self.steps.pop(0)
+
+
+@pytest.mark.parametrize('initial',[Reply('اطلاعات بیشتری وارد کنید.'),call('account_overview',{})])
+def test_routing_review_restores_condition_before_any_read_or_action(initial):
+    from test_m17_v13_goal_orchestration import QUESTION, ARGS, CONFIG32
+    config=CONFIG32.model_copy(update={'capture':True})
+    provider=StructuredReview(initial,Reply(json.dumps({'tool':'prepare_conditional_transfer','arguments':ARGS})))
+    result,events,reader=asyncio.run(run_case(provider,question=QUESTION,config=config))
+    assert result.financial_plan.threshold_phrase==ARGS['threshold_phrase']
+    assert reader.reads==0 and len(provider.requests)==2
+    assert [v['name'] for k,v in events if k=='TOOL_STARTED']==['prepare_conditional_transfer']
+    review=[v for k,v in events if k=='INFERENCE_STARTED'][-1]
+    assert review['selection_protocol']=='STRUCTURED_REVIEW' and review['native_tool_schema_count']==0
+    assert review['context_headroom_bytes_proxy']>=0
+    capture=[v['capture']['request'] for k,v in events if k=='LLM_INPUT_CAPTURED'][-1]
+    assert capture['tools']==[] and capture['format']==provider.requests[1][1]
+
+
+@pytest.mark.parametrize('text',['سلام', 'موجودی شما ۹۹ ریال است.'])
+def test_no_tool_can_only_restore_validated_text(text):
+    provider=StructuredReview(Reply(text),Reply('{"tool":"NO_TOOL","arguments":{}}'))
+    result,_,reader=asyncio.run(run_case(provider,question='سلام'))
+    assert '۹۹' not in result.content and '۹۹' not in str(provider.requests[1])
+    if text=='سلام': assert result.content==text
+    assert reader.reads==0 and len(provider.requests)==2
+
+
+@pytest.mark.parametrize('response',[
+    Reply('{"tool":"confirm_transfer","arguments":{}}'),
+    Reply('{"tool":"list_accounts","arguments":{}}'),
+    Reply('{"tool":"NO_TOOL","arguments":{"amount":12}}'),
+    Reply('{"tool":"account_overview","tool":"prepare_transfer","arguments":{}}'),
+    Reply('{"tool":"account_overview","arguments":[] }'),
+    Reply('{"tool":"account_overview","arguments":{},"scope":"foreign"}'),
+    call('account_overview',{}),
+])
+def test_review_does_not_expose_hidden_tools_or_accept_mixed_protocols(response):
+    events=[]
+    with pytest.raises(ProviderError,match='INVALID_TOOL_CALL'):
+        asyncio.run(run_case(StructuredReview(Reply('لطفاً مشخص کنید.'),response),events=events))
+    assert not any(k=='TOOL_STARTED' for k,_ in events)
+
+
+def test_reviewed_arguments_are_subject_to_native_validation():
+    from test_m08_hybrid_context import Scenario
+    class NoRepair(Scenario):
+        review_workflow=StructuredReview.review_workflow
+    events=[]
+    provider=NoRepair(Reply('سلام'),Reply('{"tool":"account_overview","arguments":{"customer_id":"foreign"}}'))
+    with pytest.raises(ProviderError,match='INVALID_TOOL_CALL'):
+        asyncio.run(run_case(provider,events=events))
+    assert any(k=='TOOL_REJECTED' for k,_ in events)
+    assert not any(k=='TOOL_STARTED' for k,_ in events)
+
+
+def test_review_falls_back_to_native_retry_when_format_exceeds_budget():
+    from app.v3.agent.routing_review import review_request
+    messages=[{'role':'system','content':'policy'},{'role':'user','content':'سلام'}]
+    tools=[{'function':{'name':'account_overview'}}]
+    request,schema,size=review_request(messages,tools,4096)
+    assert request[-1]==messages[-1] and messages[0]['content']=='policy'
+    assert review_request(messages,tools,size-1) is None

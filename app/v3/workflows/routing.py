@@ -150,7 +150,8 @@ def sequence_schema(_):
     item={'type':'object','additionalProperties':False,'required':['kind'],'properties':{
         'kind':{'enum':['TRANSFER','PAY_INSTALLMENT']},'source_alias':{'type':'string','description':'FROM account/card; copy literal name with prefix.'},'target_alias':{'type':'string','description':'TO account/card/person; copy name.'},
         'amount':{'type':'integer'},'unit':{'enum':['IRR','TOMAN']},'scale':{'enum':['UNIT','THOUSAND','MILLION','BILLION']},
-        'transfer_method':{'enum':['INTERNAL','CARD_TO_CARD','INTERBANK']},'amount_phrase':s,
+        'transfer_method':{'enum':['INTERNAL','CARD_TO_CARD','INTERBANK']},
+        'amount_phrase':{'type':'string','description':'Copy exact amount and unit for this step. Omit numeric amount when using the phrase.'},
         'source_from_previous':{'enum':['SOURCE','DESTINATION']},'loan_alias':s,
         'selector':{'enum':['FIRST_UNPAID','EXACT_DUE_DATE']},'due_date':s,'row_number':{'type':'integer'}}}
     return {'type':'object','required':['steps'],'additionalProperties':False,'properties':{'steps':{'type':'array','minItems':2,'maxItems':5,'items':item}}}
@@ -196,6 +197,12 @@ def _compact_schema(schema):
     for key,description in (('source_alias','FROM account/card.'),('target_alias','TO account/card/person.')):
         if key in schema['properties']: schema['properties'][key]['description']=description
     if 'threshold_phrase' in schema['properties']:
+        # Require an explicit decision for each role in the advertised schema.
+        # Null and omission both leave the choice to the scoped form.
+        schema['required']=['source_alias','target_alias',*schema['required']]
+        for key,role in (('source_alias','Copy account/card name whose balance is tested.'),
+                         ('target_alias','Copy recipient or destination name.')):
+            schema['properties'][key]={'type':['string','null'],'description':role+' Null when unnamed.'}
         for field,description in (
             ('threshold_phrase','Exact balance threshold substring including original unit.'),
             ('amount_phrase','Exact transfer amount substring including original unit.'),

@@ -20,6 +20,7 @@ from .registry import CapabilityRegistry, banking_registry
 from .executor import ReadExecutor
 from .tool_validation import repair_feedback, CallEnvelopeError
 from .graph import ExecutionTrace
+from .routing_review import review_request, review_proposal
 
 
 ROUTING_FEEDBACK = ('\nRouting correction. No tools ran. Do not request information: the form is the only way to ask. '
@@ -145,6 +146,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     reuse_count=0; previous_batch_reused=False
     workflow_selection=bool(workflow_names); routing_retry_used=False; compact_continuation=False
     response_replan_used=False; response_replan=False; goal_review_used=False
+    reviewed_text=None
     semantic_recovery_used=False
     semantic_fallback=None
     semantic_target=None
@@ -255,14 +257,25 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_RESPONSE_RECOVERY','repair_attempt':1}
         if schema_recovery:
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
+        structured=None
+        if (workflow_selection and not executor.observations and not pending_repair
+                and response_replan
+                and callable(getattr(provider,'review_workflow',None))):
+            budget=settings.num_ctx-settings.max_output_tokens
+            structured=review_request(messages,tools,budget)
+            if structured:
+                review_messages,review_schema,size=structured
+                metrics.update(context_bytes=size,context_headroom_bytes_proxy=budget-size,
+                               selection_protocol='STRUCTURED_REVIEW',review_tool_names=sorted(exposed))
+        native_tools=[] if structured else tools
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
             **metrics,'prompt_version':'m17-v18-workflow-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
-            'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
-            'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
+            'native_tool_schema_count':len(native_tools),'native_tool_names':[] if structured else sorted(exposed),
+            'native_tool_versions':{} if structured else {name:catalog[name].version for name in sorted(exposed)},
             'provider':settings.intelligence_provider,'model_tag':settings.model if settings.intelligence_provider!='mock' else 'mock',
-            'native_tool_schema_bytes':context_bytes([],tools)-context_bytes([],[]),
+            'native_tool_schema_bytes':context_bytes([],native_tools)-context_bytes([],[]),
             'full_tool_schema_bytes':context_bytes([],list(discovery.schemas.values()))-context_bytes([],[]),
             'discovered_tool_names':sorted(discovery.discovered),'discovery_fallback_used':discovery.fallback_used,
             'history_available':history_available,'history_selected':optional_history,
@@ -272,13 +285,19 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'agent_elapsed_ms':int((monotonic()-run_started)*1000),
             **repair_metadata})
         if settings.capture:
-            await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":input_capture(settings,messages,tools)})
+            capture=input_capture(settings,review_messages,[],response_schema=review_schema) if structured else input_capture(settings,messages,tools)
+            await record("LLM_INPUT_CAPTURED", {"iteration":iteration,"capture":capture})
         active_semantic_target=semantic_target
         semantic_target=None
         started=monotonic()
         try:
-            method=provider.repair_tools if pending_repair else provider.infer
-            reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
+            if structured:
+                raw=await asyncio.wait_for(provider.review_workflow(review_messages,review_schema),settings.inference_timeout_seconds)
+                reply=review_proposal(raw,exposed,reviewed_text)
+            else:
+                method=provider.repair_tools if pending_repair else provider.infer
+                reply=await asyncio.wait_for(method(messages,tools),settings.inference_timeout_seconds)
+            reviewed_text=None
             messages[0]['content']=original_system+discovery.directory(compact=workflow_selection or compact_continuation)
             pending_repair=None; repair_targets=frozenset(); pending_feedback=''; schema_recovery=False; response_replan=False
         except (Exception,asyncio.CancelledError) as exc:
@@ -326,7 +345,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=error,diagnostics=diagnostics(reply.content,error))})
                 # Binding repair needs evidence. During selection there is none.
-                # Give unsupported factual text one native-tool review instead.
+                # Give unsupported factual text one bounded routing review.
                 review=(workflow_selection and allow_interactions and not response_replan_used
                         and iteration<max_iterations and error=='UNVERIFIED_NUMERIC_VALUE')
                 retry=review or can_repair(provider,settings,executor.observations,iteration,run,error)
@@ -359,6 +378,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 raise ProviderError(error) from None
             if workflow_selection and allow_interactions and rendered.mode=='TEXT' and not response_replan_used and iteration<max_iterations:
                 response_replan_used=True; response_replan=True
+                reviewed_text=reply.content
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='WORKFLOW_ROUTING_REVIEW')})
                 await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE','name':'routing_review','parents':[inference],'status':'FAILED','error_code':'WORKFLOW_ROUTING_REVIEW','repair_scheduled':True})
@@ -544,7 +564,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     partial=await partial_or_none('INVALID_TOOL_CALL')
                     if partial is not None: return partial
                     raise ProviderError('INVALID_TOOL_CALL')
-                count+=len(reply.calls); goal_review_used=True; schema_recovery=True
+                count+=len(reply.calls); goal_review_used=True; schema_recovery=True; response_replan=True
                 pending_feedback='\nThe explicit comparison and second monetary amount were not preserved. Replan the complete original request with an advertised condition-aware workflow (discover if necessary), or clarify. No rejected calls ran.'
                 dependencies=[inference]; data_parents=[]
                 continue

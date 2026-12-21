@@ -78,6 +78,10 @@ class OllamaProvider:
         """Native tool retry; validated and budgeted by the agent, not the provider."""
         return await self.infer(messages, tools)
 
+    async def review_workflow(self, messages, response_schema):
+        """Offer structured routing only on the bounded pre-dispatch review."""
+        return await self._request(messages, [], response_schema=response_schema)
+
     async def finalize(self, messages, response_schema):
         """Separate structured generation; native tools are never offered here."""
         return await self._request(messages, [], response_schema=response_schema)
