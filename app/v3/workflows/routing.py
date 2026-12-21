@@ -191,7 +191,8 @@ def _compact_schema(schema):
         # Backend enforces bounds; compact selection schema avoids repeated
         # scalar limits while retaining types and enum constraints.
         for attr in ('maxLength','minLength','maximum','minimum','default','title'):
-            schema['properties'][key].pop(attr,None)
+            if key!='count':
+                schema['properties'][key].pop(attr,None)
     for key,description in (('source_alias','FROM account/card.'),('target_alias','TO account/card/person.')):
         if key in schema['properties']: schema['properties'][key]['description']=description
     if 'threshold_phrase' in schema['properties']:
@@ -206,7 +207,7 @@ def _compact_schema(schema):
 
 def capabilities():
     return [Capability('prepare_ranked_installments',
-        'Rank N unpaid installments by amount or due date, optionally overdue or cumulatively affordable. Omit unknown source. UI asks before each payment.',
+        'Prepare PAYMENT of 1–5 ranked installments only on an explicit payment request. For a sorted list use query_and_present.',
         RankedInstallments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_conditional_transfer',
         'Transfer only if the source balance meets a condition. Copy named source and destination aliases. Copy phrases verbatim in the user language, no conversions. UI asks for missing accounts. Sole call.',

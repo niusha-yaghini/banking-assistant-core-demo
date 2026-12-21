@@ -15,6 +15,43 @@ from ..intelligence.provider import ProviderError
 SOURCE='read-plan-proposal-v1'
 ALLOWED=('query_and_present','aggregate_and_present','calculate_and_present','account_overview')
 
+
+def combine_terminal_reads(calls, exposed):
+    """Compile independent, advertised terminal outputs into one validated call.
+
+    Leave mixed batches, intermediate reads, encoded arguments and unknown
+    tools to the ordinary whole-batch validator. No user text is consulted.
+    """
+    if not 2<=len(calls)<=5:
+        return None
+    parts=[]
+    for call in calls:
+        fn=call.get('function') if isinstance(call,dict) else None
+        if not isinstance(fn,dict) or not isinstance(fn.get('name'),str) or fn['name'] not in exposed:
+            return None
+        args=fn.get('arguments')
+        if not isinstance(args,dict) or args.get('completion','final')!='final':
+            return None
+        parts.append((fn['name'],args))
+    if all(name in ALLOWED for name,_ in parts) and 'execute_read_plan' in exposed:
+        steps=[{'id':f'r{i}','tool':name,'arguments':args} for i,(name,args) in enumerate(parts)]
+        return {'name':'execute_read_plan','arguments':{'steps':steps,'outputs':[s['id'] for s in steps]}}
+    # Opposite directions over the exact same scope share one snapshot
+    # and, if necessary, one server-issued question about the account.
+    if len(parts)==2 and all(name=='compare_spending' for name,_ in parts):
+        a,b=(dict(args) for _,args in parts)
+        directions=(a.pop('direction',None),b.pop('direction',None))
+        if directions in (('DEBIT','CREDIT'),('CREDIT','DEBIT')) and a==b:
+            from .analytical import SpendingArguments
+            try:
+                for _,args in parts:
+                    SpendingArguments.model_validate(args)
+            except ValidationError:
+                return None
+            return {'name':'compare_spending','arguments':{**a,'direction':'BOTH'}}
+    return None
+
+
 class Step(Contract):
     id: Identifier
     tool: Literal['query_and_present','aggregate_and_present','calculate_and_present','account_overview']

@@ -2,9 +2,41 @@
 
 Integration report and acceptance guide, 2026-12-12. Baseline `feature/niusha-v3` at `c7286c8`. All data and financial actions here are synthetic. Read paths and selected Chat UI scenarios have live evidence. Financial dispatch has automated evidence with bank doubles only. The first authorized live debit remains an acceptance step.
 
+## Workflow behavior and verification
+
+Use the [Docker Desktop instructions](../../../README.md#docker-desktop-on-the-configured-windows-workstation)
+for the one-command workstation launch. Inspect `/api/v3/health` after startup.
+`banking_provider` should be `omidbank`. Financial preparation needs both
+`financial_workflows_available` and `workflow_first_available`. Rebuilding
+ends browser sessions. Every permitted LAN visitor can select a demo profile.
+
+- Dashboard transfer actions open a server-owned draft without model inference.
+  Starting from a card carries its linked account. The general shortcut leaves
+  the source open. Only the form may collect destination identifiers or OTP.
+- For free text the model selects a workflow and supplies known parameters.
+  Each missing field is requested through the scoped `next_step` contract.
+  Amounts and units are explicit. Verify the full preview, fee and total debit.
+  A false balance condition stops preparation. Each sequential step requires
+  separate approval after the preceding result is verified.
+- Independent final reads can share a validated read plan of up to five steps.
+  An account choice applies to all transaction steps on a fresh snapshot.
+  Paired inflow and outflow totals share a scope and period. Transaction
+  coverage is limited. A missing record in the sample cannot prove inactivity.
+- Inspect `INFERENCE_STARTED`, `TOOL_REJECTED`, `TOOL_STARTED` and
+  `RESPONSE_VALIDATED` in order. A completed text response alone does not
+  establish that a workflow ran. Check the selected tool, missing fields and
+  final state. Use synthetic requests only.
+
+Run `python -m pytest -q tests/v3` with an isolated `niusha_v3_test` database
+and the optional test Redis and Chromium dependencies. Focused regressions
+live in `test_workflow_selection.py`, `test_omidbank_dispatch.py` and
+`test_m16_playground_activation.py`. Bank doubles verify dispatch behavior.
+Live model choices can vary. Verify any missing or ambiguous fields in the UI
+before approval. Never retry an operation whose outcome is unknown.
+
 ## Launch from PowerShell
 
-Use Python 3.12 and a single application worker. The existing private demo configuration selects `http://192.168.250.199:7060`, Ollama at `http://192.168.250.223:11435`, `qwen4:35b-a3b-q4_K_M`, a 32,768-token context, hybrid discovery, workflow-first mode, and demo2. The checked local `.env` has financial workflows disabled. The example matches the active OmidBank_V04 model profile. On existing installations update `NIUSHA_V3_OLLAMA_URL` and `NIUSHA_V3_MODEL` in the private `.env` to match the V3 example. Later profile changes in OmidBank_V04 do not propagate automatically.
+Use Python 3.12 and a single application worker. The existing private demo configuration selects `http://192.168.250.199:7060`, Ollama at `http://192.168.250.223:11435`, `qwen4:35b-a3b-q4_K_M`, a 32,768-token context, hybrid discovery, workflow-first mode, and demo2. Financial workflows default to disabled. Docker Desktop and the Python launcher both honor explicit opt-in through `NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED=true`. The example matches the active OmidBank_V04 model profile. On existing installations update `NIUSHA_V3_OLLAMA_URL` and `NIUSHA_V3_MODEL` in the private `.env` to match the V3 example. Later profile changes in OmidBank_V04 do not propagate automatically.
 
 1. For a new environment create a virtual environment with `py -3.12 -m venv .venv`. Fill the V3 section from [the example](../../../.env.example) in the ignored `.env`. Enable `NIUSHA_V3_ENABLED=true`. Keep the existing database URL and simulator credentials on a configured installation. Set a local PostgreSQL password and its URL-encoded DSN equivalent only for a new instance. The loader disables interpolation. Set the API key and both demo profiles using vendor-provided test credentials. Do not copy real data into the demo.
 2. Keep V3 environment `MOCK`, storage, agent and `NIUSHA_V3_MOCK_BANKING_ENABLED=true` enabled. The last switch controls the synthetic capability registry. Select `NIUSHA_V3_BANKING_PROVIDER=omidbank`. Set `NIUSHA_V3_TOOL_CATALOG_MODE=hybrid` and `NIUSHA_V3_WORKFLOW_FIRST_ENABLED=true`. Keep `NIUSHA_V3_DEFAULT_DEMO_USER=demo2`. Use the packaged simulator **public** key or set `NIUSHA_V3_OMIDBANK_PUBLIC_KEY` to a matching public PEM after rotation. The local mock provider remains available by explicit selection of `local_mock`.

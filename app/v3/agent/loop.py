@@ -22,9 +22,11 @@ from .tool_validation import repair_feedback, CallEnvelopeError
 from .graph import ExecutionTrace
 
 
-ROUTING_FEEDBACK = ('\nNo verified facts or choices yet. Select the native tool for the complete banking goal NOW. '
-                    'Supply every known field verbatim. For missing details call the workflow with partial arguments '
-                    'or {}. The backend asks and supplies choices. No numeric claims. Social/general questions may use plain text.')
+ROUTING_FEEDBACK = ('\nRouting correction. No tools ran. Do not request information: the form is the only way to ask. '
+                    'Return one native call, using exactly the available details. For actions choose a prepare function '
+                    '({} is valid for missing slots). Preserve every condition, dependency and named participant. '
+                    'For bank data call a read tool. Only if no customer-specific banking task was requested, '
+                    'answer directly without a tool.')
 
 
 async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False, allow_financial=False, active_transfer=None):
@@ -49,6 +51,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     from ..workflows import read_plan
     financial_allowed=bool(allow_financial and settings.financial_workflows_enabled
                            and settings.mock_banking_enabled and FINANCIAL_PERMISSION.issubset(context.permissions))
+    review_feedback=ROUTING_FEEDBACK if financial_allowed else (
+        '\nUse fresh tools for customer data. Financial preparation is unavailable. '
+        'No numeric claims without evidence. Answer general questions directly.')
     if financial_allowed and workflow_names:
         entries.extend(replace(c,eager_schema=True) if c.name=='prepare_conditional_transfer' and settings.num_ctx>=32768 else c for c in financial_routing.capabilities())
         if active_transfer is not None:
@@ -336,7 +341,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     'parents':[inference],'status':'FAILED','error_code':error,'repair_scheduled':retry})
                 if review:
                     response_replan_used=True; response_replan=True
-                    pending_feedback=ROUTING_FEEDBACK
+                    pending_feedback=review_feedback
                     dependencies=[inference]; data_parents=[]
                     continue
                 if replan:
@@ -357,7 +362,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='WORKFLOW_ROUTING_REVIEW')})
                 await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE','name':'routing_review','parents':[inference],'status':'FAILED','error_code':'WORKFLOW_ROUTING_REVIEW','repair_scheduled':True})
-                pending_feedback=ROUTING_FEEDBACK
+                pending_feedback=review_feedback
                 dependencies=[inference]; data_parents=[]
                 continue
             if settings.capture:
@@ -379,6 +384,14 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='TOOL_BUDGET')})
             raise ProviderError('TOOL_BUDGET')
         # Validate/authorize every proposed call before executing any sibling.
+        if workflow_selection and not conditional_repair and not active_semantic_target and not rejected_read_constraints:
+            combined=read_plan.combine_terminal_reads(reply.calls,exposed)
+            if combined:
+                # ReadPlan charges the wrapper and every step. A coalesced
+                # analysis must still consume the original proposal budget.
+                if combined['name']!='execute_read_plan':
+                    count+=len(reply.calls)-1
+                reply=replace(reply,calls=({'function':combined},))
         validated=[]; fingerprints=set(); repeated=[]; redundant=[]; rejected=None
         for call in reply.calls:
             name='unrecognized_capability'

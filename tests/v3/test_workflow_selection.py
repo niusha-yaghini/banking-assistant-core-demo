@@ -127,3 +127,49 @@ def test_equivalent_currency_spelling_preserves_both_conditional_amounts():
                         'دو میلیون تومان یا دو میلیون تومن','بیست‌ودو میلیون تومن'):
         with pytest.raises(ProviderError):
             grounded_terms(terms,text.replace('دو میلیون تومن',replacement))
+
+
+def test_independent_final_reads_share_plan_and_preserve_output_order():
+    from test_m04_tools_graph import native
+    provider=Recovering(Reply('',(
+        native('account_overview',{'presentation':'metric'}),
+        native('query_and_present',{'entity':'loans','fields':['alias','remaining_debt_rial']}),
+    )))
+    result,events,reader=asyncio.run(run_case(provider,question='مجموع موجودی و فهرست وام‌ها'))
+    assert result.terminal_workflow=='execute_read_plan'
+    assert len(provider.requests)==1 and reader.reads==2
+    assert [b.type for b in result.blocks if b.type in ('metric','table')]==['metric','table']
+    assert not any(k=='TOOL_REJECTED' for k,_ in events)
+
+
+@pytest.mark.parametrize('pair',[True,False])
+def test_comparison_preserves_both_directions_after_one_scope_question(pair):
+    from test_m04_tools_graph import native
+    from test_m11_financial_workflows import fixture
+    from app.v3.workflows.analytical import account_choice,money
+    from app.v3.interactions.service import EventBody
+    directions=('CREDIT','DEBIT') if pair else ('BOTH',)
+    calls=tuple(native('compare_spending',{'direction':direction,'period':{'kind':'CURRENT_MONTH'}})
+                for direction in directions)
+    provider=Recovering(Reply('',calls))
+    result,events,reader=asyncio.run(run_case(provider,question='واریز و برداشت این ماهم را مقایسه کن'))
+    assert len(provider.requests)==reader.reads==1
+    block=result.blocks[0]
+    assert block.analysis_request['direction']=='BOTH'
+    _,ctx,_=fixture()
+    body=EventBody(client_event_id='choose',expected_version=1,revision=0,selected=(block.options[-1].option_id,))
+    answer=account_choice(block,body,reader.data,{},ctx,3)
+    table=next(b for b in answer.blocks if b.type=='table')
+    credit,debit=(sum(r['amount_rial'] for r in reader.data['transactions']['items']
+                      if r['direction']==d and '2026-11-22'<=r['date']<='2026-12-08')
+                  for d in ('CREDIT','DEBIT'))
+    assert table.rows[0][1:]==(money(credit),money(debit),money(credit-debit))
+
+
+def test_batch_composition_never_combines_mixed_authority_or_periods():
+    from test_m04_tools_graph import native
+    from app.v3.workflows.read_plan import combine_terminal_reads
+    exposed={'execute_read_plan','account_overview','compare_spending','prepare_transfer'}
+    assert combine_terminal_reads([native('account_overview'),native('prepare_transfer')],exposed) is None
+    assert combine_terminal_reads([native('compare_spending',{'direction':'CREDIT','last_n':2}),
+                                   native('compare_spending',{'direction':'DEBIT','last_n':3})],exposed) is None
