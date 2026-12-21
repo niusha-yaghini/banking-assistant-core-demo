@@ -7,8 +7,8 @@
   <meta name="robots" content="noindex,nofollow">
   <link rel="icon" href="/static/v3/omid/favicon.png">
   <link rel="stylesheet" href="/static/v3/omid/tokens.css">
-  <link rel="stylesheet" href="/static/v3/playground.css?v=omid-4">
-  <script src="/static/v3/execution-graph.js?v=m15-poc1" defer></script>
+  <link rel="stylesheet" href="/static/v3/playground.css?v=omid-6">
+  <script src="/static/v3/execution-graph.js?v=omid-6" defer></script>
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
   <link rel="stylesheet" href="/static/v3/omid/profiles.css">
   <script src="/static/v3/omid/dashboard.js" defer></script>
@@ -17,8 +17,10 @@
 <body>
   <main class="workspace" hidden>
     <aside id="v3-inspector" class="sidebar inspector-sidebar" lang="en" dir="ltr" aria-label="Niusha V3 Playground" hidden>
-      <header class="bar"><strong>Niusha V3 Playground</strong><span class="version" id="v3-version">V3</span>
-        <button class="icon-button" type="button" id="v3-inspector-close" title="Close inspector" aria-label="Close inspector"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
+      <header class="bar">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5M5 17v-5h14v5"/><rect x="9" y="2" width="6" height="5" rx="1.5"/><rect x="2" y="17" width="6" height="5" rx="1.5"/><rect x="16" y="17" width="6" height="5" rx="1.5"/></svg>
+        <strong>Playground</strong><span class="version" id="v3-version">V3</span>
+        <button class="icon-button" type="button" id="v3-inspector-close" lang="fa" title="بستن پنل" aria-label="بستن پنل"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
       </header>
       <section class="run-summary" dir="rtl" lang="fa" aria-label="آمار پیام">
         <div class="summary-line">
@@ -38,55 +40,30 @@
         <div class="summary-line summary-total"><span>مجموع توکن‌ها</span><strong id="v3-token-total">—</strong></div>
         <div id="v3-token-details"></div>
       </section>
-      <details>
-        <summary>Foundation Inspector</summary>
-        <dl>
-          <dt>Status</dt><dd id="v3-status">Checking…</dd>
-          <dt>Environment</dt><dd id="v3-environment">—</dd>
-          <dt>Agent</dt><dd id="v3-agent">Checking…</dd>
-          <dt>Provider</dt><dd id="v3-provider">—</dd>
-          <dt>Context</dt><dd id="v3-context-profile">—</dd>
-          <dt>Tool catalog</dt><dd id="v3-tool-catalog">—</dd>
-          <dt>Workflow-first</dt><dd id="v3-workflow-first">—</dd>
-          <dt>Persistent storage</dt><dd id="v3-storage">Checking…</dd>
-          <dt>Redis</dt><dd id="v3-redis">—</dd>
-          <dt>Banking adapter</dt><dd id="v3-banking">Checking…</dd>
-        </dl>
-        <button id="v3-refresh" type="button">Refresh health</button>
-        <p><a href="/api/v3/health">Health JSON</a></p>
-      </details>
-      <details id="v3-memory-panel" hidden>
-        <summary>Conversation State &amp; Memory</summary>
-        <p class="muted" id="v3-memory-status" role="status">Select a conversation.</p>
-        <button type="button" id="v3-memory-refresh" disabled>Refresh state</button>
-        <pre id="v3-memory-json" class="inspector-json">No state selected.</pre>
-        <p class="muted">Historical references only. No live balances or financial authorization.</p>
-      </details>
-      <details open>
-        <summary>Run Inspector</summary>
-        <p id="v3-run-status" role="status">No run selected.</p>
-        <nav class="inspector-tabs" aria-label="Execution inspector views">
-          <button type="button" data-inspector-tab="graph" aria-pressed="true">Graph</button>
-          <button type="button" data-inspector-tab="timeline" aria-pressed="false">Timeline</button>
-          <button type="button" data-inspector-tab="tools" aria-pressed="false">Tools</button>
+      <details class="run-inspector" open>
+        <summary dir="rtl" lang="fa">جزئیات اجرا</summary>
+        <nav class="inspector-tabs" dir="rtl" lang="fa" aria-label="نمای جزئیات اجرا">
+          <button type="button" data-inspector-tab="graph" aria-pressed="true">گراف</button>
+          <button type="button" data-inspector-tab="timeline" aria-pressed="false">رویدادها</button>
+          <button type="button" data-inspector-tab="tools" aria-pressed="false">ابزارها</button>
           <button type="button" data-inspector-tab="llm" aria-pressed="false">LLM</button>
         </nav>
         <section id="v3-graph-panel" data-inspector-panel="graph">
           <div id="v3-graph-stage" class="graph-stage">
-            <div class="graph-toolbar">
-              <button id="v3-graph-fit" type="button" title="Fit graph">Fit</button>
-              <button id="v3-graph-minus" type="button" aria-label="Zoom out">−</button>
-              <button id="v3-graph-plus" type="button" aria-label="Zoom in">+</button>
-              <button id="v3-graph-expand" type="button">Expand</button>
+            <div class="graph-toolbar" lang="fa">
+              <button id="v3-graph-minus" type="button" title="کوچک‌نمایی" aria-label="کوچک‌نمایی">−</button>
+              <button id="v3-graph-plus" type="button" title="بزرگ‌نمایی" aria-label="بزرگ‌نمایی">+</button>
+              <button id="v3-graph-fit" type="button" title="نمایش کل گراف" aria-label="نمایش کل گراف"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5M8 20H3v-4"/><rect x="8" y="9" width="8" height="6" rx="1"/></svg></button>
+              <button id="v3-graph-expand" type="button" aria-haspopup="dialog">نمای بزرگ<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 4h6v6M4 14v6h6m10-16-6 6m-4 4-6 6"/></svg></button>
             </div>
-            <p id="v3-graph-empty" class="graph-empty">Send a message or inspect a historical run.</p>
+            <p id="v3-graph-empty" class="graph-empty" lang="fa" dir="rtl">برای دیدن گراف، پیامی بفرستید یا جزئیات یک پیام را انتخاب کنید.</p>
             <svg id="v3-graph-svg" class="execution-graph" role="group" aria-label="Execution dependency graph" hidden></svg>
-            <div class="graph-legend" aria-label="Node statuses">
-              <span data-state="RUNNING">Running</span><span data-state="SUCCESS">Success</span>
-              <span data-state="FAILED">Failed</span><span data-state="REUSED">Reused</span>
-              <span data-state="PENDING">Pending</span><span data-state="CANCELLED">Cancelled</span>
+            <div class="graph-legend" dir="rtl" lang="fa" aria-label="وضعیت مراحل">
+              <span data-state="SUCCESS">موفق</span><span data-state="RUNNING">در حال اجرا</span>
+              <span data-state="FAILED">ناموفق</span><span data-state="REUSED">بازاستفاده</span>
+              <span data-state="PENDING">در انتظار</span><span data-state="CANCELLED">لغوشده</span>
             </div>
-            <p class="muted graph-hint">Select a node for details. Drag to pan; use zoom controls.</p>
+            <p class="graph-hint" dir="rtl" lang="fa">برای دیدن جزئیات، یکی از مراحل را انتخاب کنید.</p>
             <div id="v3-graph-selection" class="graph-selection" hidden>
               <strong id="v3-graph-selection-title"></strong>
               <pre id="v3-graph-selection-data"></pre>
@@ -110,10 +87,11 @@
           <pre id="v3-llm-json" class="inspector-json">No inference selected.</pre>
           <p class="muted">Sanitized synthetic diagnostics only. Rejected secrets, private reasoning and unapproved arguments are not captured.</p>
         </section>
-        <div class="trace-actions trace-export">
-          <button id="v3-export-run" type="button" disabled>Export Run JSON</button>
-          <button id="v3-export-conversation" type="button" disabled>Export Conversation JSON</button>
-          <button id="v3-evaluate-run" type="button" disabled>Metrics &amp; recorded replay</button>
+        <p id="v3-run-status" role="status">No run selected.</p>
+        <div class="trace-actions trace-export" dir="rtl" lang="fa">
+          <button id="v3-export-run" type="button" disabled>خروجی JSON اجرا</button>
+          <button id="v3-export-conversation" type="button" disabled>خروجی JSON گفت‌وگو</button>
+          <button id="v3-evaluate-run" type="button" disabled>آمار و بازپخش اجرا</button>
         </div>
         <p id="v3-trace-feedback" class="muted" role="status" aria-live="polite"></p>
         <section id="v3-evaluation" hidden>
@@ -126,7 +104,31 @@
         </section>
       </details>
       <details>
-        <summary>Banking Data</summary>
+        <summary dir="rtl" lang="fa">وضعیت سرویس‌ها</summary>
+        <dl>
+          <dt>Status</dt><dd id="v3-status">Checking…</dd>
+          <dt>Environment</dt><dd id="v3-environment">—</dd>
+          <dt>Agent</dt><dd id="v3-agent">Checking…</dd>
+          <dt>Provider</dt><dd id="v3-provider">—</dd>
+          <dt>Context</dt><dd id="v3-context-profile">—</dd>
+          <dt>Tool catalog</dt><dd id="v3-tool-catalog">—</dd>
+          <dt>Workflow-first</dt><dd id="v3-workflow-first">—</dd>
+          <dt>Persistent storage</dt><dd id="v3-storage">Checking…</dd>
+          <dt>Redis</dt><dd id="v3-redis">—</dd>
+          <dt>Banking adapter</dt><dd id="v3-banking">Checking…</dd>
+        </dl>
+        <button id="v3-refresh" type="button">Refresh health</button>
+        <p><a href="/api/v3/health">Health JSON</a></p>
+      </details>
+      <details id="v3-memory-panel" hidden>
+        <summary dir="rtl" lang="fa">وضعیت و حافظهٔ گفت‌وگو</summary>
+        <p class="muted" id="v3-memory-status" role="status">Select a conversation.</p>
+        <button type="button" id="v3-memory-refresh" disabled>Refresh state</button>
+        <pre id="v3-memory-json" class="inspector-json">No state selected.</pre>
+        <p class="muted">Historical references only. No live balances or financial authorization.</p>
+      </details>
+      <details>
+        <summary dir="rtl" lang="fa">داده‌های بانکی</summary>
         <p id="v3-mock-status" role="status">Select a conversation to view the independent synthetic dataset.</p>
         <button id="v3-mock-refresh" type="button" disabled>Refresh mock data</button>
         <button id="v3-mock-reset" class="danger-action" type="button" disabled>Reset MOCK dataset</button>
@@ -310,7 +312,7 @@
     <div id="v3-overview-content"></div>
   </dialog>
   <dialog id="v3-graph-dialog" class="graph-dialog" lang="en" dir="ltr" aria-label="Expanded execution graph">
-    <header class="graph-dialog-header"><strong>Execution Graph</strong><button id="v3-graph-close" type="button">Close</button></header>
+    <header class="graph-dialog-header" lang="fa" dir="rtl"><strong>گراف اجرا</strong><button id="v3-graph-close" type="button" class="icon-button" aria-label="بستن گراف"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button></header>
     <div id="v3-graph-dialog-body"></div>
   </dialog>
 </body>

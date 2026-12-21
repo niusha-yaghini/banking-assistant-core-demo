@@ -219,7 +219,7 @@ def test_playground_run_summary_and_replay(omid_page):
             page.reload()
         page.locator('#v3-inspect').click()
         panel = page.locator('#v3-inspector')
-        assert panel.bounding_box()['width'] < 360
+        assert panel.bounding_box()['width'] < 300
         assert panel.evaluate('node => node.scrollWidth <= node.clientWidth')
         page.locator('#v3-token-total').filter(has_text='۱۲٬۲۸۸').wait_for()
         assert page.locator('#v3-call-count').inner_text() == '۱'
@@ -233,6 +233,42 @@ def test_playground_run_summary_and_replay(omid_page):
     page.locator('#v3-new-chat').click()
     for field in ('call-count', 'message-time', 'token-total', 'response-time'):
         assert page.locator('#v3-' + field).inner_text() == '—'
+    assert len(provider.requests) == 1
+
+
+def test_graph_canvas_stays_dark_and_interactive_in_both_themes(omid_page):
+    page, _, provider = omid_page
+    panel = page.locator('#v3-inspector')
+    canvas = page.locator('#v3-graph-svg')
+    page.locator('#v3-inspect').click()
+    assert page.locator('#v3-graph-empty').is_visible()
+    page.locator('#v3-message').fill(QUESTION)
+    page.locator('#v3-message').press('Enter')
+    page.wait_for_selector('.response-table')
+    page.wait_for_selector('#v3-new-chat:enabled')
+    node = canvas.locator('.graph-node').first
+    node.wait_for()
+    for _ in range(2):
+        assert canvas.evaluate('el => getComputedStyle(el).backgroundColor') == 'rgb(10, 19, 36)'
+        assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
+        page.locator('#v3-theme').click()
+    fitted = canvas.get_attribute('viewBox')
+    page.locator('#v3-graph-plus').click()
+    assert canvas.get_attribute('viewBox') != fitted
+    page.locator('#v3-graph-fit').click()
+    assert canvas.get_attribute('viewBox') == fitted
+    page.locator('#v3-graph-expand').click()
+    page.wait_for_selector('#v3-graph-dialog[open] .execution-graph')
+    node.press('Enter')
+    page.wait_for_selector('#v3-graph-selection-data')
+    assert canvas.evaluate('el => getComputedStyle(el).backgroundColor') == 'rgb(10, 19, 36)'
+    page.locator('#v3-graph-close').click()
+    page.wait_for_selector('#v3-graph-panel .execution-graph')
+    page.set_viewport_size({'width': 375, 'height': 740})
+    page.locator('#v3-inspect').click()
+    assert panel.bounding_box()['width'] < 340
+    assert panel.evaluate('el => el.scrollWidth <= el.clientWidth')
+    assert node.evaluate('el => el.classList.contains("is-selected")')
     assert len(provider.requests) == 1
 
 

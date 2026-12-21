@@ -4,6 +4,7 @@
   const $ = id => document.getElementById(id);
   const svg=$('v3-graph-svg'), empty=$('v3-graph-empty'), selection=$('v3-graph-selection');
   const stage=$('v3-graph-stage'), panel=$('v3-graph-panel'), dialog=$('v3-graph-dialog');
+  const emptyMessage=empty.textContent;
   const ns='http://www.w3.org/2000/svg';
   const nodes=new Map(), captures=new Map();
   const openTools=new Set();
@@ -116,12 +117,12 @@
       const depth=n.parents.length?Math.max(...n.parents.map(p=>levels.get(p)??0))+1:0;
       levels.set(n.node_id,depth);(layers[depth]??=[]).push(n);
     }
-    const w=198,h=58,gap=32,rowGap=48,pad=24;
+    const w=218,h=52,gap=20,rowGap=24,pad=14;
     const widest=Math.max(...layers.map(row=>row?.length??0));
-    bounds={width:Math.max(260,widest*w+(widest-1)*gap+pad*2),height:layers.length*(h+rowGap)-rowGap+pad*2};
+    bounds={width:widest*w+(widest-1)*gap+pad*2,height:layers.length*(h+rowGap)-rowGap+pad*2};
     const positions=new Map();
     layers.forEach((row,i)=>{const rowWidth=row.length*w+(row.length-1)*gap;row.forEach((node,j)=>positions.set(node.node_id,{x:(bounds.width-rowWidth)/2+j*(w+gap),y:pad+i*(h+rowGap)}));});
-    const defs=elem('defs');for(const [id,color] of [['edge-arrow','#94a3b8'],['data-arrow','#2563eb']]){
+    const defs=elem('defs');for(const [id,color] of [['edge-arrow','var(--graph-edge)'],['data-arrow','var(--graph-data)']]){
       const marker=elem('marker',{id,markerWidth:7,markerHeight:7,refX:6,refY:3,orient:'auto'});marker.append(elem('path',{d:'M0 0 L6 3 L0 6',fill:color}));defs.append(marker);
     }
     const group=elem('g');
@@ -133,10 +134,11 @@
     for(const n of nodes.values()){
       const {x,y}=positions.get(n.node_id);const g=elem('g',{class:'graph-node'+(selected===n.node_id?' is-selected':''),'data-node-id':n.node_id,'data-state':n.status,tabindex:0,role:'button','aria-label':title(n)+' '+n.status});
       const displayTitle=title(n), short=displayTitle.length>25?displayTitle.slice(0,24)+'…':displayTitle;
-      g.append(elem('title',{},displayTitle+' · '+n.status));g.append(elem('rect',{x,y,width:w,height:h,rx:9}));
-      g.append(elem('text',{x:x+w/2,y:y+22,'text-anchor':'middle',class:'graph-node-title'},short));
+      g.append(elem('title',{},displayTitle+' · '+n.status));g.append(elem('rect',{x,y,width:w,height:h,rx:11}));
+      g.append(elem('text',{x:x+14,y:y+21,class:'graph-node-title'},short));
       const ms=n.details.duration_ms;
-      g.append(elem('text',{x:x+w/2,y:y+42,'text-anchor':'middle',class:'graph-node-subtitle'},n.status+(typeof ms==='number'?' · '+ms+' ms':'')));
+      g.append(elem('circle',{cx:x+18,cy:y+37,r:3.5}));
+      g.append(elem('text',{x:x+28,y:y+41,class:'graph-node-subtitle'},n.status+(typeof ms==='number'?' · '+ms+' ms':'')));
       g.addEventListener('click',event=>{event.stopPropagation();select(n.node_id);});
       g.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();select(n.node_id);}});
       group.append(g);
@@ -145,7 +147,7 @@
     if(autoFit||!viewport)fit();else applyViewport();
     if(selected&&nodes.has(selected))select(selected);
   }
-  function reset(){nodes.clear();captures.clear();openTools.clear();llmIteration=null;llmManual=false;llmTab='input';selected=null;viewport=null;autoFit=true;empty.textContent='Send a message or inspect a historical run.';render();}
+  function reset(){nodes.clear();captures.clear();openTools.clear();llmIteration=null;llmManual=false;llmTab='input';selected=null;viewport=null;autoFit=true;empty.textContent=emptyMessage;render();}
   function event(item){
     const p=item.payload||{};
     if(['LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'].includes(item.type)&&Number.isInteger(p.iteration)&&p.capture){
@@ -165,7 +167,7 @@
         const status=item.type==='RUN_COMPLETED'&&node.node_type==='RESPONSE'&&node.status==='PENDING'?'SUCCESS':item.type==='RUN_CANCELLED'||node.node_type!=='RESPONSE'?'CANCELLED':'FAILED';
         nodes.set(id,{...node,status});
       }}
-      if(!nodes.size)empty.textContent='No M04 graph recorded for this run.';
+      if(!nodes.size)empty.textContent='برای این اجرا گرافی ثبت نشده است.';
       render();
     }
   }
