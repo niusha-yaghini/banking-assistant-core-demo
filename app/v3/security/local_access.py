@@ -35,6 +35,15 @@ def allow_local(request: Request, settings: V3Settings | None = None) -> bool:
                 or (origins and origins[0] != f"{url.scheme}://{url.netloc}")):
             return False
         peer = ip_address(request.client.host)
+        # Docker Desktop masks the original peer. LAN filtering for this
+        # dedicated mapping must already have happened on the Windows host.
+        desktop = request.scope.get("niusha.desktop_bind")
+        if desktop is not None:
+            if desktop == "127.0.0.1":
+                return url.hostname in {"127.0.0.1", "localhost"}
+            return bool(settings and settings.enabled and settings.allow_lan
+                        and settings.environment == "MOCK" and desktop == url.hostname
+                        and desktop in settings.allowed_hosts)
         if _loopback(str(peer)) and _loopback(server[0]) and _loopback(url.hostname):
             return True
         if settings is None or not settings.enabled or not settings.allow_lan or settings.environment != "MOCK":
