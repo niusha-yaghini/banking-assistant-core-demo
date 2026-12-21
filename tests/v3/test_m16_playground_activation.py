@@ -336,6 +336,23 @@ def test_profile_choice_uses_demo_session_only(omid_page):
     page.locator('#v3-continue').click()
     page.wait_for_selector('#v3-profile:enabled')
     assert 'کاربر اول' in page.locator('#v3-welcome').text_content()
+    # A returning browser has a cookie, but must still choose before loading history.
+    history_reads = []
+    page.on('request', lambda req: history_reads.append(req.url) if '/conversations' in req.url else None)
+    page.reload()
+    page.wait_for_selector('#v3-profiles[open]')
+    page.keyboard.press('Escape')
+    assert page.locator('#v3-profiles').is_visible()
+    assert not page.locator('.workspace').is_visible()
+    assert not history_reads
+    page.locator('#v3-continue').click()
+    page.wait_for_selector('#v3-profile:enabled')
+    assert history_reads
+    page.locator('#v3-inspect').click()
+    page.locator('#v3-refresh').locator('..').locator('summary').click()
+    page.locator('#v3-refresh').click()
+    page.wait_for_selector('#v3-refresh:enabled')
+    assert not page.locator('#v3-profiles').is_visible()
     page.locator('#v3-profile').click()
     page.locator('#v3-profile-users').select_option('second')
     switched = []
@@ -349,7 +366,11 @@ def test_profile_choice_uses_demo_session_only(omid_page):
         'users': [{'username':'second', 'display_name':'<em>کاربر دوم</em>'}], 'active':'second'}))
     page.locator('#v3-continue').click()
     page.locator('#v3-welcome').filter(has_text='کاربر دوم').wait_for()
+    assert not page.locator('#v3-profiles').is_visible()
     assert not page.locator('#v3-welcome em').count()
     assert switched == [{'username':'second'}]
+    page.goto('http://127.0.0.1/')
+    page.wait_for_selector('#v3-profiles[open]')
+    assert page.locator('#v3-profile-users').input_value() == 'second'
     assert not c.get('/api/v3/conversations').json()['items']
     assert not provider.requests

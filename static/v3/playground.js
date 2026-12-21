@@ -829,7 +829,7 @@ async function openChat(id,inspect=true,submitted=null){
     return true;
   }catch(error){if(current===generation){$('chat-heading').textContent='دستیار امید';showError(error,chatStatus);}}
 }
-async function refreshHealth(){
+async function refreshHealth(switchedProfile = null){
   if(busy)return;
   busy=true;setControls();refreshButton.disabled=true; statusNode.textContent='Checking…';
   try{
@@ -846,12 +846,15 @@ async function refreshHealth(){
     if(storageReady){
       try {
         const identity = await api('/demo-session',json('POST',{}));
+        const confirmedProfile = sessionReady ? profileName : switchedProfile;
         if (identity.new_identity) clearSelection();
-        sessionReady = true;
         await loadProfiles();
-        if (identity.new_identity && profileName) {
+        if (profileName && (identity.new_identity || confirmedProfile !== profileName)) {
+          sessionReady = false;
           await chooseProfile(true);
         }
+        sessionReady = true;
+        document.querySelector('.workspace').hidden = false;
         await loadChats();
         const preferred = active?.conversation_id || rememberedChat();
         if (preferred && !await openChat(preferred) && sessionReady) clearSelection(true);
@@ -868,7 +871,10 @@ async function refreshHealth(){
       historyStatus.textContent=feedbackNode.textContent;
     }
   }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='ارتباط با سرور برقرار نشد. صفحه را تازه کنید.';}
-  finally{busy=false;refreshButton.disabled=false;setControls();}
+  finally{
+    document.querySelector('.workspace').hidden = false;
+    busy=false;refreshButton.disabled=false;setControls();
+  }
 }
 async function goHome() {
   if (newChat.disabled) return;
@@ -1536,6 +1542,7 @@ const profileDialog = $('v3-profiles'), profileSelect = $('v3-profile-users');
 let profileName = null;
 async function loadProfiles() {
   const data = await api('/demo-users');
+  if (profileName && data.active !== profileName) clearSelection();
   profileName = data.active;
   profileSelect.replaceChildren();
   const button = $('v3-profile');
@@ -1555,6 +1562,8 @@ async function loadProfiles() {
 }
 function chooseProfile(firstVisit) {
   profileSelect.value = profileName;
+  $('v3-profiles-title').textContent = firstVisit ? 'ورود به دستیار بانکی امید' : 'تغییر کاربر آزمایشی';
+  $('v3-continue').querySelector('span').textContent = firstVisit ? 'ورود به دستیار' : 'ادامه';
   $('v3-profile-error').textContent = '';
   $('v3-profiles-close').hidden = firstVisit;
   profileDialog.showModal();
@@ -1579,8 +1588,11 @@ $('v3-select-profile').addEventListener('submit', async event => {
   }
   profileSelect.disabled = $('v3-continue').disabled = $('v3-profiles-close').disabled = true;
   try {
-    await api('/demo-users/switch', json('POST', {username:profileSelect.value}));
+    const username = profileSelect.value;
+    await api('/demo-users/switch', json('POST', {username}));
     clearSelection();
+    // Discard all old UI state. The next page still checks the active server profile.
+    history.replaceState({switchedProfile:username}, '');
     location.reload();
   } catch {
     $('v3-profile-error').textContent = 'تغییر کاربر تأیید نشد. برای بررسی کاربر فعلی صفحه را تازه کنید.';
@@ -1592,5 +1604,8 @@ $('v3-select-profile').addEventListener('submit', async event => {
     $('v3-continue').addEventListener('click', () => location.reload(), {once:true});
   }
 });
-refreshButton.addEventListener('click',refreshHealth);
-refreshHealth();
+refreshButton.addEventListener('click', () => refreshHealth());
+// Consume the switch once so normal visits and manual reloads always show the picker.
+const switchedProfile = history.state?.switchedProfile;
+if (switchedProfile) history.replaceState(null, '');
+refreshHealth(switchedProfile);

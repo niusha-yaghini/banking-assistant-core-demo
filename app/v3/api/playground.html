@@ -12,10 +12,10 @@
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
   <link rel="stylesheet" href="/static/v3/omid/profiles.css">
   <script src="/static/v3/omid/dashboard.js" defer></script>
-  <script src="/static/v3/playground.js?v=omid-4" defer></script>
+  <script src="/static/v3/playground.js?v=omid-5" defer></script>
 </head>
 <body>
-  <main class="workspace">
+  <main class="workspace" hidden>
     <aside id="v3-inspector" class="sidebar inspector-sidebar" lang="en" dir="ltr" aria-label="Niusha V3 Playground" hidden>
       <header class="bar"><strong>Niusha V3 Playground</strong><span class="version" id="v3-version">V3</span>
         <button class="icon-button" type="button" id="v3-inspector-close" title="Close inspector" aria-label="Close inspector"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
@@ -282,7 +282,7 @@
           <label for="v3-profile-users">کاربر آزمایشی</label>
           <select id="v3-profile-users" required autofocus></select>
           <p role="alert" id="v3-profile-error"></p>
-          <button type="submit" class="primary" id="v3-continue">ادامه <svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#chevronStart"/></svg></button>
+          <button type="submit" class="primary" id="v3-continue"><span>ورود به دستیار</span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#chevronStart"/></svg></button>
           <small><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#info"/></svg> این نسخه با داده‌های آزمایشی کار می‌کند.</small>
         </form>
         <div class="card-stage" aria-hidden="true">

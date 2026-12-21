@@ -2,9 +2,10 @@
 
 ## OmidBank interface
 
-Open `/` or `/v3` in a current browser. On the first OmidBank visit, choose a
-synthetic profile. The profile button at the bottom of the history sidebar
-reopens the selector. This is a demo identity picker. There is no phone login.
+Open `/` or `/v3` in a current browser. On every OmidBank visit or reload,
+confirm a synthetic profile before history and account data load. The profile
+button at the bottom of the history sidebar reopens the selector. This is a
+demo identity picker. There is no phone login.
 
 - Start typing or select a suggested prompt. The first message creates a
   conversation. Choose **گفت‌وگوی جدید** to return to the dashboard. A page
