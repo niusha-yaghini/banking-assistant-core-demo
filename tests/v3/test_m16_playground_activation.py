@@ -39,7 +39,7 @@ def workflow_app(monkeypatch, agent_repo):
         assert 'list_accounts' not in names(tools)
         return Reply('', (native('query_and_present', {
             'entity': 'accounts', 'fields': ['alias', 'balance_toman'],
-            'presentation': 'table', 'completion': 'final'}),))
+            'presentation': 'table', 'completion': 'final'}),), input_tokens=12000, output_tokens=288)
     provider = Scenario(choose)
     monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider( MockBankingReader(DAY)))
     monkeypatch.setattr(agent_runtime, 'MockProvider', lambda: provider)
@@ -59,7 +59,9 @@ def test_enabled_environment_http_run_is_terminal(workflow_app):
         submitted = c.post(path + '/messages', json={'client_message_id': 'm16-hotfix', 'content': QUESTION, 'expected_version': 0})
         assert submitted.status_code == 202, submitted.text
         run_path = path + '/runs/' + submitted.json()['run_id']
-        assert 'RUN_COMPLETED' in c.get(run_path + '/events').text
+        events = c.get(run_path + '/events').text
+        assert 'RUN_COMPLETED' in events
+        assert '"context_limit_tokens": 16384' in events
         assert c.get(run_path).json()['termination_reason'] == 'WORKFLOW_FINAL_RESPONSE'
         messages = c.get(path + '/messages').json()['items']
         response = messages[-1]['response']
@@ -205,6 +207,71 @@ def test_omid_shell_in_browser(omid_page):
     page.wait_for_selector('.response-table')
     assert not page.locator('#v3-sidebar').is_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
+def test_playground_run_summary_and_replay(omid_page):
+    page, _, provider = omid_page
+    page.locator('#v3-message').fill(QUESTION)
+    page.locator('#v3-message').press('Enter')
+    page.wait_for_selector('.response-table')
+    for replay in (False, True):
+        if replay:
+            page.reload()
+        page.locator('#v3-inspect').click()
+        panel = page.locator('#v3-inspector')
+        assert panel.bounding_box()['width'] < 360
+        assert panel.evaluate('node => node.scrollWidth <= node.clientWidth')
+        page.locator('#v3-token-total').filter(has_text='۱۲٬۲۸۸').wait_for()
+        assert page.locator('#v3-call-count').inner_text() == '۱'
+        assert page.locator('#v3-token-percent').inner_text() == '۷۵٪'
+        assert page.locator('#v3-token-window').inner_text() == '۱۲٬۲۸۸ / ۱۶٬۳۸۴'
+        assert page.locator('#v3-message-time').get_attribute('datetime')
+        page.locator('#v3-response-time').filter(has_text='ثانیه').wait_for()
+    page.locator('.inspect-run-button').click()
+    page.locator('#v3-token-total').filter(has_text='۱۲٬۲۸۸').wait_for()
+    assert page.locator('#v3-summary-label').inner_text() == 'پیام انتخابی'
+    page.locator('#v3-new-chat').click()
+    for field in ('call-count', 'message-time', 'token-total', 'response-time'):
+        assert page.locator('#v3-' + field).inner_text() == '—'
+    assert len(provider.requests) == 1
+
+
+def test_playground_peak_is_per_call_and_missing_usage_stays_unknown(omid_page):
+    page, _, _ = omid_page
+    page.locator('#v3-inspect').click()
+    page.evaluate("""() => {
+        runSummary.reset({run_id:'sample', created_at:'2026-03-04T10:02:03Z', response_duration_ms:1250});
+        runSummary.start('sample');
+        const emit = (type, payload) => runSummary.event({run_id:'sample', type, payload});
+        emit('INFERENCE_STARTED', {context_limit_tokens:4096, context_bytes:99999});
+        emit('INFERENCE_COMPLETED', {input_tokens:3000, output_tokens:72});
+        emit('INFERENCE_STARTED', {context_limit_tokens:4096});
+        emit('INFERENCE_COMPLETED', {input_tokens:2000, output_tokens:48});
+        emit('NARRATION_COMPLETED', {status:'SKIPPED'});
+        emit('NARRATION_COMPLETED', {status:'ACCEPTED', input_tokens:100, output_tokens:10});
+        emit('RUN_COMPLETED', {});
+    }""")
+    assert page.locator('#v3-call-count').inner_text() == '۳'
+    assert page.locator('#v3-token-total').inner_text() == '۵٬۲۳۰'
+    assert page.locator('#v3-token-percent').inner_text() == '۷۵٪'
+    assert page.locator('#v3-message-time').inner_text() == '۱۳:۳۲:۰۳'
+    assert page.locator('#v3-response-time').inner_text() == '۱٫۲۵ ثانیه'
+    page.evaluate("""() => {
+        runSummary.start('other');
+        runSummary.event({run_id:'sample',type:'INFERENCE_STARTED'});
+        runSummary.event({run_id:'other',type:'INFERENCE_STARTED',payload:{context_bytes:1234}});
+        runSummary.event({run_id:'other',type:'INFERENCE_COMPLETED',payload:{input_tokens:23}});
+        runSummary.event({run_id:'other',type:'RUN_COMPLETED'});
+    }""")
+    assert page.locator('#v3-call-count').inner_text() == '۱'
+    assert page.locator('#v3-token-total').inner_text() == '—'
+    assert not page.locator('#v3-context-meter').is_visible()
+    page.evaluate("""() => {
+        runSummary.start('fast');
+        runSummary.event({run_id:'fast',type:'RUN_COMPLETED'});
+    }""")
+    assert page.locator('#v3-call-count').inner_text() == '۰'
+    assert page.locator('#v3-token-total').inner_text() == '۰'
 
 
 def test_dashboard_is_scoped_and_read_only(omid_page):

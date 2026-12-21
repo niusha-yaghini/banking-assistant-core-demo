@@ -51,9 +51,10 @@ async def generate(provider, settings, goal, facts, *, timeout):
              'Do not request secrets. Return plain text only.')},
             {'role':'user','content':payload}],),timeout)
         text=reply.content.strip()
+        usage = {'input_tokens': reply.input_tokens, 'output_tokens': reply.output_tokens}
         if (reply.calls or not safe_text(text) or len(text)>320 or any(c.isnumeric() or c in '<>`\r\n' for c in text)):
-            return None, {'status':'REJECTED','reason':'INVALID_TEXT'}
-        return text, {'status':'ACCEPTED','input_tokens':reply.input_tokens,'output_tokens':reply.output_tokens}
+            return None, {'status':'REJECTED','reason':'INVALID_TEXT', **usage}
+        return text, {'status':'ACCEPTED', **usage}
     except asyncio.TimeoutError:
         return None, {'status':'FALLBACK','reason':'TIMEOUT'}
     except Exception:

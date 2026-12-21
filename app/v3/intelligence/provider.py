@@ -15,12 +15,22 @@ class ProviderError(RuntimeError):
 class Reply:
     content: str
     calls: tuple[dict, ...] = ()
-    input_tokens: int = 0
-    output_tokens: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     # Technical metadata only; never retain the thinking text itself.
     finish_reason: str | None = field(default=None, compare=False)
     reasoning_present: bool = field(default=False, compare=False)
     provider_metrics: dict = field(default_factory=dict, compare=False)
+
+
+def token_counts(data, input_key, output_key):
+    """Absent usage is unknown. Preserve validation for provider-supplied counts."""
+    if not isinstance(data, dict):
+        raise ProviderError('INVALID_METRICS')
+    for key in (input_key, output_key):
+        if key in data and (type(data[key]) is not int or data[key] < 0):
+            raise ProviderError('INVALID_METRICS')
+    return data.get(input_key), data.get(output_key)
 
 
 def ollama_metrics(data):
@@ -166,9 +176,7 @@ class OllamaProvider:
             calls = message.get('tool_calls', [])
             if not isinstance(calls, list) or any(not isinstance(c, dict) for c in calls):
                 raise ProviderError('INVALID_TOOL_CALL')
-            counts = [data.get(k, 0) for k in ('prompt_eval_count', 'eval_count')]
-            if any(type(n) is not int or n < 0 for n in counts):
-                raise ProviderError('INVALID_METRICS')
+            counts = token_counts(data, 'prompt_eval_count', 'eval_count')
             return Reply(message.get('content', ''), tuple(calls), *counts,
                          finish_reason=data.get('done_reason'),
                          reasoning_present=streamed_reasoning or (isinstance(message.get('thinking'),str) and bool(message['thinking'].strip())),

@@ -130,6 +130,10 @@ class AgentRuntime:
         raise VersionConflict('RUN_TRANSITION_CONFLICT')
 
     async def _record(self, context, run, kind, payload):
+        # Keep the actual token window with the run, even when capture is off.
+        # A later configuration change must not change historical percentages.
+        if kind in ('INFERENCE_STARTED', 'NARRATION_COMPLETED'):
+            payload = {**payload, 'context_limit_tokens': self.settings.num_ctx}
         for _ in range(3):
             state = await self.repo.state(context)
             if state.active_run_ref != run.run_id:

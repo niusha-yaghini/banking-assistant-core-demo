@@ -6,7 +6,7 @@ provider reasoning, headers, or raw errors.
 """
 import json
 import httpx
-from .provider import ProviderError, Reply
+from .provider import ProviderError, Reply, token_counts
 
 
 def wire_messages(messages):
@@ -129,9 +129,7 @@ class VLLMProvider:
                 # bounded, strict normalizer, including duplicate-key rejection.
                 normalized.append({'function': {'name': fn['name'], 'arguments': fn['arguments']}})
             usage = data.get('usage') or {}
-            counts = [usage.get(k, 0) for k in ('prompt_tokens', 'completion_tokens')]
-            if any(type(n) is not int or n < 0 for n in counts):
-                raise ProviderError('INVALID_METRICS')
+            counts = token_counts(usage, 'prompt_tokens', 'completion_tokens')
             thinking = any(isinstance(msg.get(k), str) and bool(msg[k].strip()) for k in ('reasoning', 'reasoning_content'))
             return Reply(content, tuple(normalized), *counts, finish_reason=reason, reasoning_present=thinking,
                          provider_metrics={'provider_finish_reason': reason})

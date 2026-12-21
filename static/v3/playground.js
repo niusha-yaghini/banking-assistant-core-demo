@@ -26,6 +26,116 @@ const messages=Object.freeze({
   not_started:'زیرساخت نسخه سوم هنوز راه‌اندازی نشده است.',
   storage_unavailable:'PostgreSQL در دسترس نیست یا Migration انجام نشده است.'
 });
+// The SSE stream replays persisted events in sequence. Each invocation has its
+// own context window, while total usage includes every invocation in the run.
+const runSummary = (() => {
+  const number = value => value.toLocaleString('fa-IR', {maximumFractionDigits: 2});
+  const time = $('v3-message-time'), elapsed = $('v3-response-time');
+  const meter = $('v3-context-meter');
+  const clock = new Intl.DateTimeFormat('fa-IR', {
+    timeZone:'Asia/Tehran', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'
+  });
+  let runId, started, duration, calls, measured, input, output, peak, capacity, finished;
+
+  function displayTime(value) {
+    const date = new Date(value);
+    if (!value || !Number.isFinite(date.getTime())) {
+      time.textContent = '—';
+      time.removeAttribute('datetime');
+      time.title = 'به وقت تهران';
+      return;
+    }
+    time.dateTime = date.toISOString();
+    time.textContent = clock.format(date);
+    time.title = date.toLocaleDateString('fa-IR', {timeZone:'Asia/Tehran', dateStyle:'full'}) + ' · به وقت تهران';
+  }
+  function displayDuration(ms) {
+    elapsed.textContent = !Number.isFinite(ms) || ms < 0 ? '—'
+      : ms < 1000 ? number(Math.floor(ms)) + ' میلی‌ثانیه' : number(ms / 1000) + ' ثانیه';
+  }
+  function render() {
+    const complete = calls === measured && (calls > 0 || finished);
+    const ratio = complete && capacity && measured ? peak / capacity : null;
+    $('v3-call-count').textContent = runId ? number(calls) : '—';
+    $('v3-token-total').textContent = complete ? number(input + output) : '—';
+    $('v3-token-details').textContent = complete ? 'ورودی ' + number(input) + ' · خروجی ' + number(output)
+      : finished && calls ? 'گزارش مصرف توکن کامل نیست.' : '';
+    $('v3-token-window').textContent = (complete && measured ? number(peak) : '—') + ' / ' + (capacity ? number(capacity) : '—');
+    $('v3-token-percent').textContent = ratio === null ? '—' : number(100 * ratio) + '٪';
+    meter.hidden = ratio === null;
+    meter.value = ratio ?? 0;
+  }
+  function start(id) {
+    if (id !== runId) duration = null;
+    runId = id;
+    calls = measured = input = output = peak = 0;
+    capacity = started = null;
+    finished = false;
+    render();
+  }
+  function reset(selected = null) {
+    start(null);
+    $('v3-summary-label').textContent = selected ? 'پیام انتخابی' : 'آخرین پیام';
+    displayTime(selected?.created_at);
+    runId = selected?.run_id;
+    duration = selected?.response_duration_ms;
+    displayDuration(duration);
+  }
+  function messages(items) {
+    const last = items.at(-1);
+    if (last?.run_id !== runId) reset();
+    displayTime(last?.created_at);
+    runId = last?.run_id;
+    const request = items.find(item => item.run_id === runId && item.role === 'user');
+    if (Number.isFinite(request?.response_duration_ms)) {
+      duration = request.response_duration_ms;
+      displayDuration(duration);
+    }
+  }
+  function event(item) {
+    if (item.run_id !== runId) return;
+    const p = item.payload || {};
+    const narration = item.type === 'NARRATION_COMPLETED' && p.status !== 'SKIPPED';
+    if (item.type === 'RUN_QUEUED') {
+      started = Date.parse(item.timestamp);
+      return;
+    }
+    if (item.type === 'INFERENCE_STARTED' || narration) {
+      calls++;
+      if (Number.isSafeInteger(p.context_limit_tokens) && p.context_limit_tokens > 0) capacity = p.context_limit_tokens;
+      // In m08-context-v1 the recorded budget setting is exactly num_ctx
+      // minus max_output_tokens. Recover the configured limit only. Never
+      // use measured context_bytes to estimate actual token consumption.
+      if (!capacity && p.context_profile_version === 'm08-context-v1' &&
+          p.context_budget_unit === 'UTF8_BYTES_PROXY' &&
+          Number.isSafeInteger(p.context_budget_bytes_proxy) && p.context_budget_bytes_proxy > 0 &&
+          Number.isSafeInteger(p.output_reserved_tokens) && p.output_reserved_tokens > 0) {
+        capacity = p.context_budget_bytes_proxy + p.output_reserved_tokens;
+      }
+    } else if (item.type === 'LLM_INPUT_CAPTURED') {
+      // Older Ollama runs may include the exact window only in opt-in capture.
+      const limit = p.capture?.request?.options?.num_ctx;
+      if (!capacity && Number.isSafeInteger(limit) && limit > 0) capacity = limit;
+    } else if (['RUN_COMPLETED','RUN_FAILED','RUN_CANCELLED'].includes(item.type)) {
+      finished = true;
+      if (duration == null && Number.isFinite(started)) displayDuration(Date.parse(item.timestamp) - started);
+    } else if (item.type !== 'INFERENCE_COMPLETED') return;
+    if (item.type === 'INFERENCE_COMPLETED' || narration) {
+      const {input_tokens: sent, output_tokens: received} = p;
+      // Older providers used a pair of zeroes when usage was unavailable.
+      if (Number.isSafeInteger(sent) && sent >= 0 && Number.isSafeInteger(received) && received >= 0 && sent + received > 0) {
+        measured++;
+        input += sent;
+        output += received;
+        peak = Math.max(peak, sent + received);
+      }
+    }
+    render();
+  }
+  reset();
+  return {reset, start, messages, event, displayTime, displayDuration};
+})();
+
 async function api(path, options={}) {
   const response=await fetch('/api/v3'+path,{cache:'no-store',credentials:'same-origin',...options});
   if (!response.ok) { const error=new Error('Request failed'); error.status=response.status; if(response.status===409){try{const body=await response.json();if(typeof body.detail==='string')error.code=body.detail;}catch{}} throw error; }
@@ -226,6 +336,7 @@ function resetSemantic(){
   semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
 }
 function clearSelection(keepList=false){
+  runSummary.reset();
   resetOverview();
   if (!keepList) {
     profileName = null;
@@ -597,17 +708,30 @@ function stopWait(){
 function showWait(group,started){
   stopWait();waitStarted=Number.isFinite(started)?started:Date.now();
   waitNode=document.createElement('span');waitNode.className='message-wait-timer';group.append(waitNode);
-  const tick=()=>{const seconds=Math.max(0,Math.floor((Date.now()-waitStarted)/1000));
+  const tick=()=>{
+    const ms=Math.max(0,Date.now()-waitStarted);
+    runSummary.displayDuration(ms);
+    const seconds=Math.floor(ms/1000);
     waitNode.textContent='زمان انتظار: '+Math.floor(seconds/60).toLocaleString('fa-IR')+':'+String(seconds%60).padStart(2,'0').replace(/[0-9]/g,d=>'۰۱۲۳۴۵۶۷۸۹'[Number(d)]);};
   tick();waitTimer=setInterval(tick,250);
 }
 function renderMessages(items,prepend=false,submitted=null){
+  if (!prepend) runSummary.messages(items);
   const scroll=$('v3-history'),beforeHeight=scroll.scrollHeight,beforeTop=scroll.scrollTop;
   const nodes=items.map(item=>{
     const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');if(item.role==='assistant'){if(!renderResponseSnapshot(el,item.response))renderAssistantContent(el,item.content);}else el.textContent=item.content;group.append(el);
     if(item.run_id&&item.role==='user'){
       const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.title='Inspect run';inspect.textContent='جزئیات اجرا';
-      inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;showInspector();runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
+      inspect.disabled=busy||runPending;
+      inspect.addEventListener('click',()=>{
+        if(!active||busy||runPending)return;
+        showInspector();
+        inspector.scrollTop=0;
+        runSummary.reset(item);
+        runEvents.replaceChildren();graph.reset();graph.changeTab('graph');
+        watchRun(active.conversation_id,item.run_id,false);
+      });
+      group.append(inspect);
     }
     if(item.role==='user'&&Number.isFinite(item.response_duration_ms)&&item.response_duration_ms>=0){
       const duration=document.createElement('span');duration.className='message-wait-timer';
@@ -668,7 +792,7 @@ async function openChat(id,inspect=true,submitted=null){
   resetOverview();
   stopWait();
   resetMemory();resetFinancial();closeWatch();runPending=false;activeRunRef=null;resetEvaluation();pendingInteractions.clear();
-  if(inspect){inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
+  if(inspect){runSummary.reset();inspectedRun=null;$('v3-trace-feedback').textContent='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();}
   if(active?.conversation_id!==id){composer.value='';pendingDraft=null;resetSemantic();}
   resetSemantic();
   const current=++generation;
@@ -800,6 +924,7 @@ older.addEventListener('click',async()=>{
 });
 function watchRun(chatId,runId,refreshOnEnd){
   closeWatch();resetEvaluation();
+  runSummary.start(runId);
   const current=generation;
   inspectedRun={chatId,runId};$('v3-trace-feedback').textContent='';setControls();
   const base='/api/v3/conversations/'+encodeURIComponent(chatId)+'/runs/'+encodeURIComponent(runId);
@@ -813,6 +938,7 @@ function watchRun(chatId,runId,refreshOnEnd){
     const item=JSON.parse(event.data);
     if(item.sequence<=lastSequence)return;lastSequence=item.sequence;
     const li=document.createElement('li');
+    runSummary.event(item);
     graph.event(item);
     if(['LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'].includes(item.type))return;
     const details=Object.entries(item.payload||{}).filter(([k,v])=>!['node_id','node_type','parents','data_parents','tool_call','observation'].includes(k)&&typeof v!=='object').map(([k,v])=>k+': '+String(v)).join(' · ');
@@ -891,7 +1017,10 @@ async function submitMessage(){
   const draft=pendingDraft;
   const provisional=document.createElement('div'),bubble=document.createElement('article');
   bubble.className='history-message user';bubble.textContent=content;provisional.append(bubble);messageList.append(provisional);
-  const started=Date.now();showWait(provisional,started);$('v3-history').scrollTop=$('v3-history').scrollHeight;
+  const started=Date.now();
+  runSummary.reset();
+  runSummary.displayTime(started);
+  showWait(provisional,started);$('v3-history').scrollTop=$('v3-history').scrollHeight;
   busy=true;setControls();
   try{
     const run=await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'/messages',json('POST',{content,client_message_id:draft.id,expected_version:chat.state_version,...(draft.selectionToken?{selection_token:draft.selectionToken}:{})}));
@@ -901,7 +1030,7 @@ async function submitMessage(){
     if(!watcher&&active?.conversation_id===chat.conversation_id)watchRun(chat.conversation_id,run.run_id,runPending);
     await loadChats();
   }catch(error){
-    stopWait();provisional.remove();
+    stopWait();provisional.remove();runSummary.reset();
     showError(error,chatStatus);
     if(error.status===409){await openChat(chat.conversation_id);if(active?.conversation_id===chat.conversation_id){composer.value=content;pendingDraft=draft;chatStatus.textContent='وضعیت مکالمه تغییر کرده است. وضعیت را بررسی کنید.';}}
   }finally{provisional.remove();if(!runPending)stopWait();busy=false;setControls();}

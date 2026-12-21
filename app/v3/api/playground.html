@@ -7,12 +7,12 @@
   <meta name="robots" content="noindex,nofollow">
   <link rel="icon" href="/static/v3/omid/favicon.png">
   <link rel="stylesheet" href="/static/v3/omid/tokens.css">
-  <link rel="stylesheet" href="/static/v3/playground.css?v=omid-3">
+  <link rel="stylesheet" href="/static/v3/playground.css?v=omid-4">
   <script src="/static/v3/execution-graph.js?v=m15-poc1" defer></script>
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
   <link rel="stylesheet" href="/static/v3/omid/profiles.css">
   <script src="/static/v3/omid/dashboard.js" defer></script>
-  <script src="/static/v3/playground.js?v=omid-3" defer></script>
+  <script src="/static/v3/playground.js?v=omid-4" defer></script>
 </head>
 <body>
   <main class="workspace">
@@ -20,7 +20,25 @@
       <header class="bar"><strong>Niusha V3 Playground</strong><span class="version" id="v3-version">V3</span>
         <button class="icon-button" type="button" id="v3-inspector-close" title="Close inspector" aria-label="Close inspector"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
       </header>
-      <details open>
+      <section class="run-summary" dir="rtl" lang="fa" aria-label="آمار پیام">
+        <div class="summary-line">
+          <strong id="v3-summary-label">آخرین پیام</strong>
+          <time id="v3-message-time" dir="ltr" title="به وقت تهران">—</time>
+        </div>
+        <div class="summary-metrics">
+          <div>فراخوانی LLM<strong id="v3-call-count">—</strong></div>
+          <div>زمان پاسخ<strong id="v3-response-time">—</strong></div>
+        </div>
+        <div class="summary-line">
+          <span>اوج مصرف در یک فراخوانی</span>
+          <strong id="v3-token-percent">—</strong>
+        </div>
+        <progress id="v3-context-meter" dir="ltr" aria-label="سهم مصرف از ظرفیت توکن" value="0" max="1" hidden></progress>
+        <div id="v3-token-window" dir="ltr">—</div>
+        <div class="summary-line summary-total"><span>مجموع توکن‌ها</span><strong id="v3-token-total">—</strong></div>
+        <div id="v3-token-details"></div>
+      </section>
+      <details>
         <summary>Foundation Inspector</summary>
         <dl>
           <dt>Status</dt><dd id="v3-status">Checking…</dd>
