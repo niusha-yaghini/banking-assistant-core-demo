@@ -32,12 +32,94 @@ async function api(path, options={}) {
   return response.json();
 }
 function json(method,body) { return {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}; }
+// Collapse history on narrow screens. Inspector access remains available in each view.
+const sidebar = $('v3-sidebar'), inspector = $('v3-inspector');
+const compact = matchMedia('(max-width: 959px)'), overlayTools = matchMedia('(max-width: 1279px)');
+const scrim = document.querySelector('.scrim');
+const search = $('v3-search');
+function showPanels(historyOpen, toolsOpen) {
+  sidebar.hidden = !historyOpen;
+  inspector.hidden = !toolsOpen;
+  $('v3-menu').hidden = historyOpen;
+  $('v3-home').hidden = historyOpen;
+  $('v3-inspect').setAttribute('aria-expanded', String(toolsOpen));
+  scrim.hidden = !(compact.matches && historyOpen || overlayTools.matches && toolsOpen);
+  document.querySelector('.conversation').inert = !scrim.hidden;
+  sidebar.inert = toolsOpen && overlayTools.matches;
+}
+function closePanels() {
+  showPanels(!compact.matches && !sidebar.hidden, false);
+}
+function showInspector() {
+  showPanels(!compact.matches && !sidebar.hidden, true);
+  $('v3-inspector-close').focus();
+}
+$('v3-menu').addEventListener('click', () => {
+  showPanels(true, !inspector.hidden && !overlayTools.matches);
+  $('v3-collapse').focus();
+});
+$('v3-collapse').addEventListener('click', () => {
+  showPanels(false, !inspector.hidden);
+  $('v3-menu').focus();
+});
+$('v3-inspect').addEventListener('click', () => inspector.hidden ? showInspector() : closePanels());
+$('v3-inspector-close').addEventListener('click', () => {
+  closePanels();
+  $('v3-inspect').focus();
+});
+scrim.addEventListener('click', closePanels);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !document.querySelector('dialog[open]')) closePanels();
+});
+compact.addEventListener('change', () => showPanels(!compact.matches, false));
+overlayTools.addEventListener('change', closePanels);
+showPanels(!compact.matches, false);
+
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const toggle = $('v3-theme');
+  toggle.title = dark ? 'حالت روشن' : 'حالت تیره';
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.querySelector('use').setAttribute('href', '/static/v3/omid/icons.svg#' + (dark ? 'sun' : 'moon'));
+}
+let savedTheme;
+try { savedTheme = localStorage.getItem('niusha-theme'); } catch {}
+applyTheme(savedTheme ? savedTheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+$('v3-theme').addEventListener('click', () => {
+  applyTheme(document.documentElement.dataset.theme !== 'dark');
+  try { localStorage.setItem('niusha-theme', document.documentElement.dataset.theme); } catch {}
+});
+$('v3-date').textContent = new Date().toLocaleDateString('fa-IR-u-ca-persian', {dateStyle:'full'});
+
+function historyGroup(stamp) {
+  const today = new Date(), date = new Date(stamp);
+  const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  const age = (day(today) - day(date)) / 86400000;
+  if (age <= 0) return 'امروز';
+  if (age === 1) return 'دیروز';
+  return age < 7 ? '۷ روز گذشته' : age < 30 ? '۳۰ روز گذشته' : 'قدیمی‌تر';
+}
+
 function setControls() {
   newChat.disabled=!storageReady||!sessionReady||busy;
   saveTitle.disabled=!storageReady||!sessionReady||busy||!active;
   deleteChat.disabled=!storageReady||!sessionReady||busy||!active||runPending;
   saveTitle.disabled=saveTitle.disabled||runPending;
-  composer.disabled=!agentReady||!storageReady||!sessionReady||busy||!active||runPending;
+  const onHome = !$('v3-empty').hidden;
+  composer.disabled=!agentReady||!storageReady||!sessionReady||busy||(!active&&!onHome)||runPending;
+  $('v3-home').disabled = newChat.disabled;
+  $('v3-profile').disabled = $('v3-profile-users').disabled = busy || runPending || exporting || semanticBusy;
+  $('v3-recover-chat').hidden = !active;
+  $('v3-cancel-run').hidden = !runPending;
+  send.hidden = runPending;
+  for (const button of document.querySelectorAll('[data-prompt]')) {
+    button.disabled = composer.disabled || !bankingReady;
+  }
+  const presence = $('v3-presence');
+  const ready = sessionReady && agentReady && navigator.onLine;
+  presence.classList.toggle('ready', ready);
+  presence.textContent = !navigator.onLine ? 'آفلاین' : runPending ? 'در حال پردازش…'
+    : ready ? 'آنلاین' : busy ? 'در حال اتصال…' : 'در دسترس نیست';
   send.disabled=composer.disabled||!composer.value.trim();
   for(const button of chatList.querySelectorAll('button'))button.disabled=busy;
   for(const button of messageList.querySelectorAll('.inspect-run-button'))button.disabled=busy||runPending;
@@ -80,19 +162,21 @@ function resetSemantic(){
   semanticSerial++;semanticBusy=false;semanticPage=null;
   semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
 }
-function clearSelection(){
+function clearSelection(keepList=false){
   stopWait();
   resetMemory();resetSemantic();resetFinancial();
   closeWatch();runPending=false;activeRunRef=null;rememberChat(null);resetEvaluation();inspectedRun=null;$('v3-trace-feedback').textContent='';pendingDraft=null;composer.value='';runEvents.replaceChildren();runStatus.textContent='No run selected.';graph.reset();
   mockData.replaceChildren();mockStatus.textContent='Select a conversation to view mock data.';
-  generation++;listGeneration++;active=null;pendingInteractions.clear();conversations=[];nextCursor=null;olderCursor=null;
+  generation++;listGeneration++;active=null;pendingInteractions.clear();olderCursor=null;
+  if(!keepList) { conversations=[];nextCursor=null; }
+  search.value=''; titleInput.value=''; rename.open=false; chatStatus.textContent='';
   rename.hidden=true;messageList.replaceChildren();older.hidden=true;
-  $('chat-heading').textContent='گفت‌وگو با نیوشا'; $('v3-history').hidden=true; $('v3-empty').hidden=false;
+  $('chat-heading').textContent='دستیار امید'; $('v3-history').hidden=true; $('v3-empty').hidden=false;
   renderList();
 }
 function showError(error, target=historyStatus) {
-  target.textContent=error.status===401?'Demo session expired. Refresh health to start a new session.':error.status===409?'Conversation changed. Open it again before saving.':error.status===503?'Storage or agent unavailable. Check server and refresh health.':error.status===422?'متن نامعتبر یا حساس است. فقط داده آزمایشی وارد کنید.':'Request failed. Please retry.';
-  if(error.status===401){sessionReady=false;clearSelection();historyStatus.textContent='Demo session expired. Refresh health.';setControls();}
+  target.textContent=error.status===401?'نشست منقضی شده است. صفحه را تازه کنید.':error.status===409?'وضعیت گفت‌وگو تغییر کرد. دوباره آن را باز کنید.':error.status===503?'اتصال به سرویس برقرار نشد. دوباره تلاش کنید.':error.status===422?'متن نامعتبر یا حساس است. فقط داده آزمایشی وارد کنید.':'درخواست انجام نشد. دوباره تلاش کنید.';
+  if(error.status===401){sessionReady=false;clearSelection();historyStatus.textContent=feedbackNode.textContent='نشست منقضی شده است. صفحه را تازه کنید.';setControls();}
 }
 // Persian display only. Typed API dates stay Gregorian ISO; raw debug exports remain unchanged.
 function jalaliDate(value){
@@ -142,15 +226,34 @@ function displayCollection(headers,rows){
 }
 function renderList() {
   chatList.replaceChildren();
-  for(const chat of conversations){
-    const button=document.createElement('button'); button.type='button'; button.dir='auto';
-    button.setAttribute('aria-current',String(active?.conversation_id===chat.conversation_id));
-    const title=document.createElement('span'); title.textContent=chat.title;
-    const stamp=document.createElement('small'); stamp.textContent=new Date(chat.updated_at).toLocaleString('fa-IR-u-ca-persian',{timeZone:'UTC'});
-    button.append(title,stamp); button.addEventListener('click',()=>{if(!busy)openChat(chat.conversation_id);}); chatList.append(button);
+  const query = search.value.trim().toLocaleLowerCase('fa');
+  let previous;
+  for (const chat of conversations) {
+    if (!chat.title.toLocaleLowerCase('fa').includes(query)) continue;
+    const group = historyGroup(chat.updated_at);
+    if (group !== previous) {
+      const heading = document.createElement('h3');
+      heading.className = 'chat-group';
+      heading.textContent = group;
+      chatList.append(heading);
+      previous = group;
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('aria-current', String(active?.conversation_id === chat.conversation_id));
+    button.title = new Date(chat.updated_at).toLocaleString('fa-IR-u-ca-persian');
+    button.textContent = chat.title;
+    button.addEventListener('click', () => {
+      if (busy) return;
+      if (compact.matches) closePanels();
+      void openChat(chat.conversation_id);
+    });
+    chatList.append(button);
   }
+  historyStatus.textContent = previous ? '' : query ? 'در فهرست فعلی چیزی پیدا نشد.' : 'هنوز گفت‌وگویی ندارید.';
   setControls();
 }
+search.addEventListener('input', renderList);
 async function loadChats(append=false) {
   const current=++listGeneration;
   const cursor=append?nextCursor:null;
@@ -158,7 +261,6 @@ async function loadChats(append=false) {
   if(current!==listGeneration) return;
   conversations=append?[...conversations,...data.items.filter(item=>!conversations.some(x=>x.conversation_id===item.conversation_id))]:data.items;
   nextCursor=data.next_cursor; renderList();
-  historyStatus.textContent=conversations.length?'Saved conversations · MOCK':'No saved conversations yet.';
 }
 // Render the backend's bounded pipe-table presentation as DOM text nodes only.
 // Arbitrary Markdown/HTML remains plain text; never interpret it as markup.
@@ -425,8 +527,8 @@ function renderMessages(items,prepend=false,submitted=null){
   const nodes=items.map(item=>{
     const group=document.createElement('div'),el=document.createElement('article');el.className='history-message '+(item.role==='user'?'user':'assistant');if(item.role==='assistant'){if(!renderResponseSnapshot(el,item.response))renderAssistantContent(el,item.content);}else el.textContent=item.content;group.append(el);
     if(item.run_id&&item.role==='user'){
-      const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.textContent='Inspect run';
-      inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
+      const inspect=document.createElement('button');inspect.type='button';inspect.className='inspect-run-button';inspect.title='Inspect run';inspect.textContent='جزئیات اجرا';
+      inspect.disabled=busy||runPending;inspect.addEventListener('click',()=>{if(!active||busy||runPending)return;showInspector();runEvents.replaceChildren();graph.reset();graph.changeTab('graph');watchRun(active.conversation_id,item.run_id,false);});group.append(inspect);
     }
     if(item.role==='user'&&Number.isFinite(item.response_duration_ms)&&item.response_duration_ms>=0){
       const duration=document.createElement('span');duration.className='message-wait-timer';
@@ -513,7 +615,7 @@ async function openChat(id,inspect=true,submitted=null){
     if(financialReady)void loadFinancial();
     if(memoryPanel.open)void loadMemory();
     return true;
-  }catch(error){if(current===generation){$('chat-heading').textContent='گفت‌وگو با نیوشا';showError(error,chatStatus);}}
+  }catch(error){if(current===generation){$('chat-heading').textContent='دستیار امید';showError(error,chatStatus);}}
 }
 async function refreshHealth(){
   if(busy)return;
@@ -527,19 +629,54 @@ async function refreshHealth(){
     $('v3-context-profile').textContent=data.context_profile??'—';$('v3-tool-catalog').textContent=data.tool_catalog_mode??'—';$('v3-workflow-first').textContent=data.workflow_first_available===true?'Available':'Disabled / unavailable';
     statusNode.textContent=data.status;environmentNode.textContent=data.environment==='MOCK'?'MOCK':'—';
     storageReady=data.persistence_available===true; $('v3-storage').textContent=data.storage_status??'disabled'; $('v3-redis').textContent=data.redis_status??'disabled';
-    feedbackNode.textContent=storageReady?'ذخیره‌سازی پایدار مکالمات آماده است.':messages[data.status];
+    feedbackNode.textContent=storageReady?(agentReady?'':'دستیار فعال نیست.'):messages[data.status];
+    $('v3-demo-label').textContent=financialReady?'محیط آزمایشی':'محیط آزمایشی · فقط خواندنی';
     if(storageReady){
-      try{const identity=await api('/demo-session',json('POST',{}));if(identity.new_identity)clearSelection();sessionReady=true;await loadProfiles();await loadChats();const preferred=active?.conversation_id||rememberedChat();if(preferred){if(!await openChat(preferred)&&sessionReady&&conversations.length)await openChat(conversations[0].conversation_id);}else if(conversations.length)await openChat(conversations[0].conversation_id);}
-      catch(error){sessionReady=false;showError(error);if(error.status===503)historyStatus.textContent='Demo session unavailable (503). Check backend session and OmidBank diagnostics, then refresh health.';}
-    }else{sessionReady=false;clearSelection();historyStatus.textContent='Enable M02 storage and run the migration.';}
+      try {
+        const identity = await api('/demo-session',json('POST',{}));
+        if (identity.new_identity) clearSelection();
+        sessionReady = true;
+        await loadProfiles();
+        await loadChats();
+        const preferred = active?.conversation_id || rememberedChat();
+        if (preferred && !await openChat(preferred) && sessionReady) clearSelection(true);
+      } catch (error) {
+        sessionReady=false;
+        clearSelection();
+        showError(error,feedbackNode);
+        historyStatus.textContent=feedbackNode.textContent;
+      }
+    } else {
+      sessionReady=false;
+      clearSelection();
+      historyStatus.textContent=feedbackNode.textContent;
+    }
   }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='دریافت وضعیت زیرساخت ممکن نیست.';}
   finally{busy=false;refreshButton.disabled=false;setControls();}
 }
-newChat.addEventListener('click',async()=>{
-  if(busy||!sessionReady)return;busy=true;setControls();
-  try{const chat=await api('/conversations',json('POST',{}));await loadChats();await openChat(chat.conversation_id);}
-  catch(error){showError(error);}finally{busy=false;setControls();}
-});
+async function goHome() {
+  if (newChat.disabled) return;
+  if (compact.matches) closePanels();
+  clearSelection(true);
+  if (!agentReady) {
+    // The storage-only configuration still supports managing empty chats.
+    busy=true;
+    setControls();
+    try {
+      const chat=await api('/conversations',json('POST',{}));
+      await loadChats();
+      await openChat(chat.conversation_id);
+    } catch(error) { showError(error,feedbackNode); }
+    finally { busy=false;setControls(); }
+    return;
+  }
+  feedbackNode.textContent='';
+  composer.focus();
+}
+newChat.addEventListener('click',goHome);
+$('v3-home').addEventListener('click',goHome);
+window.addEventListener('online',setControls);
+window.addEventListener('offline',setControls);
 moreChats.addEventListener('click',async()=>{if(busy||!nextCursor)return;busy=true;setControls();try{await loadChats(true);}catch(error){showError(error);}finally{busy=false;setControls();}});
 saveTitle.addEventListener('click',async()=>{
   if(busy||!active)return;const chat=active;const current=generation;busy=true;setControls();
@@ -555,8 +692,7 @@ deleteChat.addEventListener('click',async()=>{
     await api('/conversations/'+encodeURIComponent(chat.conversation_id)+'?expected_version='+encodeURIComponent(chat.state_version),{method:'DELETE'});
     clearSelection();
     await loadChats();
-    if(conversations.length)await openChat(conversations[0].conversation_id);
-    historyStatus.textContent='Conversation deleted.';
+    historyStatus.textContent='گفت‌وگو حذف شد.';
   }catch(error){showError(error);}
   finally{busy=false;setControls();}
 });
@@ -632,8 +768,30 @@ $('v3-export-run').addEventListener('click',()=>exportTrace(true));
 $('v3-export-conversation').addEventListener('click',()=>exportTrace(false));
 function clientId(){const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');}
 async function submitMessage(){
-  if(send.disabled||!active)return;
-  const chat=active,content=composer.value;
+  if (send.disabled) return;
+  const content = composer.value;
+  // A home visit does not create an empty conversation. Admit the first
+  // message through the same versioned, idempotent path as later messages.
+  if (!active) {
+    busy = true;
+    setControls();
+    try {
+      active = await api('/conversations',json('POST',{}));
+      conversations.unshift(active);
+      rememberChat(active.conversation_id);
+      titleInput.value = $('chat-heading').textContent = active.title;
+      rename.hidden = false;
+      $('v3-empty').hidden = true;
+      $('v3-history').hidden = false;
+      renderList();
+    } catch (error) {
+      busy = false;
+      showError(error,feedbackNode);
+      setControls();
+      return;
+    }
+  }
+  const chat=active;
   if(!pendingDraft||pendingDraft.chatId!==chat.conversation_id||pendingDraft.content!==content){pendingDraft={chatId:chat.conversation_id,content,id:clientId(),selectionToken:financialDetail.querySelector("[data-selection-token]")?.dataset.selectionToken};}
   const draft=pendingDraft;
   const provisional=document.createElement('div'),bubble=document.createElement('article');
@@ -654,8 +812,16 @@ async function submitMessage(){
   }finally{provisional.remove();if(!runPending)stopWait();busy=false;setControls();}
 }
 composer.addEventListener('input',setControls);
-composer.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();submitMessage();}});
+composer.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&!matchMedia('(pointer: coarse)').matches){event.preventDefault();submitMessage();}});
 send.addEventListener('click',submitMessage);
+$('v3-empty').addEventListener('click', event => {
+  const button = event.target.closest('button[data-prompt]');
+  if (!button || button.disabled || composer.disabled) return;
+  if (composer.value.trim() && !window.confirm('متن فعلی با پیشنهاد انتخابی جایگزین شود؟')) return;
+  composer.value = button.dataset.prompt;
+  setControls();
+  void submitMessage();
+});
 mockRefresh.addEventListener('click',()=>{if(active&&bankingReady)void loadBankData(active.conversation_id);});
 async function semanticAction(mode){
   if(!active||!semanticReady||!sessionReady||busy||semanticBusy||(mode==='compute'&&!computationReady))return;
@@ -686,10 +852,6 @@ $('v3-compute-run').addEventListener('click',()=>void semanticAction('compute'))
 $('v3-compute-example').addEventListener('click',()=>{semanticInput.value=JSON.stringify({query:{entity:'transactions',filter:{field:'direction',op:'EQ',value:'DEBIT'}},operation:'SUM',field:'amount_rial',group_by:['category']},null,2);resetSemantic();setControls();});
 $('v3-semantic-catalog').addEventListener('click',()=>void semanticAction('catalog'));
 $('v3-semantic-next').addEventListener('click',()=>{if(semanticPage)void semanticAction('next');});
-for(const button of document.querySelectorAll('[data-mobile-view]'))button.addEventListener('click',()=>{
-  document.querySelector('.workspace').dataset.mobilePanel=button.dataset.mobileView;
-  for(const item of document.querySelectorAll('[data-mobile-view]'))item.setAttribute('aria-pressed',String(item===button));
-});
 function resetMemory(){memorySerial++;memoryStatus.textContent='Select a conversation.';memoryJSON.textContent='No state selected.';}
 async function loadMemory(){
   const id=active?.conversation_id,serial=++memorySerial,current=generation;
@@ -1152,9 +1314,12 @@ async function loadProfiles(){
   const button=$('v3-profile'),select=$('v3-profile-users');
   button.hidden=!data.users.length;select.hidden=true;select.replaceChildren();
   for(const u of data.users){const option=document.createElement('option');option.value=u.username;option.textContent=u.display_name;select.append(option);}
-  if(data.active){$('v3-banking').textContent=(financialReady?'OmidBank · demo workflows':'OmidBank · read only');select.value=data.active;button.textContent='👤 '+select.selectedOptions[0].textContent;}
+  if(data.active){$('v3-banking').textContent=(financialReady?'OmidBank · demo workflows':'OmidBank · read only');select.value=data.active;const name=select.selectedOptions[0].textContent;
+    button.textContent=name;
+    button.dataset.initial=name.trim().charAt(0);
+    $('v3-welcome').textContent='سلام '+name+'، از کجا شروع کنیم؟';}
 }
-$('v3-profile').addEventListener('click',()=>{$('v3-profile-users').hidden=!$('v3-profile-users').hidden;});
+$('v3-profile').addEventListener('click',()=>{const select=$('v3-profile-users');select.hidden=!select.hidden;$('v3-profile').setAttribute('aria-expanded',String(!select.hidden));if(!select.hidden)select.focus();});
 $('v3-profile-users').addEventListener('change',async()=>{
   if(busy||runPending||semanticBusy||exporting){await loadProfiles();return;}
   busy=true;setControls();

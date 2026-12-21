@@ -68,17 +68,30 @@ def test_enabled_environment_http_run_is_terminal(workflow_app):
         assert len(provider.requests) == 1
 
 
-def test_chromium_can_submit_with_m16_enabled(workflow_app):
-    """Optional browser dependency; actual app API via TestClient, fake storage/provider."""
+@pytest.fixture
+def chromium():
+    """Use a local browser when available, including Chrome on Windows."""
     pw = pytest.importorskip('playwright.sync_api')
     executable = shutil.which('chromium') or shutil.which('chromium-browser') or shutil.which('google-chrome')
-    app, provider = workflow_app
-    with client(app) as c, pw.sync_playwright() as p:
+    desktop = Path('C:/Program Files/Google/Chrome/Application/chrome.exe')
+    with pw.sync_playwright() as p:
         if not executable and not Path(p.chromium.executable_path).is_file():
-            pytest.skip('Chromium unavailable')
-        browser = p.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+            if not desktop.is_file():
+                pytest.skip('Chromium unavailable')
+            executable = str(desktop)
+        browser = p.chromium.launch(executable_path=executable)
         try:
-            page = browser.new_page()
+            yield browser
+        finally:
+            browser.close()
+
+
+def test_chromium_can_submit_with_m16_enabled(workflow_app, chromium):
+    """Optional browser dependency; actual app API via TestClient, fake storage/provider."""
+    app, provider = workflow_app
+    with client(app) as c:
+        page = chromium.new_page()
+        try:
             # Execute the real HTML and JavaScript in Chromium. Bridge the
             # browser's fetch/SSE transport to TestClient, so no port, network
             # access, real database, or Ollama server is needed.
@@ -128,4 +141,55 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app):
             assert page.locator('#v3-workflow-first').text_content() == 'Available'
             assert len(provider.requests) == 1
         finally:
-            browser.close()
+            page.close()
+
+
+def test_omid_shell_in_browser(workflow_app, chromium):
+    """Use the real guarded routes, CSP and static assets with an isolated synthetic session."""
+    app, provider = workflow_app
+    with client(app) as c:
+        page = chromium.new_page(viewport={'width': 1366, 'height': 810})
+        errors = []
+        page.on('pageerror', lambda error: errors.append(str(error)))
+
+        def bridge(route):
+            req = route.request
+            assert req.url.startswith('http://127.0.0.1/')
+            response = c.request(req.method, req.url, content=req.post_data_buffer,
+                                 headers={'Content-Type': req.headers.get('content-type', 'application/json')})
+            route.fulfill(status=response.status_code, body=response.content, headers=dict(response.headers))
+
+        page.route('**/*', bridge)
+        page.set_default_timeout(6000)
+        page.goto('http://127.0.0.1/v3')
+        page.wait_for_selector('#v3-new-chat:enabled')
+        assert not c.get('/api/v3/conversations').json()['items']
+        assert page.locator('#v3-sidebar').is_visible()
+        page.locator('#v3-theme').click()
+        assert page.locator('html').get_attribute('data-theme') == 'dark'
+        page.locator('#v3-theme').click()
+        page.locator('#v3-collapse').click()
+        assert not page.locator('#v3-sidebar').is_visible()
+        page.locator('#v3-menu').click()
+        page.locator('#v3-inspect').click()
+        assert page.locator('#v3-graph-stage').is_visible()
+        page.locator('#v3-inspector-close').click()
+        page.locator('#v3-message').fill(QUESTION)
+        page.locator('#v3-message').press('Enter')
+        page.wait_for_selector('.response-table')
+        page.wait_for_selector('#v3-new-chat:enabled')
+        assert len(provider.requests) == 1
+        assert len(c.get('/api/v3/conversations').json()['items']) == 1
+        page.reload()
+        page.wait_for_selector('.response-table')
+        page.set_viewport_size({'width': 375, 'height': 740})
+        page.locator('#v3-menu').click()
+        page.locator('#v3-search').fill('no match')
+        assert page.locator('#v3-chat-list button').count() == 0
+        page.locator('#v3-search').fill('')
+        page.locator('#v3-chat-list button').first.click()
+        page.wait_for_selector('.response-table')
+        assert not page.locator('#v3-sidebar').is_visible()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        assert not errors
+        page.close()
