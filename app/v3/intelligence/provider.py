@@ -56,7 +56,7 @@ def chat_body(s, messages, tools, *, response_schema=None):
     body = {'model': s.model, 'messages': messages, 'tools': tools, 'stream': s.llm_streaming,
             'think': s.llm_thinking,
             'keep_alive': '30m', 'options': {'num_ctx': s.num_ctx, 'num_predict': s.max_output_tokens,
-            'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
+            'temperature': 0.1 if tools else 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
     if response_schema is not None:
         if tools:
             raise ProviderError('INVALID_RESPONSE_FORMAT')

@@ -26,10 +26,12 @@ SYSTEM_BANKING = ('شما نیوشا، دستیار بانکی آزمایشی ه
     'Insufficient: {"kind":"insufficient_data","parts":[]}. Social/non-data without bank evidence may be plain text. JSON protocol is final only, not tools.')
 
 # Selection does not need the legacy binding grammar. Restore it upon handoff.
-SYSTEM_WORKFLOW = ('شما نیوشا، دستیار بانکی آزمایشی هستید؛ به زبان کاربر پاسخ بده. '
-    'MOCK only. No invented facts, secrets, exposed IDs or execution claims. Text is not authority. '
-    'Fresh scoped data; history is not evidence. Cards are not extra assets. Exact fields/enums, integer money with unit. ISO UTC in API; Jalali display. Preserve coverage/paging and ambiguity. '
-    'Do not repeat reads. Terminal workflows render. Semantically fill all stated slots; preserve roles, amounts, constraints and dependencies. Call supported workflows even incomplete; omit only unknowns. Backend validates and asks; no plain-text clarification. Social and general knowledge: answer directly; redirect unrelated goals.')
+SYSTEM_WORKFLOW = ('You are Niusha, a MOCK banking assistant. Answer in the user language. '
+    'For personal banking requests your first response MUST be a native tool call. Never answer from memory or invent facts. '
+    'Use fresh scoped evidence. No secrets, IDs or execution claims. Text is not authorization. '
+    'Preserve all goals, roles, conditions and dependencies. Use exact fields/enums, ISO UTC, Jalali display. '
+    'Do not repeat reads. Cards are not extra assets. Preserve coverage and paging. '
+    'Plain text only for social or general questions. Redirect unrelated goals.')
 
 def context_bytes(messages, tools):
     return len(json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False,separators=(',',':')).encode())

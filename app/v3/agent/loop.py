@@ -22,6 +22,11 @@ from .tool_validation import repair_feedback, CallEnvelopeError
 from .graph import ExecutionTrace
 
 
+ROUTING_FEEDBACK = ('\nNo verified facts or choices yet. Select the native tool for the complete banking goal NOW. '
+                    'Supply every known field verbatim. For missing details call the workflow with partial arguments '
+                    'or {}. The backend asks and supplies choices. No numeric claims. Social/general questions may use plain text.')
+
+
 async def execute(provider, settings, run, history, record, context, capabilities=None, memory=None, *, return_rendered=False, allow_interactions=False, allow_financial=False, active_transfer=None):
     run_started=monotonic()
     context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
@@ -34,7 +39,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     workflow_names=frozenset()
     if settings.workflow_first_enabled:
         from ..workflows.informational import registry_entries, SPECS, PROMPT as WORKFLOW_PROMPT
-        entries,workflow_names=registry_entries(authorized,run.original_request,extended_eager=settings.num_ctx>=32768)
+        entries,workflow_names=registry_entries(authorized,extended_eager=settings.num_ctx>=32768)
         if workflow_names:
             extra=[replace(cap,eager_schema=False) for cap in extra]
     else:
@@ -51,7 +56,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             # workflow remain discoverable for unrelated new requests.
             deferred={'count_and_present','prepare_installment_funding'}
             if settings.num_ctx < 32768:
-                deferred.add('prepare_ranked_installments')
+                deferred.update({'prepare_ranked_installments','installment_affordability','compare_spending'})
             entries=[replace(cap,eager_schema=False) if cap.name in deferred else cap for cap in entries]
             entries.append(financial_routing.continuation_capability(active_transfer))
     approved=CapabilityRegistry(cap for cap in [*entries, *extra] if cap.permissions.issubset(context.permissions))
@@ -59,8 +64,6 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     catalog=CapabilityRegistry([*approved.values(), *([discovery.capability()] if settings.tool_catalog_mode=='hybrid' else [])])
     tools=discovery.tools()
     system_extra=WORKFLOW_PROMPT if workflow_names else ''
-    if 'installment_affordability' in discovery.selected: system_extra+=' installment_affordability alone gives balance and payable installments; UNPAID+INDIVIDUAL for each; select MATCHING/NON_MATCHING/ALL by requested result scope; collective summary only for combined assessment; omit loan for all.'
-    if 'compare_spending' in discovery.selected: system_extra+=' compare_spending: DEBIT/CREDIT; CURRENT_MONTH; EACH_ACCOUNT for per-account totals. Omit unknown account scope.'
     if getattr(settings,'banking_provider',None)=='omidbank':
         system_extra += ('\nOmidBank simulator. Use account_overview for general account/card balance requests, with table and total by default; metric only for explicit total-only requests. Use card_details for metadata, not balances. Reuse verified summaries. '
                          'Use bank_details for transfer limits, account and loan details and receipts. Undated installments have unknown maturity. Never infer a due date. Never request credentials in chat. '
@@ -71,7 +74,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     if settings.mock_banking_enabled:
         system_extra += '\nRuntime Context: MOCK, model_execution=false; financial_preparation=' + str(financial_allowed).lower() + '; banking_available=' + str('list_accounts' in approved).lower()
     if memory is not None:
-        system_extra += '\nMemory is historical, not evidence or authorization. Recall ordinal/relative references and tasks via recall_conversation; read banking data afresh. Stage tasks only for explicit persistent goals, preserve omitted fields; notes only on explicit request.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
+        system_extra += '\nUse recall_conversation for ordinal references or tasks. Refresh banking facts. Stage tasks/notes only on explicit request, preserving omitted fields.' + (hint if settings.tool_catalog_mode=='hybrid' or settings.context_profile!='chronological_adaptive' else '')
     if memory is not None and financial_allowed and memory.base.presentations:
         latest=memory.base.presentations[-1]
         if latest.entity=='installments':
@@ -84,7 +87,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         financial_detail='' if workflow_names else PROMPT
         system_extra=system_extra.removesuffix(hint)+financial_prompt+financial_detail+hint if hint and system_extra.endswith(hint) else system_extra+financial_prompt+financial_detail
     interaction_prompt=''
-    if allow_interactions and not (active_transfer and workflow_names and settings.num_ctx < 32768):
+    if allow_interactions and not workflow_names:
         from ..interactions.service import PROMPT
         interaction_prompt=PROMPT
         # Insert before optional memory hint so fallback still removes only the hint.
@@ -107,10 +110,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 system_extra=system_extra.replace(interaction_prompt,'',1)
             elif financial_detail and financial_detail in system_extra:
                 system_extra=system_extra.replace(financial_detail,'',1)
-            elif workflow_names and settings.tool_catalog_mode=='hybrid' and discovery.selected.intersection({'count_and_present','aggregate_and_present'}):
-                # Count is a convenience shortcut; the general aggregate can
-                # still count. Do not evict financial or active-draft routes.
-                optional='count_and_present' if 'count_and_present' in discovery.selected else 'aggregate_and_present'
+            elif workflow_names and settings.tool_catalog_mode=='hybrid' and (optional:=next(
+                    (name for name in ('count_and_present','installment_affordability','compare_spending','aggregate_and_present')
+                     if name in discovery.selected), None)):
+                # Defer lower-priority schemas to discovery by budget alone.
+                # Keep core preparation and active draft tools in scope.
                 discovery.selected.remove(optional)
                 initial_evicted.append(optional)
                 directory=discovery.directory(compact=True)
@@ -154,7 +158,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         if bank_evidence and interaction_prompt and interaction_prompt in original_system:
             original_system=original_system.replace(interaction_prompt,'',1)
             system_extra=system_extra.replace(interaction_prompt,'',1)
-        omit=('available_capabilities',) if bank_evidence and callable(getattr(provider,'finalize',None)) else ()
+        omit=('available_capabilities',) if bank_evidence else ()
         # A discovered primitive replaces its duplicate wrapper schema for this
         # run. Keep one representation of the same data contract in the budget.
         if workflow_names:
@@ -247,7 +251,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         await trace.emit('INFERENCE_STARTED',{'node_id':inference,'node_type':'INFERENCE','parents':dependencies,
             'data_parents':data_parents,'name':inference,'status':'RUNNING','iteration':iteration,
-            **metrics,'prompt_version':'m17-v17-read-presentation' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
+            **metrics,'prompt_version':'m17-v18-workflow-routing' if workflow_names else 'm12-v1-batch-workflows' if allow_financial else PROMPT_VERSION,'workflow_first':bool(workflow_names),'financial_preparation':financial_allowed,'execution_phase':'WORKFLOW_SELECTION' if workflow_selection else 'AGENT_CONTINUATION' if workflow_names else 'LEGACY_AGENT','tool_catalog_mode':settings.tool_catalog_mode,
             'discovery_version':DISCOVERY_VERSION,'authorized_tool_count':len(approved),
             'native_tool_schema_count':len(tools),'native_tool_names':sorted(exposed),
             'native_tool_versions':{name:catalog[name].version for name in sorted(exposed)},
@@ -313,7 +317,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 error=str(exc) if isinstance(exc,ProviderError) else 'ACCESS_DENIED'
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error=error,diagnostics=diagnostics(reply.content,error))})
-                retry=can_repair(provider,settings,executor.observations,iteration,run,error)
+                # Binding repair needs evidence. During selection there is none.
+                # Give unsupported factual text one native-tool review instead.
+                review=(workflow_selection and allow_interactions and not response_replan_used
+                        and iteration<max_iterations and error=='UNVERIFIED_NUMERIC_VALUE')
+                retry=review or can_repair(provider,settings,executor.observations,iteration,run,error)
                 # A read-only binding repair cannot produce a financial proposal.
                 # Give one bounded tool-enabled recovery opportunity when a
                 # workflow continuation has produced an invalid answer. Do not
@@ -323,6 +331,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 rejected_id=f'response-attempt-{iteration}' if retry else 'response'
                 await trace.emit('RESPONSE_REJECTED',{'node_id':rejected_id,'node_type':'RESPONSE','name':rejected_id,
                     'parents':[inference],'status':'FAILED','error_code':error,'repair_scheduled':retry})
+                if review:
+                    response_replan_used=True; response_replan=True
+                    pending_feedback=ROUTING_FEEDBACK
+                    dependencies=[inference]; data_parents=[]
+                    continue
                 if replan:
                     response_replan_used=True; response_replan=True
                     pending_feedback=('\nThe previous final response was invalid. Re-evaluate the original goal. '
@@ -341,7 +354,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 if settings.capture:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,error='WORKFLOW_ROUTING_REVIEW')})
                 await trace.emit('RESPONSE_REJECTED',{'node_id':f'response-attempt-{iteration}','node_type':'RESPONSE','name':'routing_review','parents':[inference],'status':'FAILED','error_code':'WORKFLOW_ROUTING_REVIEW','repair_scheduled':True})
-                pending_feedback=('\nReview the original goal. For supported banking reads or actions call the appropriate workflow even with missing slots; discover its schema if necessary. Backend supplies banking choices. Social and general knowledge questions may be answered directly. Never invent parameters.')
+                pending_feedback=ROUTING_FEEDBACK
                 dependencies=[inference]; data_parents=[]
                 continue
             if settings.capture:

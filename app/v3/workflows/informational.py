@@ -10,9 +10,9 @@ from ..intelligence.provider import ProviderError
 
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']
-PROMPT = ('\nWORKFLOW-FIRST ROUTING: sole final call covers entire goal; use continue for intermediate reads, execute_read_plan for compound reads. '
-    'query_and_present lists/sorts; aggregate_and_present computes all matches (flat entity/filter/operation/field); count_and_present counts. '
-    'No final read for pending actions. Charts: label then value. period={kind:CURRENT_MONTH} for this month; {kind:JALALI_MONTH,month:8} for Aban; {kind:LAST_N,amount:3,unit:MONTH}. Omit unknown year. Exact fields/enums and refs. Account scope is independent of result count.')
+PROMPT = ('\nWORKFLOW-FIRST ROUTING: One final call must cover the whole goal. Compound reads: execute_read_plan. '
+          'Intermediate reads: completion=continue. No final read for pending actions. '
+          'Charts: label then value. Use semantic period.kind, omit unknown year. Account scope is independent of result count.')
 
 # Compact, backend-derived field map avoids discovery for common read requests.
 # Full relation/enum metadata remains available through the existing catalog.
@@ -159,21 +159,20 @@ def account_overview(cap):
             'presentation':{'enum':['table','list','metric'],'description':'table (default): balances and total; list: balances; metric: explicitly requested total only'},
             'include_total':{'type':'boolean','default':True},
             'completion':{'enum':['final','continue']}}}
-    return replace(cap,name='account_overview',description='All accounts and current balances in IRR; cards are not separate assets. Default table with total; metric only for an explicit total-only request.',
+    return replace(cap,name='account_overview',description='All accounts and current balances in IRR.',
         arguments=AccountOverviewArguments,execute=execute,model_schema_adapter=schema,
         eager_schema=True,node_type='WORKFLOW',fingerprint_adapter=lambda _: {})
 
 
-def registry_entries(available,request="", *, extended_eager=False):
+def registry_entries(available, *, extended_eager=False):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
     if not workflows:
         return list(available.values()), frozenset()
     if 'list_accounts' in available:
         workflows['account_overview']=account_overview(available['list_accounts'])
-    from .analytical import NAMES, preferred_schemas
-    preferred=preferred_schemas(request)
+    from .analytical import NAMES
     for name in NAMES:
-        if name in available: workflows[name]=replace(available[name],eager_schema=name in preferred)
+        if name in available: workflows[name]=replace(available[name],eager_schema=True)
     from .read_extensions import NAMES as EXTENDED_NAMES
     for name in EXTENDED_NAMES:
         if name in available: workflows[name]=replace(available[name],eager_schema=extended_eager)

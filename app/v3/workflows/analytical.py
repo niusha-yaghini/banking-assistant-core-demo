@@ -24,15 +24,6 @@ SOURCE = 'analytical-workflow-v1'
 NAMES = ('installment_affordability', 'compare_spending')
 MONTHS = ('فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند')
 
-def preferred_schemas(request):
-    # Catalog relevance only. No automatic intent, execution, or slot filling.
-    # The model still chooses from the authorized workflows or discovery.
-    from .service import alias_key
-    text=alias_key(request)
-    result=set()
-    if any(v in text for v in ('قسط','اقساط','installment')): result.add('installment_affordability')
-    if any(v in text for v in ('خرج','مخارج','هزینه','مصرف','برداشت','درآمد','ورودی','واریز','دخل','اومده','آمده','دریافتی','دریافت','spending','expense','income','credit','inflow')): result.add('compare_spending')
-    return result
 
 class AffordabilityArguments(Contract):
     loan_alias: Alias | None = None
@@ -385,10 +376,12 @@ def capabilities(reader,settings):
         if out.get('period') is not None: out['period']=normalize_period(out['period'],changes)
         return out
     def compact_spend(_):
+        period=period_schema()
+        period.pop('description',None)
         return {'type':'object','additionalProperties':False,'properties':{
             'last_n':{'type':'integer','minimum':1,'maximum':12},
             'months':{'type':'array','minItems':1,'maxItems':12,'items':{'type':'object','required':['month'],'additionalProperties':False,'properties':{'month':{'type':'integer','minimum':1,'maximum':12},'year':{'type':'integer'}}}},
-            'period':period_schema(), 'direction':{'enum':['DEBIT','CREDIT']},
+            'period':period, 'direction':{'enum':['DEBIT','CREDIT']},
             'account_alias':{'type':'string'},'all_accounts':{'type':'boolean'},'account_scope':{'enum':['EACH_ACCOUNT']}}}
     return [Capability('installment_affordability','Read-only balance and installment affordability. Loan/account optional if unrestricted. UNPAID includes overdue; EXACT_DUE_DATE ISO. COLLECTIVE=all together and maximum affordable count; INDIVIDUAL=each separately. Set result_filter MATCHING for which are payable, NON_MATCHING for which are not, ALL for full assessment. Set include_collective_summary only for combined assessment. COLLECTIVE requires ALL. Sole call. Copy named loan/account verbatim; never omit a named scope.',ModelAffordabilityArguments,aff,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_aff,reference_adapter=affordability_scope,resolved_arguments=ScopedAffordabilityArguments,recoverable_statuses=frozenset({'ACCOUNT_SCOPE_MISMATCH','LOAN_SCOPE_MISMATCH','ACCOUNT_NOT_FOUND','NO_MATCH'})),
             Capability('compare_spending','Expense/inflow DEBIT/CREDIT; months/last_n (Jalali incl current) or period; omit for available window. EACH_ACCOUNT=separate, all_accounts=combined, account_alias=one. Explicit scope only.',SpendingArguments,spend,permissions=PERMISSION,source=SOURCE,result_schema=AnalyticalResult,node_type='WORKFLOW',model_schema_adapter=compact_spend,argument_normalizer=normalize_spend,reference_adapter=ground_account_scope,resolved_arguments=SpendingArguments)]

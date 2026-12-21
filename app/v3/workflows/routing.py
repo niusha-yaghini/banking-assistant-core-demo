@@ -19,10 +19,11 @@ from .conditional_transfer import ConditionalTransferRequest
 
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
-POLICY = ('\nMOCK prepare only. Transfer/payment: prepare_transfer/prepare_installment_payment even incomplete. '
-          'Fraction: copy amount_phrase. Shortfall then pay: prepare_installment_funding. Ranked multiple installment payments: prepare_ranked_installments, sole call, omit unknown source; backend asks. Ordered actions: prepare_sequence. '
-          'Balance condition: prepare_conditional_transfer (discover if hidden), exact comparator/threshold/amount spans. Other conditions/groups: prepare_batch. '
-          'Never drop conditions or finalize a pending action as a read. Copy FROM/TO aliases with prefixes. Omit unknown unit/method. Row: row_number. IRR display; UI confirms, no chat OTP or execution claims.')
+POLICY = ('\nOnly for explicit financial actions: call prepare_* immediately, EVEN WITH {}. '
+          'The UI asks for missing slots and offers verified choices. Do not ask in chat. '
+          'Copy stated aliases and amounts in original units, never convert. Omit unknowns. '
+          'Preserve conditions and order: prepare_conditional_transfer, prepare_sequence, prepare_batch. '
+          'Discover missing tools. UI confirms each step. No execution or OTP in chat.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
                  'Propose drafts only for explicit action requests; preserve all constraints, clarify ambiguity, never invent values or ask for OTP in chat. '
                  'Financial proposal formats: financial_transfer_request, financial_proposal, financial_revision. Never report execution success.')
@@ -198,18 +199,18 @@ def _compact_schema(schema):
 
 def capabilities():
     return [Capability('prepare_ranked_installments',
-        'Select N unpaid installments ranked by amount or due date, optionally overdue only or cumulatively affordable from account/card, even if source is unknown (omit source_alias). Sole call; backend ranks, checks total and asks selection before sequential confirmation.',
+        'Rank N unpaid installments by amount or due date, optionally overdue or cumulatively affordable. Omit unknown source. UI asks before each payment.',
         RankedInstallments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_conditional_transfer',
         'Single balance-conditional MOCK transfer. Show balance, evaluate condition, then prepare transfer only if true. Omit unnamed accounts. Exact aliases, threshold_phrase and amount_phrase (each exact amount with unit), comparison_phrase (exact words), op. Never drop the condition. Sole call.',
         ConditionalTransferRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=False),
         Capability('prepare_transfer',
-        'Transfer even incomplete. FROM/TO names verbatim. Loan debt/account balance fraction or percent: copy exact amount_phrase, omit amount/unit. Literal amount=coefficient if scale, else expanded. Omit unknown unit/method.',
+        'Start a single transfer. All fields optional, {} opens the form. Copy FROM/TO aliases. Loan debt/account balance fraction or percent: copy exact amount_phrase, omit amount/unit. Literal amount=coefficient if scale, else expanded. Keep original currency.',
         TransferArguments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_installment_payment',
-        'Single installment payment, even incomplete. Displayed row: row_number only. Otherwise loan_alias; FIRST_UNPAID or EXACT_DUE_DATE only if requested. Omit unknowns.',
+        'Start a single installment payment. {} opens selection. Displayed row: row_number only. Otherwise loan_alias; FIRST_UNPAID or EXACT_DUE_DATE only if requested. Omit unknowns.',
         InstallmentRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_installment_funding','Cover first unpaid installment shortfall from named funding account, then pay from named payment account. Backend computes exact IRR; no amount/unit. Omit unknown method.',
