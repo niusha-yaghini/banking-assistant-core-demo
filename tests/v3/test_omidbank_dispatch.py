@@ -144,6 +144,25 @@ def confirm(op, **extra):
     return RemoteConfirm(**binding(op),client_event_id=uuid4().hex,action='CONFIRM_OMIDBANK',**extra)
 
 
+def test_dashboard_transfer_draft_to_confirmation_without_dispatch(settings,monkeypatch):
+    async def scenario():
+        service,ctx,opts,bank=await setup(settings,monkeypatch)
+        op=await service.prepare(ctx,Prepare(expected_version=0,client_event_id='start',
+            plan=Plan(kind='TRANSFER',transfer_method='UNSELECTED')))
+        for slot in ('amount','transfer_method','destination','source_account_id'):
+            assert not op['confirmable'] and op['next_step']['slot']==slot
+            step=op['next_step']
+            if slot=='amount':
+                changes={'amount':12500,'unit':'TOMAN','scale':None}
+            else:
+                changes=next(o['changes'] for o in step['options'] if not o.get('disabled'))
+            op=await service.change(ctx,op['operation_id'],Revision(client_event_id=uuid4().hex,
+                expected_version=op['expected_version'],revision=op['revision'],changes=changes),'REVISE')
+        assert op['status']=='AWAITING_CONFIRMATION' and op['confirmable']
+        assert op['quote']['amount_rial']==125000 and not bank.sent
+    run(scenario())
+
+
 def test_durable_unknown_duplicate_restart_then_dependency(settings,monkeypatch):
     async def scenario():
         service,ctx,opts,bank=await setup(settings,monkeypatch)

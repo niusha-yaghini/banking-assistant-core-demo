@@ -291,6 +291,10 @@ function setControls() {
   for (const button of document.querySelectorAll('[data-prompt]')) {
     button.disabled = composer.disabled || !bankingReady;
   }
+  for(const button of document.querySelectorAll('[data-workflow]')){
+    button.disabled = !financialReady || composer.disabled || !bankingReady ||
+      (button.hasAttribute('data-selected-account') && !dashboard.sourceAccount());
+  }
   const presence = $('v3-presence');
   const ready = sessionReady && agentReady && navigator.onLine;
   presence.classList.toggle('ready', ready);
@@ -1051,6 +1055,14 @@ composer.addEventListener('input',setControls);
 composer.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&!matchMedia('(pointer: coarse)').matches){event.preventDefault();submitMessage();}});
 send.addEventListener('click',submitMessage);
 $('v3-empty').addEventListener('click', event => {
+  const action=event.target.closest('button[data-workflow]');
+  if(action){
+    if(action.disabled||!financialReady||composer.disabled)return;
+    const source=action.hasAttribute('data-selected-account')?dashboard.sourceAccount():null;
+    if(action.hasAttribute('data-selected-account')&&!source)return;
+    void startTransferDraft(source);
+    return;
+  }
   const button = event.target.closest('button[data-prompt]');
   if (!button || button.disabled || composer.disabled) return;
   if (composer.value.trim() && !window.confirm('متن فعلی با پیشنهاد انتخابی جایگزین شود؟')) return;
@@ -1124,7 +1136,26 @@ function finText(tag,text,cls){const el=document.createElement(tag);if(cls)el.cl
 function finButton(text,action,locked=false){const btn=finText('button',text);btn.type='button';btn.dataset.finLocked=String(locked);btn.addEventListener('click',action);return btn;}
 function finPath(chat){return '/conversations/'+encodeURIComponent(chat)+'/financial-operations';}
 function resetFinancial(){financialSerial++;financialPanel.parentElement?.classList.remove('financial-active-anchor');financialSelected=null;financialDetail.replaceChildren();financialStatus.textContent='';financialPanel.hidden=true;$('v3-financial-refresh').hidden=true;chatStatus.before(financialPanel);}
+// A dashboard action is an explicit workflow selection. Only the server may
+// supply the next question, options and confirmation challenge.
+async function startTransferDraft(source){
+  if(!financialReady||!sessionReady||busy||runPending)return;
+  resetOverview();
+  if(!active){
+    busy=true;setControls();
+    try{await createFromHome();}
+    catch(error){showError(error,feedbackNode);return;}
+    finally{busy=false;setControls();if(!active)void loadOverview();}
+  }
+  const plan={kind:'TRANSFER',transfer_method:'UNSELECTED'};
+  if(source)plan.source_account_id=source;
+  await submitFinancial(null,'prepare',{expected_version:active.state_version,plan});
+}
 function attachFinancial(id){
+  if(!$('v3-empty').hidden){
+    resetOverview();
+    $('v3-empty').hidden=true;$('v3-history').hidden=false;chatStatus.textContent='';
+  }
   const old=financialPanel.parentElement;
   if(old?.dataset.finOperation){old.classList.remove('financial-active-anchor');for(const child of old.children)if(child!==financialPanel)child.hidden=false;}
   const anchors=[...messageList.querySelectorAll('[data-fin-operation]')].filter(node=>node.dataset.finOperation===id);
@@ -1553,7 +1584,7 @@ async function submitFinancial(op,action,extra){
   financialSerial++;
   if(result&&validFin(result)&&result.next_operation_id&&result.status==='SUCCEEDED'){await openFinancialOperation(result.next_operation_id);return;}
   if(result&&validFin(result)){attachFinancial(result.operation_id);renderFinancialDetail(result);financialStatus.textContent=Object.hasOwn(finErrors,recoveryCode)?finErrors[recoveryCode]:result.otp_error?'رمز صحیح نیست؛ عملیات اجرا نشده است.':uncertain?(omidBank?'درخواست تأیید نشد. وضعیت و پیش‌نمایش را بررسی کنید.':'وضعیت ثبت‌شده بازیابی شد.'):'';}
-  else{if(id)attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure(Object.hasOwn(finErrors,recoveryCode)?finErrors[recoveryCode]:'نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
+  else{attachFinancial(id);financialDetail.replaceChildren();financialSelected=id||null;financialFailure(Object.hasOwn(finErrors,recoveryCode)?finErrors[recoveryCode]:'نتیجه نامشخص است؛ درخواست را تکرار نکنید.');}
 }
 $('v3-financial-refresh').addEventListener('click',()=>{if(financialSelected)void openFinancialOperation(financialSelected);else void loadFinancial();});
 

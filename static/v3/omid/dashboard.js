@@ -50,6 +50,7 @@ function createDashboard({formatDate, refresh}) {
   function showAccount(index) {
     selected = index;
     const {account, card} = entries[index];
+    get('transfer').disabled = !sourceAccount();
     hero.dataset.design = colors[index % colors.length];
     get('card-name').textContent = card?.alias || account.alias;
     get('card-mask').textContent = mask(card);
@@ -176,5 +177,9 @@ function createDashboard({formatDate, refresh}) {
   });
   get('refresh-balance').addEventListener('click', refresh);
   load.addEventListener('click', refresh);
-  return {reset, notice, render};
+  function sourceAccount(){
+    const account=entries[selected]?.account;
+    return account?.status==='ACTIVE'?account.account_id:null;
+  }
+  return {reset, notice, render, sourceAccount};
 }

@@ -309,6 +309,33 @@ def test_playground_peak_is_per_call_and_missing_usage_stays_unknown(omid_page):
     assert page.locator('#v3-token-total').inner_text() == '۰'
 
 
+@pytest.mark.parametrize("selected", [False,True])
+def test_transfer_shortcut_opens_scoped_questions_without_a_message(omid_page,selected):
+    page, _, provider = omid_page
+    drafts=[]
+    def prepare(route):
+        if route.request.method=='GET':
+            return route.fulfill(json={'items':drafts})
+        body=route.request.post_data_json
+        drafts.append(dict(operation_id='test',expected_version=1,revision=0,
+                           plan=body['plan'],synthetic=True,status='WAITING_INPUT',
+                           generation_valid=True,next_step=dict(slot='amount',input_kind='amount',
+                                                               prompt='مبلغ انتقال',options=[])))
+        return route.fulfill(json=drafts[-1])
+    page.route('**/financial-operations',prepare)
+    page.evaluate('()=>{financialReady=true;setControls()}')
+    if selected:
+        page.locator('#v3-load-accounts').click()
+        page.locator('#v3-transfer').click()
+    else:
+        page.locator('#v3-quick-transfer').click()
+    page.wait_for_selector('.financial-amount')
+    assert len(drafts)==1 and not provider.requests
+    assert drafts[0]['plan']['kind']=='TRANSFER'
+    assert bool(drafts[0]['plan'].get('source_account_id'))==selected
+    assert not page.locator('.financial-receipt').count()
+
+
 def test_dashboard_is_scoped_and_read_only(omid_page):
     page, c, provider = omid_page
     assert not c.get('/api/v3/conversations').json()['items']

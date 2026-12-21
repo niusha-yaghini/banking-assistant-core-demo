@@ -195,7 +195,7 @@
               <button type="button" id="v3-load-accounts" hidden></button>
             </div>
             <div id="v3-account-actions" hidden>
-              <button type="button" id="v3-transfer" data-prompt="می‌خواهم انتقال وجه انجام بدهم." hidden><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg>انتقال</button>
+              <button type="button" id="v3-transfer" data-workflow="TRANSFER" data-selected-account hidden disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg>انتقال</button>
               <button type="button" id="v3-statement"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg>گردش</button>
               <button type="button" id="v3-cards"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg>کارت‌ها</button>
             </div>
@@ -204,7 +204,7 @@
             <section class="starters" aria-labelledby="starters-title">
               <h3 id="starters-title">کارهای پرتکرار</h3>
               <div class="quick-grid">
-                <button type="button" id="v3-quick-transfer" hidden disabled data-prompt="می‌خواهم به حساب کسی پول واریز کنم."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg></span>انتقال وجه</button>
+                <button type="button" id="v3-quick-transfer" hidden disabled data-workflow="TRANSFER"><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#transfer"/></svg></span>انتقال وجه</button>
                 <button type="button" disabled data-prompt="موجودی حسابم را بگو."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#bank"/></svg></span>موجودی حساب</button>
                 <button type="button" disabled data-prompt="فهرست کارت‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg></span>کارت‌های من</button>
                 <button type="button" disabled data-prompt="فهرست حساب‌هایم را نشان بده."><span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#list"/></svg></span>حساب‌های من</button>
