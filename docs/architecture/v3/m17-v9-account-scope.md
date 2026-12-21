@@ -1,0 +1,21 @@
+# M17-v9 — Account-scoped analytics and twelve-installment MOCK seed
+
+## Installation
+Overlay the cumulative ZIP on the project with M15 or later installed. Back up the dedicated MOCK database and run `python -m app.v3.storage.migrate` before using the new seed. Schema version 8 expands the accepted fixture generations without rewriting any stored snapshots. Existing generation 1 (5 installments) and generation 2 (22 installments) remain readable, including executed transactions. New identities and explicit MOCK resets use generation 3, with exactly 12 installments (6 per loan: 2 paid, 1 overdue, 3 unpaid per loan). Outstanding amounts sum to each loan's unchanged original remaining debt. The expanded recipient directory and simulated transfer methods remain available for generation 3. Reset is destructive to the current MOCK identity's banking state; do not reset if previous test transactions or payments must be preserved. No new dependencies or environment variables.
+
+## Analytical continuation
+`compare_spending` now accepts both debit and credit totals and monthly comparisons. `direction=DEBIT` (default) means withdrawals; `direction=CREDIT` means incoming funds. Use `months` (Jalali), `last_n` (Jalali calendar months including current), `period` (typed relative or explicit date range), or omit all three for the available sample window. If explicitly requested, `account_alias` or `all_accounts=true` can scope the query. Extracted scope must be grounded in the user request; conservative wording validation asks instead of guessing. Unspecified/unknown/ambiguous scopes produce a backend-issued interaction with current authorized accounts and an all-accounts option. No totals are displayed before selection. The model does not generate the options or callback. The typed request is stored in the response block and cannot be set by a model InteractionSpec or a client EventBody.
+
+The existing structured interaction endpoint checks authenticated scope, version, revision, expiry, pending checkpoint, selected opaque option and event replay. In the same storage transaction it loads the current scoped bank snapshot, computes only the selected account (or all authorized active accounts), and commits a completed BACKEND run and response. No additional model call is scheduled. Changing topic supersedes the pending selection as with existing interactions. A single period produces a table; multiple periods produce chart, table and deterministic comparison. Labels show the selected account and direction. Dates are Jalali in the display, amounts IRR. Coverage warnings and unavailable values are preserved; missing data is not zero. Credit totals are incoming funds, not necessarily salary or income; debit totals include transfers and are not necessarily consumption.
+
+The frontend reuses the existing action-button component, with a compact unboxed layout for account selection. It sends only the opaque selection, revision and event ID; the server recovers the actual period/direction from the issued block. Generic query/aggregate tools and adaptive fallback remain available for unsupported requests. Actual routing quality depends on the real model selecting `compare_spending`; the structured continuation itself is deterministic.
+
+## Acceptance
+- Unscoped spending and incoming-fund requests: one initial controlled inference, then four account choices for the standard fixture; no inference for a click.
+- Explicit account/all scopes skip duplicate questions; guessed scopes are cleared before calculation.
+- Selection preserves the requested period and direction; exact totals are checked against scoped transactions; chart/table values agree.
+- Forged selections, stale revisions and missing read permissions rejected; model interaction proposal cannot embed a backend analytical plan.
+- Fresh seed: 12 installments; old seed versions retained; debt invariants and recipient directory checked.
+- Chromium verifies a click sends one opaque option via the existing event handler. Real PostgreSQL integration is opt-in (`NIUSHA_V3_TEST_DATABASE_URL`) and tests persistence/reopen, scope, replay, and zero-provider continuation; actual Ollama acceptance remains local.
+
+Commit: `feat(v3): add account-scoped analytics and twelve-installment mock seed`

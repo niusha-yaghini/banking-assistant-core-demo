@@ -1,0 +1,6 @@
+# M02 storage dependencies, independent of frozen V2 requirements.
+psycopg[binary]>=3.2,<4
+redis>=5,<8
+# OmidBank request/response validation and simulator transport encryption.
+jsonschema>=4.23,<5
+cryptography>=43,<51

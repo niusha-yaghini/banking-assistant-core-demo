@@ -1,0 +1,4558 @@
+{
+  "get_token": {
+    "id": "get_token",
+    "title": "دریافت توکن دسترسی",
+    "method": "POST",
+    "path": "/thirdparty/v2/Identity/GetToken",
+    "encrypted": false,
+    "read_only": false,
+    "approval_required": false,
+    "bank_session": false,
+    "success_status_code": 1,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "mobileNumber": {
+          "type": "string"
+        },
+        "nationalCode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mobileNumber",
+        "nationalCode"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "accessToken": {
+          "type": "string"
+        },
+        "expiredAt": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        }
+      },
+      "required": [
+        "accessToken",
+        "expiredAt"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "accessToken": {
+                  "type": "string"
+                },
+                "expiredAt": {
+                  "type": "integer",
+                  "minimum": -9223372036854775808,
+                  "maximum": 9223372036854775807
+                }
+              },
+              "required": [
+                "accessToken",
+                "expiredAt"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Get Deposit And Card List.pdf",
+        "pages": [
+          3,
+          4
+        ]
+      },
+      {
+        "file": "v2/MobileTransfer.docx",
+        "section": "GetToken / authentication preamble"
+      },
+      {
+        "file": "v2/ChangeCardStatus.docx",
+        "section": "GetToken / authentication preamble"
+      },
+      {
+        "file": "v2/FacilityScore.docx",
+        "section": "GetToken / authentication preamble"
+      },
+      {
+        "file": "v2/GiftCard.docx",
+        "section": "GetToken / authentication preamble"
+      },
+      {
+        "file": "v2/Cheque-Service-Reference.docx",
+        "section": "GetToken / authentication preamble"
+      },
+      {
+        "file": "v2/WebView-Services-Reference.docx",
+        "section": "GetToken / authentication preamble"
+      },
+      {
+        "file": "part4/Investment-Service-Reference.pdf",
+        "pages": [
+          3,
+          4
+        ]
+      },
+      {
+        "file": "part4/عوارض جاده ای.pdf",
+        "pages": [
+          3,
+          4
+        ]
+      }
+    ],
+    "aliases": [
+      {
+        "method": "POST",
+        "path": "/thirdpartybank/v2/Identity/GetToken",
+        "source": "LoginUM.pdf:3"
+      }
+    ],
+    "issues": [
+      "AUTH_PATH_VARIANTS",
+      "GET_TOKEN_V2_EXPIRY_REQUIRED"
+    ]
+  },
+  "login_um": {
+    "id": "login_um",
+    "title": "ورود به خدمات بانکی",
+    "method": "POST",
+    "path": "/Identity/v2/Authentication/LoginUM",
+    "encrypted": true,
+    "read_only": false,
+    "approval_required": false,
+    "bank_session": false,
+    "success_status_code": 1,
+    "request_schema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "userName": {
+              "type": "string"
+            },
+            "password": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "userName",
+            "password"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mobileNumber": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mobileNumber"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "accessToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "biometricToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refreshToken": {
+          "type": "string"
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "isBankCustomer": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bankCustomerNumber": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hasTwoFactorAuthentication": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "accessToken",
+        "biometricToken",
+        "refreshToken",
+        "statusCode",
+        "isBankCustomer",
+        "bankCustomerNumber",
+        "hasTwoFactorAuthentication"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "accessToken": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "biometricToken": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "refreshToken": {
+                  "type": "string"
+                },
+                "statusCode": {
+                  "type": "integer"
+                },
+                "isBankCustomer": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bankCustomerNumber": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hasTwoFactorAuthentication": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "accessToken",
+                "biometricToken",
+                "refreshToken",
+                "statusCode",
+                "isBankCustomer",
+                "bankCustomerNumber",
+                "hasTwoFactorAuthentication"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "LoginUM.pdf",
+        "pages": [
+          5,
+          6,
+          7
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": [
+      "LOGIN_REQUEST_CONFLICT",
+      "LOGIN_TWO_FACTOR_TYPE"
+    ]
+  },
+  "get_customer_deposits": {
+    "id": "get_customer_deposits",
+    "title": "دریافت فهرست سپرده‌های مشتری",
+    "method": "GET",
+    "path": "/Bank/v2/Bank/GetCustomerDeposits",
+    "encrypted": false,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 1,
+    "request_schema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "depositNumber": {
+                "type": "string"
+              },
+              "mainCustomerNumber": {
+                "type": "string"
+              },
+              "depositTitle": {
+                "type": "string"
+              },
+              "depositTypeTitle": {
+                "type": "string"
+              },
+              "depositTypeNumber": {
+                "type": "string"
+              },
+              "depositState": {
+                "type": "string"
+              },
+              "depositIban": {
+                "type": "string"
+              },
+              "fullName": {
+                "type": "string"
+              },
+              "openingDate": {
+                "type": "string"
+              },
+              "isLongTerm": {
+                "type": "boolean"
+              },
+              "isOmidBank": {
+                "type": "boolean"
+              },
+              "isDefault": {
+                "type": "boolean"
+              },
+              "isChequeReceivableAccount": {
+                "type": "boolean"
+              },
+              "balance": {
+                "type": "integer",
+                "minimum": -9223372036854775808,
+                "maximum": 9223372036854775807
+              },
+              "availableBalance": {
+                "type": "integer",
+                "minimum": -9223372036854775808,
+                "maximum": 9223372036854775807
+              }
+            },
+            "required": [
+              "depositNumber",
+              "mainCustomerNumber",
+              "depositTitle",
+              "depositTypeTitle",
+              "depositTypeNumber",
+              "depositState",
+              "depositIban",
+              "fullName",
+              "openingDate",
+              "isLongTerm",
+              "isOmidBank",
+              "isDefault",
+              "isChequeReceivableAccount",
+              "balance",
+              "availableBalance"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "depositNumber": {
+                        "type": "string"
+                      },
+                      "mainCustomerNumber": {
+                        "type": "string"
+                      },
+                      "depositTitle": {
+                        "type": "string"
+                      },
+                      "depositTypeTitle": {
+                        "type": "string"
+                      },
+                      "depositTypeNumber": {
+                        "type": "string"
+                      },
+                      "depositState": {
+                        "type": "string"
+                      },
+                      "depositIban": {
+                        "type": "string"
+                      },
+                      "fullName": {
+                        "type": "string"
+                      },
+                      "openingDate": {
+                        "type": "string"
+                      },
+                      "isLongTerm": {
+                        "type": "boolean"
+                      },
+                      "isOmidBank": {
+                        "type": "boolean"
+                      },
+                      "isDefault": {
+                        "type": "boolean"
+                      },
+                      "isChequeReceivableAccount": {
+                        "type": "boolean"
+                      },
+                      "balance": {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      "availableBalance": {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      }
+                    },
+                    "required": [
+                      "depositNumber",
+                      "mainCustomerNumber",
+                      "depositTitle",
+                      "depositTypeTitle",
+                      "depositTypeNumber",
+                      "depositState",
+                      "depositIban",
+                      "fullName",
+                      "openingDate",
+                      "isLongTerm",
+                      "isOmidBank",
+                      "isDefault",
+                      "isChequeReceivableAccount",
+                      "balance",
+                      "availableBalance"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Get Deposit And Card List.pdf",
+        "pages": [
+          4,
+          5,
+          6
+        ]
+      }
+    ],
+    "aliases": [
+      {
+        "method": "POST",
+        "path": "/Bank/v2/Bank/GetCustomerDeposits",
+        "source": "Get Deposit And Card List.pdf:4"
+      }
+    ],
+    "issues": [
+      "DEPOSITS_METHOD_CONFLICT"
+    ]
+  },
+  "get_my_cards": {
+    "id": "get_my_cards",
+    "title": "دریافت فهرست کارت‌های مشتری",
+    "method": "POST",
+    "path": "/Bank/v2/UserData/GetMyCards",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 1,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "nationalCode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "nationalCode"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "cardNumber": {
+                "type": "string"
+              },
+              "depositNumber": {
+                "type": "string"
+              },
+              "isOmidBank": {
+                "type": "boolean"
+              },
+              "isDefault": {
+                "type": "boolean"
+              },
+              "limitedStaticPinActivated": {
+                "type": "boolean"
+              },
+              "otpActivated": {
+                "type": "boolean"
+              },
+              "staticPinActivated": {
+                "type": "boolean"
+              },
+              "colorId": {},
+              "colorName": {},
+              "state": {
+                "type": "integer"
+              },
+              "expireDate": {
+                "type": "integer",
+                "minimum": -9223372036854775808,
+                "maximum": 9223372036854775807
+              }
+            },
+            "required": [
+              "cardNumber",
+              "depositNumber",
+              "isOmidBank",
+              "isDefault",
+              "limitedStaticPinActivated",
+              "otpActivated",
+              "staticPinActivated",
+              "colorId",
+              "colorName",
+              "state",
+              "expireDate"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "cardNumber": {
+                        "type": "string"
+                      },
+                      "depositNumber": {
+                        "type": "string"
+                      },
+                      "isOmidBank": {
+                        "type": "boolean"
+                      },
+                      "isDefault": {
+                        "type": "boolean"
+                      },
+                      "limitedStaticPinActivated": {
+                        "type": "boolean"
+                      },
+                      "otpActivated": {
+                        "type": "boolean"
+                      },
+                      "staticPinActivated": {
+                        "type": "boolean"
+                      },
+                      "colorId": {},
+                      "colorName": {},
+                      "state": {
+                        "type": "integer"
+                      },
+                      "expireDate": {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      }
+                    },
+                    "required": [
+                      "cardNumber",
+                      "depositNumber",
+                      "isOmidBank",
+                      "isDefault",
+                      "limitedStaticPinActivated",
+                      "otpActivated",
+                      "staticPinActivated",
+                      "colorId",
+                      "colorName",
+                      "state",
+                      "expireDate"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Get Deposit And Card List.pdf",
+        "pages": [
+          6,
+          7,
+          8,
+          9
+        ]
+      }
+    ],
+    "aliases": [
+      {
+        "method": "POST",
+        "path": "/bank/v2/UserData/GetMyCards",
+        "source": "Get Deposit And Card List.pdf:4"
+      }
+    ],
+    "issues": [
+      "CARD_COLOR_TYPES_UNSPECIFIED"
+    ]
+  },
+  "get_customer_info": {
+    "id": "get_customer_info",
+    "title": "دریافت اطلاعات مشتری",
+    "method": "POST",
+    "path": "/Bank/v2/Bank/GetCustomerInfo",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "nationalCode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "nationalCode"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "postCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cellphoneNo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createDate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createBranchCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cityName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "email": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cellphoneNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "customerFullName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "firstName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latinFirstName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latinLastName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fatherName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latinFatherName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nationalCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "birthDate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "foreignNationalId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serialNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seriNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "genderType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "customerTitle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "latinCustomerTitle": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "degreeType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "birthCertificateSerialNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "birthCityName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "birthCityCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "customerNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "marriageType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "identificationNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "customerType": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "address",
+        "postCode",
+        "cellphoneNo",
+        "createDate",
+        "createBranchCode",
+        "cityName",
+        "email",
+        "cellphoneNumber",
+        "customerFullName",
+        "firstName",
+        "lastName",
+        "latinFirstName",
+        "latinLastName",
+        "fatherName",
+        "latinFatherName",
+        "nationalCode",
+        "birthDate",
+        "foreignNationalId",
+        "serialNumber",
+        "seriNumber",
+        "genderType",
+        "customerTitle",
+        "latinCustomerTitle",
+        "degreeType",
+        "birthCertificateSerialNumber",
+        "birthCityName",
+        "birthCityCode",
+        "customerNumber",
+        "marriageType",
+        "identificationNumber",
+        "customerType"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "postCode": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cellphoneNo": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "createDate": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "createBranchCode": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cityName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "email": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cellphoneNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "customerFullName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "firstName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lastName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "latinFirstName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "latinLastName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "fatherName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "latinFatherName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "nationalCode": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "birthDate": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "foreignNationalId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "serialNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "seriNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "genderType": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "customerTitle": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "latinCustomerTitle": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "degreeType": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "birthCertificateSerialNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "birthCityName": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "birthCityCode": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "customerNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "marriageType": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "identificationNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "customerType": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "address",
+                "postCode",
+                "cellphoneNo",
+                "createDate",
+                "createBranchCode",
+                "cityName",
+                "email",
+                "cellphoneNumber",
+                "customerFullName",
+                "firstName",
+                "lastName",
+                "latinFirstName",
+                "latinLastName",
+                "fatherName",
+                "latinFatherName",
+                "nationalCode",
+                "birthDate",
+                "foreignNationalId",
+                "serialNumber",
+                "seriNumber",
+                "genderType",
+                "customerTitle",
+                "latinCustomerTitle",
+                "degreeType",
+                "birthCertificateSerialNumber",
+                "birthCityName",
+                "birthCityCode",
+                "customerNumber",
+                "marriageType",
+                "identificationNumber",
+                "customerType"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "CustomerInfo.pdf",
+        "pages": [
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "get_categorized_transaction_report": {
+    "id": "get_categorized_transaction_report",
+    "title": "صورتحساب دسته‌بندی‌شده سپرده",
+    "method": "POST",
+    "path": "/Bank/v2/Bank/GetCategorizedTransactionReport",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "depositNumber": {
+          "type": "string"
+        },
+        "payId": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "pageSize": {
+          "type": "number"
+        },
+        "pageNumber": {
+          "type": "number"
+        },
+        "fromDate": {
+          "type": "number"
+        },
+        "toDate": {
+          "type": "number"
+        },
+        "actionType": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "integer",
+              "enum": [
+                0,
+                1
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preDefinedDateSearch": {
+          "anyOf": [
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "depositNumber",
+        "payId",
+        "description",
+        "pageSize",
+        "pageNumber",
+        "fromDate",
+        "toDate",
+        "actionType",
+        "preDefinedDateSearch"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "balanceAmount": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bed": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bes": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionDate": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionTime": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sideNationalCode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "docNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "operatorCode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "specialNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "optionalDescription": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sideImd": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "terminalNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "acquirerImd": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sideCardNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "pursuitNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sideName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sideAccountNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "rrn": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "acquireCode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "acquireName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "cardNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "sequenceCounter": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferMoneyBillNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bankName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionSideDestDepositNum": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionSideFirstName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bankCode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "srcCardNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "chequeNumbers": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "terminalCode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionChannel": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "secondaryBillSerialNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionSideLastName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "destDepositNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transactionSideSrcDepositNum": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "eventTypeName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "balanceAmount",
+                  "bed",
+                  "bes",
+                  "transactionDate",
+                  "transactionTime",
+                  "sideNationalCode",
+                  "docNumber",
+                  "operatorCode",
+                  "specialNumber",
+                  "optionalDescription",
+                  "sideImd",
+                  "terminalNumber",
+                  "acquirerImd",
+                  "sideCardNumber",
+                  "pursuitNumber",
+                  "sideName",
+                  "sideAccountNumber",
+                  "rrn",
+                  "acquireCode",
+                  "acquireName",
+                  "cardNumber",
+                  "sequenceCounter",
+                  "transferMoneyBillNumber",
+                  "bankName",
+                  "transactionSideDestDepositNum",
+                  "transactionSideFirstName",
+                  "bankCode",
+                  "srcCardNumber",
+                  "chequeNumbers",
+                  "terminalCode",
+                  "transactionChannel",
+                  "secondaryBillSerialNumber",
+                  "transactionSideLastName",
+                  "destDepositNumber",
+                  "transactionSideSrcDepositNum",
+                  "eventTypeName"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hasMoreItem": {
+          "type": "boolean"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "depositNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "payId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "billItemShareText": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fromDate": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9223372036854775808,
+              "maximum": 9223372036854775807
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "toDate": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9223372036854775808,
+              "maximum": 9223372036854775807
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actionType": {
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ]
+        },
+        "maxTimeFrameLimit": {
+          "type": "integer"
+        },
+        "preDefinedDateSearch": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "value": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "title",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "items",
+        "hasMoreItem",
+        "currency",
+        "depositNumber",
+        "payId",
+        "description",
+        "billItemShareText",
+        "fromDate",
+        "toDate",
+        "actionType",
+        "maxTimeFrameLimit",
+        "preDefinedDateSearch"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "balanceAmount": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "bed": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "bes": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionDate": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionTime": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sideNationalCode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "docNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "operatorCode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "specialNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "optionalDescription": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sideImd": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "terminalNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "acquirerImd": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sideCardNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "pursuitNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sideName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sideAccountNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "rrn": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "acquireCode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "acquireName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "cardNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sequenceCounter": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferMoneyBillNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "bankName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionSideDestDepositNum": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionSideFirstName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "bankCode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "srcCardNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "chequeNumbers": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "terminalCode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionChannel": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "secondaryBillSerialNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionSideLastName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "destDepositNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionSideSrcDepositNum": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "eventTypeName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "balanceAmount",
+                          "bed",
+                          "bes",
+                          "transactionDate",
+                          "transactionTime",
+                          "sideNationalCode",
+                          "docNumber",
+                          "operatorCode",
+                          "specialNumber",
+                          "optionalDescription",
+                          "sideImd",
+                          "terminalNumber",
+                          "acquirerImd",
+                          "sideCardNumber",
+                          "pursuitNumber",
+                          "sideName",
+                          "sideAccountNumber",
+                          "rrn",
+                          "acquireCode",
+                          "acquireName",
+                          "cardNumber",
+                          "sequenceCounter",
+                          "transferMoneyBillNumber",
+                          "bankName",
+                          "transactionSideDestDepositNum",
+                          "transactionSideFirstName",
+                          "bankCode",
+                          "srcCardNumber",
+                          "chequeNumbers",
+                          "terminalCode",
+                          "transactionChannel",
+                          "secondaryBillSerialNumber",
+                          "transactionSideLastName",
+                          "destDepositNumber",
+                          "transactionSideSrcDepositNum",
+                          "eventTypeName"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "hasMoreItem": {
+                  "type": "boolean"
+                },
+                "currency": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "depositNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "payId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "description": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "billItemShareText": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "fromDate": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 9223372036854775807
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "toDate": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 9223372036854775807
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "actionType": {
+                  "type": "integer",
+                  "enum": [
+                    0,
+                    1
+                  ]
+                },
+                "maxTimeFrameLimit": {
+                  "type": "integer"
+                },
+                "preDefinedDateSearch": {
+                  "type": "object",
+                  "properties": {
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "value": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "items",
+                "hasMoreItem",
+                "currency",
+                "depositNumber",
+                "payId",
+                "description",
+                "billItemShareText",
+                "fromDate",
+                "toDate",
+                "actionType",
+                "maxTimeFrameLimit",
+                "preDefinedDateSearch"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "صورتحساب.pdf",
+        "pages": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      },
+      {
+        "file": "صورتحساب.docx",
+        "section": "GetCategorizedTransactionReport / all request and response tables"
+      }
+    ],
+    "aliases": [],
+    "issues": [
+      "STATEMENT_FILTER_TYPES",
+      "PAGINATION_UNITS_UNSPECIFIED"
+    ]
+  },
+  "get_loan_list": {
+    "id": "get_loan_list",
+    "title": "دریافت فهرست تسهیلات",
+    "method": "POST",
+    "path": "/Bank/v2/Installment/LoanList",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "pageNumber": {
+          "type": "number"
+        },
+        "pageSize": {
+          "type": "number"
+        },
+        "loanStateTypes": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "required": [
+        "pageNumber",
+        "pageSize",
+        "loanStateTypes"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "loanListBeans": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "cbLoanNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "branchCode": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "branchName": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "currency": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "loanNumber": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "LoanTypeTitle": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "LoanStateTitle": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "beginDate": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "endDate": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "amount": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "preAmount": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "loanRemainder": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "payNumber": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "states": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      3,
+                      4,
+                      5,
+                      6,
+                      7,
+                      8,
+                      9
+                    ]
+                  },
+                  "type": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      3,
+                      4,
+                      5,
+                      6,
+                      7,
+                      8,
+                      9,
+                      10,
+                      11,
+                      12,
+                      13,
+                      14,
+                      15,
+                      16,
+                      17,
+                      18
+                    ]
+                  },
+                  "isActiveInstallmentsAutoPayment": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "cbLoanNumber",
+                  "branchCode",
+                  "branchName",
+                  "currency",
+                  "loanNumber",
+                  "LoanTypeTitle",
+                  "LoanStateTitle",
+                  "beginDate",
+                  "endDate",
+                  "amount",
+                  "preAmount",
+                  "loanRemainder",
+                  "payNumber",
+                  "states",
+                  "type",
+                  "isActiveInstallmentsAutoPayment"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalRecord": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "loanListBeans",
+        "totalRecord"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "loanListBeans": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "cbLoanNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "branchCode": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "branchName": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "currency": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "loanNumber": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "LoanTypeTitle": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "LoanStateTitle": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "beginDate": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "endDate": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "amount": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "preAmount": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "loanRemainder": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "payNumber": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "states": {
+                            "type": "integer",
+                            "enum": [
+                              1,
+                              2,
+                              3,
+                              4,
+                              5,
+                              6,
+                              7,
+                              8,
+                              9
+                            ]
+                          },
+                          "type": {
+                            "type": "integer",
+                            "enum": [
+                              1,
+                              2,
+                              3,
+                              4,
+                              5,
+                              6,
+                              7,
+                              8,
+                              9,
+                              10,
+                              11,
+                              12,
+                              13,
+                              14,
+                              15,
+                              16,
+                              17,
+                              18
+                            ]
+                          },
+                          "isActiveInstallmentsAutoPayment": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "cbLoanNumber",
+                          "branchCode",
+                          "branchName",
+                          "currency",
+                          "loanNumber",
+                          "LoanTypeTitle",
+                          "LoanStateTitle",
+                          "beginDate",
+                          "endDate",
+                          "amount",
+                          "preAmount",
+                          "loanRemainder",
+                          "payNumber",
+                          "states",
+                          "type",
+                          "isActiveInstallmentsAutoPayment"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "totalRecord": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "loanListBeans",
+                "totalRecord"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Installment.pdf",
+        "pages": [
+          5,
+          6,
+          7,
+          8
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": [
+      "LOAN_TITLE_CASING",
+      "PAGINATION_UNITS_UNSPECIFIED"
+    ]
+  },
+  "get_installments": {
+    "id": "get_installments",
+    "title": "دریافت فهرست اقساط",
+    "method": "POST",
+    "path": "/Bank/v2/Installment/GetInstallments",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "loanNumber": {
+          "type": "string"
+        },
+        "pageNumber": {
+          "type": "number"
+        },
+        "pageSize": {
+          "type": "number"
+        },
+        "installmentType": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "required": [
+        "loanNumber",
+        "pageNumber",
+        "pageSize",
+        "installmentType"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "cbLoanNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "automaticPaymentAccountNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalRecord": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "countOfPaid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "countOfUnpaid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "countOfMaturedUnpaid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "penalty": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalPaidAmount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalUnpaidAmount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "totalMaturedUnpaidAmount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "type": "integer",
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9
+          ]
+        },
+        "loanRows": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "payStatus": {
+                    "type": "integer",
+                    "enum": [
+                      0,
+                      1,
+                      2,
+                      3
+                    ]
+                  },
+                  "penaltyAmount": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "unpaidAmount": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "payedAmount": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "delayDay": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "payDate": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "payStatus",
+                  "penaltyAmount",
+                  "unpaidAmount",
+                  "payedAmount",
+                  "delayDay",
+                  "payDate"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "cbLoanNumber",
+        "currency",
+        "automaticPaymentAccountNumber",
+        "totalRecord",
+        "countOfPaid",
+        "countOfUnpaid",
+        "countOfMaturedUnpaid",
+        "penalty",
+        "amount",
+        "discount",
+        "totalPaidAmount",
+        "totalUnpaidAmount",
+        "totalMaturedUnpaidAmount",
+        "state",
+        "loanRows"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "cbLoanNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "currency": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "automaticPaymentAccountNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "totalRecord": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "countOfPaid": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "countOfUnpaid": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "countOfMaturedUnpaid": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "penalty": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "amount": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "discount": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "totalPaidAmount": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "totalUnpaidAmount": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "totalMaturedUnpaidAmount": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "integer",
+                  "enum": [
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7,
+                    8,
+                    9
+                  ]
+                },
+                "loanRows": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "payStatus": {
+                            "type": "integer",
+                            "enum": [
+                              0,
+                              1,
+                              2,
+                              3
+                            ]
+                          },
+                          "penaltyAmount": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "unpaidAmount": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "payedAmount": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "delayDay": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "payDate": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "payStatus",
+                          "penaltyAmount",
+                          "unpaidAmount",
+                          "payedAmount",
+                          "delayDay",
+                          "payDate"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cbLoanNumber",
+                "currency",
+                "automaticPaymentAccountNumber",
+                "totalRecord",
+                "countOfPaid",
+                "countOfUnpaid",
+                "countOfMaturedUnpaid",
+                "penalty",
+                "amount",
+                "discount",
+                "totalPaidAmount",
+                "totalUnpaidAmount",
+                "totalMaturedUnpaidAmount",
+                "state",
+                "loanRows"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Installment.pdf",
+        "pages": [
+          8,
+          9,
+          10,
+          11
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": [
+      "PAGINATION_UNITS_UNSPECIFIED"
+    ]
+  },
+  "get_transfer_limits": {
+    "id": "get_transfer_limits",
+    "title": "دریافت سقف‌های انتقال",
+    "method": "POST",
+    "path": "/Bank/v2/Transfer/TransactionLimit",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "sourceDepositNumber": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceDepositNumber"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "transferTime": {
+                    "type": "integer",
+                    "minimum": -9223372036854775808,
+                    "maximum": 9223372036854775807
+                  },
+                  "minTransfer": {
+                    "type": "integer",
+                    "minimum": -9223372036854775808,
+                    "maximum": 9223372036854775807
+                  },
+                  "maxTransfer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferLimitToday": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferLimitMonthly": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferLimitMonthlyToOwn": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "transferType": {
+                    "type": "integer",
+                    "enum": [
+                      1,
+                      2,
+                      3,
+                      4,
+                      6,
+                      7
+                    ]
+                  },
+                  "transferTitle": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "transferTime",
+                  "minTransfer",
+                  "maxTransfer",
+                  "transferLimitToday",
+                  "transferLimitMonthly",
+                  "transferLimitMonthlyToOwn",
+                  "transferType",
+                  "transferTitle"
+                ],
+                "additionalProperties": false
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "transferTime": {
+                            "type": "integer",
+                            "minimum": -9223372036854775808,
+                            "maximum": 9223372036854775807
+                          },
+                          "minTransfer": {
+                            "type": "integer",
+                            "minimum": -9223372036854775808,
+                            "maximum": 9223372036854775807
+                          },
+                          "maxTransfer": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferLimitToday": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferLimitMonthly": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferLimitMonthlyToOwn": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9223372036854775808,
+                                "maximum": 9223372036854775807
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transferType": {
+                            "type": "integer",
+                            "enum": [
+                              1,
+                              2,
+                              3,
+                              4,
+                              6,
+                              7
+                            ]
+                          },
+                          "transferTitle": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "transferTime",
+                          "minTransfer",
+                          "maxTransfer",
+                          "transferLimitToday",
+                          "transferLimitMonthly",
+                          "transferLimitMonthlyToOwn",
+                          "transferType",
+                          "transferTitle"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          31,
+          32,
+          33
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "get_loan_detail": {
+    "id": "get_loan_detail",
+    "title": "دریافت جزئیات تسهیلات",
+    "method": "POST",
+    "path": "/Bank/v2/Installment/LoanDetail",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 200,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "loanNumber": {
+          "type": "string"
+        },
+        "hasDetail": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loanNumber",
+        "hasDetail"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "depositNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "loanNumber": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "depositNumber",
+        "loanNumber"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "depositNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "loanNumber": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "depositNumber",
+                "loanNumber"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "Installment.pdf",
+        "pages": [
+          17,
+          18
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  },
+  "get_transaction_detail": {
+    "id": "get_transaction_detail",
+    "title": "دریافت جزئیات تراکنش",
+    "method": "POST",
+    "path": "/Transaction/v2/Transaction/Detail",
+    "encrypted": true,
+    "read_only": true,
+    "approval_required": false,
+    "bank_session": true,
+    "success_status_code": 1,
+    "request_schema": {
+      "type": "object",
+      "properties": {
+        "transactionId": {
+          "type": "integer",
+          "minimum": -9223372036854775808,
+          "maximum": 9223372036854775807
+        }
+      },
+      "required": [
+        "transactionId"
+      ],
+      "additionalProperties": false
+    },
+    "data_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "translateKey": {
+                "type": "string"
+              },
+              "value": {},
+              "dataType": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2,
+                  3,
+                  4
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "translateKey",
+              "value",
+              "dataType"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "response_schema": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string"
+                      },
+                      "translateKey": {
+                        "type": "string"
+                      },
+                      "value": {},
+                      "dataType": {
+                        "type": "integer",
+                        "enum": [
+                          1,
+                          2,
+                          3,
+                          4
+                        ]
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "translateKey",
+                      "value",
+                      "dataType"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "items"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "statusCode": {
+          "type": "integer"
+        },
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isSuccess": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "data",
+        "statusCode",
+        "message",
+        "isSuccess"
+      ],
+      "additionalProperties": false
+    },
+    "sources": [
+      {
+        "file": "CardTransfer.pdf",
+        "pages": [
+          13,
+          14,
+          15
+        ]
+      },
+      {
+        "file": "SmartTransfer.pdf",
+        "pages": [
+          42,
+          43,
+          44
+        ]
+      }
+    ],
+    "aliases": [],
+    "issues": []
+  }
+}

@@ -1,0 +1,21 @@
+# Testing and acceptance strategy
+
+V3 includes incremental automated tests, unlike some V2 patch phases. Use deterministic mock intelligence for backend tests; separate real Ollama evaluation from deterministic tests. Add tests only for current milestone and relevant regressions. Use isolated databases/mock datasets and no real money. Report skipped tests with reason. Manual UI acceptance is performed by project owner in the actual local environment.
+
+## Suites
+- Unit: money integers/units, predicates, graph dependency validation, schema and reference validation, delta/dependency invalidation, computation and allocation.
+- Contract: tool registration, provider native roles, typed observations, banking adapters, response blocks and interactions, error taxonomy.
+- Integration: PostgreSQL migrations/transactions, Redis loss, message/run persistence, outbox, SSE reconnect, history and UI state, mock data generation.
+- Security: foreign customer and foreign conversation IDs; injection in user/retrieved data; restricted fields; unauthorized tools; forged option/confirmation; stale revision; redaction of OTP/credentials; mock reset and unapproved capabilities.
+- Concurrency/recovery: two equal revisions, duplicate client message/event, double confirmation, shared account contention across chats, worker restart before and after submission, unknown result reconciliation without repeat debit, cache loss and safe cancellation.
+- UI: historical rendering and presentation order, new/switch chat, selected options and forms, zero-inference continuation, natural-language override, disabled stale interactions, malformed components fallback, batch confirmation and partial outcomes.
+- Architecture: prohibit V3 importing V2 runtime, direct agent DB calls, workflow direct provider calls, keyword/regex intent routing, per-scenario branches, unauthorized execution. New tool registration must not change agent loop. Domain validation and normalization are allowed; distinguish from language classification.
+
+## V2 baseline (M00, owner executes locally)
+Record actual Git SHA, tag, model/configuration (redacted), fixture state, startup command and test results. Confirm current V2 URL and endpoints; use documented local setup. Capture social, simple balance, transfer preparation/confirmation on mock only, conditional and independent combined requests, explicit method vs ambiguous destination, ordinal installment references and relative replacement, revisions and invalidation. Do not claim latest patches applied or these scenarios pass without evidence. Preserve exports with no credentials outside tracked repo. Repeat relevant cases at each shared wiring change and final release. Do not modify failing V2 behavior as part of V3.
+
+## Real model evaluation
+Compare chronological adaptive, state-first, goal-first, minimal context; full vs hybrid catalog; generation settings. Fixed model/version, fixture snapshot, scenario set, hardware and comparable warm/cold conditions. Repeat runs to account for variability; seed not guarantee. Evaluate exact goal completion and reference correctness separately from valid schema and run completion. Include social/out-of-domain, unauthorized and mixed requests, simple inquiries, historical/ordinal references, revision, independent/conditional tasks, insufficient funds, long conversations and unseen analytical compositions. Hold out examples from prompt and development to prevent overfitting. Do not implement special workflow to pass held-out question.
+
+## Metrics and release criteria
+Record goal completion, tool/reference accuracy, financial safety, clarification rate, repeated calls, inference count, token totals, context size, queue wait, time to first useful output, wall-clock P50/P95 (P99 if sample sufficient), zero-inference event rate, actual provider timings and memory/resource overhead if measurable. Separate user wait and overlapping durations. Compare V2 and V3 on shared cases; report unsupported capabilities separately. No assumed speedup. Correctness/security gates take precedence. No fabricated results; quantitative thresholds set with owner after baseline, before final evaluation. All mandatory financial/security cases must pass before mock release; production requires bank-specific independent validation. No real-bank tests in Stage A.

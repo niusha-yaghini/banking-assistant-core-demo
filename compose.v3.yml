@@ -1,0 +1,24 @@
+# Local-only synthetic development databases. Never expose these ports to LAN.
+services:
+  postgres-v3:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: niusha_v3
+      POSTGRES_USER: niusha_v3
+      POSTGRES_PASSWORD: ${NIUSHA_V3_POSTGRES_PASSWORD:?Set a local development password}
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - pg_v3:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U niusha_v3 -d niusha_v3']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis-v3:
+    image: redis:7
+    ports:
+      - '127.0.0.1:6380:6379'
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+volumes:
+  pg_v3:

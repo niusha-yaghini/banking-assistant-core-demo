@@ -1,0 +1,299 @@
+@font-face {
+  font-family: Shabnam;
+  src: url('../fonts/Shabnam.woff2') format('woff2');
+  font-display: swap;
+}
+:root { color-scheme: light; --ink: #20333e; --muted: #647783; --line: #dce5e8; --accent: #176f70; --paper: #fff; --bg: #f3f6f7; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font-family: Shabnam, system-ui, sans-serif; font-size: 15px; }
+.topbar { background: var(--paper); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px clamp(16px, 4vw, 48px); }
+.brand, .header-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.brand strong { font-size: 21px; letter-spacing: 2px; color: var(--accent); }
+.brand span, .muted, footer { color: var(--muted); }
+.version { display: inline-block; font-size: 12px; color: var(--accent); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; white-space: nowrap; }
+a { color: var(--accent); }
+.workspace { width: min(1800px, 100%); margin: 0 auto; padding: 24px clamp(12px, 3vw, 32px); flex: 1; display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(220px, 280px); grid-template-areas: "inspector chat banking"; direction: ltr; gap: 16px; }
+.inspector-sidebar { grid-area: inspector; }
+.banking-sidebar { grid-area: banking; }
+.sidebar { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+details, .conversation { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
+details { padding: 14px; font-size: 13px; }
+summary { font-weight: 600; cursor: pointer; }
+details p { color: var(--muted); line-height: 1.65; }
+dl { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 10px; align-items: baseline; }
+dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+.conversation { grid-area: chat; min-width: 0; direction: rtl; min-height: 480px; display: flex; flex-direction: column; overflow: hidden; }
+.panel-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 17px; } h2 { font-size: 21px; margin: 12px 0 0; }
+.empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 40px 24px; }
+.empty-state p { line-height: 1.9; max-width: 550px; margin: 8px 0; }
+.logo-mark { display: grid; place-items: center; width: 52px; height: 52px; border: 1px solid var(--line); border-radius: 16px; color: var(--accent); font: 600 26px system-ui, sans-serif; }
+.composer { border-top: 1px solid var(--line); display: flex; align-items: flex-end; gap: 10px; padding: 16px; }
+textarea { min-width: 0; flex: 1; border: 1px solid var(--line); border-radius: 9px; padding: 12px; font: inherit; resize: none; background: #f7f9fa; }
+button { border: 1px solid var(--line); border-radius: 7px; padding: 8px 12px; background: var(--paper); color: var(--accent); font: inherit; cursor: pointer; }
+button:disabled, textarea:disabled { opacity: .65; cursor: not-allowed; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+footer { text-align: center; padding: 8px 16px 20px; font-size: 12px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 1100px) {
+  .workspace { grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); grid-template-areas: "chat banking" "inspector banking"; }
+}
+@media (max-width: 750px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); grid-template-areas: "chat" "banking" "inspector"; }
+  .conversation { min-height: 440px; }
+  .brand span { display: none; }
+}
+[hidden] { display: none !important; }
+.chat-list { display: flex; flex-direction: column; gap: 7px; margin: 12px 0; max-height: 48vh; overflow-y: auto; }
+.chat-list button { width: 100%; text-align: start; overflow-wrap: anywhere; }
+.chat-list button[aria-current="true"] { background: #e8f4f3; border-color: var(--accent); }
+.chat-list small { display: block; font-size: 11px; color: var(--muted); }
+#v3-rename { display: grid; gap: 7px; margin-top: 12px; }
+#v3-title { min-width: 0; width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 7px; font: inherit; }
+.history-messages { flex: 1; min-height: 350px; padding: 18px; overflow-y: auto; }
+.history-message { padding: 12px; margin: 12px 0; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; background: #f3f6f7; }
+.history-message.user { background: #e8f4f3; }
+
+.danger-action { color: #a12626; border-color: #e7c7c7; }
+.danger-action:not(:disabled):hover { background: #fff3f3; }
+
+.composer-warning { color: var(--muted); font-size: 12px; margin: 0 16px 12px; }
+.run-events { padding-inline-start: 18px; max-height: 340px; overflow-y: auto; overflow-wrap: anywhere; font-size: 12px; }
+.run-events li { margin-bottom: 8px; line-height: 1.5; }
+#v3-run-status { overflow-wrap: anywhere; }
+#v3-send:not(:disabled) { background: var(--accent); color: white; border-color: var(--accent); }
+
+/* M04: the viewport, not the number of messages, determines workspace height. */
+html { height: 100%; }
+body { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+.topbar, footer, .mobile-panel-nav { flex: 0 0 auto; }
+.topbar { padding-block: 12px; }
+footer { padding-block: 6px 10px; }
+.workspace { flex: 1 1 0; min-height: 0; overflow: hidden; grid-template-rows: minmax(0,1fr); align-items: stretch; padding-block: 16px; }
+.sidebar { min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; }
+.sidebar > details { flex: 0 0 auto; min-width: 0; }
+.conversation { height: 100%; min-height: 0; max-height: 100%; }
+.panel-header, .composer, .composer-warning { flex: 0 0 auto; }
+.empty-state, .history-messages { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.empty-state { padding: clamp(12px,3vh,40px) 20px; }
+.history-messages { scrollbar-gutter: stable; }
+.history-message { margin-bottom: 4px; }
+.message-wait-timer { display: inline-block; margin: 3px 8px 10px; font-size: 11px; color: #647777; font-variant-numeric: tabular-nums; }
+.inspect-run-button { font-size: 11px; padding: 3px 7px; margin-bottom: 10px; direction: ltr; }
+.mobile-panel-nav { display: none; }
+@media (max-width: 1100px) {
+  .mobile-panel-nav { display: flex; padding: 6px 12px 0; gap: 6px; direction: ltr; }
+  .mobile-panel-nav button { flex: 1; font-size: 12px; }
+  .mobile-panel-nav button[aria-pressed="true"] { background: var(--accent); color: white; }
+  .workspace { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); grid-template-areas: "chat"; padding-block: 8px; }
+  .workspace[data-mobile-panel="inspector"] { grid-template-areas: "inspector"; }
+  .workspace[data-mobile-panel="banking"] { grid-template-areas: "banking"; }
+  .workspace[data-mobile-panel="chat"] > .sidebar,
+  .workspace[data-mobile-panel="inspector"] > :not(.inspector-sidebar),
+  .workspace[data-mobile-panel="banking"] > :not(.banking-sidebar) { display: none; }
+  .conversation { min-height: 0; }
+}
+@media (max-height: 530px) {
+  .topbar { padding-block: 6px; }
+  footer { display: none; }
+  .workspace { padding-block: 6px; }
+  .panel-header, .composer { padding-block: 8px; }
+  .composer-warning { margin-bottom: 5px; }
+}
+.inspector-tabs, .graph-toolbar { display:flex; flex-wrap:wrap; gap:4px; margin:9px 0; }
+.inspector-tabs button, .graph-toolbar button { font-size: 11px; padding: 5px 7px; }
+.inspector-tabs button[aria-pressed="true"] { border-color: var(--accent); background: #e8f4f3; font-weight: 600; }
+.graph-stage { min-width: 0; }
+.graph-empty { padding: 10px; border: 1px dashed var(--line); border-radius: 7px; }
+.execution-graph { width:100%; height: 300px; display:block; border:1px solid var(--line); border-radius:8px; background:#f7f9fa; touch-action:none; cursor:grab; user-select:none; }
+.execution-graph.is-panning { cursor:grabbing; }
+.graph-node { cursor:pointer; }
+.graph-node rect { fill:#fff; stroke:#94a3b8; stroke-width:1.6; }
+.graph-node[data-state="RUNNING"] rect { fill:#eff6ff; stroke:#2563eb; }
+.graph-node[data-state="SUCCESS"] rect { fill:#ecfdf5; stroke:#15803d; }
+.graph-node[data-state="FAILED"] rect { fill:#fef2f2; stroke:#b91c1c; }
+.graph-node[data-state="REUSED"] rect { fill:#f5f3ff; stroke:#7c3aed; }
+.graph-node[data-state="CANCELLED"] rect { fill:#fff7ed; stroke:#b45309; }
+.graph-node.is-selected rect, .graph-node:focus-visible rect { stroke-width:3.5; }
+.graph-node-title { font:600 13px system-ui,sans-serif; fill:#20333e; }
+.graph-node-subtitle { font:11px system-ui,sans-serif; fill:#647783; }
+.graph-edge { fill:none; stroke:#94a3b8; stroke-width:1.6; }
+.graph-edge.data { stroke:#2563eb; stroke-dasharray:5 3; }
+.graph-legend { display:flex; flex-wrap:wrap; gap:5px 8px; margin-top:8px; font-size:10px; color:var(--muted); }
+.graph-legend span::before { content:""; display:inline-block; width:8px; height:8px; margin-right:4px; border-radius:50%; background:#94a3b8; }
+.graph-legend [data-state="RUNNING"]::before { background:#2563eb; }
+.graph-legend [data-state="SUCCESS"]::before { background:#15803d; }
+.graph-legend [data-state="FAILED"]::before { background:#b91c1c; }
+.graph-legend [data-state="REUSED"]::before { background:#7c3aed; }
+.graph-legend [data-state="CANCELLED"]::before { background:#b45309; }
+.graph-hint { font-size:11px; }
+.graph-selection { border-top:1px solid var(--line); padding-top:8px; margin-top:8px; }
+.graph-selection pre, .mock-data pre { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; font-size:11px; max-height:270px; overflow:auto; background:#f3f6f7; border-radius:6px; padding:8px; }
+.graph-records { display:grid; gap:5px; margin-top:8px; }
+.graph-records button { text-align:left; font-size:12px; overflow-wrap:anywhere; }
+.graph-dialog { border:1px solid var(--line); border-radius:12px; padding:14px; width:min(94vw,1400px); height:90vh; height:90dvh; max-height:94vh; color:var(--ink); background:var(--paper); }
+.graph-dialog[open] { display:flex; flex-direction:column; }
+.graph-dialog::backdrop { background:#20333e88; }
+.graph-dialog-header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex:0 0 auto; }
+#v3-graph-dialog-body { flex:1 1 0; min-height:0; overflow:auto; }
+#v3-graph-dialog-body .graph-stage { display:flex; flex-direction:column; height:100%; min-height:320px; }
+#v3-graph-dialog-body .execution-graph { flex:1 1 0; min-height:160px; }
+#v3-graph-dialog-body .graph-selection { flex:0 0 auto; }
+#v3-graph-dialog-body .graph-selection pre { max-height:24vh; }
+.mock-data { display:grid; gap:6px; margin-top:8px; }
+.mock-data details { padding:7px; border-radius:7px; }
+.mock-data summary { font-size:12px; }
+.mock-row { background:#f7f9fa; border-radius:6px; margin:7px 0; padding:6px; }
+.mock-row dl { font-size:11px; margin:0; grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); gap:5px; }
+.mock-row dd { overflow-wrap:anywhere; }
+.mock-coverage { font-size:11px; color:#8a5200; overflow-wrap:anywhere; }
+
+/* Expanded graph keeps node details beside the canvas rather than shrinking it. */
+@media (min-width: 760px) {
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) minmax(240px,320px); grid-template-rows:auto minmax(0,1fr) auto auto; gap:8px; }
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) > :first-child { grid-column:1 / -1; }
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .execution-graph { grid-column:1; grid-row:2; height:100%; min-height:0; }
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .graph-selection { grid-column:2; grid-row:2 / 5; min-height:0; overflow:auto; margin:0; padding:8px; border-top:0; border-left:1px solid var(--line); }
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .graph-selection pre { max-height:none; }
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .graph-legend { grid-column:1; grid-row:3; }
+  #v3-graph-dialog-body .graph-stage:has(.graph-selection:not([hidden])) .graph-hint { grid-column:1; grid-row:4; }
+}
+
+/* M04 inspection follow-up: compact, scrollable JSON panels. */
+.llm-inspector { display:grid; gap:6px; min-width:0; }
+.llm-inspector[hidden] { display:none; }
+.llm-inspector label { font-size:12px; color:var(--muted); }
+.llm-inspector select { width:100%; min-width:0; border:1px solid var(--line); border-radius:6px; padding:6px; background:var(--paper); color:var(--ink); font:inherit; }
+.llm-tabs { margin:2px 0; }
+.trace-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.trace-actions button { font-size:11px; }
+.trace-export { border-top:1px solid var(--line); margin-top:10px; padding-top:8px; }
+.inspector-json { margin:4px 0; padding:8px; border-radius:6px; background:#f3f6f7; font-size:11px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; max-height:320px; overflow:auto; direction:ltr; text-align:left; }
+.tool-record { min-width:0; border:1px solid var(--line); padding:7px; border-radius:6px; }
+.tool-record > summary { font-size:12px; overflow-wrap:anywhere; }
+.tool-record > details { margin-top:6px; padding:5px; border-radius:5px; }
+.tool-record > details > summary { font-size:11px; }
+.tool-record > button { margin-top:5px; }
+.trace-copy-buffer { position:fixed; left:-10000px; top:0; width:1px; height:1px; opacity:0; }
+#v3-trace-feedback { overflow-wrap:anywhere; font-size:11px; }
+
+/* Backend-rendered read-only collections; keep the chat's fixed-height scroll. */
+.response-table-wrap { max-width:100%; overflow-x:auto; margin:8px 0; white-space:normal; }
+.response-table { width:100%; border-collapse:collapse; font-size:13px; text-align:start; }
+.response-table th, .response-table td { padding:8px 10px; text-align:start; border-bottom:1px solid var(--line); vertical-align:top; }
+.response-table th { background:#e8f4f3; color:var(--accent); font-weight:600; }
+.response-table td { unicode-bidi:plaintext; }
+.response-table tbody tr:last-child td { border-bottom:0; }
+
+/* M05 scoped read-only query lab. Keep sidebar/chat scrolling independent. */
+.semantic-lab { margin-top:10px; padding:8px; min-width:0; }
+.semantic-lab textarea { box-sizing:border-box; width:100%; min-height:125px; resize:vertical; font:11px/1.5 monospace; padding:8px; }
+.semantic-lab .trace-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.semantic-lab .trace-actions button { padding:5px 8px; font-size:11px; }
+
+/* M09 informational blocks — no model-supplied styles or markup. */
+.response-text,.response-summary{white-space:pre-wrap;overflow-wrap:anywhere;}
+.response-heading{font-size:15px;margin:12px 0 6px;}
+.response-summary{border-inline-start:3px solid var(--accent);padding-inline-start:10px;margin:8px 0;}
+.response-metric{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin:8px 0;}
+.response-metric-label{font-size:12px;color:var(--muted);}
+.response-metric strong{font-size:19px;unicode-bidi:plaintext;overflow-wrap:anywhere;}
+.response-metric progress{width:100%;accent-color:var(--accent);}
+.response-list{margin:8px 0;padding-inline-start:22px;white-space:normal;}
+.response-key-values{display:grid;grid-template-columns: minmax(0,1fr) minmax(0,1fr);gap:8px;margin:8px 0;white-space:normal;}
+.response-key-values dd{margin:0;overflow-wrap:anywhere;}
+.response-details summary{cursor:pointer;}
+.response-chart{margin:8px 0;max-width:100%;white-space:normal;}
+.response-chart figcaption{font-weight:600;margin-bottom:6px;}
+.response-chart-scroll{max-width:100%;overflow-x:auto;direction:ltr;}
+.response-chart-scroll svg{display:block;min-width:340px;max-width:none;}
+
+/* M10: bounded, accessible nonfinancial form components. */
+.response-interaction{margin:.65rem 0;padding:.85rem;border:1px solid #8a9ca3;border-radius:10px;max-width:100%;overflow-wrap:anywhere}
+.interaction-fields{border:0;padding:0;margin:0;min-width:0;display:grid;gap:.55rem}
+.interaction-fields legend{font-weight:650;padding:0 0 .6rem;white-space:pre-wrap}
+.interaction-fields:disabled{opacity:.6}
+.interaction-option{display:flex;align-items:center;gap:.55rem;cursor:pointer}
+.interaction-option input{width:auto;flex:0 0 auto}
+.interaction-input-label,.interaction-date-range label{display:grid;gap:.3rem;min-width:0}
+.interaction-input-label input,.interaction-date-range input{box-sizing:border-box;width:100%;min-width:0;padding:.5rem;border:1px solid #8a9ca3;border-radius:6px;font:inherit;background:transparent;color:inherit}
+.interaction-date-range{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}
+.interaction-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.3rem}
+.interaction-fields button{padding:.45rem .75rem;border-radius:6px;font:inherit;cursor:pointer;white-space:normal}
+.interaction-fields:disabled button{cursor:default}
+.interaction-status,.interaction-error{display:block;margin-top:.5rem;font-size:.85em}
+.interaction-error{color:#b54708}
+
+/* M11 trusted financial summaries and forms */
+.response-financial { border:1px solid var(--border,#b8c7d1); border-radius:8px; padding:10px; margin:8px 0; overflow-wrap:anywhere; }
+.financial-fields { display:grid; gap:8px; margin:8px 0; }
+.financial-fields label,.response-financial>label { display:grid; gap:4px; }
+.response-financial select,.response-financial input { width:100%; min-width:0; }
+#v3-financial-list { display:grid; gap:4px; }
+#v3-financial-list button { text-align:start; }
+/* M17: financial cards are part of the conversation, not the banking sidebar. */
+.inline-financial[hidden]{display:none!important}
+.inline-financial{direction:rtl;min-width:0;width:100%;text-align:right}
+.inline-financial .response-financial{margin:0;border:0;background:transparent;padding:0}
+.inline-financial #v3-financial-status:empty{display:none}
+.financial-step-options{display:flex;flex-wrap:wrap;gap:.55rem;margin:.65rem 0}
+.financial-step-options button{white-space:normal;text-align:right}
+.financial-step-options label{display:flex;align-items:center;gap:.5rem}
+.financial-step-options input{max-width:12rem}
+
+/* M17-v4: slot questions are ordinary chat; only complete previews use a card. */
+.response-financial.financial-active-anchor{padding:0;margin:0;border:0;background:transparent;white-space:normal;}
+.history-message.assistant:has(.financial-active-anchor .financial-question){background:transparent;padding:10px 6px;white-space:normal;}
+.financial-question{border:0!important;padding:0!important;margin:0;white-space:normal;line-height:1.9;max-width:680px;}
+.financial-question p{margin:0 0 .45rem;}
+.financial-question-context{color:var(--muted);font-size:.92em;}
+.financial-question-text{font-weight:500;}
+.financial-question .financial-step-options{gap:8px;margin:.6rem 0 0;align-items:stretch;}
+.financial-question .financial-option{border:1px solid #c9dedb;border-radius:10px;background:#fff;color:var(--accent);padding:10px 16px;min-height:42px;font-size:14px;transition:background .15s,border-color .15s;}
+.financial-question .financial-option:not(:disabled):hover{background:#e8f4f3;border-color:var(--accent);}
+.inline-financial .financial-receipt{max-width:560px;border:1px solid var(--line);border-radius:14px;background:#fff;padding:18px;margin:2px 0;white-space:normal;}
+.financial-receipt-title{display:block;font-size:16px;padding-bottom:12px;border-bottom:1px solid var(--line);}
+.financial-receipt .response-key-values{gap:12px;padding:8px 0;}
+.financial-receipt-actions{border-top:1px solid var(--line);padding-top:12px;gap:8px;}
+.financial-receipt-actions button{flex:1;min-width:76px;}
+.financial-confirm:not(:disabled){background:var(--accent);color:white;border-color:var(--accent);}
+@media (max-width:600px){.financial-question .financial-step-options{flex-direction:column;align-items:stretch}.financial-question .financial-option{text-align:start;}}
+
+/* M17-v5: the blocked step has a plain conversational exit, not a receipt. */
+.financial-question .financial-recovery-stop{background:transparent;color:var(--muted);border-color:#dbe3e3;}
+
+/* M17-v6: an interrupted draft remains separate from the read-only answer. */
+.financial-resume{margin-top:1rem;padding-top:.8rem;border-top:1px solid #dbe3e3;color:var(--muted);font-size:.92em;white-space:normal}
+.financial-resume p{margin:0 0 .5rem}
+.financial-resume .financial-step-options{display:flex;flex-wrap:wrap;gap:.5rem}
+.financial-resume-action{padding:.45rem .75rem;border:1px solid #c9dedb;border-radius:8px;color:var(--accent);background:transparent}
+
+/* Targeted edits are secondary to the current conversational question. */
+.financial-edit-controls{border-top:1px solid #dbe5e4;margin-top:1rem;padding-top:.7rem;}
+.financial-edit-label{color:var(--muted);font-size:.82rem;margin:0 0 .45rem!important;font-weight:400;}
+.financial-edit-actions{display:flex;flex-wrap:wrap;gap:.45rem;}
+.financial-edit-action,.financial-edit-back{background:transparent!important;color:var(--accent);border:1px solid #d4e4e2!important;border-radius:20px!important;padding:5px 12px!important;font-size:.82rem!important;min-height:32px;}
+.financial-edit-action:not(:disabled):hover,.financial-edit-back:not(:disabled):hover{background:#e8f4f3!important;border-color:var(--accent)!important;}
+.financial-edit-question .financial-edit-back{align-self:center;}
+
+/* Analytical account choices: compact conversational action buttons. */
+.analytical-account-choice{border:0;padding:0;margin:.45rem 0}
+.analytical-account-choice .interaction-fields{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}
+.analytical-account-choice .interaction-fields legend{font-weight:500;padding-bottom:.65rem}
+.analytical-account-choice .interaction-fields button{border-radius:10px}
+.analytical-account-choice .interaction-status:empty{display:none}
+
+/* Read-only, scoped MOCK destination directory. */
+.mock-destination { display:grid; gap:6px; padding:9px; }
+.mock-destination-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.mock-destination-heading strong { font-size:12px; overflow-wrap:anywhere; min-width:0; }
+.mock-destination-kind { font-size:10px; color:#50636c; background:#e7eef0; padding:2px 7px; border-radius:10px; flex-shrink:0; }
+.mock-destination small { font-size:11px; overflow-wrap:anywhere; }
+.mock-destination code { font-size:12px; letter-spacing:.06em; overflow-wrap:anywhere; }
+
+/* Scoped display-only MOCK card details */
+.response-mock-card-details{border:1px solid var(--border,#d9e2e4);border-radius:12px;padding:12px;margin:8px 0;}
+.mock-card-choices{display:flex;flex-wrap:wrap;gap:8px;}
+.mock-card-detail dl{display:grid;grid-template-columns:minmax(100px,1fr) minmax(0,2fr);gap:8px 12px;margin:12px 0;}
+.mock-card-detail dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}
+.mock-card-detail small{display:block;margin:8px 0;opacity:.8;}
