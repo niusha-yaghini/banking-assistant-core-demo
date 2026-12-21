@@ -48,7 +48,7 @@ class V3Settings(BaseModel):
     max_storage_connections: int = Field(default=8, ge=1, le=32)
     demo_identity_days: int = Field(default=30, ge=1, le=90)
     # Approved starting values, not benchmark results. Used by later milestones.
-    model: Annotated[str, Field(min_length=1, max_length=200)] = "qwen3.8:27b"
+    model: Annotated[str, Field(min_length=1, max_length=200)] = "qwen4:35b-a3b-q4_K_M"
     llm_thinking: bool = False
     llm_streaming: bool = True
     num_ctx: int = Field(default=16384, ge=1024, le=1048576)

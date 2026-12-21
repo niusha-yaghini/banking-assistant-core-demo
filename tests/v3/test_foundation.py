@@ -25,7 +25,7 @@ def local_client(app, *, base_url="http://127.0.0.1", client=("127.0.0.1", 50000
 def test_defaults_and_namespace_isolation():
     settings = V3Settings.from_environment({"NIUSHA_V2_ENABLED": "true", "NIUSHA_V2_MODEL": "other"})
     assert settings.enabled
-    assert settings.model == "qwen3.8:27b"
+    assert settings.model == "qwen4:35b-a3b-q4_K_M"
     settings = V3Settings.from_environment({"NIUSHA_V3_ENABLED": "true", "NIUSHA_V3_NUM_CTX": "8192",
                                            "NIUSHA_V3_MAX_OUTPUT_TOKENS": "1024", "NIUSHA_V2_NUM_CTX": "4096"})
     assert settings.enabled and settings.num_ctx == 8192 and settings.max_output_tokens == 1024
