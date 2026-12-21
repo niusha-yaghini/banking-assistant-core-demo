@@ -2,10 +2,16 @@
 
 ## OmidBank interface
 
-Open `/` or `/v3` in a current browser. On every OmidBank visit or reload,
-confirm a synthetic profile before history and account data load. The profile
-button at the bottom of the history sidebar reopens the selector. This is a
-demo identity picker. There is no phone login.
+Open `/` or `/v3` in a current browser. Choose an OmidBank test profile and
+select **ورود به شبیه‌ساز**. The phone and national ID hints are masked and
+read-only. Only the selected alias is submitted. The simulator credentials
+stay on the server. This demo does not authenticate real customers.
+
+Refreshing the page reuses the current browser session. The profile button
+at the bottom of the history sidebar switches users. **خروج** ends the
+current browser's session. Restarting the V3 worker invalidates all OmidBank
+browser sessions. A visible tab checks again every 30 seconds and when
+returning to the tab. Signing in again restores access to that user's history.
 
 - Start typing or select a suggested prompt. The first message creates a
   conversation. Choose **گفت‌وگوی جدید** to return to the dashboard. A page

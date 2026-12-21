@@ -12,6 +12,7 @@ from app.v3.runtime import agent_runtime
 from app.v3.intelligence.provider import Reply
 from test_m02_conversations import ENV, app_for, client, establish, create
 from test_m03_agent import agent_repo
+from test_omidbank_login import demo_app
 from test_m04_tools_graph import DAY, native
 from test_m08_hybrid_context import Scenario, names
 
@@ -148,9 +149,10 @@ def test_chromium_can_submit_with_m16_enabled(workflow_app, chromium):
 
 
 @pytest.fixture
-def omid_page(workflow_app, chromium, request):
+def omid_page(chromium, request):
     """Use the real guarded routes, CSP and static assets with an isolated synthetic session."""
-    app, provider = workflow_app
+    profiles = getattr(request, 'param', False)
+    app, provider = request.getfixturevalue('demo_app' if profiles else 'workflow_app')
     with client(app) as c:
         page = chromium.new_page(viewport={'width': 1366, 'height': 810})
         errors = []
@@ -165,9 +167,6 @@ def omid_page(workflow_app, chromium, request):
 
         page.route('**/*', bridge)
         page.set_default_timeout(6000)
-        profiles = getattr(request, 'param', None)
-        if profiles:
-            page.route('**/demo-users', lambda route: route.fulfill(json=profiles))
         page.goto('http://127.0.0.1/v3')
         page.wait_for_selector('#v3-profiles[open]' if profiles else '#v3-new-chat:enabled')
         try:
@@ -360,30 +359,23 @@ def test_dashboard_drops_stale_render_and_handles_unavailable_bank(omid_page):
     assert not provider.requests
 
 
-@pytest.mark.parametrize('omid_page', [{
-    'users': [{'username':'first', 'display_name':'کاربر اول'},
-              {'username':'second', 'display_name':'<em>کاربر دوم</em>'}],
-    'active':'first',
-}], indirect=True)
+@pytest.mark.parametrize('omid_page', [True], indirect=True)
 def test_profile_choice_uses_demo_session_only(omid_page):
-    page, c, provider = omid_page
-    assert not page.locator('#v3-profiles input').count()
+    page, c, logins = omid_page
+    assert not logins and not page.locator('#v3-profiles input').count()
     assert page.locator('#v3-profile-users').input_value() == 'first'
+    assert page.locator('#v3-profile-mobile').inner_text().endswith('12')
+    assert not page.locator('.workspace').is_visible()
+    page.keyboard.press('Escape')
+    assert page.locator('#v3-profiles').is_visible()
+    assert c.get('/api/v3/conversations').status_code == 401
     page.locator('#v3-continue').click()
     page.wait_for_selector('#v3-profile:enabled')
     assert 'کاربر اول' in page.locator('#v3-welcome').text_content()
-    # A returning browser has a cookie, but must still choose before loading history.
-    history_reads = []
-    page.on('request', lambda req: history_reads.append(req.url) if '/conversations' in req.url else None)
     page.reload()
-    page.wait_for_selector('#v3-profiles[open]')
-    page.keyboard.press('Escape')
-    assert page.locator('#v3-profiles').is_visible()
-    assert not page.locator('.workspace').is_visible()
-    assert not history_reads
-    page.locator('#v3-continue').click()
     page.wait_for_selector('#v3-profile:enabled')
-    assert history_reads
+    assert not page.locator('#v3-profiles').is_visible()
+    assert logins == ['first']
     page.locator('#v3-inspect').click()
     page.locator('#v3-refresh').locator('..').locator('summary').click()
     page.locator('#v3-refresh').click()
@@ -391,22 +383,22 @@ def test_profile_choice_uses_demo_session_only(omid_page):
     assert not page.locator('#v3-profiles').is_visible()
     page.locator('#v3-profile').click()
     page.locator('#v3-profile-users').select_option('second')
-    switched = []
-
-    def switch(route):
-        switched.append(route.request.post_data_json)
-        route.fulfill(json={'ready': True})
-
-    page.route('**/demo-users/switch', switch)
-    page.route('**/demo-users', lambda route: route.fulfill(json={
-        'users': [{'username':'second', 'display_name':'<em>کاربر دوم</em>'}], 'active':'second'}))
-    page.locator('#v3-continue').click()
+    assert page.locator('#v3-profile-national').inner_text().endswith('21')
+    assert page.locator('#v3-profile-username').inner_text() == 'second'
+    with page.expect_request('**/demo-users/switch') as switched:
+        page.locator('#v3-continue').click()
     page.locator('#v3-welcome').filter(has_text='کاربر دوم').wait_for()
-    assert not page.locator('#v3-profiles').is_visible()
     assert not page.locator('#v3-welcome em').count()
-    assert switched == [{'username':'second'}]
+    assert switched.value.post_data_json == {'username':'second'}
     page.goto('http://127.0.0.1/')
-    page.wait_for_selector('#v3-profiles[open]')
-    assert page.locator('#v3-profile-users').input_value() == 'second'
+    page.wait_for_selector('#v3-profile:enabled')
+    assert not page.locator('#v3-profiles').is_visible()
+    assert logins == ['first', 'second']
     assert not c.get('/api/v3/conversations').json()['items']
-    assert not provider.requests
+    page.on('dialog', lambda dialog: dialog.accept())
+    page.locator('#v3-logout').click()
+    page.wait_for_selector('#v3-profiles[open]')
+    assert c.get('/api/v3/conversations').status_code == 401
+    page.set_viewport_size({'width': 375, 'height': 740})
+    assert page.locator('#v3-profiles').evaluate('el => el.scrollWidth <= el.clientWidth')
+    assert page.locator('#v3-continue').bounding_box()['y'] < 700

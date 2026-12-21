@@ -138,6 +138,7 @@ const runSummary = (() => {
 
 async function api(path, options={}) {
   const response=await fetch('/api/v3'+path,{cache:'no-store',credentials:'same-origin',...options});
+  if (response.status === 401 && omidBank && sessionReady) leaveWorkspace();
   if (!response.ok) { const error=new Error('Request failed'); error.status=response.status; if(response.status===409){try{const body=await response.json();if(typeof body.detail==='string')error.code=body.detail;}catch{}} throw error; }
   return response.json();
 }
@@ -282,6 +283,8 @@ function setControls() {
   $('v3-quick-payments').hidden = financialReady;
   $('v3-load-accounts').disabled = $('v3-refresh-balance').disabled = newChat.disabled;
   $('v3-profile').disabled = busy || runPending || exporting || semanticBusy;
+  $('v3-logout').hidden = !omidBank || !sessionReady;
+  $('v3-logout').disabled = $('v3-profile').disabled;
   $('v3-recover-chat').hidden = !active || onHome;
   $('v3-cancel-run').hidden = !runPending;
   send.hidden = runPending;
@@ -829,7 +832,7 @@ async function openChat(id,inspect=true,submitted=null){
     return true;
   }catch(error){if(current===generation){$('chat-heading').textContent='دستیار امید';showError(error,chatStatus);}}
 }
-async function refreshHealth(switchedProfile = null){
+async function refreshHealth(){
   if(busy)return;
   busy=true;setControls();refreshButton.disabled=true; statusNode.textContent='Checking…';
   try{
@@ -845,13 +848,16 @@ async function refreshHealth(switchedProfile = null){
     $('v3-demo-label').textContent=financialReady?'محیط آزمایشی':'محیط آزمایشی · فقط خواندنی';
     if(storageReady){
       try {
-        const identity = await api('/demo-session',json('POST',{}));
-        const confirmedProfile = sessionReady ? profileName : switchedProfile;
-        if (identity.new_identity) clearSelection();
-        await loadProfiles();
-        if (profileName && (identity.new_identity || confirmedProfile !== profileName)) {
-          sessionReady = false;
-          await chooseProfile(true);
+        if (omidBank) {
+          await loadProfiles();
+          if (!profileName) {
+            sessionReady = false;
+            chooseProfile(true);
+            return;
+          }
+        } else {
+          const identity = await api('/demo-session',json('POST',{}));
+          if (identity.new_identity) clearSelection();
         }
         sessionReady = true;
         document.querySelector('.workspace').hidden = false;
@@ -872,7 +878,7 @@ async function refreshHealth(switchedProfile = null){
     }
   }catch{$('v3-workflow-first').textContent='Unavailable';$('v3-context-profile').textContent='—';$('v3-tool-catalog').textContent='—';agentReady=false;bankingReady=false;semanticReady=false;computationReady=false;$('v3-banking').textContent='Unavailable';$('v3-agent').textContent='Unavailable';statusNode.textContent='unavailable';environmentNode.textContent='—';storageReady=false;sessionReady=false;clearSelection();$('v3-storage').textContent='unavailable';$('v3-redis').textContent='—';feedbackNode.textContent='ارتباط با سرور برقرار نشد. صفحه را تازه کنید.';}
   finally{
-    document.querySelector('.workspace').hidden = false;
+    document.querySelector('.workspace').hidden = profileDialog.open && !sessionReady;
     busy=false;refreshButton.disabled=false;setControls();
   }
 }
@@ -1537,20 +1543,23 @@ $('v3-evaluate-run').addEventListener('click',async()=>{
 
 memoryRefresh.addEventListener('click',()=>void loadMemory());
 memoryPanel.addEventListener('toggle',()=>{if(memoryPanel.open)void loadMemory();});
-// V3 owns the demo identity. This screen never requests a phone, PIN or login OTP.
+// Only the selected demo alias crosses the login boundary. The simulator owns credentials.
 const profileDialog = $('v3-profiles'), profileSelect = $('v3-profile-users');
-let profileName = null;
+let profileName = null, defaultProfile = null;
 async function loadProfiles() {
-  const data = await api('/demo-users');
-  if (profileName && data.active !== profileName) clearSelection();
+  const data = await api('/demo-session');
+  if (!data.active || (profileName && data.active !== profileName)) clearSelection();
   profileName = data.active;
+  defaultProfile = data.default;
   profileSelect.replaceChildren();
   const button = $('v3-profile');
-  button.hidden = !data.users.length;
+  button.hidden = !profileName;
   for (const user of data.users) {
     const option = document.createElement('option');
     option.value = user.username;
     option.textContent = user.display_name;
+    option.dataset.mobile = user.masked_mobile;
+    option.dataset.national = user.masked_national_code;
     profileSelect.append(option);
   }
   if (!profileName) return;
@@ -1560,15 +1569,42 @@ async function loadProfiles() {
   button.dataset.initial = display.trim().charAt(0);
   $('v3-welcome').textContent = 'سلام ' + display + '، از کجا شروع کنیم؟';
 }
-function chooseProfile(firstVisit) {
-  profileSelect.value = profileName;
-  $('v3-profiles-title').textContent = firstVisit ? 'ورود به دستیار بانکی امید' : 'تغییر کاربر آزمایشی';
-  $('v3-continue').querySelector('span').textContent = firstVisit ? 'ورود به دستیار' : 'ادامه';
+function previewProfile() {
+  const option = profileSelect.selectedOptions[0];
+  $('v3-profile-mobile').textContent = option.dataset.mobile;
+  $('v3-profile-national').textContent = option.dataset.national;
+  $('v3-profile-username').textContent = option.value;
   $('v3-profile-error').textContent = '';
+}
+profileSelect.addEventListener('change', previewProfile);
+function chooseProfile(firstVisit) {
+  profileSelect.value = profileName || defaultProfile;
+  previewProfile();
+  $('v3-profiles-title').textContent = firstVisit ? 'ورود به دستیار بانکی امید' : 'تغییر کاربر آزمایشی';
+  $('v3-continue').textContent = firstVisit ? 'ورود به شبیه‌ساز' : 'ادامه';
   $('v3-profiles-close').hidden = firstVisit;
   profileDialog.showModal();
-  return new Promise(resolve => profileDialog.addEventListener('close', resolve, {once:true}));
+  profileDialog.scrollTop = 0;
 }
+function leaveWorkspace() {
+  sessionReady = false;
+  document.querySelector('.workspace').hidden = true;
+  clearSelection();
+  location.reload();
+}
+$('v3-logout').addEventListener('click', async () => {
+  if (!window.confirm('از حساب آزمایشی خارج می‌شوید؟')) return;
+  busy = true;
+  setControls();
+  try {
+    await api('/demo-logout', json('POST', {}));
+    leaveWorkspace();
+  } catch {
+    busy = false;
+    setControls();
+    historyStatus.textContent = 'خروج تأیید نشد. دوباره تلاش کنید.';
+  }
+});
 $('v3-profile').addEventListener('click', () => chooseProfile(false));
 $('v3-profiles-close').addEventListener('click', () => profileDialog.close());
 profileDialog.addEventListener('cancel', event => {
@@ -1587,14 +1623,19 @@ $('v3-select-profile').addEventListener('submit', async event => {
     return;
   }
   profileSelect.disabled = $('v3-continue').disabled = $('v3-profiles-close').disabled = true;
+  $('v3-continue').textContent = 'در حال ورود…';
+  $('v3-profile-error').textContent = '';
   try {
     const username = profileSelect.value;
-    await api('/demo-users/switch', json('POST', {username}));
-    clearSelection();
-    // Discard all old UI state. The next page still checks the active server profile.
-    history.replaceState({switchedProfile:username}, '');
-    location.reload();
+    await api(firstVisit ? '/demo-login' : '/demo-users/switch', json('POST', {username}));
+    leaveWorkspace();
   } catch {
+    if (firstVisit) {
+      $('v3-profile-error').textContent = 'ورود به شبیه‌ساز تأیید نشد. دوباره تلاش کنید.';
+      profileSelect.disabled = $('v3-continue').disabled = $('v3-profiles-close').disabled = false;
+      $('v3-continue').textContent = 'ورود به شبیه‌ساز';
+      return;
+    }
     $('v3-profile-error').textContent = 'تغییر کاربر تأیید نشد. برای بررسی کاربر فعلی صفحه را تازه کنید.';
     // An interrupted response can still have changed the session cookie.
     $('v3-profiles-close').hidden = true;
@@ -1604,8 +1645,17 @@ $('v3-select-profile').addEventListener('submit', async event => {
     $('v3-continue').addEventListener('click', () => location.reload(), {once:true});
   }
 });
-refreshButton.addEventListener('click', () => refreshHealth());
-// Consume the switch once so normal visits and manual reloads always show the picker.
-const switchedProfile = history.state?.switchedProfile;
-if (switchedProfile) history.replaceState(null, '');
-refreshHealth(switchedProfile);
+// Recheck an open tab after a service restart or a session change in another tab.
+async function checkSession() {
+  if (!omidBank || !sessionReady || document.hidden || profileDialog.open) return;
+  const previous = profileName;
+  try {
+    const state = await api('/demo-session');
+    if (sessionReady && profileName === previous && state.active !== previous) leaveWorkspace();
+  } catch { /* A temporary connection failure does not establish logout. */ }
+}
+document.addEventListener('visibilitychange', checkSession);
+window.addEventListener('pageshow', event => { if (event.persisted) void checkSession(); });
+setInterval(checkSession, 30000);
+refreshButton.addEventListener('click', refreshHealth);
+refreshHealth();

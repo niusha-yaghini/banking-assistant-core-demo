@@ -10,9 +10,9 @@
   <link rel="stylesheet" href="/static/v3/playground.css?v=omid-6">
   <script src="/static/v3/execution-graph.js?v=omid-6" defer></script>
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css">
-  <link rel="stylesheet" href="/static/v3/omid/profiles.css">
+  <link rel="stylesheet" href="/static/v3/omid/profiles.css?v=omid-7">
   <script src="/static/v3/omid/dashboard.js" defer></script>
-  <script src="/static/v3/playground.js?v=omid-5" defer></script>
+  <script src="/static/v3/playground.js?v=omid-7" defer></script>
 </head>
 <body>
   <main class="workspace" hidden>
@@ -265,6 +265,9 @@
       <div class="identity">
         <button id="v3-profile" type="button" hidden aria-label="انتخاب کاربر آزمایشی" aria-haspopup="dialog" aria-controls="v3-profiles" title="تغییر کاربر آزمایشی"></button>
         <small id="v3-demo-label">محیط آزمایشی</small>
+        <button id="v3-logout" type="button" hidden aria-label="خروج از حساب" title="خروج از حساب">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5m-1-8h12m-5-5 5 5-5 5"/></svg>خروج
+        </button>
       </div>
     </aside>
     <button type="button" class="scrim" aria-label="بستن پنل" hidden></button>
@@ -274,18 +277,30 @@
       <header class="bar">
         <img src="/static/v3/omid/logo.webp" width="34" height="34" alt="">
         <strong>امیدبانک</strong><span>بانک سپه</span>
+        <span class="demo-chip"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#lock"/></svg>محیط آزمایشی</span>
         <button class="icon-button" type="button" id="v3-profile-theme" title="تغییر پوسته" aria-label="تغییر پوسته"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#moon"/></svg></button>
       </header>
       <div class="welcome-layout">
-        <form id="v3-select-profile">
+        <form id="v3-select-profile" autocomplete="off">
           <button class="icon-button" type="button" id="v3-profiles-close" title="بازگشت" aria-label="بازگشت"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
           <h2 id="v3-profiles-title">ورود به دستیار بانکی امید</h2>
-          <p>برای دیدن حساب‌ها و گفت‌وگوها، کاربر آزمایشی را انتخاب کنید.</p>
-          <label for="v3-profile-users">کاربر آزمایشی</label>
-          <select id="v3-profile-users" required autofocus></select>
+          <p>برای مشاهدهٔ حساب‌ها و گفت‌وگوها، کاربر آزمایشی را انتخاب کنید.</p>
+          <p class="login-notice">این نسخه به شبیه‌ساز متصل است. اطلاعات ورود از قبل تنظیم شده و نیازی به وارد کردن اطلاعات واقعی نیست.</p>
+          <label class="sr-only" for="v3-profile-users">کاربر آزمایشی</label>
+          <select id="v3-profile-users" required></select>
+          <div class="login-fields">
+            <label>شماره همراه<output dir="ltr" id="v3-profile-mobile"></output></label>
+            <label>کد ملی آزمایشی<output dir="ltr" id="v3-profile-national"></output></label>
+            <label>نام کاربری<output dir="ltr" id="v3-profile-username"></output></label>
+            <label>رمز عبور<output dir="ltr" aria-label="رمز روی سرور نگهداری می‌شود">••••••••</output></label>
+          </div>
           <p role="alert" id="v3-profile-error"></p>
-          <button type="submit" class="primary" id="v3-continue"><span>ورود به دستیار</span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#chevronStart"/></svg></button>
-          <small><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#info"/></svg> این نسخه با داده‌های آزمایشی کار می‌کند.</small>
+          <button type="submit" class="primary" id="v3-continue">ورود به شبیه‌ساز</button>
+          <ul class="login-trust">
+            <li><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#shield"/></svg>در این محیط پرداخت واقعی انجام نمی‌شود.</li>
+            <li><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#lock"/></svg>رمز عبور به مرورگر ارسال نمی‌شود.</li>
+            <li><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#eye"/></svg>گفت‌وگوهای هر کاربر جداگانه نمایش داده می‌شوند.</li>
+          </ul>
         </form>
         <div class="card-stage" aria-hidden="true">
           <div class="card-stack">
@@ -293,12 +308,13 @@
             <div data-design="black"></div>
             <div data-design="blue">
               <strong>امیدبانک</strong>
-              <b dir="ltr">•••• •••• •••• ••••</b>
-              <small>با امید زندگی کن</small>
+              <b dir="ltr">5892 10•• •••• 4217</b>
+              <small>نام شما</small>
             </div>
           </div>
-          <span>موجودی حسابم چقدره؟</span>
-          <span><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg> گردش حساب این هفته رو نشون بده</span>
+          <span class="hero-ask">موجودی حسابم چقدره؟</span>
+          <span class="hero-answer">نمونه نمایشی موجودی<b>فقط نمونهٔ رابط کاربری</b></span>
+          <span class="hero-confirm"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#check"/></svg>انتقال وجه با تأیید شما</span>
         </div>
       </div>
       <footer>بانک سپه · امیدبانک</footer>
