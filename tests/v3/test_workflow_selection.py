@@ -56,3 +56,60 @@ def test_conditional_terms_checked_before_proposal_and_cannot_be_downgraded(drop
         assert [v['name'] for k,v in events if k=='TOOL_STARTED']==['prepare_conditional_transfer']
     assert len(provider.requests)==2
     assert '400000 IRR' not in str(events)
+
+
+def test_compound_transaction_choice_resumes_whole_plan_without_inference():
+    from test_m11_financial_workflows import fixture
+    from test_m17_v12_generalized_recovery import CONFIG32
+    from app.v3.interactions.service import EventBody
+    from app.v3.workflows.transaction_scope import resume
+
+    plan={'steps':[
+        {'id':'balances','tool':'account_overview','arguments':{'presentation':'metric'}},
+        {'id':'total','tool':'aggregate_and_present','arguments':{
+            'entity':'transactions','operation':'SUM','field':'amount_rial',
+            'filter':{'field':'direction','op':'EQ','value':'DEBIT'}}},
+        {'id':'rows','tool':'query_and_present','arguments':{
+            'entity':'transactions','limit':3,'fields':['date','amount_rial']}}],
+        'outputs':['balances','total','rows']}
+    provider=Recovering(call('execute_read_plan',plan))
+    response,events,reader=asyncio.run(run_case(provider,question='موجودی و جمع برداشت‌ها و سه تراکنش را نشان بده'))
+    block=response.blocks[0]
+    assert block.continuation=='collect' and block.analysis_request['tool']=='execute_read_plan'
+    assert not any(k=='TOOL_STARTED' for k,_ in events)
+    run,ctx,_=fixture()
+    for choice in (block.options[0],block.options[-1]):
+        body=EventBody(client_event_id='choice',expected_version=1,revision=0,selected=(choice.option_id,))
+        trace=[]
+        async def record(k,v):
+            trace.append((k,v))
+        result=asyncio.run(resume(block,body,{'data':reader.data,'workflow_data':{}},ctx,CONFIG32,run,record=record))
+        assert result.terminal_workflow=='execute_read_plan' and not result.interaction_refs
+        assert [b.type for b in result.blocks].count('metric')==2
+        assert any(b.type=='table' for b in result.blocks)
+        assert len([v for k,v in trace if k=='TOOL_STARTED'])==3
+        reads=[v['tool_call']['resolved_arguments'] for k,v in trace if k=='TOOL_COMPLETED']
+        assert sum('account_id' in str(read) for read in reads)==(2 if choice==block.options[0] else 0)
+    assert len(provider.requests)==1
+
+
+def test_plan_repair_identifies_invalid_step_without_replaying_its_arguments():
+    def plan(field):
+        return call('execute_read_plan',{'steps':[
+            {'id':'a','tool':'account_overview','arguments':{}},
+            {'id':'b','tool':'aggregate_and_present','arguments':{
+                'entity':'loans','operation':'SUM','field':field}}],
+            'outputs':['a','b']})
+
+    def repair(messages,tools):
+        assert {'execute_read_plan','aggregate_and_present'}<=names(tools)
+        assert 'READ_PLAN' in messages[0]['content']
+        assert 'unrecognized_field' not in str(messages)
+        return plan('remaining_debt_rial')
+
+    provider=Recovering(plan('unrecognized_field'),repair)
+    result,events,_=asyncio.run(run_case(provider,question='جمع وام‌ها و موجودی را نشان بده'))
+    assert result.terminal_workflow=='execute_read_plan'
+    rejected=next(v for k,v in events if k=='TOOL_REJECTED')
+    assert rejected['tool_diagnostics']['issues'][0]['path'][:2]==['steps',1]
+    assert len([k for k,_ in events if k=='TOOL_STARTED'])==3

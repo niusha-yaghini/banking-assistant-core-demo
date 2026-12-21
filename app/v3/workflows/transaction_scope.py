@@ -1,8 +1,8 @@
 """Backend-owned account scope for transaction workflows and structured choices.
 
 Scope is grounded only after a typed read is selected. No text-to-tool routing.
-A terminal, single transaction read can resume from a stored validated plan
-without inference. Compound plans retain the original goal on agent continuation.
+Single and compound terminal reads resume from a validated plan without
+new inference. Only the server creates pending plans.
 """
 import asyncio
 import re
@@ -73,7 +73,12 @@ def strip_simple_scope(node):
 
 
 def apply_scope(name,args,mode,account=None,*,replace_scope=False):
-    raw=deepcopy(args); q=query_of(name,raw)
+    raw=deepcopy(args)
+    if name=='execute_read_plan':
+        for step in raw['steps']:
+            step['arguments']=apply_scope(step['tool'],step['arguments'],mode,account,replace_scope=replace_scope)
+        return raw
+    q=query_of(name,raw)
     if q is None: return raw
     if name=='list_transactions':
         if mode=='ONE': raw['account_id']=account['account_id']
@@ -104,11 +109,22 @@ def apply_scope(name,args,mode,account=None,*,replace_scope=False):
 
 class PendingTransaction(Contract):
     kind: Literal['transaction_scope']='transaction_scope'
-    tool: Literal['query_and_present','aggregate_and_present','count_and_present']
+    tool: Literal['query_and_present','aggregate_and_present','count_and_present','execute_read_plan']
     arguments: JsonObject
 
     @model_validator(mode='after')
     def shape(self):
+        if self.tool=='execute_read_plan':
+            from .read_plan import ReadPlan
+            plan=ReadPlan.model_validate(self.arguments)
+            scoped=[query_of(s.tool,s.arguments) for s in plan.steps]
+            if not any(scoped):
+                raise ValueError('Missing transaction query')
+            for query in scoped:
+                if query is not None:
+                    if query.get('cursor') or strip_simple_scope(query.get('filter'))!=query.get('filter'):
+                        raise ValueError('Preselected account in pending plan')
+            return self
         raw=deepcopy(self.arguments)
         presentation=raw.pop('presentation','auto'); completion=raw.pop('completion','final')
         if presentation not in ('auto','table','list','bar','line','metric') or completion!='final': raise ValueError('Invalid terminal display')
@@ -174,6 +190,9 @@ async def before_dispatch(validated,executor,catalog,settings,context,run):
             # User's upcoming choice, not a model guess, owns account scope.
             args=apply_scope(c.capability.name,c.normalized,'ALL',replace_scope=True)
             pending=PendingTransaction(tool=c.capability.name,arguments=args)
+        elif len(validated)==len(plans)==1:
+            args=apply_scope('execute_read_plan',plans[0].normalized,'ALL',replace_scope=True)
+            pending=PendingTransaction(tool='execute_read_plan',arguments=args)
         return validated,choice_block(rows,pending),'ASK'
     output=[]
     for c in validated:
@@ -183,9 +202,7 @@ async def before_dispatch(validated,executor,catalog,settings,context,run):
         elif c in plans:
             # Apply the same restriction to every transaction step before the
             # plan is run. Existing typed reference and DAG checks run again.
-            raw=deepcopy(c.normalized)
-            for s in raw['steps']:
-                s['arguments']=apply_scope(s['tool'],s['arguments'],mode,account)
+            raw=apply_scope(c.capability.name,c.normalized,mode,account)
             output.append(executor.validate(c.capability,raw))
         else: output.append(c)
     if len({c.fingerprint for c in output})!=len(output): raise ProviderError('REPEATED_TOOL_CALL')
@@ -203,8 +220,10 @@ async def resume(block,body,bank,context,settings,run,*,record=None):
     pending=PendingTransaction.model_validate(block.analysis_request)
     chosen=next((o.label for o in block.options if o.option_id in body.selected),None)
     _,rows=semantic_view(bank['data'],context.customer_id,metadata=bank.get('workflow_data',{}))
-    account=next((a for a in rows['accounts'] if a['alias']==chosen),None)
-    if chosen!=ALL_ACCOUNTS and account is None: raise InvalidInteraction('Account selection no longer available')
+    matches=[a for a in rows['accounts'] if a['alias']==chosen]
+    if len(matches)!=int(chosen!=ALL_ACCOUNTS):
+        raise InvalidInteraction('Account selection no longer available')
+    account=matches[0] if matches else None
     class Reader:
         async def snapshot(self,ctx): authorize(ctx); return deepcopy(bank['data'])
         async def snapshot_with_metadata(self,ctx): authorize(ctx); return deepcopy(bank['data']),deepcopy(bank.get('workflow_data',{}))
@@ -221,8 +240,14 @@ async def resume(block,body,bank,context,settings,run,*,record=None):
     ex=ReadExecutor(context,run,settings,ExecutionTrace(capture))
     await ex.trace.emit('GRAPH_STARTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'user_selection','status':'SUCCESS','parents':[]})
     call=ex.validate(catalog[name],raw)
-    result,_= (await ex.batch([call],'request'))[0]
-    rendered=render_terminal(call,result,ex.observations,context,run)
+    if name=='execute_read_plan':
+        from .read_plan import execute_plan
+        if len(call.arguments.steps)+1>min(settings.max_tool_calls,run.budget.max_tool_calls):
+            raise ProviderError('TOOL_BUDGET')
+        rendered=await execute_plan(call.arguments,ex,catalog,'request',context,run)
+    else:
+        result,_= (await ex.batch([call],'request'))[0]
+        rendered=render_terminal(call,result,ex.observations,context,run)
     label='همه حساب‌ها' if chosen==ALL_ACCOUNTS else chosen
     heading=TextBlock(content='محدوده حساب: '+label)
     # Existing backend interaction commit stores validated blocks atomically;

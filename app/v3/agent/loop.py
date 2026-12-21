@@ -455,6 +455,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                         # hidden capability is executed by the repair itself.
                         if details.get('stage')=='CALL_ENVELOPE':
                             original_names.update(exposed & {DISCOVERY_NAME,'execute_read_plan'})
+                        if 'execute_read_plan' in original_names:
+                            original_names.update(exposed & set(read_plan.ALLOWED))
                         repair_targets=frozenset(original_names)
                         pending_feedback+=' Replan using advertised schemas; no rejected calls ran.'
                         if 'aggregate_and_present' in repair_targets and 'query_and_present' not in repair_targets:

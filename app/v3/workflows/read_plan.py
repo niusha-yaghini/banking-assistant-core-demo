@@ -68,10 +68,14 @@ def capability(catalog):
     if not all(name in catalog for name in ALLOWED[:3]): return None
     allowed=tuple(name for name in ALLOWED if name in catalog)
     def normalize(raw,changes):
+        from ..agent.tool_validation import ToolArgumentError
+        model=ReadPlan
+        index=None
         try:
             plan=ReadPlan.model_validate(raw)
+            canonical=plan.model_dump(mode='json')
             earlier=set()
-            for step in plan.steps:
+            for index,step in enumerate(plan.steps):
                 if step.tool not in allowed: raise ValueError('Unregistered read step')
                 cap=catalog[step.tool]
                 args={**references(step.arguments,earlier),'completion':'final' if step.id in plan.outputs else 'continue'}
@@ -80,10 +84,22 @@ def capability(catalog):
                 # introduce a reference that was not present in the typed plan.
                 if sorted(observation_refs(normalized))!=sorted(observation_refs(args)):
                     raise ValueError('Encoded observation references are not accepted')
-                cap.arguments.model_validate(normalized)
+                model=cap.arguments
+                validated=model.model_validate(normalized)
+                # Scope checks must see the same typed query the executor sees,
+                # including JSON-encoded containers and flat aggregate fields.
+                if step.tool in ('query_and_present','aggregate_and_present') and not observation_refs(normalized):
+                    canonical['steps'][index]['arguments']=validated.model_dump(
+                        mode='json',by_alias=True,exclude_none=True,exclude_unset=True,exclude={'completion'})
                 earlier.add(step.id)
-            return raw
-        except (ValueError,ValidationError,KeyError,TypeError): raise ProviderError('INVALID_TOOL_CALL') from None
+            return canonical
+        except ValidationError as exc:
+            error=ToolArgumentError(model.model_json_schema(),exc,'READ_PLAN')
+            if index is not None:
+                for issue in error.details['issues']:
+                    issue['path']=['steps',index,'arguments',*issue['path']]
+            raise error from None
+        except (ValueError,KeyError,TypeError): raise ProviderError('INVALID_TOOL_CALL') from None
     def accept(context,args):
         context.require_access(context.scope,permissions=PERMISSION)
         return Accepted().model_dump(mode='json')
@@ -91,10 +107,10 @@ def capability(catalog):
         # The existing query/aggregate contracts are advertised separately.
         return {'type':'object','required':['steps','outputs'],'additionalProperties':False,'properties':{
             'steps':{'type':'array','minItems':1,'maxItems':5,'items':{'type':'object','required':['id','tool','arguments'],'additionalProperties':False,
-                'properties':{'id':{'type':'string'},'tool':{'enum':list(allowed)},'arguments':{'type':'object'}}}},
+                'properties':{'id':{'type':'string','description':'Unique short ASCII alphanumeric key without spaces.'},'tool':{'enum':list(allowed)},'arguments':{'type':'object'}}}},
             'outputs':{'type':'array','minItems':1,'maxItems':5,'items':{'type':'string'}}}}
     return Capability('execute_read_plan',
-        'Sole read-only call: up to five steps. query/aggregate: flat entity/filter/include/field/operation; calculate_and_present: ADD/SUBTRACT/MULTIPLY/DIVIDE/COMPARE, left ref, right ref or {phrase,unit}. refs={step_ref:earlier step id,path:[...]} (aggregate items,0,result_rial; query items,0,field). outputs lists steps to display. No payments.' + (' account_overview provides summary.total_balance_rial.' if 'account_overview' in allowed else ''),
+        'Sole read-only call: up to five steps. query/aggregate: flat entity/filter/include/field/operation; calculate_and_present: ADD/SUBTRACT/MULTIPLY/DIVIDE/COMPARE, left ref, right ref or {phrase,unit}. refs={step_ref:earlier step id,path:[...]} (aggregate items,0,result_rial; query items,0,field). outputs lists exact step IDs to display. No payments.' + (' account_overview provides summary.total_balance_rial.' if 'account_overview' in allowed else ''),
         ReadPlan,accept,permissions=PERMISSION,source=SOURCE,result_schema=Accepted,node_type='WORKFLOW',
         argument_normalizer=normalize,model_schema_adapter=schema,eager_schema=False)
 
