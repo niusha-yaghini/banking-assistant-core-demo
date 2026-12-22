@@ -1,8 +1,14 @@
 # V3 agent settings
 
-Open **تنظیمات دستیار** above the account area in the conversation sidebar. Choose the catalog strategy, change individual switches or whole groups, then press **ذخیره تغییرات**. Search matches Persian titles and registry names. The reset button stages server defaults until the user saves.
+Open **استودیوی Agent** below **تنظیمات حساب** in the conversation sidebar. Choose the catalog strategy, change individual switches or whole groups, then press **ذخیره تغییرات**. Search matches Persian titles and registry names. The reset button stages server defaults until the user saves.
 
 Settings apply to the next admitted message across the authenticated demo account. Two browsers using the same account share preferences. A running request keeps its original snapshot. The Playground summary shows the catalog strategy used by the selected run. The health panel shows the deployment default.
+
+## Workspace navigation
+
+The sidebar opens settings and read-only pages in the center pane. Returning to the current chat preserves the unsent message. The bank dashboard shows accounts, loans and installment rows from the existing scoped snapshot. Hiding amounts also conceals these rows. The contacts page uses only the masked saved destinations returned by that provider. Vehicle services remain disabled without an integrated provider. Operation history reads up to 100 records for the chosen conversation. It does not perform a confirmation or reconciliation.
+
+The first accepted user message supplies up to 60 characters of single-line title text. Existing unrenamed chats with the default title use a scoped projection of the first user message. This leaves their timestamps, ordering, state versions and events unchanged. Explicit renames take precedence, including an explicit rename back to the default title. Empty conversations and messages that fail the synthetic text policy retain the default.
 
 ## Model input
 

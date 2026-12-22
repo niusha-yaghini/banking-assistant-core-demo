@@ -11,11 +11,13 @@
   <script src="/static/v3/execution-graph.js?v=omid-6" defer></script>
   <link rel="stylesheet" href="/static/v3/omid/dashboard.css?v=omid-8">
   <link rel="stylesheet" href="/static/v3/omid/profiles.css?v=omid-8">
-  <script src="/static/v3/omid/dashboard.js" defer></script>
+  <script src="/static/v3/omid/dashboard.js?v=2" defer></script>
   <script src="/static/v3/omid/login.js?v=omid-8" defer></script>
-  <link rel="stylesheet" href="/static/v3/omid/studio.css?v=1">
-  <script src="/static/v3/omid/studio.js?v=1" defer></script>
-  <script src="/static/v3/playground.js?v=omid-9" defer></script>
+  <link rel="stylesheet" href="/static/v3/omid/studio.css?v=2">
+  <script src="/static/v3/omid/studio.js?v=2" defer></script>
+  <link rel="stylesheet" href="/static/v3/omid/workspace.css?v=1">
+  <script src="/static/v3/omid/workspace.js?v=1" defer></script>
+  <script src="/static/v3/playground.js?v=omid-10" defer></script>
 </head>
 <body>
   <main class="workspace" hidden>
@@ -165,6 +167,7 @@
       <header class="panel-header">
         <div class="bar">
           <button class="icon-button" type="button" id="v3-menu" title="نمایش گفت‌وگوها" aria-label="نمایش گفت‌وگوها" aria-controls="v3-sidebar"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#menu"/></svg></button>
+          <button id="v3-pages-return" type="button" hidden>بازگشت</button>
           <div class="headings">
             <h1 id="chat-heading">دستیار امید</h1>
             <span id="v3-presence" role="status">در حال اتصال…</span>
@@ -178,6 +181,29 @@
           <button class="icon-button" type="button" id="v3-inspect" title="ابزارهای توسعه" aria-label="ابزارهای توسعه" aria-controls="v3-inspector" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#info"/></svg></button>
         </div>
       </header>
+      <div id="v3-pages" hidden>
+        <section id="v3-page-content" hidden aria-labelledby="v3-page-title"></section>
+        <section id="v3-studio" hidden aria-labelledby="studio-title">
+          <header>
+            <div class="headings">
+              <h2 id="studio-title">استودیوی دستیار هوشمند</h2>
+              <small>برای همهٔ گفت‌وگوهای این حساب، از پیام بعدی</small>
+            </div>
+            <span id="studio-total"></span>
+            <button class="icon-button" type="button" id="studio-close" aria-label="بستن تنظیمات"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
+          </header>
+          <div class="studio-layout">
+            <nav id="studio-nav" aria-label="بخش‌های تنظیمات"></nav>
+            <section id="studio-body" aria-label="گزینه‌های دستیار"></section>
+          </div>
+          <footer>
+            <button id="studio-reset" type="button">بازگشت به پیش‌فرض</button>
+            <span id="studio-status" role="status"></span>
+            <button id="studio-reload" type="button" hidden>دریافت مجدد</button>
+            <button id="studio-save" type="button" class="primary" disabled>ذخیره تغییرات</button>
+          </footer>
+        </section>
+      </div>
       <div class="empty-state" id="v3-empty">
         <div class="home">
           <header class="greeting">
@@ -205,6 +231,14 @@
               <button type="button" id="v3-statement"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg>گردش</button>
               <button type="button" id="v3-cards"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#card"/></svg>کارت‌ها</button>
             </div>
+          </section>
+          <section id="v3-bank-summary" hidden aria-label="حساب‌ها و تسهیلات">
+            <div id="v3-bank-tabs" role="group" aria-label="انتخاب داده‌های بانکی">
+              <button type="button" data-bank-tab="accounts">حساب‌ها</button>
+              <button type="button" data-bank-tab="loans">تسهیلات</button>
+              <button type="button" data-bank-tab="installments">اقساط</button>
+            </div>
+            <div id="v3-bank-rows"></div>
           </section>
           <div class="overview">
             <section class="starters" aria-labelledby="starters-title">
@@ -257,6 +291,16 @@
         <button class="icon-button" type="button" id="v3-collapse" title="بستن فهرست گفت‌وگوها" aria-label="بستن فهرست گفت‌وگوها"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#sidebar"/></svg></button>
       </header>
       <button id="v3-new-chat" class="primary" disabled type="button"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#plus"/></svg>گفت‌وگوی جدید</button>
+      <nav id="v3-bank-nav" class="bank-nav" aria-label="خدمات و تنظیمات" hidden>
+        <button type="button" data-page="contacts">مخاطبان بانکی</button>
+        <button type="button" data-page="vehicles" disabled title="این سرویس در نسخهٔ فعلی نیوشا فعال نیست" aria-label="خدمات خودرو، در دسترس نیست">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 11 2.5-6h11l2.5 6M3 16v4h3v-3m12 0v3h3v-4M3 17h18v-5l-2-2H5l-2 2zM6 14h1m10 0h1"/></svg>خدمات خودرو
+        </button>
+        <button type="button" data-page="bank"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#bank"/></svg>نمای بانکی</button>
+        <button type="button" data-page="operations"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#statement"/></svg>تاریخچه عملیات</button>
+        <button type="button" data-page="account">تنظیمات حساب</button>
+        <button type="button" data-page="studio" id="v3-agent-settings" aria-controls="v3-studio" title="تنظیمات دستیار">استودیوی Agent</button>
+      </nav>
       <label class="search"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#search"/></svg><input id="v3-search" type="search" aria-label="جست‌وجو در گفت‌وگوهای بارگذاری‌شده" placeholder="جست‌وجوی گفت‌وگوها" autocomplete="off"></label>
       <div class="history-index">
         <p id="v3-history-status" role="status" aria-live="polite">در حال اتصال…</p>
@@ -272,11 +316,6 @@
           <button class="icon-button" type="button" id="v3-delete-chat" title="حذف گفت‌وگو" aria-label="حذف گفت‌وگو" disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#trash"/></svg></button>
         </div>
       </details>
-      <button id="v3-agent-settings" type="button" aria-haspopup="dialog" aria-controls="v3-studio" hidden>
-        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
-        تنظیمات دستیار
-        <svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#chevronStart"/></svg>
-      </button>
       <div class="identity">
         <button id="v3-profile" type="button" hidden aria-label="انتخاب کاربر آزمایشی" aria-haspopup="dialog" aria-controls="v3-profiles" title="تغییر کاربر آزمایشی"></button>
         <small id="v3-demo-label">محیط آزمایشی</small>
@@ -287,26 +326,6 @@
     </aside>
     <button type="button" class="scrim" aria-label="بستن پنل" hidden></button>
   </main>
-  <dialog id="v3-studio" aria-labelledby="studio-title">
-    <header>
-      <div class="headings">
-        <h2 id="studio-title">تنظیمات دستیار</h2>
-        <small>برای همهٔ گفت‌وگوهای این حساب، از پیام بعدی</small>
-      </div>
-      <span id="studio-total"></span>
-      <button class="icon-button" type="button" id="studio-close" aria-label="بستن تنظیمات"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
-    </header>
-    <div class="studio-layout">
-      <nav id="studio-nav" aria-label="بخش‌های تنظیمات"></nav>
-      <section id="studio-body" aria-label="گزینه‌های دستیار"></section>
-    </div>
-    <footer>
-      <button id="studio-reset" type="button">بازگشت به پیش‌فرض</button>
-      <span id="studio-status" role="status"></span>
-      <button id="studio-reload" type="button" hidden>دریافت مجدد</button>
-      <button id="studio-save" type="button" class="primary" disabled>ذخیره تغییرات</button>
-    </footer>
-  </dialog>
   <dialog id="v3-profiles" aria-labelledby="v3-profiles-title">
     <div class="welcome-screen" tabindex="-1" autofocus>
       <div class="login-background" aria-hidden="true">

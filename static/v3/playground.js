@@ -266,6 +266,7 @@ $('v3-theme').addEventListener('click', toggleTheme);
 function toggleTheme() {
   applyTheme(document.documentElement.dataset.theme !== 'dark');
   try { localStorage.setItem('niusha-theme', document.documentElement.dataset.theme); } catch {}
+  workspacePages?.sync();
 }
 $('v3-date').textContent = new Date().toLocaleDateString('fa-IR-u-ca-persian', {dateStyle:'full'});
 
@@ -278,10 +279,11 @@ function historyGroup(stamp) {
   return age < 7 ? '۷ روز گذشته' : age < 30 ? '۳۰ روز گذشته' : 'قدیمی‌تر';
 }
 
-window.setupAgentStudio?.({api, json});
+let workspacePages;
 
 function setControls() {
   $('v3-agent-settings').hidden = !agentReady || !sessionReady || !storageReady;
+  workspacePages?.sync();
   newChat.disabled=!storageReady||!sessionReady||busy;
   saveTitle.disabled=!storageReady||!sessionReady||busy||!active;
   deleteChat.disabled=!storageReady||!sessionReady||busy||!active||runPending;
@@ -353,6 +355,7 @@ function resetSemantic(){
   semanticStatus.textContent='Select a query.';semanticJSON.textContent='No query selected.';
 }
 function clearSelection(keepList=false){
+  workspacePages?.close(true);
   runSummary.reset();
   resetOverview();
   if (!keepList) {
@@ -443,7 +446,7 @@ function renderList() {
     button.type = 'button';
     button.setAttribute('aria-current', String(active?.conversation_id === chat.conversation_id));
     const updated = new Date(chat.updated_at);
-    button.title = updated.toLocaleString('fa-IR-u-ca-persian');
+    button.title = chat.title + ' · ' + updated.toLocaleString('fa-IR-u-ca-persian');
     const label = document.createElement('bdi'), stamp = document.createElement('time');
     label.textContent = chat.title;
     stamp.dateTime = chat.updated_at;
@@ -451,7 +454,7 @@ function renderList() {
       {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
     button.append(label,stamp);
     button.addEventListener('click', () => {
-      if (busy) return;
+      if (busy || workspacePages?.close() === false) return;
       if (compact.matches) closePanels();
       void openChat(chat.conversation_id);
     });
@@ -897,7 +900,7 @@ async function refreshHealth(){
   }
 }
 async function goHome() {
-  if (newChat.disabled) return;
+  if (newChat.disabled || workspacePages?.close() === false) return;
   if (composer.value.trim() && !window.confirm('پیام ارسال‌نشده کنار گذاشته شود؟')) return;
   if (compact.matches) closePanels();
   clearSelection(true);
@@ -1694,7 +1697,7 @@ function leaveWorkspace() {
   location.reload();
 }
 $('v3-logout').addEventListener('click', async () => {
-  if (!window.confirm('از حساب آزمایشی خارج می‌شوید؟')) return;
+  if (!window.confirm('از حساب آزمایشی خارج می‌شوید؟') || workspacePages?.close() === false) return;
   busy = true;
   setControls();
   try {
@@ -1719,6 +1722,7 @@ $('v3-select-profile').addEventListener('submit', async event => {
     return;
   }
   const firstVisit = $('v3-profiles-close').hidden;
+  if (!firstVisit && workspacePages?.close() === false) return;
   if (!firstVisit && (busy || runPending || semanticBusy || exporting)) {
     $('v3-profile-error').textContent = 'تا پایان پردازش صبر کنید.';
     return;
@@ -1761,5 +1765,16 @@ async function checkSession() {
 document.addEventListener('visibilitychange', checkSession);
 window.addEventListener('pageshow', event => { if (event.persisted) void checkSession(); });
 setInterval(checkSession, 30000);
+workspacePages = window.setupBankWorkspace?.({
+  api, studio: window.setupAgentStudio({api, json}), goHome,
+  state: () => ({
+    ready: sessionReady && storageReady, banking: bankingReady, financial: financialReady,
+    profile: omidBank && profileName ? Array.from(profileSelect.options).find(item => item.value === profileName) : null,
+    active, chats: conversations, hasMore: Boolean(nextCursor)
+  }),
+  closeDrawer: () => { if (compact.matches) closePanels(); },
+  moreChats: () => loadChats(true), financialPath: finPath,
+  validOperation: validFin, operationSummary: financialSummary, statuses: finStatuses
+});
 refreshButton.addEventListener('click', refreshHealth);
 refreshHealth();

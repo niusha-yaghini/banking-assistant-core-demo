@@ -1,7 +1,7 @@
 // User preferences only. The server builds and authorizes every turn's registry.
 window.setupAgentStudio = function setupAgentStudio({api, json}) {
   const get = name => document.getElementById('studio-' + name);
-  const dialog = document.getElementById('v3-studio');
+  const panel = document.getElementById('v3-studio');
   const nav = get('nav'), body = get('body'), status = get('status');
   const save = get('save'), reload = get('reload'), reset = get('reset');
   const sections = {
@@ -231,7 +231,7 @@ window.setupAgentStudio = function setupAgentStudio({api, json}) {
     try {
       const options = write ? json('PUT', {revision: view.revision, scope: view.scope, preferences: draft}) : {};
       const result = await api('/agent-settings', options);
-      if (!dialog.open || serial !== ticket) return;
+      if (panel.hidden || serial !== ticket) return;
       view = result;
       draft = structuredClone(view.preferences);
       nav.replaceChildren();
@@ -260,23 +260,29 @@ window.setupAgentStudio = function setupAgentStudio({api, json}) {
       }
     }
   }
-  document.getElementById('v3-agent-settings').addEventListener('click', () => {
+  function open() {
     view = draft = null;
     nav.replaceChildren();
     body.replaceChildren();
     get('total').textContent = '';
-    dialog.showModal();
+    panel.hidden = false;
     request(false);
-  });
-  function mayClose() {
-    return !(loading && view) && (!changed() || window.confirm('تغییرات ذخیره نشده‌اند. از تنظیمات خارج می‌شوید؟'));
   }
-  dialog.addEventListener('cancel', event => { if (!mayClose()) event.preventDefault(); });
-  get('close').addEventListener('click', () => { if (mayClose()) dialog.close(); });
+  function close(force = false) {
+    if (panel.hidden) return true;
+    if (!force && ((loading && view) || (changed() && !window.confirm('تغییرات ذخیره نشده‌اند. از تنظیمات خارج می‌شوید؟')))) return false;
+    serial++;
+    panel.hidden = true;
+    view = draft = null;
+    body.replaceChildren();
+    nav.replaceChildren();
+    return true;
+  }
   reload.addEventListener('click', () => request(false));
   save.addEventListener('click', () => request(true));
   reset.addEventListener('click', () => {
     draft = structuredClone(view.defaults);
     select('catalog');
   });
+  return {open, close};
 };

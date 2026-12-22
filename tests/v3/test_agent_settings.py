@@ -179,6 +179,9 @@ def test_browser_preferences_apply_to_real_next_message(studio_app, chromium, mo
         page.goto("http://127.0.0.1/v3")
         page.click("#v3-agent-settings")
         page.wait_for_selector("#studio-nav button")
+        assert page.is_visible('#v3-studio')
+        assert not page.is_visible('#v3-message')
+        assert page.get_attribute('#v3-agent-settings', 'aria-current') == 'page'
         assert page.is_checked('[value="default"]')
         page.check('[value="on_demand_retrieval"]')
         page.click('[data-section="tools"]')
@@ -216,5 +219,13 @@ def test_browser_preferences_apply_to_real_next_message(studio_app, chromium, mo
         assert "RUN_COMPLETED" in events
         assert names(provider.requests[0][1]) == {DISCOVER, "account_overview"}
         assert "list_cards" not in json.dumps(provider.requests[0][1])
+        page.set_viewport_size({"width": 1366, "height": 810})
+        page.reload()
+        title = page.locator('#v3-chat-list bdi').first
+        assert title.inner_text() == 'موجودی حساب‌ها'
+        title.click()
+        page.locator('#chat-heading').filter(has_text='موجودی حساب‌ها').wait_for()
+        assert page.locator('#chat-heading').inner_text() == 'موجودی حساب‌ها'
+        assert len(provider.requests) == 1
         page.close()
         assert not errors

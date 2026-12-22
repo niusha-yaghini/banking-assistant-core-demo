@@ -11,6 +11,8 @@ function createDashboard({formatDate, refresh}) {
   const colors = ['blue', 'black', 'red'];
   let entries = [], transactions = [], coverage = '', selected = 0;
   let concealed = false;
+  const summary = get('bank-summary'), rows = get('bank-rows'), groups = get('bank-tabs');
+  let data, tab = 'accounts', expanded = false;
   const text = (tag, value) => {
     const node = document.createElement(tag);
     node.textContent = value;
@@ -47,6 +49,70 @@ function createDashboard({formatDate, refresh}) {
     if (!latest) recent.append(text('p', 'فعالیتی برای نمایش نیست.'));
     get('coverage').textContent = coverage;
   }
+  function showRows() {
+    rows.replaceChildren();
+    for (const button of groups.children) {
+      button.setAttribute('aria-pressed', String(button.dataset.bankTab === tab));
+    }
+    const result = data?.[tab];
+    if (!result || result.currency !== 'IRR') {
+      rows.append(text('p', 'اطلاعات این بخش در دسترس نیست.'));
+      return;
+    }
+    if (!result.items.length) {
+      rows.append(text('p', 'موردی برای نمایش وجود ندارد.'));
+      return;
+    }
+    const items = expanded ? result.items : result.items.slice(0, 3);
+    for (const item of items) {
+      const account = tab === 'accounts';
+      const row = document.createElement(account ? 'button' : 'div');
+      const info = document.createElement('span');
+      row.className = 'bank-data-row';
+      if (account) {
+        const current = entries[selected].account.account_id === item.account_id;
+        row.type = 'button';
+        row.setAttribute('aria-pressed', String(current));
+        const linked = data.cards?.items.filter(c => c.account_id === item.account_id) || [];
+        const status = item.status === 'ACTIVE' ? 'فعال' : 'غیرفعال';
+        info.append(text('b', item.alias), text('small', status + (linked.length ? ' · ' + linked.length.toLocaleString('fa-IR') + ' کارت' : '')));
+        row.addEventListener('click', () => {
+          const index = entries.findIndex(entry => entry.account.account_id === item.account_id);
+          if (index !== -1) showAccount(index);
+          hero.scrollIntoView({block:'nearest'});
+        });
+      } else if (tab === 'loans') {
+        info.append(text('b', item.alias), text('small', 'ماندهٔ بدهی'));
+      } else {
+        const loan = data.loans?.items.find(l => l.loan_id === item.loan_id);
+        const status = {PAID:'پرداخت‌شده', OVERDUE:'معوق', UNPAID:'پرداخت‌نشده'}[item.status];
+        const due = item.due_date ? formatDate(item.due_date) : 'سررسید نامشخص';
+        info.append(text('b', loan?.alias || 'قسط'), text('small', status + ' · ' + due));
+      }
+      const amount = account ? item.balance_rial : tab === 'loans' ? item.remaining_debt_rial : item.amount_rial;
+      row.append(info, text('bdi', money(amount)));
+      rows.append(row);
+    }
+    if (result.items.length > 3) {
+      const button = text('button', expanded ? 'نمایش کمتر' : 'نمایش همه (' + result.items.length.toLocaleString('fa-IR') + ')');
+      button.className = 'bank-data-more';
+      button.type = 'button';
+      button.setAttribute('aria-expanded', String(expanded));
+      button.addEventListener('click', () => {
+        expanded = !expanded;
+        showRows();
+        if (!expanded) groups.scrollIntoView({block:'nearest'});
+      });
+      rows.append(button);
+    }
+  }
+  groups.addEventListener('click', event => {
+    const button = event.target.closest('button[data-bank-tab]');
+    if (!button) return;
+    tab = button.dataset.bankTab;
+    expanded = false;
+    showRows();
+  });
   function showAccount(index) {
     selected = index;
     const {account, card} = entries[index];
@@ -66,6 +132,7 @@ function createDashboard({formatDate, refresh}) {
       if (top < 0 || top + button.offsetHeight > tabs.clientHeight) tabs.scrollTop = button.offsetTop;
     }
     renderActivity(transactions.filter(tx => tx.account_id === account.account_id));
+    showRows();
   }
   function reset() {
     if (dialog.open) dialog.close();
@@ -73,6 +140,11 @@ function createDashboard({formatDate, refresh}) {
     tabs.replaceChildren();
     recent.replaceChildren();
     hero.hidden = privacy.hidden = actions.hidden = get('recent').hidden = load.hidden = true;
+    summary.hidden = true;
+    rows.replaceChildren();
+    data = undefined;
+    expanded = false;
+    tab = 'accounts';
     entries = [];
     transactions = [];
     selected = 0;
@@ -125,6 +197,8 @@ function createDashboard({formatDate, refresh}) {
     hero.hidden = actions.hidden = privacy.hidden = get('recent').hidden = false;
     get('transfer').hidden = !financial;
     get('cards').disabled = !entries.some(entry => entry.card);
+    data = snapshot.entities;
+    summary.hidden = false;
     showAccount(0);
   }
   function showDialog(title, rows, note) {
