@@ -7,6 +7,7 @@ import uvicorn
 
 from app.v3.application.ports.storage import StorageUnavailable
 from app.v3.composition.postgres import PostgresRepository
+from app.v3.persistence.migrate import apply_migrations
 from scripts.run import launch_settings
 
 
@@ -62,6 +63,9 @@ async def main():
             if attempt == 19:
                 raise SystemExit("V3 database unavailable. Check PostgreSQL and schema version.") from None
             await asyncio.sleep(2)
+
+    if settings.agent_enabled:
+        await apply_migrations(repo, desktop_upgrade=True)
 
     from app.main import app
     app.add_middleware(DesktopPort, bind=bind)

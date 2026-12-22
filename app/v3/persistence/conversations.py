@@ -15,7 +15,9 @@ from app.v3.domain.security.context import SecurityContext, Session, AccessDenie
 from app.v3.application.ports.storage import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
-SCHEMA_VERSION = 13
+from app.v3.application.preferences import PreferenceSnapshot
+
+SCHEMA_VERSION = 14
 
 
 def now():
@@ -50,6 +52,7 @@ class ConversationStore:
         self._load_snapshot = load_snapshot
         self._prepare_financial_draft = prepare_draft
         self.settings = settings
+        self.preferences_available = None
         self._slots = Semaphore(settings.max_storage_connections)
 
     @asynccontextmanager
@@ -93,6 +96,8 @@ class ConversationStore:
                 required += ("mock_bank_snapshots",)
             if len(versions)>=3:
                 required += ("financial_operations", "financial_events")
+            if len(versions) >= 14:
+                required += ("agent_preferences",)
             if len(versions)>=12:
                 required += ("remote_dispatch",)
             relations = await (await conn.execute(
@@ -100,6 +105,38 @@ class ConversationStore:
                 (["niusha_v3." + name for name in required],))).fetchone()
             if relations["present"] != len(required):
                 raise StorageUnavailable("SCHEMA_INCOMPLETE")
+
+            self.preferences_available = len(versions) >= 14
+
+    async def load_preferences(self, principal):
+        owner = session_owner(principal, "conversation.read")
+        if self.preferences_available is False:
+            return PreferenceSnapshot()
+        async with self.connection() as conn:
+            row = await (await conn.execute(
+                "SELECT revision, preferences FROM niusha_v3.agent_preferences WHERE customer_id=%s",
+                (owner,))).fetchone()
+            return PreferenceSnapshot.model_validate(row or {})
+
+    async def save_preferences(self, session, revision, preferences):
+        owner = session_owner(session, "conversation.write")
+        if self.preferences_available is False:
+            raise StorageUnavailable("PREFERENCES_MIGRATION_REQUIRED")
+        async with self.connection() as conn:
+            if revision == 0:
+                result = await conn.execute(
+                    """INSERT INTO niusha_v3.agent_preferences(customer_id, revision, preferences)
+                       VALUES (%s, 1, %s) ON CONFLICT DO NOTHING RETURNING revision""",
+                    (owner, json_data(preferences, ())))
+            else:
+                result = await conn.execute(
+                    """UPDATE niusha_v3.agent_preferences SET preferences=%s, revision=revision+1, updated_at=now()
+                       WHERE customer_id=%s AND revision=%s RETURNING revision""",
+                    (json_data(preferences, ()), owner, revision))
+            row = await result.fetchone()
+            if not row:
+                raise VersionConflict("STALE_AGENT_PREFERENCES")
+            return PreferenceSnapshot(revision=row["revision"], preferences=preferences)
 
     async def resolve_identity(self, token: str):
         if not isinstance(token, str) or len(token) != 64 or any(c not in "0123456789abcdef" for c in token):
@@ -323,7 +360,7 @@ class ConversationStore:
             await self._write_state(conn,current,state,event,message_added=True)
             return run
 
-    async def accept_interaction(self, context, interaction_id, body):
+    async def accept_interaction(self, context, interaction_id, body, *, disabled=()):
         """Lock scope, validate issued block, consume once and admit continuation atomically.
 
         The terminal response event is the immutable definition; pending refs are
@@ -367,7 +404,10 @@ class ConversationStore:
                 raise VersionConflict('STALE_INTERACTION')
             analytical_response=None; transaction_pending=False; bank=None
             if block.analysis_request is not None and body.action=='submit':
+                from app.v3.application.agent.catalog import permits_resume
                 from app.v3.application.workflows.analytical import account_choice
+                if disabled and not permits_resume(block.analysis_request, disabled):
+                    raise VersionConflict("DISABLED_WORKFLOW")
                 if not self.settings.mock_banking_enabled or not self.settings.workflow_first_enabled:
                     raise AccessDenied('ACCESS_DENIED')
                 bank = await self._load_snapshot(conn, context)

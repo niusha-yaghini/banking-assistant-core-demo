@@ -70,6 +70,7 @@ const runSummary = (() => {
     runId = id;
     calls = measured = input = output = peak = 0;
     capacity = started = null;
+    $('v3-run-catalog').hidden = true;
     finished = false;
     render();
   }
@@ -99,6 +100,12 @@ const runSummary = (() => {
     if (item.type === 'RUN_QUEUED') {
       started = Date.parse(item.timestamp);
       return;
+    }
+    if (item.type === 'INFERENCE_STARTED' && p.tool_catalog_mode && (p.iteration ?? 1) === 1) {
+      const labels = {hybrid:'Hybrid', full:'Full', full_catalog:'Full Catalog',
+        on_demand_retrieval:'On-demand', pre_retrieval:'Pre-retrieval'};
+      $('v3-run-catalog-mode').textContent = labels[p.tool_catalog_mode] ?? p.tool_catalog_mode;
+      $('v3-run-catalog').hidden = false;
     }
     if (item.type === 'INFERENCE_STARTED' || narration) {
       calls++;
@@ -271,7 +278,10 @@ function historyGroup(stamp) {
   return age < 7 ? '۷ روز گذشته' : age < 30 ? '۳۰ روز گذشته' : 'قدیمی‌تر';
 }
 
+window.setupAgentStudio?.({api, json});
+
 function setControls() {
+  $('v3-agent-settings').hidden = !agentReady || !sessionReady || !storageReady;
   newChat.disabled=!storageReady||!sessionReady||busy;
   saveTitle.disabled=!storageReady||!sessionReady||busy||!active;
   deleteChat.disabled=!storageReady||!sessionReady||busy||!active||runPending;

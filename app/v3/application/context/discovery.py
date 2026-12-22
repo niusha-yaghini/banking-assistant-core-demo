@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 from pydantic import Field
 from ..contracts import Contract, Identifier
 from ..agent.capabilities import Capability
+from ..preferences import AgentPreferences
+from .retrieval import compact_tool, shortlist
 from app.v3.application.ports.llm import ProviderError
 
 DISCOVERY_NAME = 'discover_capabilities'
@@ -20,16 +22,29 @@ class DiscoveryResult(Contract):
 
 
 class DiscoverySession:
-    def __init__(self, catalog, context, run, mode):
+    def __init__(self, catalog, context, run, mode, *, preferences=AgentPreferences(), titles=None):
         self.catalog = catalog
         self.context = context
         self.run = run
-        self.mode = mode
+        selection = preferences.retrieval_mode
+        self.mode = mode if selection == "default" else "full" if selection == "full_catalog" else "hybrid"
+        self.strategy = mode if selection == "default" else selection
+        self.pinned = set()
+        self.candidates = []
         for cap in catalog.values():
             cap.authorize(context, run.scope)
         self.schemas = {name: cap.native_schema() for name, cap in catalog.items()}
-        self.selected = set(catalog) if mode == 'full' else {
+        self.selected = set(catalog) if self.mode == 'full' else {
             name for name, cap in catalog.items() if cap.eager_schema}
+        if selection == "full_catalog":
+            self.schemas = {name: compact_tool(schema) for name, schema in self.schemas.items()}
+        if selection in ("on_demand_retrieval", "pre_retrieval"):
+            self.pinned = set(preferences.pinned).intersection(catalog)
+            self.pinned.update(n for n in catalog if n.startswith("continue_"))
+            if selection == "pre_retrieval":
+                optional = {k: v for k, v in catalog.items() if k not in self.pinned}
+                self.candidates = shortlist(optional, titles or {}, run.original_request, preferences.top_k)
+            self.selected = self.pinned.union(self.candidates)
         self.fallback_used = False
         self.discovered = set()
         if DISCOVERY_NAME in catalog:

@@ -51,4 +51,5 @@ class AgentRuntime(RunScheduler):
         else:
             capabilities = initial_capabilities()
         super().__init__(settings, repository, provider=provider if provider is not None else build_model(settings),
-                         capabilities=capabilities, financial=financial)
+                         capabilities=capabilities, financial=financial,
+                         preference_store=repository if isinstance(repository, PostgresRepository) else None)

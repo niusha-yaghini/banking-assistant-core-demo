@@ -2,6 +2,8 @@
 
 Integration report and acceptance guide, 2026-12-12. Baseline `feature/niusha-v3` at `c7286c8`. All data and financial actions here are synthetic. Read paths and selected Chat UI scenarios have live evidence. Financial dispatch has automated evidence with bank doubles only. The first authorized live debit remains an acceptance step.
 
+For the subsequent per-account settings milestone, see [agent settings](agent-settings.md). Schema 13 remains the financial prerequisite. Schema 14 adds settings persistence and is applied by Desktop on an existing version 13 database.
+
 See the [V3 architecture and module migration map](clean-architecture.md) for adapter wiring, repository scope and compatibility checks.
 
 ## Workflow behavior and verification

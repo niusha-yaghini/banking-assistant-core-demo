@@ -8,6 +8,7 @@ from uuid import uuid4
 from ..contracts import ExecutionEvent, RunStatus, Response, ResponseOrigin
 from app.v3.application.ports.storage import ConversationRepository, VersionConflict, StorageUnavailable
 from app.v3.application.ports.llm import Provider, ProviderError
+from .catalog import AgentStudio
 from .loop import execute
 from app.v3.domain.security.synthetic_text import safe_text
 from ..state.memory import MemorySession
@@ -17,12 +18,13 @@ TERMINAL = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
 
 class RunScheduler:
     def __init__(self, settings, repository: ConversationRepository, *, provider: Provider,
-                 capabilities, financial):
+                 capabilities, financial, preference_store=None):
         self.settings = settings
         self.repo = repository
         self.provider = provider
         self.capabilities = capabilities
         self.financial = financial
+        self.studio = AgentStudio(preference_store, settings, capabilities, financial is not None)
         self.slots = asyncio.Semaphore(settings.max_concurrent_inferences)
         self.admission = asyncio.Lock()
         self.tasks = {}
@@ -57,9 +59,10 @@ class RunScheduler:
         async with self.admission:
             if not self.ready or len(self.tasks) >= 32:
                 raise StorageUnavailable('AGENT_UNAVAILABLE_OR_QUEUE_FULL')
-            run = await self.repo.accept_message(context, client_id, content, version, **({"selection_token": selection_token} if selection_token and self.settings.interaction_fast_path_enabled else {}))
+            snapshot = await self.studio.snapshot(context)
+            run = await self.repo.accept_message(context, client_id, content, version, **({"selection_token": selection_token} if selection_token and self._fast_path(snapshot.preferences) else {}))
             if run.status == RunStatus.QUEUED and run.run_id not in self.tasks:
-                task = asyncio.create_task(self._run(context, run))
+                task = asyncio.create_task(self._run(context, run, snapshot))
                 self.tasks[run.run_id] = task
                 task.add_done_callback(lambda t: self._done(run.run_id, t))
             return run
@@ -68,9 +71,11 @@ class RunScheduler:
         async with self.admission:
             if not self.ready or len(self.tasks) >= 32:
                 raise StorageUnavailable('AGENT_UNAVAILABLE_OR_QUEUE_FULL')
-            run = await self.repo.accept_interaction(context,interaction_id,body)
+            snapshot = await self.studio.snapshot(context)
+            restrictions = {"disabled": snapshot.preferences.disabled} if snapshot.preferences.disabled else {}
+            run = await self.repo.accept_interaction(context, interaction_id, body, **restrictions)
             if run.status == RunStatus.QUEUED and run.run_id not in self.tasks:
-                task=asyncio.create_task(self._run(context,run))
+                task=asyncio.create_task(self._run(context,run,snapshot))
                 self.tasks[run.run_id]=task
                 task.add_done_callback(lambda t: self._done(run.run_id,t))
             return run
@@ -135,7 +140,14 @@ class RunScheduler:
                 continue
         raise VersionConflict('EVENT_CONFLICT')
 
-    async def _run(self, context, run):
+    def _fast_path(self, preferences):
+        return (self.settings.interaction_fast_path_enabled and preferences.fast_path_enabled
+                and not any(name.startswith("prepare_") for name in preferences.disabled))
+
+    async def _run(self, context, run, snapshot=None):
+        if snapshot is None:
+            snapshot = await self.studio.snapshot(context)
+        preferences = snapshot.preferences
         acquired = False
         stage = 'QUEUE'
         try:
@@ -147,7 +159,7 @@ class RunScheduler:
             fast_path = False
             async def process():
                 nonlocal fast_path
-                if self.settings.interaction_fast_path_enabled and run.selection_token and self.financial is not None:
+                if self._fast_path(preferences) and run.selection_token and self.financial is not None:
                     started=time.monotonic()
                     status, choice=await self.financial.resolve_text_choice(context,run)
                     if status != "NO_MATCH":
@@ -159,14 +171,14 @@ class RunScheduler:
                         text={"STALE":"گزینه‌ها تغییر کرده‌اند. لطفاً گزینه موردنظر را دوباره بررسی و انتخاب کنید.","AMBIGUOUS":"انتخاب مبهم است؛ لطفاً گزینه دقیق را مشخص کنید.","INVALID_SELECTION":"این گزینه قابل انتخاب نیست؛ لطفاً گزینه دیگری انتخاب کنید."}.get(status,"انتخاب شما ثبت شد؛ عملیات هنوز انجام نشده است.")
                         await self._record(context,run,"RESPONSE_VALIDATED",{"node_id":"response","node_type":"RESPONSE","name":"response","status":"PENDING","parents":["fast-path"]})
                         return RenderedResponse(text,blocks=(TextBlock(type="text",content=text),),financial_plan=choice,terminal_workflow="deterministic_selection")
-                history = await self.repo.messages(context, 100)
+                history = await self.repo.messages(context, 100) if preferences.history_enabled else []
                 # The agent has no execution/confirmation permission, even when
                 # a trusted HTTP principal can confirm a synthetic operation.
                 agent_context=context.model_copy(update={'permissions':context.permissions-{'mock_banking.confirm','mock_banking.reset','omidbank.confirm'}})
                 from app.v3.domain.financial.rules import PERMISSION as FINANCIAL_PERMISSION
                 active_transfer=await self.financial.active_transfer(context,run) if self.financial is not None and self.settings.workflow_first_enabled and FINANCIAL_PERMISSION.issubset(context.permissions) else None
                 return await execute(self.provider, self.settings, run, history,
-                    lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None, active_transfer=active_transfer)
+                    lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None, active_transfer=active_transfer, snapshot=snapshot)
             deadline=time.monotonic()+self.settings.run_timeout_seconds
             rendered = await asyncio.wait_for(process(), self.settings.run_timeout_seconds)
             stage = 'RESPONSE_COMPOSITION'
@@ -176,7 +188,7 @@ class RunScheduler:
             narration=None
             try:
                 from ..responses.narration import enabled, generate, financial_facts, fingerprint, informational_facts, Narration, attach
-                if not fast_path and enabled(self.settings) and hasattr(self.provider,'narrate'):
+                if preferences.narration_enabled and not fast_path and enabled(self.settings) and hasattr(self.provider,'narrate'):
                     facts=None; signature=None
                     try:
                         if rendered.financial_plan is not None and self.financial is not None:

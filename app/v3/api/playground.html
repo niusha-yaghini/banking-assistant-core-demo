@@ -13,7 +13,9 @@
   <link rel="stylesheet" href="/static/v3/omid/profiles.css?v=omid-8">
   <script src="/static/v3/omid/dashboard.js" defer></script>
   <script src="/static/v3/omid/login.js?v=omid-8" defer></script>
-  <script src="/static/v3/playground.js?v=omid-8" defer></script>
+  <link rel="stylesheet" href="/static/v3/omid/studio.css?v=1">
+  <script src="/static/v3/omid/studio.js?v=1" defer></script>
+  <script src="/static/v3/playground.js?v=omid-9" defer></script>
 </head>
 <body>
   <main class="workspace" hidden>
@@ -40,6 +42,10 @@
         <div id="v3-token-window" dir="ltr">—</div>
         <div class="summary-line summary-total"><span>مجموع توکن‌ها</span><strong id="v3-token-total">—</strong></div>
         <div id="v3-token-details"></div>
+        <div class="summary-line" id="v3-run-catalog" hidden>
+          <span>کاتالوگ این پیام</span>
+          <strong id="v3-run-catalog-mode" dir="ltr"></strong>
+        </div>
       </section>
       <details class="run-inspector" open>
         <summary dir="rtl" lang="fa">جزئیات اجرا</summary>
@@ -112,7 +118,7 @@
           <dt>Agent</dt><dd id="v3-agent">Checking…</dd>
           <dt>Provider</dt><dd id="v3-provider">—</dd>
           <dt>Context</dt><dd id="v3-context-profile">—</dd>
-          <dt>Tool catalog</dt><dd id="v3-tool-catalog">—</dd>
+          <dt>Server catalog</dt><dd id="v3-tool-catalog">—</dd>
           <dt>Workflow-first</dt><dd id="v3-workflow-first">—</dd>
           <dt>Persistent storage</dt><dd id="v3-storage">Checking…</dd>
           <dt>Redis</dt><dd id="v3-redis">—</dd>
@@ -266,6 +272,11 @@
           <button class="icon-button" type="button" id="v3-delete-chat" title="حذف گفت‌وگو" aria-label="حذف گفت‌وگو" disabled><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#trash"/></svg></button>
         </div>
       </details>
+      <button id="v3-agent-settings" type="button" aria-haspopup="dialog" aria-controls="v3-studio" hidden>
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
+        تنظیمات دستیار
+        <svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#chevronStart"/></svg>
+      </button>
       <div class="identity">
         <button id="v3-profile" type="button" hidden aria-label="انتخاب کاربر آزمایشی" aria-haspopup="dialog" aria-controls="v3-profiles" title="تغییر کاربر آزمایشی"></button>
         <small id="v3-demo-label">محیط آزمایشی</small>
@@ -276,6 +287,26 @@
     </aside>
     <button type="button" class="scrim" aria-label="بستن پنل" hidden></button>
   </main>
+  <dialog id="v3-studio" aria-labelledby="studio-title">
+    <header>
+      <div class="headings">
+        <h2 id="studio-title">تنظیمات دستیار</h2>
+        <small>برای همهٔ گفت‌وگوهای این حساب، از پیام بعدی</small>
+      </div>
+      <span id="studio-total"></span>
+      <button class="icon-button" type="button" id="studio-close" aria-label="بستن تنظیمات"><svg class="icon" aria-hidden="true"><use href="/static/v3/omid/icons.svg#close"/></svg></button>
+    </header>
+    <div class="studio-layout">
+      <nav id="studio-nav" aria-label="بخش‌های تنظیمات"></nav>
+      <section id="studio-body" aria-label="گزینه‌های دستیار"></section>
+    </div>
+    <footer>
+      <button id="studio-reset" type="button">بازگشت به پیش‌فرض</button>
+      <span id="studio-status" role="status"></span>
+      <button id="studio-reload" type="button" hidden>دریافت مجدد</button>
+      <button id="studio-save" type="button" class="primary" disabled>ذخیره تغییرات</button>
+    </footer>
+  </dialog>
   <dialog id="v3-profiles" aria-labelledby="v3-profiles-title">
     <div class="welcome-screen" tabindex="-1" autofocus>
       <div class="login-background" aria-hidden="true">

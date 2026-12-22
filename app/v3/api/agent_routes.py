@@ -9,6 +9,7 @@ from pydantic import Field, ValidationError, TypeAdapter
 from app.v3.application.contracts import Contract, Identifier, NonNegativeInt, RunStatus
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import NotFound, StorageUnavailable
+from app.v3.application.agent.catalog import SettingsChange, SettingsView
 from app.v3.application.agent.scheduler import TERMINAL
 from app.v3.application.agent.graph import project_graph, GraphIntegrityError
 from app.v3.domain.security.synthetic_text import safe_text
@@ -37,6 +38,19 @@ def public_run(run):
 
 
 def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
+    @router.get('/agent-settings', response_model=SettingsView)
+    async def agent_settings(request: Request, response: Response):
+        session = await principal(request, response)
+        return await safe(runtime.agent.studio.view(session))
+
+    @router.put('/agent-settings', response_model=SettingsView)
+    async def update_agent_settings(request: Request, response: Response, body: SettingsChange):
+        session = await principal(request, response)
+        try:
+            return await safe(runtime.agent.studio.view(session, body))
+        except ValueError:
+            raise HTTPException(422, 'Invalid catalog selection', headers=NO_STORE) from None
+
     @router.post('/conversations/{conversation_id}/messages', status_code=202)
     async def submit(request: Request, response: Response, conversation_id: RouteID):
         session = await principal(request, response)

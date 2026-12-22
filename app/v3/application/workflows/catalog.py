@@ -3,7 +3,7 @@ from dataclasses import replace
 from .informational import SPECS, _wrap, account_overview
 
 
-def registry_entries(available, *, extended_eager=False):
+def registry_entries(available, *, extended_eager=False, blocked=frozenset()):
     workflows={spec.name:_wrap(available[spec.primitive],spec) for spec in SPECS if spec.primitive in available}
     if not workflows:
         return list(available.values()), frozenset()
@@ -15,6 +15,7 @@ def registry_entries(available, *, extended_eager=False):
     from .read_extensions import NAMES as EXTENDED_NAMES
     for name in EXTENDED_NAMES:
         if name in available: workflows[name]=replace(available[name],eager_schema=extended_eager)
+    workflows = {n: c for n, c in workflows.items() if n not in blocked}
     from .read_plan import capability
     plan=capability(workflows)
     if plan is not None:
