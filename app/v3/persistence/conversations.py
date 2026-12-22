@@ -16,8 +16,28 @@ from app.v3.application.ports.storage import Cursor, NotFound, StorageUnavailabl
 from pydantic import TypeAdapter, ValidationError
 
 from app.v3.application.preferences import PreferenceSnapshot
+from app.v3.application.conversations.titles import DEFAULT_TITLE, opening_title
 
 SCHEMA_VERSION = 14
+
+# Older chats may still have the initial label. Project their first user
+# message in the same scoped query, preserving pagination and explicit renames.
+_UNNAMED = """c.title=%s AND NOT EXISTS (
+    SELECT 1 FROM niusha_v3.events e
+    WHERE e.customer_id=c.customer_id AND e.conversation_id=c.conversation_id
+      AND e.type='CONVERSATION_RENAMED')"""
+_HEADER = """SELECT c.*, CASE WHEN c.message_count>0 AND """ + _UNNAMED + """ THEN (
+    SELECT m.content FROM niusha_v3.messages m
+    WHERE m.customer_id=c.customer_id AND m.conversation_id=c.conversation_id AND m.role='user'
+    ORDER BY m.created_at,m.message_id LIMIT 1) END AS opening
+    FROM niusha_v3.conversations c WHERE customer_id=%s AND status='ACTIVE'"""
+
+
+def _header(row):
+    opening = row.pop("opening", None)
+    if opening:
+        row["title"] = opening_title(opening)
+    return Conversation.model_validate(row)
 
 
 def now():
@@ -175,7 +195,7 @@ class ConversationStore:
 
     async def create(self, session):
         customer_id = session_owner(session, "conversation.write")
-        conv = Conversation(customer_id=customer_id, conversation_id=new_id(), title="گفت‌وگوی جدید",
+        conv = Conversation(customer_id=customer_id, conversation_id=new_id(), title=DEFAULT_TITLE,
                             created_at=now(), updated_at=now())
         state = ConversationState(customer_id=customer_id, conversation_id=conv.conversation_id,
                                   last_event_sequence=1)
@@ -193,14 +213,14 @@ class ConversationStore:
     async def list(self, session, limit, cursor=None):
         customer_id = session_owner(session, "conversation.read")
         self._limit(limit)
-        sql = "SELECT * FROM niusha_v3.conversations WHERE customer_id=%s AND status='ACTIVE'"
-        args = [customer_id]
+        sql = _HEADER
+        args = [DEFAULT_TITLE, customer_id]
         if cursor:
             sql += " AND (updated_at,conversation_id)<(%s,%s)"
             args += [cursor.timestamp, cursor.identifier]
         async with self.connection() as conn:
             rows = await (await conn.execute(sql + " ORDER BY updated_at DESC,conversation_id DESC LIMIT %s", (*args, limit))).fetchall()
-        return [Conversation.model_validate(row) for row in rows]
+        return [_header(row) for row in rows]
 
     @staticmethod
     def _limit(limit):
@@ -217,7 +237,11 @@ class ConversationStore:
     async def get(self, session, conversation_id):
         scope = ConversationScope(customer_id=session_owner(session, "conversation.read"), conversation_id=conversation_id)
         async with self.connection() as conn:
-            return await self._get(conn, scope)
+            row = await (await conn.execute(_HEADER + " AND conversation_id=%s",
+                         (DEFAULT_TITLE, scope.customer_id, scope.conversation_id))).fetchone()
+            if not row:
+                raise NotFound("CONVERSATION_NOT_FOUND")
+            return _header(row)
 
     @staticmethod
     def _state_data(state):
@@ -334,7 +358,7 @@ class ConversationStore:
         if not isinstance(content,str) or not content.strip() or len(content)>16000 or "\x00" in content:
             raise ValueError("Invalid message")
         async with self.connection() as conn:
-            await self._get(conn,scope,lock=True)
+            chat = await self._get(conn,scope,lock=True)
             prior=await (await conn.execute("SELECT run_id,content FROM niusha_v3.messages WHERE customer_id=%s AND conversation_id=%s AND client_message_id=%s",
                 (scope.customer_id,scope.conversation_id,client_message_id))).fetchone()
             if prior:
@@ -357,6 +381,10 @@ class ConversationStore:
                 "pending_interaction_refs":()})
             event=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=state.last_event_sequence,type="RUN_QUEUED",run_id=run.run_id,timestamp=stamp,
                 payload={"superseded_interaction_refs":list(current.pending_interaction_refs)} if current.pending_interaction_refs else {})
+            if not chat.message_count and chat.title == DEFAULT_TITLE:
+                await conn.execute("UPDATE niusha_v3.conversations c SET title=%s "
+                                   "WHERE customer_id=%s AND conversation_id=%s AND " + _UNNAMED,
+                                   (opening_title(content), scope.customer_id, scope.conversation_id, DEFAULT_TITLE))
             await self._write_state(conn,current,state,event,message_added=True)
             return run
 
