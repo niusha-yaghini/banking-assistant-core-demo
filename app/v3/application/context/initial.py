@@ -1,5 +1,6 @@
 """Initial chronological context; no cross-chat memory or extra inference."""
 import json
+from .budget import context_bytes
 from app.v3.application.ports.llm import ProviderError
 from app.v3.domain.security.synthetic_text import safe_text, safe_stored_assistant
 
@@ -32,10 +33,6 @@ SYSTEM_WORKFLOW = ('You are Niusha, a MOCK banking assistant. Answer in the user
     'Preserve all goals, roles, conditions and dependencies. Use exact fields/enums, ISO UTC, Jalali display. '
     'Do not repeat reads. Cards are not extra assets. Preserve coverage and paging. '
     'Plain text only for social or general questions. Redirect unrelated goals.')
-
-def context_bytes(messages, tools):
-    return len(json.dumps({'messages': messages, 'tools': tools}, ensure_ascii=False,separators=(',',':')).encode())
-
 
 def banking_system(financial_preparation=False):
     if not financial_preparation:

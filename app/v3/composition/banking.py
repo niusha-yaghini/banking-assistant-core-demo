@@ -42,19 +42,15 @@ def local_workflow(repository, bank=None):
     return FinancialWorkflowService(repository, transactions, PostgresLedger())
 
 
-def financial_service(repository, banking=None):
-    banking = banking or build_banking_provider(repository)
-    if repository.settings.banking_provider == 'omidbank':
-        from app.v3.application.workflows.remote import OmidBankWorkflow
-        if not banking.remote:
-            raise StorageUnavailable('BANKING_PROVIDER_MISMATCH')
-        if not hasattr(repository, '_omidbank_workflow'):
-            from app.v3.infrastructure.omidbank.workflow_bank import WorkflowBank
-            from app.v3.infrastructure.omidbank.dispatch import RemoteDispatch
-            ledger = PostgresLedger()
-            repository._omidbank_workflow = OmidBankWorkflow(
-                repository, WorkflowBank(banking.reader), ledger, RemoteDispatch(repository, ledger))
-        return repository._omidbank_workflow
-    if banking.remote:
+def build_workflow(repository, banking):
+    if banking.remote != (repository.settings.banking_provider == 'omidbank'):
         raise StorageUnavailable('BANKING_PROVIDER_MISMATCH')
-    return local_workflow(repository, banking.local_transactions)
+    if not banking.remote:
+        return local_workflow(repository, banking.local_transactions)
+
+    from app.v3.application.workflows.remote import OmidBankWorkflow
+    from app.v3.infrastructure.omidbank.workflow_bank import WorkflowBank
+    from app.v3.infrastructure.omidbank.dispatch import RemoteDispatch
+    ledger = PostgresLedger()
+    return OmidBankWorkflow(repository, WorkflowBank(banking.reader), ledger,
+                            RemoteDispatch(repository, ledger))

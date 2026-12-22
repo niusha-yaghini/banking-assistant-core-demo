@@ -41,7 +41,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     authorized={cap.name:cap for cap in available.values() if cap.permissions.issubset(context.permissions)}
     workflow_names=frozenset()
     if settings.workflow_first_enabled:
-        from ..workflows.informational import registry_entries, SPECS, PROMPT as WORKFLOW_PROMPT
+        from ..workflows.catalog import registry_entries
+        from ..workflows.informational import SPECS, PROMPT as WORKFLOW_PROMPT
         entries,workflow_names=registry_entries(authorized,extended_eager=settings.num_ctx>=32768)
         if workflow_names:
             extra=[replace(cap,eager_schema=False) for cap in extra]
@@ -324,7 +325,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 raise ProviderError('INCOMPLETE_RESPONSE')
             try:
                 from ..interactions.service import proposal, NOTICE, historical_text
-                from ..workflows.service import parse_proposal, NOTICE as FINANCIAL_NOTICE
+                from ..workflows.service import parse_proposal
+                from ..workflows.routing import NOTICE as FINANCIAL_NOTICE
                 financial=parse_proposal(reply.content,allowed=financial_allowed,context=context,run=run,observations=executor.observations)
                 interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run) if financial is None else None
                 if conditional_repair and financial is not None:

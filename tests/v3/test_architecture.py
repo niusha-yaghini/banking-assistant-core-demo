@@ -79,3 +79,43 @@ def test_sql_execution_stays_in_persistence():
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and "niusha_v3." in node.value:
                     violations.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert not violations, violations
+
+
+def test_layer_modules_have_no_import_cycles():
+    """Include deferred imports and both module and symbol imports."""
+    from graphlib import TopologicalSorter
+
+    modules = {}
+    for layer in LAYERS:
+        for path in (ROOT / layer).rglob("*.py"):
+            name = ".".join(("app", "v3", *path.relative_to(ROOT).with_suffix("").parts))
+            modules[name.removesuffix(".__init__")] = path
+
+    graph = TopologicalSorter()
+    for name, path in modules.items():
+        for _, symbol in imports(path):
+            dependency = symbol if symbol in modules else symbol.rpartition(".")[0]
+            if dependency in modules:
+                graph.add(name, dependency)
+    graph.prepare()
+
+
+def test_application_can_load_independently_of_adapters():
+    # Run in a fresh interpreter. The test runner itself imports FastAPI.
+    import subprocess
+    import sys
+
+    code = """
+from importlib import import_module
+from pathlib import Path
+import sys
+
+for layer in ('domain', 'application'):
+    for path in sorted(Path('app', 'v3', layer).rglob('*.py')):
+        import_module('.'.join(path.with_suffix('').parts).removesuffix('.__init__'))
+    outer = {m for m in sys.modules if m.startswith('app.v3.') and m.split('.')[2] not in ('domain', layer)}
+    assert not outer, outer
+    drivers = {'fastapi', 'httpx', 'psycopg', 'redis', 'cryptography'} & set(sys.modules)
+    assert not drivers, drivers
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT.parents[1], timeout=30)

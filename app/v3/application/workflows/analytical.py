@@ -1,10 +1,10 @@
 """Terminal read workflows: one model selection, one scoped snapshot, deterministic math."""
 from datetime import date, timedelta, datetime, timezone
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Literal
 from pydantic import Field, model_validator
 from ..contracts import Contract, NonNegativeInt, TextBlock, CollectionBlock, ChartBlock, ChartPoint, InteractionBlock, InteractionOption
-from app.v3.domain.queries.contracts import Period, SemanticPeriod
+from .read_contracts import ALL_ACCOUNTS, Direction, SpendingArguments
 from ..data_access.tool_arguments import period_schema
 from app.v3.domain.calendar import resolve_period
 from uuid import uuid4
@@ -60,33 +60,6 @@ class ScopedAffordabilityArguments(ModelAffordabilityArguments):
 def affordability_scope(proposed, observations, context, run, parents):
     return {**proposed,'request_text':run.original_request}
 
-
-class Month(Contract):
-    month: Annotated[int, Field(strict=True, ge=1, le=12)]
-    year: Annotated[int, Field(strict=True, ge=1278, le=1478)] | None = None
-
-ALL_ACCOUNTS = 'در کل (همه حساب‌ها)'
-
-Direction = Literal['DEBIT','CREDIT','BOTH']
-
-
-class SpendingArguments(Contract):
-    months: Annotated[list[Month], Field(min_length=1,max_length=12)] | None = None
-    last_n: Annotated[int, Field(strict=True,ge=1,le=12)] | None = None
-    period: Period | SemanticPeriod | None = None
-    direction: Direction = 'DEBIT'
-    account_alias: Alias | None = None
-    all_accounts: bool = False
-    account_scope: Literal['EACH_ACCOUNT'] | None = None
-    completion: Literal['final'] = 'final'
-
-    @model_validator(mode='after')
-    def one_period(self):
-        if sum(x is not None for x in (self.months,self.last_n,self.period))>1:
-            raise ValueError('Choose one period')
-        if sum((self.account_alias is not None,self.all_accounts,self.account_scope is not None))>1:
-            raise ValueError('Conflicting account scope')
-        return self
 
 class AffordabilityRow(Contract):
     alias: str

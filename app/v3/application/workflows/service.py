@@ -15,13 +15,12 @@ from app.v3.application.ports.financial import FinancialLedger, WorkflowStore
 from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
 from app.v3.domain.financial.rules import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
 
-from app.v3.domain.financial.aliases import alias_key
+from .transfers import resolve_transfer, complete_card_slots
 from . import mock_otp, installment_funding
 from app.v3.domain.calendar import jalali_display
 
 TTL=timedelta(minutes=10)
 MAX_OPERATIONS=1000
-NOTICE='پیش‌نویس عملیات آماده بررسی است؛ هنوز هیچ عملیات مالی انجام نشده است.'
 PROMPT=('\nMOCK financial proposals only, never execution. For one simple unconditional transfer by name use final JSON {\"kind\":\"financial_transfer_request\",\"source_alias\":\"account name\",\"target_alias\":\"account or synthetic destination name\",\"amount\":123,\"unit\":\"TOMAN\"}. Copy user values; omit unknowns. Backend resolves unique scoped aliases, previews, then requires explicit UI confirmation and demo OTP. Never ask for OTP in chat. For transfer, full installment payment or synthetic destination registration final JSON may be '
         '{"kind":"financial_proposal","plan":{"kind":"TRANSFER","source_account_id":"observed id","destination_account_id":"observed id","amount":123,"unit":"TOMAN"}}. '
         'Other kinds PAY_INSTALLMENT (source_account_id,installment_id), REGISTER_DESTINATION (alias,destination_kind:SYNTHETIC_ACCOUNT|SYNTHETIC_CARD). '
@@ -239,7 +238,7 @@ class FinancialWorkflowService:
         except Rejected as exc:
             q={'missing':plan.missing()}
             if isinstance(plan,Plan) and plan.balance_condition and plan.source_account_id:
-                from app.v3.domain.financial.batch import condition_view
+                from app.v3.domain.financial.policy import condition_view
                 q['balance_condition']=condition_view(plan.balance_condition,bank['data'],bank['workflow_data'],context.customer_id)
                 return q,'FAILED',str(exc)
             return q,'WAITING_INPUT',str(exc)
@@ -699,28 +698,6 @@ def terminal_summary(row):
         ' مراحل بعدی اجرا نمی‌شوند و رسیدهای قبلی معتبرند.' if row.get('sequence_tail') else '')
 
 
-
-def resolve_transfer(request,bank,customer_id,*,require_method=False):
-    """Resolve a unique account/card reference; cards retain linked account identity."""
-    from app.v3.domain.financial.transfer_slots import matching_aliases
-    from app.v3.domain.financial.recipient_resolution import recipient_matches
-    rows=directory(bank['data'],bank['workflow_data'],customer_id)
-    accounts=rows['accounts']; cards=[r for r in rows['cards'] if r['status']=='ACTIVE']
-    def endpoints(alias, *, source):
-        prefix='source' if source else 'destination'
-        found=[{prefix+'_account_id':r['account_id']} for r in matching_aliases(accounts,alias)]
-        found.extend({prefix+'_account_id':r['account_id'],prefix+'_card_id':r['card_id']} for r in matching_aliases(cards,alias))
-        if not source:
-            found.extend({'destination_id':r['destination_id']} for r in recipient_matches(rows['destinations'],alias))
-        return found[0] if len(found)==1 else {}
-    src=endpoints(request.source_alias,source=True); dst=endpoints(request.target_alias,source=False)
-    return Plan(kind='TRANSFER',amount=request.amount,unit=request.unit,scale=request.scale,
-                transfer_method=request.transfer_method or ('UNSELECTED' if require_method else None),
-                source_hint=request.source_alias if not src else None,
-                target_hint=request.target_alias if not dst else None,
-                **src,**dst)
-
-
 def resolve_queued_step(entry, previous, bank, customer_id):
     """Backward-compatible durable queue; resolve dependent inputs after success."""
     if 'plan' not in entry: return Plan.model_validate(entry)
@@ -734,14 +711,3 @@ def resolve_queued_step(entry, previous, bank, customer_id):
         identity=old.source_account_id if ref=='SOURCE' else old.destination_account_id
         plan=Plan.model_validate({**plan.model_dump(),'source_account_id':identity,'source_card_id':None})
     return plan
-
-
-def complete_card_slots(plan,bank,customer_id):
-    if not isinstance(plan,Plan) or plan.kind!='TRANSFER' or plan.transfer_method!='CARD_TO_CARD': return plan
-    rows=directory(bank['data'],bank['workflow_data'],customer_id)
-    updates={}
-    for account_key,card_key in (('source_account_id','source_card_id'),('destination_account_id','destination_card_id')):
-        if not getattr(plan,account_key) or getattr(plan,card_key): continue
-        candidates=[c for c in rows['cards'] if c['account_id']==getattr(plan,account_key) and c['status']=='ACTIVE']
-        if len(candidates)==1: updates[card_key]=candidates[0]['card_id']
-    return Plan.model_validate({**plan.model_dump(),**updates})

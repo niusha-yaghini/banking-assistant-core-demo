@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fractions import Fraction
 from datetime import date
 from pydantic import Field, model_validator
-from ..contracts import Contract, JsonObject, ValueReference, NonNegativeInt
+from app.v3.domain.types import Contract, JsonObject, ValueReference, NonNegativeInt
 from app.v3.domain.queries.catalog import CATALOG, EntityName, field_spec, valid_value
 from app.v3.domain.queries.contracts import QueryArguments, FieldName, ISODate, Period
 

@@ -9,24 +9,18 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Literal
 from uuid import uuid4
-from pydantic import Field, model_validator
-from ..contracts import Contract, JsonObject, InteractionBlock, InteractionOption, TextBlock
-from app.v3.domain.queries.contracts import QueryArguments, predicates
-from ..computation.contracts import AnalysisArguments
+from ..contracts import InteractionBlock, InteractionOption, TextBlock
 from app.v3.application.ports.llm import ProviderError
 from ..interactions.values import InvalidInteraction
 from ..responses.binding import RenderedResponse
-from .analytical import ALL_ACCOUNTS, explicit_each
+from .analytical import explicit_each
+from .read_contracts import ALL_ACCOUNTS, PendingTransaction, query_of, strip_simple_scope
 from app.v3.domain.financial.aliases import alias_key
 from app.v3.domain.financial.transfer_slots import alias_variants
 
 TERMINAL_TOOLS=('query_and_present','aggregate_and_present','count_and_present')
 ALL_PHRASES=('همه حساب ها','همه حساب هام','همه حساب هایم','همه حسابام','همه حسابها','تمام حساب ها','تمام حساب هام','تمام حسابام','کل حساب ها','کل حسابام','کل حساب هام','همه حساب های من','تمام حساب های من','همه حسابهای من','در کل')
-SCOPE_FIELDS={'account_id','account.account_id','account.alias'}
-
-
 def mentions(text,phrase):
     return bool(re.search(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',text))
 
@@ -41,35 +35,6 @@ def scope_from_text(text,accounts):
     if not matches and all_accounts: return 'ALL',None
     if len(matches)==1 and not (all_accounts or each): return 'ONE',matches[0]
     return 'ASK',None
-
-
-def query_of(name,args):
-    if name in ('query_and_present','query_banking'): return args if args.get('entity')=='transactions' else None
-    if name in ('aggregate_and_present','count_and_present','compute_banking'):
-        q=args.get('query',args)
-        return q if isinstance(q,dict) and q.get('entity')=='transactions' else None
-    if name=='list_transactions': return args
-    return None
-
-
-def strip_simple_scope(node):
-    """Remove a standalone account equality when user chooses the account.
-
-    Never rewrite OR, negation, or mixed relational expressions silently.
-    """
-    if node is None: return None
-    if node.get('op')=='AND':
-        children=[c for p in node['children'] if (c:=strip_simple_scope(p)) is not None]
-        return None if not children else children[0] if len(children)==1 else {'op':'AND','children':children}
-    if node.get('op')=='OR':
-        from app.v3.domain.queries.contracts import Group
-        if any(p.field in SCOPE_FIELDS for p in predicates(Group.model_validate(node))):
-            raise ProviderError('INVALID_TOOL_CALL')
-        return node
-    if node.get('field') in SCOPE_FIELDS:
-        if node.get('op')!='EQ': raise ProviderError('INVALID_TOOL_CALL')
-        return None
-    return node
 
 
 def apply_scope(name,args,mode,account=None,*,replace_scope=False):
@@ -105,37 +70,6 @@ def apply_scope(name,args,mode,account=None,*,replace_scope=False):
             if 'account' not in q.get('include',[]): q['include']=[*q.get('include',[]),'account']
             if q.get('fields') and 'account.alias' not in q['fields']: q['fields']=['account.alias',*q['fields']]
     return raw
-
-
-class PendingTransaction(Contract):
-    kind: Literal['transaction_scope']='transaction_scope'
-    tool: Literal['query_and_present','aggregate_and_present','count_and_present','execute_read_plan']
-    arguments: JsonObject
-
-    @model_validator(mode='after')
-    def shape(self):
-        if self.tool=='execute_read_plan':
-            from .read_plan import ReadPlan
-            plan=ReadPlan.model_validate(self.arguments)
-            scoped=[query_of(s.tool,s.arguments) for s in plan.steps]
-            if not any(scoped):
-                raise ValueError('Missing transaction query')
-            for query in scoped:
-                if query is not None:
-                    if query.get('cursor') or strip_simple_scope(query.get('filter'))!=query.get('filter'):
-                        raise ValueError('Preselected account in pending plan')
-            return self
-        raw=deepcopy(self.arguments)
-        presentation=raw.pop('presentation','auto'); completion=raw.pop('completion','final')
-        if presentation not in ('auto','table','list','bar','line','metric') or completion!='final': raise ValueError('Invalid terminal display')
-        model=QueryArguments if self.tool=='query_and_present' else AnalysisArguments
-        validated=model.model_validate(raw)
-        q=validated if self.tool=='query_and_present' else validated.query
-        if q.entity!='transactions' or q.cursor or any(p.field in SCOPE_FIELDS for p in predicates(q.filter)):
-            raise ValueError('Invalid pending transaction scope')
-        from ..agent.executor import contains_reference
-        if contains_reference(raw): raise ValueError('Unresolved transaction reference')
-        return self
 
 
 def choice_block(accounts, pending=None):
@@ -215,7 +149,8 @@ async def resume(block,body,bank,context,settings,run,*,record=None):
     from ..agent.registry import banking_registry,CapabilityRegistry
     from ..agent.executor import ReadExecutor
     from ..agent.graph import ExecutionTrace
-    from .informational import registry_entries,render_terminal
+    from .catalog import registry_entries
+    from .informational import render_terminal
     authorize(context)
     pending=PendingTransaction.model_validate(block.analysis_request)
     chosen=next((o.label for o in block.options if o.option_id in body.selected),None)

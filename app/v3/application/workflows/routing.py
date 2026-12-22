@@ -13,10 +13,11 @@ from app.v3.application.ports.llm import ProviderError
 from app.v3.domain.security.synthetic_text import safe_text
 from app.v3.domain.financial.contracts import TransferRequest, BatchPlan, Alias, Plan, Scale, TransferMethod
 from app.v3.domain.financial.rules import PERMISSION, authorize
-from .service import NOTICE
+
 from .installment_funding import FundingRequest, schema as funding_schema
 from .conditional_transfer import ConditionalTransferRequest
 
+NOTICE = 'پیش‌نویس عملیات آماده بررسی است؛ هنوز هیچ عملیات مالی انجام نشده است.'
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
 POLICY = ('\nOnly for explicit financial actions: call prepare_* immediately, EVEN WITH {}. '

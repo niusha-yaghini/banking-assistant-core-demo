@@ -3,6 +3,7 @@ import asyncio
 import inspect
 import json
 from copy import deepcopy
+from app.v3.domain.types import contains_reference
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from time import monotonic
@@ -49,13 +50,6 @@ def resolve(value, observations, context, run_id, parents):
         return {k:resolve(v,observations,context,run_id,parents) for k,v in value.items()}
     if isinstance(value,list): return [resolve(v,observations,context,run_id,parents) for v in value]
     return value
-
-
-def contains_reference(value):
-    if isinstance(value,dict):
-        return 'observation_id' in value or any(contains_reference(v) for v in value.values())
-    if isinstance(value,list): return any(contains_reference(v) for v in value)
-    return False
 
 
 @dataclass(frozen=True)

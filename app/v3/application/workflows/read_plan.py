@@ -5,9 +5,10 @@ provider-selected database IDs. Each step still passes the existing authorized
 executor and response binder. No eval, arbitrary Python, financial writes or
 execution retry is permitted here.
 """
-from typing import Annotated, Literal
-from pydantic import Field, model_validator, ValidationError
-from ..contracts import Contract, Identifier, JsonObject, ValueReference
+from typing import Literal
+from pydantic import ValidationError
+from ..contracts import Contract
+from .read_contracts import ReadPlan, references
 from ..agent.capabilities import Capability
 from app.v3.domain.banking.access import PERMISSION
 from app.v3.application.ports.llm import ProviderError
@@ -42,7 +43,7 @@ def combine_terminal_reads(calls, exposed):
         a,b=(dict(args) for _,args in parts)
         directions=(a.pop('direction',None),b.pop('direction',None))
         if directions in (('DEBIT','CREDIT'),('CREDIT','DEBIT')) and a==b:
-            from .analytical import SpendingArguments
+            from .read_contracts import SpendingArguments
             try:
                 for _,args in parts:
                     SpendingArguments.model_validate(args)
@@ -52,44 +53,9 @@ def combine_terminal_reads(calls, exposed):
     return None
 
 
-class Step(Contract):
-    id: Identifier
-    tool: Literal['query_and_present','aggregate_and_present','calculate_and_present','account_overview']
-    arguments: JsonObject
-
-class ReadPlan(Contract):
-    steps: Annotated[list[Step],Field(min_length=1,max_length=5)]
-    outputs: Annotated[list[Identifier],Field(min_length=1,max_length=5)]
-
-    @model_validator(mode='after')
-    def graph(self):
-        seen=set()
-        for step in self.steps:
-            if step.id in seen: raise ValueError('Duplicate plan step')
-            # Earlier step references only; no arbitrary historical observations.
-            references(step.arguments,seen)
-            seen.add(step.id)
-        if len(set(self.outputs))!=len(self.outputs) or not set(self.outputs)<=seen:
-            raise ValueError('Invalid plan outputs')
-        return self
-
 class Accepted(Contract):
     source: Literal['read-plan-proposal-v1']=SOURCE
     status: Literal['PROPOSAL_VALIDATED']='PROPOSAL_VALIDATED'
-
-
-def references(value,allowed,mapping=None):
-    if isinstance(value,dict):
-        if 'observation_id' in value: raise ValueError('Direct observation references are not accepted in plans')
-        if 'step_ref' in value:
-            if set(value)!={'step_ref','path'}: raise ValueError('Invalid plan reference')
-            ref=ValueReference.model_validate({'observation_id':value['step_ref'],'path':value['path']})
-            if ref.observation_id not in allowed or not ref.path:
-                raise ValueError('Invalid plan dependency')
-            return {'observation_id':mapping[ref.observation_id] if mapping is not None else ref.observation_id,'path':list(ref.path)}
-        return {k:references(v,allowed,mapping) for k,v in value.items()}
-    if isinstance(value,list): return [references(v,allowed,mapping) for v in value]
-    return value
 
 
 def observation_refs(value):

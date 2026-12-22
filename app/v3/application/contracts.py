@@ -560,9 +560,9 @@ class InteractionBlock(Contract):
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate interaction IDs")
         if self.analysis_request is not None:
-            from .workflows.analytical import SpendingArguments, ALL_ACCOUNTS
+            from .workflows.read_contracts import SpendingArguments, ALL_ACCOUNTS
             if self.analysis_request.get('kind')=='transaction_scope':
-                from .workflows.transaction_scope import PendingTransaction
+                from .workflows.read_contracts import PendingTransaction
                 PendingTransaction.model_validate(self.analysis_request)
                 invalid_scope=False
             else:

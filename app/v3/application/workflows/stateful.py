@@ -218,7 +218,7 @@ def transfer_context(row, bank, customer_id):
 
 def transfer_changes(request, bank, customer_id):
     """Map only explicitly supplied changes. Omitted parameters stay unchanged."""
-    from .service import resolve_transfer
+    from .transfers import resolve_transfer
     from app.v3.domain.financial.contracts import TransferRequest
     provided=request.model_dump(exclude_none=True,exclude={'operation_id','revision'})
     resolved=resolve_transfer(TransferRequest.model_validate(provided),bank,customer_id)

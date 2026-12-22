@@ -80,7 +80,7 @@ def grounded_terms(request, text):
 
 
 def resolve(request,bank,owner,text):
-    from .service import resolve_transfer, complete_card_slots
+    from .transfers import resolve_transfer, complete_card_slots
     req,threshold_rial=grounded_terms(request,text)
     rows=directory(bank['data'],bank['workflow_data'],owner)
     p=complete_card_slots(resolve_transfer(req,bank,owner,require_method=True),bank,owner)

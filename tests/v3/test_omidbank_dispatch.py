@@ -10,7 +10,7 @@ from app.v3.infrastructure.omidbank.financial_client import FinancialClient, Out
 from app.v3.infrastructure.omidbank.identity import owner
 from app.v3.infrastructure.omidbank.reader import OmidBankReader
 from app.v3.infrastructure.omidbank.receipt_lookup import lookup_receipt
-from app.v3.composition.banking import financial_service, local_transactions
+from app.v3.composition.banking import local_transactions
 from app.v3.application.banking.fixtures import make_snapshot
 from app.v3.infrastructure.settings import V3Settings
 from app.v3.composition.foundation import build_conversations
@@ -132,7 +132,7 @@ async def setup(settings, monkeypatch):
     token=await repo.issue_bank_identity(owner(identity),now()+timedelta(days=1))
     session=await build_conversations(cfg,repo).identify(token)
     _, ctx=await make_chat(repo,session)
-    service=financial_service(repo)
+    service=repo.workflow
     options=await service.options(ctx)
     return service, ctx, options, bank
 
@@ -192,7 +192,7 @@ def test_durable_unknown_duplicate_restart_then_dependency(settings,monkeypatch)
         read_only_repo = PostgresRepository(service.repo.settings.model_copy(update={'financial_workflows_enabled': False}))
         with pytest.raises(VersionConflict, match='RECONCILIATION_REQUIRED'):
             await read_only_repo.delete(ctx, first['expected_version'])
-        service=financial_service(PostgresRepository(service.repo.settings))
+        service=PostgresRepository(service.repo.settings).workflow
         assert (await service.change(ctx,key,body,'CONFIRM'))['status']=='UNKNOWN'
         with pytest.raises(VersionConflict):
             await service.change(ctx,key,confirm(op),'CONFIRM')
@@ -232,7 +232,7 @@ def test_session_bound_otp_and_rejection(settings,monkeypatch,method,rail,destin
         with pytest.raises(VersionConflict):
             await service.change(ctx,key,body,'CONFIRM')
         await service.issue_otp(ctx,key,OtpRequest(**binding(op)))
-        restarted=financial_service(PostgresRepository(service.repo.settings))
+        restarted=PostgresRepository(service.repo.settings).workflow
         assert (await restarted.get(ctx,key))['otp_status']=='EXPIRED'
         with pytest.raises(VersionConflict):
             await restarted.issue_otp(ctx,key,OtpRequest(**binding(op)))
@@ -370,3 +370,26 @@ def test_local_reader_rejects_remote_configuration_before_connection():
         with pytest.raises(StorageUnavailable, match='BANKING_PROVIDER_MISMATCH'):
             await PostgresBankingReader(SimpleNamespace(settings=cfg)).snapshot_with_metadata(None)
     run(scenario())
+
+
+def test_composition_shares_reader_and_workflow_only_within_one_store():
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.application.agent.registry import banking_registry
+
+    settings, _ = config("postgresql://localhost/unused")
+    first = PostgresRepository(settings)
+    second = PostgresRepository(settings)
+    agent = AgentRuntime(settings, first)
+    assert agent.bank is first.banking.reader is first.workflow.bank.reader
+    assert agent.financial is first.workflow
+    assert second.workflow is not first.workflow
+    assert second.workflow.bank is not first.workflow.bank
+    assert second.banking.reader is not first.banking.reader
+    with pytest.raises(StorageUnavailable, match="BANKING_PROVIDER_MISMATCH"):
+        banking_registry(settings=settings)
+    with pytest.raises(StorageUnavailable, match="BANKING_PROVIDER_MISMATCH"):
+        AgentRuntime(settings, first, bank=second.banking.reader)
+    read_only = PostgresRepository(settings.model_copy(update={"financial_workflows_enabled": False}))
+    assert AgentRuntime(read_only.settings, read_only).financial is None
+    with pytest.raises(StorageUnavailable):
+        _ = read_only.workflow

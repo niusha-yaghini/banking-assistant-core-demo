@@ -64,3 +64,10 @@ class ValueReference(Contract):
 
     observation_id: Identifier
     path: tuple[Identifier | NonNegativeInt, ...] = ()
+
+
+def contains_reference(value):
+    if isinstance(value,dict):
+        return 'observation_id' in value or any(contains_reference(v) for v in value.values())
+    if isinstance(value,list): return any(contains_reference(v) for v in value)
+    return False

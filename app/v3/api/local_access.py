@@ -4,11 +4,10 @@ This is not customer authentication. Never use this boundary for real banking
 or private customer data. Uvicorn must run with --no-proxy-headers.
 """
 
-from ipaddress import IPv4Address, ip_address
+from ipaddress import IPv4Address, IPv4Network, ip_address
+from typing import Protocol
 
 from fastapi import Request
-
-from typing import Protocol
 
 
 class AccessSettings(Protocol):
@@ -16,7 +15,7 @@ class AccessSettings(Protocol):
     allow_lan: bool
     environment: str
     allowed_hosts: tuple[str, ...]
-    allowed_networks: tuple
+    allowed_networks: tuple[IPv4Network, ...]
 
 
 def _loopback(host: str | None) -> bool:

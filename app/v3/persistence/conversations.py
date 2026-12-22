@@ -46,9 +46,9 @@ def session_owner(session: Session, permission: str) -> str:
 
 
 class ConversationStore:
-    def __init__(self, settings, *, banking_factory, workflow_factory):
-        self._banking_factory = banking_factory
-        self._workflow_factory = workflow_factory
+    def __init__(self, settings, *, load_snapshot, prepare_draft):
+        self._load_snapshot = load_snapshot
+        self._prepare_financial_draft = prepare_draft
         self.settings = settings
         self._slots = Semaphore(settings.max_storage_connections)
 
@@ -370,7 +370,7 @@ class ConversationStore:
                 from app.v3.application.workflows.analytical import account_choice
                 if not self.settings.mock_banking_enabled or not self.settings.workflow_first_enabled:
                     raise AccessDenied('ACCESS_DENIED')
-                bank = await self._banking_factory(self).interaction_snapshot(conn, context)
+                bank = await self._load_snapshot(conn, context)
                 transaction_pending=block.analysis_request.get('kind')=='transaction_scope'
                 if not transaction_pending:
                     analytical_response=account_choice(block,body,bank['data'],bank.get('workflow_data',{}),context,self.settings.transaction_window_months)
@@ -584,7 +584,7 @@ class ConversationStore:
                 if (status!=RunStatus.COMPLETED or assistant_response is None or memory is not None
                         or assistant_response.interaction_refs or assistant_response.binding_refs or termination_reason!='FINANCIAL_PREPARATION'):
                     raise VersionConflict('INVALID_FINANCIAL_TRANSITION')
-                row=await self._workflow_factory(self).prepare_for_run(conn,context,current,run,financial_plan,argument_diagnostics=argument_diagnostics)
+                row=await self._prepare_financial_draft(conn,context,current,run,financial_plan,argument_diagnostics=argument_diagnostics)
                 assistant_content=historical_summary(row)
                 assistant_response=Response.model_validate({**assistant_response.model_dump(),'origin':ResponseOrigin.WORKFLOW,
                     'blocks':(FinancialBlock(type='execution_status' if row['status']=='FAILED' else 'operation_summary',operation_id=row['operation_id'],revision=row['revision'],status=row['status'],content=assistant_content),)})

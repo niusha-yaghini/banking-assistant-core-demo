@@ -109,12 +109,13 @@ def test_digest_changes_when_order_condition_or_revision_changes():
 @pytest.mark.parametrize('fail_at,expected,states',[(0,'FAILED_BATCH',['FAILED','NOT_EXECUTED','NOT_EXECUTED']),(1,'PARTIAL',['SUCCEEDED','FAILED','NOT_EXECUTED'])])
 def test_stop_on_business_failure_and_no_automatic_rollback(monkeypatch,fail_at,expected,states):
     _,ctx,s=fixture();p=batch(s,*[BatchMember(plan=transfer(s)) for _ in range(3)]);q,_=domain.quote(p,s,{},ctx.customer_id)
-    original=domain.apply
+    from app.v3.domain.financial import single
+    original=single.apply
     def injected(plan,approved,snapshot,metadata,owner,operation_id,today):
         if operation_id==f'execute-{fail_at}':raise domain.Rejected('INSUFFICIENT_FUNDS')
         return original(plan,approved,snapshot,metadata,owner,operation_id,today)
-    monkeypatch.setattr(domain,'apply',injected)
-    data,_,r=original(p,q,s,{},ctx.customer_id,'execute',DAY)
+    monkeypatch.setattr(single,'apply',injected)
+    data,_,r=domain.apply(p,q,s,{},ctx.customer_id,'execute',DAY)
     assert r['status']==expected and [x['status'] for x in r['items']]==states
     assert data['accounts']['items'][0]['balance_rial']==s['accounts']['items'][0]['balance_rial']-1000*fail_at
 

@@ -1,6 +1,6 @@
 """M05 inline semantic previews; full observations remain immutable and scoped."""
 import json
-from .initial import context_bytes
+from .budget import context_bytes
 from app.v3.domain.queries.catalog import QUERY_SOURCE, COMPUTE_SOURCE
 
 

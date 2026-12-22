@@ -45,7 +45,7 @@ def token_parts(token):
 
 
 def token_destination(plan,customer_id):
-    from .rules import prefix_for
+    from .policy import prefix_for
     kind,key,suffix=token_parts(plan.destination_reference)
     prefix=prefix_for(customer_id)
     return {'destination_id':f'destination-{prefix}-reg-{key}', 'recipient_id':f'recipient-{prefix}-reg-{key}',
