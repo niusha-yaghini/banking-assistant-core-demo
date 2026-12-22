@@ -8,38 +8,21 @@ import base64
 import hashlib
 import hmac
 import json
-import operator
 import secrets
 from datetime import date
-from ..banking.fixtures import authorize
-from ..banking.ports import BankingReader
+from app.v3.domain.banking.access import authorize
+from app.v3.application.ports.banking import BankingReader
 from ..contracts import ValueReference
-from ..storage.ports import StorageUnavailable
-from ..security.context import AccessDenied, SecurityContext
-from .catalog import CATALOG, CATALOG_VERSION, describe, field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
-from .contracts import QueryArguments, DescribeArguments, DescribeResult, QueryResult, Predicate, predicates, PERIOD_FIELDS
-from .fixture_view import semantic_view, subtract_months
+from app.v3.application.ports.storage import StorageUnavailable
+from app.v3.domain.security.context import AccessDenied, SecurityContext
+from app.v3.domain.queries.catalog import CATALOG, CATALOG_VERSION, describe, field_spec
+from app.v3.domain.queries.predicates import _matches
+from app.v3.domain.queries.contracts import QueryArguments, DescribeArguments, DescribeResult, QueryResult, Predicate, predicates, PERIOD_FIELDS
+from app.v3.domain.queries.fixture_view import semantic_view, subtract_months
 
 
 def canonical(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()
-
-
-def _matches(row,node,entity=None,includes=()):
-    if node is None: return True
-    if not isinstance(node,Predicate):
-        values=(_matches(row,child,entity,includes) for child in node.children)
-        return all(values) if node.op=='AND' else any(values)
-    actual=row[node.field]; value=node.value
-    if node.op=='IS_NULL': return actual is None
-    if actual is None: return False
-    if entity and node.op in ('EQ','NE','IN') and installment_status_field(entity,node.field,includes):
-        operands=value if node.op=='IN' else [value]
-        members={member for operand in operands for member in INSTALLMENT_STATUS_GROUPS.get(operand,(operand,))}
-        return actual not in members if node.op=='NE' else actual in members
-    if node.op=='IN': return actual in value
-    if node.op in ('BETWEEN','IN_PERIOD'): return value[0]<=actual<=value[1]
-    return {'EQ':operator.eq,'NE':operator.ne,'GT':operator.gt,'GTE':operator.ge,'LT':operator.lt,'LTE':operator.le}[node.op](actual,value)
 
 
 class SemanticBankingService:
@@ -116,7 +99,7 @@ class SemanticBankingService:
             coverage['undated_count']=sum(r.get('due_date') is None for r in source)
         if args.entity=='transactions':
             start=subtract_months(day,self.window_months)
-            from ..calendar import resolve_period
+            from app.v3.domain.calendar import resolve_period
             requested=resolve_period(args.period,day) if args.period else (start,day)
             lower,upper=max(start,requested[0]),min(day,requested[1])
             def period(a,b): return {'from':a.isoformat(),'to':b.isoformat()}
@@ -128,7 +111,7 @@ class SemanticBankingService:
                 source=[r for r in source if lower.isoformat()<=r['date']<=upper.isoformat()]
             else: source=[]
         elif args.period is not None:
-            from ..calendar import resolve_period
+            from app.v3.domain.calendar import resolve_period
             lower,upper=resolve_period(args.period,day,full_current=args.entity=='installments')
             field=PERIOD_FIELDS[args.entity]
             coverage['requested']={'from':lower.isoformat(),'to':upper.isoformat()}

@@ -6,11 +6,11 @@ Unrecognized free-form goals are not claimed to be fully validated here.
 """
 import re
 from .conditional_transfer import _COMPARISONS
-from .transfer_slots import _MONEY, _literal
+from app.v3.domain.financial.transfer_slots import _MONEY, _literal
 
 
 def conditional_money_clause(text):
-    from .service import alias_key
+    from app.v3.domain.financial.aliases import alias_key
     text=alias_key(text)
     amounts=[m for m in _MONEY.finditer(text) if m['unit']]
     if len(amounts)<2: return False

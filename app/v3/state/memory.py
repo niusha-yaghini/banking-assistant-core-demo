@@ -12,11 +12,11 @@ from pydantic import Field, model_validator
 from ..contracts import (Contract, Identifier, NonNegativeInt, PositiveInt, MemorySnapshot,
     HistoricalEntity, PresentedCollection, TaskRecord, TaskCheckpoint, Task, TaskStatus,
     Operation, OperationStatus, ConversationNote, PresentationSelection)
-from ..data_access.catalog import CATALOG, COMPUTE_SOURCE, BANK_DATA_SOURCES, EntityName
-from ..banking.fixtures import PERMISSION
-from ..security.synthetic_text import safe_text
-from ..intelligence.provider import ProviderError
-from ..storage.ports import VersionConflict
+from app.v3.domain.queries.catalog import CATALOG, COMPUTE_SOURCE, BANK_DATA_SOURCES, EntityName
+from app.v3.domain.banking.access import PERMISSION
+from app.v3.domain.security.synthetic_text import safe_text
+from app.v3.application.ports.llm import ProviderError
+from app.v3.application.ports.storage import VersionConflict
 from ..agent.capabilities import Capability
 
 MEMORY_SOURCE = 'conversation-memory-v1'

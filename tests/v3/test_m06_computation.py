@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from app.v3.computation.contracts import AnalysisArguments, ResolvedArithmetic, Scalar, Evidence, ComputationResult, MAX_INT, toman, round_even
 from app.v3.computation.engine import ComputationService, calculate
 from app.v3.computation.references import scalar_ref, exact_user_operand
-from app.v3.data_access.fixture_view import semantic_view
+from app.v3.domain.queries.fixture_view import semantic_view
 from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.agent.loop import execute
 from app.v3.agent.registry import banking_registry

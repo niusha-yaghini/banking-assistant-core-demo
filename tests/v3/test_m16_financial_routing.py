@@ -8,8 +8,8 @@ from app.v3.banking.fixtures import MockBankingReader
 from app.v3.contracts import ConversationState, RunStatus
 from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.state.memory import MemorySession
-from app.v3.workflows.contracts import TransferRequest, BatchPlan, OtpRequest, Confirm, Revision
-from app.v3.workflows.domain import PERMISSION, CONFIRM_PERMISSION, quote, apply
+from app.v3.domain.financial.contracts import TransferRequest, BatchPlan, OtpRequest, Confirm, Revision
+from app.v3.domain.financial.domain import PERMISSION, CONFIRM_PERMISSION, quote, apply
 from app.v3.workflows.routing import InstallmentRequest, resolve_installment, POLICY
 from app.v3.workflows.service import resolve_transfer
 from test_m11_financial_workflows import fixture, DAY, transfer

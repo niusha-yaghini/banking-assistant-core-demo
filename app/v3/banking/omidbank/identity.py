@@ -17,7 +17,7 @@ def owner(identity):
     return 'omidbank-'+sha256(identity['national_code'].encode()).hexdigest()[:32]
 
 def for_owner(settings,customer_id):
-    from ...security.context import AccessDenied
+    from app.v3.domain.security.context import AccessDenied
     for i in identities(settings).values():
         if owner(i)==customer_id:return i
     raise AccessDenied('ACCESS_DENIED')

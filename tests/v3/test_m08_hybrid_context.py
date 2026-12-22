@@ -15,10 +15,10 @@ from app.v3.context.discovery import DISCOVERY_NAME
 from app.v3.context.initial import context_messages, context_bytes
 from app.v3.computation.tools import analysis_fingerprint
 from app.v3.data_access.tools import query_fingerprint
-from app.v3.data_access.catalog import CATALOG
+from app.v3.domain.queries.catalog import CATALOG
 from app.v3.contracts import Message, ConversationScope
 from app.v3.intelligence.provider import Reply, ProviderError, MockProvider
-from app.v3.security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from app.v3.state.memory import TaskChange
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m07_state_memory import fresh

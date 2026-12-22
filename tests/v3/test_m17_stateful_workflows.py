@@ -4,12 +4,12 @@ from datetime import date
 from copy import deepcopy
 import pytest
 from pydantic import ValidationError
-from app.v3.calendar import resolve_period, jalali_to_date
-from app.v3.data_access.contracts import SemanticPeriod
-from app.v3.workflows.contracts import Plan
+from app.v3.domain.calendar import resolve_period, jalali_to_date
+from app.v3.domain.queries.contracts import SemanticPeriod
+from app.v3.domain.financial.contracts import Plan
 from app.v3.workflows.stateful import next_step, transfer_changes
 from app.v3.workflows.routing import TransferContinuation
-from app.v3.workflows.domain import quote, apply
+from app.v3.domain.financial.domain import quote, apply
 from app.v3.workflows.read_plan import ReadPlan
 from app.v3.agent.loop import execute
 from app.v3.agent.registry import banking_registry, CapabilityRegistry

@@ -6,11 +6,11 @@ workflow, not a financial execution tool and not a model arithmetic result.
 from typing import Literal
 from pydantic import model_validator
 from ..contracts import Contract
-from ..intelligence.provider import ProviderError
-from ..security.synthetic_text import safe_text
-from .contracts import Alias, Plan, TransferMethod
-from .domain import directory, find, MAX_AMOUNT_RIAL
-from .transfer_slots import matching_aliases
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.security.synthetic_text import safe_text
+from app.v3.domain.financial.contracts import Alias, Plan, TransferMethod
+from app.v3.domain.financial.domain import directory, find, MAX_AMOUNT_RIAL
+from app.v3.domain.financial.transfer_slots import matching_aliases
 
 
 class FundingRequest(Contract):
@@ -66,8 +66,8 @@ def resolve(request, bank, owner, text):
         raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     # Method is a user choice, never inferred from the fact that both accounts
     # are owned. Computed monetary quantities deliberately bypass literal grounding.
-    from .transfer_slots import ground_transfer
-    from .contracts import TransferRequest
+    from app.v3.domain.financial.transfer_slots import ground_transfer
+    from app.v3.domain.financial.contracts import TransferRequest
     method=ground_transfer(TransferRequest(kind='financial_transfer_request',transfer_method=request.transfer_method),text).transfer_method
     transfer=Plan(kind='TRANSFER',source_account_id=source['account_id'],destination_account_id=payer['account_id'],
                   amount=deficit,unit='IRR',transfer_method=method or 'UNSELECTED')

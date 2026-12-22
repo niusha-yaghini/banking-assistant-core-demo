@@ -4,7 +4,7 @@ import json
 import time
 from dataclasses import dataclass
 from ..contracts import TextBlock, Response
-from ..security.synthetic_text import safe_text
+from app.v3.domain.security.synthetic_text import safe_text
 
 
 @dataclass(frozen=True)

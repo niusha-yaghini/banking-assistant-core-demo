@@ -8,14 +8,14 @@ from fractions import Fraction
 import re
 from pydantic import ValidationError
 from ..agent.executor import resolve
-from ..banking.contracts import validate_result as validate_legacy
-from ..banking.fixtures import PERMISSION
+from app.v3.domain.banking.contracts import validate_result as validate_legacy
+from app.v3.domain.banking.access import PERMISSION
 from ..contracts import ValueReference
-from ..data_access.catalog import CATALOG, QUERY_SOURCE, field_spec
-from ..data_access.contracts import validate_query_result
-from ..intelligence.provider import ProviderError
+from app.v3.domain.queries.catalog import CATALOG, QUERY_SOURCE, field_spec
+from app.v3.domain.queries.contracts import validate_query_result
+from app.v3.application.ports.llm import ProviderError
 from ..responses.operands import monetary_operand, _normalize, _words_amount, _WORDS, _SCALES
-from ..security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from .contracts import SOURCE, MAX_INT, Evidence, Scalar, UserOperand, ExactRatio, validate_result
 
 

@@ -1,9 +1,9 @@
 import pytest
 from app.v3.workflows.routing import RankedInstallments, InstallmentRequest, resolve_installment
 from app.v3.workflows.ranked_installments import resolve, selection_view, select
-from app.v3.workflows.transfer_slots import ground_transfer
-from app.v3.workflows.contracts import TransferRequest, Plan, Revision
-from app.v3.workflows.domain import directory
+from app.v3.domain.financial.transfer_slots import ground_transfer
+from app.v3.domain.financial.contracts import TransferRequest, Plan, Revision
+from app.v3.domain.financial.domain import directory
 from test_m17_installment_funding import seed_bank
 
 

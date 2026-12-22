@@ -1,7 +1,7 @@
 """M05 inline semantic previews; full observations remain immutable and scoped."""
 import json
 from .initial import context_bytes
-from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE
+from app.v3.domain.queries.catalog import QUERY_SOURCE, COMPUTE_SOURCE
 
 
 def compact_catalog(data):

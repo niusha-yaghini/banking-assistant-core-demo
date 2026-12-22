@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack
 from datetime import datetime, timezone
 from uuid import uuid4
 from ..contracts import ExecutionEvent, RunStatus, Response, ResponseOrigin
-from ..storage.ports import VersionConflict, StorageUnavailable
+from app.v3.application.ports.storage import VersionConflict, StorageUnavailable
 from ..intelligence.provider import OllamaProvider, MockProvider, ProviderError
 from ..intelligence.vllm import VLLMProvider
 from ..agent.loop import execute
@@ -15,7 +15,7 @@ from ..agent.capabilities import initial_capabilities
 from ..banking.provider import build_banking_provider, BankingProvider
 from ..data_access.service import SemanticBankingService
 from ..computation.engine import ComputationService
-from ..security.synthetic_text import safe_text
+from app.v3.domain.security.synthetic_text import safe_text
 from ..state.memory import MemorySession
 
 TERMINAL = {RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED}
@@ -177,7 +177,7 @@ class AgentRuntime:
                 # The agent has no execution/confirmation permission, even when
                 # a trusted HTTP principal can confirm a synthetic operation.
                 agent_context=context.model_copy(update={'permissions':context.permissions-{'mock_banking.confirm','mock_banking.reset','omidbank.confirm'}})
-                from ..workflows.domain import PERMISSION as FINANCIAL_PERMISSION
+                from app.v3.domain.financial.domain import PERMISSION as FINANCIAL_PERMISSION
                 active_transfer=await self.financial.active_transfer(context,run) if self.financial is not None and self.settings.workflow_first_enabled and FINANCIAL_PERMISSION.issubset(context.permissions) else None
                 return await execute(self.provider, self.settings, run, history,
                     lambda kind, payload: self._record(context, run, kind, payload), agent_context, self.capabilities, memory=memory, return_rendered=True, allow_interactions=True, allow_financial=self.financial is not None, active_transfer=active_transfer)

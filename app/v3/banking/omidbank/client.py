@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 from jsonschema import Draft202012Validator
 from .crypto import public_key, seal, decode_response
-from ...storage.ports import StorageUnavailable
+from app.v3.application.ports.storage import StorageUnavailable
 
 OPS=json.loads(Path(__file__).with_name('operations.json').read_text(encoding='utf-8'))
 

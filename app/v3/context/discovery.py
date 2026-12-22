@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 from ..contracts import Contract, Identifier
 from ..agent.capabilities import Capability
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 
 DISCOVERY_NAME = 'discover_capabilities'
 DISCOVERY_SOURCE = 'capability-discovery-v1'

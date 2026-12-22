@@ -2,11 +2,11 @@
 from dataclasses import dataclass, replace
 from typing import Literal
 from pydantic import create_model, model_validator
-from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, field_label, CATALOG
+from app.v3.domain.queries.catalog import QUERY_SOURCE, COMPUTE_SOURCE, field_label, CATALOG
 from ..responses.binding import (BoundResponse, CollectionPart, ReferencePart,
     RowSelection, TextPart, row_fields, render_response, validated_observation)
 from ..contracts import ValueReference, Contract
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 
 Presentation = Literal['auto','table','list','bar','line','metric']
 Completion = Literal['final','continue']

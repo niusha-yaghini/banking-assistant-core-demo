@@ -8,8 +8,8 @@ from fractions import Fraction
 from datetime import date
 from pydantic import Field, model_validator
 from ..contracts import Contract, JsonObject, ValueReference, NonNegativeInt
-from ..data_access.catalog import CATALOG, EntityName, field_spec, valid_value
-from ..data_access.contracts import QueryArguments, FieldName, ISODate, Period
+from app.v3.domain.queries.catalog import CATALOG, EntityName, field_spec, valid_value
+from app.v3.domain.queries.contracts import QueryArguments, FieldName, ISODate, Period
 
 SOURCE = 'mock-banking-compute-v1'
 MAX_INT = 9_223_372_036_854_775_807

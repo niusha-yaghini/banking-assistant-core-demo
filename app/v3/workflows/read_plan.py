@@ -9,8 +9,8 @@ from typing import Annotated, Literal
 from pydantic import Field, model_validator, ValidationError
 from ..contracts import Contract, Identifier, JsonObject, ValueReference
 from ..agent.capabilities import Capability
-from ..banking.fixtures import PERMISSION
-from ..intelligence.provider import ProviderError
+from app.v3.domain.banking.access import PERMISSION
+from app.v3.application.ports.llm import ProviderError
 
 SOURCE='read-plan-proposal-v1'
 ALLOWED=('query_and_present','aggregate_and_present','calculate_and_present','account_overview')

@@ -42,7 +42,7 @@ def test_flag_opt_in():
 def test_runtime_bypasses_inference_and_narration(status,expected_calls):
     import asyncio
     from test_m03_agent import AgentRepository, make_run, SETTINGS
-    from app.v3.security.context import Session
+    from app.v3.domain.security.context import Session
     from app.v3.runtime.agent_runtime import AgentRuntime
     from app.v3.intelligence.provider import Reply
     from app.v3.contracts import RunStatus

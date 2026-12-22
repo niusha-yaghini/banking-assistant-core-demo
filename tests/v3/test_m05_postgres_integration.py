@@ -2,10 +2,10 @@
 import pytest
 from app.v3.banking.fixtures import PERMISSION
 from app.v3.banking.postgres import PostgresBankingReader
-from app.v3.data_access.contracts import QueryArguments
+from app.v3.domain.queries.contracts import QueryArguments
 from app.v3.data_access.service import SemanticBankingService
-from app.v3.security.context import AccessDenied
-from app.v3.storage.ports import NotFound
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import NotFound
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
 from test_m02_postgres_integration import settings, principal, make_chat, run

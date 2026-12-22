@@ -5,7 +5,7 @@ remove a supplied condition, or infer missing business arguments.
 """
 import json
 from math import isfinite
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 
 MAX_ARGUMENT_BYTES = 32_768
 MAX_NODES = 4096

@@ -1,6 +1,6 @@
 """Pure typed synthetic value validation, shared by event and snapshot contracts."""
 from datetime import date
-from ..security.synthetic_text import safe_text
+from app.v3.domain.security.synthetic_text import safe_text
 
 class InvalidInteraction(ValueError):
     pass

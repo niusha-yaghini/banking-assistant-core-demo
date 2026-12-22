@@ -12,11 +12,11 @@ from app.v3.contracts import (ConversationState, MemorySnapshot, RunStatus, Obse
 from app.v3.state.memory import (MemorySession, TaskChange, NoteChange, RecallArguments, MEMORY_SOURCE,
                                  DisplayedRows, historical_row)
 from app.v3.state.persistence import validate_commit, validate_evidence
-from app.v3.storage.ports import VersionConflict
-from app.v3.security.context import AccessDenied, Session
+from app.v3.application.ports.storage import VersionConflict
+from app.v3.domain.security.context import AccessDenied, Session
 from app.v3.responses.binding import render_response, RenderedResponse
 from app.v3.data_access.service import SemanticBankingService
-from app.v3.data_access.contracts import QueryArguments
+from app.v3.domain.queries.contracts import QueryArguments
 from app.v3.context.semantic import model_data
 from app.v3.agent.executor import resolve
 from app.v3.agent.registry import banking_registry

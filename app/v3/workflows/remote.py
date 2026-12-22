@@ -9,10 +9,10 @@ from ..banking.omidbank.dispatch import RemoteDispatch
 from ..banking.omidbank.confirmed_transfer import final_payload
 from ..banking.omidbank.financial_client import OutcomeUnknown
 from ..banking.omidbank.receipt_lookup import lookup_receipt
-from ..security.context import AccessDenied
-from ..storage.ports import StorageUnavailable, VersionConflict
-from .contracts import BatchPlan, BalanceCondition, Plan, RemoteConfirm, OtpRequest, parse_plan
-from .domain import Rejected, digest, authorize
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
+from app.v3.domain.financial.contracts import BatchPlan, BalanceCondition, Plan, RemoteConfirm, OtpRequest, parse_plan
+from app.v3.domain.financial.domain import Rejected, digest, authorize
 from .service import FinancialWorkflowService, binding, public, now, resolve_queued_step
 
 logger = logging.getLogger('uvicorn.error')
@@ -70,7 +70,7 @@ class OmidBankWorkflow(FinancialWorkflowService):
         if isinstance(plan, BatchPlan):
             # Expand delegated allocations once. Each member receives a fresh
             # independent quote and confirmation after the preceding receipt.
-            from .batch import members_for
+            from app.v3.domain.financial.batch import members_for
             if sequence_tail:
                 raise ValueError('NESTED_BATCH')
             members = members_for(plan, bank['data'], bank['workflow_data'], context.customer_id)

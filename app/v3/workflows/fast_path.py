@@ -1,6 +1,6 @@
 """Bind deterministic text selections to the exact displayed draft projection."""
 from dataclasses import dataclass
-from .domain import digest
+from app.v3.domain.financial.domain import digest
 from ..interactions.fast_path import resolve
 
 

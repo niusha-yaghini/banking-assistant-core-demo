@@ -8,9 +8,9 @@ import pytest
 from pydantic import ValidationError
 from app.v3.contracts import ConversationState
 from app.v3.workflows import installment_funding as funding
-from app.v3.workflows.domain import quote, apply, directory
+from app.v3.domain.financial.domain import quote, apply, directory
 from app.v3.workflows.service import FinancialWorkflowService, public, resolve_queued_step
-from app.v3.storage.ports import VersionConflict
+from app.v3.application.ports.storage import VersionConflict
 from app.v3.intelligence.provider import ProviderError
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run
@@ -151,8 +151,8 @@ def test_real_funding_transfer_then_payment_with_separate_confirmation(settings,
         return 1
     monkeypatch.setattr("app.v3.banking.postgres.current_fixture_version", original_fixture)
     from app.v3.banking.postgres import PostgresBankingReader
-    from app.v3.workflows.contracts import Plan, Prepare, Revision, Confirm, OtpRequest
-    from app.v3.workflows.domain import CONFIRM_PERMISSION
+    from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, OtpRequest
+    from app.v3.domain.financial.domain import CONFIRM_PERMISSION
     from app.v3.storage.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
     from app.v3.runtime.agent_runtime import AgentRuntime

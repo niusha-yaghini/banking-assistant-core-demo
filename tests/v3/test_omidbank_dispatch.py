@@ -14,11 +14,11 @@ from app.v3.banking.provider import financial_service, local_transactions
 from app.v3.banking.fixtures import make_snapshot
 from app.v3.config.settings import V3Settings
 from app.v3.conversations.service import ConversationService
-from app.v3.storage.ports import StorageUnavailable, VersionConflict
+from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.workflows.contracts import Plan, Prepare, Revision, OtpRequest, RemoteConfirm, BatchPlan, BatchMember
-from app.v3.workflows.domain import digest
+from app.v3.domain.financial.contracts import Plan, Prepare, Revision, OtpRequest, RemoteConfirm, BatchPlan, BatchMember
+from app.v3.domain.financial.domain import digest
 from test_m02_postgres_integration import settings, now, run, make_chat
 from types import SimpleNamespace
 

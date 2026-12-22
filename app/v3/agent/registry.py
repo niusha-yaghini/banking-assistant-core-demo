@@ -2,8 +2,9 @@
 from collections.abc import Mapping
 from pydantic import Field
 from ..contracts import Contract, ValueReference
-from ..banking.contracts import AccountID, LoanID, RESULT_MODELS
-from ..banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.domain.banking.contracts import AccountID, LoanID, RESULT_MODELS
+from ..banking.fixtures import MockBankingReader
+from app.v3.domain.banking.access import PERMISSION
 from .capabilities import Capability, EmptyArguments, CapabilityMetadata
 
 class TransactionArguments(Contract):

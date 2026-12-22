@@ -7,8 +7,8 @@ import pytest
 
 from app.v3.contracts import ConversationState
 from app.v3.intelligence.provider import ProviderError
-from app.v3.workflows.contracts import TransferRequest
-from app.v3.workflows.domain import directory, quote, apply
+from app.v3.domain.financial.contracts import TransferRequest
+from app.v3.domain.financial.domain import directory, quote, apply
 from app.v3.workflows.referenced_amount import ground_referenced_amount
 from app.v3.workflows.service import FinancialWorkflowService
 from app.v3.workflows.stateful import next_step
@@ -69,7 +69,7 @@ def test_ratio_uses_bank_amount_not_model_amount(phrase,expected):
 
 
 def test_literal_unit_still_required_and_unverified_number_not_trusted():
-    from app.v3.workflows.transfer_slots import ground_transfer
+    from app.v3.domain.financial.transfer_slots import ground_transfer
     _,ctx,bank=bank_fixture();rows=directory(bank['data'],{},ctx.customer_id)
     req=TransferRequest(kind='financial_transfer_request',amount=2_000_000,unit='IRR')
     text='دو میلیون از حساب اصلی به حساب حقوق منتقل کن'

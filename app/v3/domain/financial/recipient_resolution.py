@@ -9,7 +9,7 @@ TOKEN_PATTERN=r'^MOCK-(CARD|ACCOUNT|IBAN)-[0-9a-f]{32}-[0-9]{2}$'
 
 
 def recipient_matches(rows,alias):
-    from .service import alias_key
+    from .aliases import alias_key
     if not alias: return []
     label=alias_key(alias)
     exact=matching_aliases(rows,label)
@@ -54,7 +54,7 @@ def token_destination(plan,customer_id):
 
 def unauthorized_source(request,text,rows):
     """Recover explicitly named third-party FROM endpoint, not a new intent."""
-    from .service import alias_key
+    from .aliases import alias_key
     normalized=alias_key(text)
     names={r['alias'] for r in rows['destinations']} | {r['alias'].split()[0] for r in rows['destinations'] if ' ' in r['alias']}
     names.add('فلانی')

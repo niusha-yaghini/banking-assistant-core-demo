@@ -5,7 +5,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 from ..config.settings import V3Settings
 from .postgres import PostgresRepository, SCHEMA_VERSION
-from .ports import StorageUnavailable
+from app.v3.application.ports.storage import StorageUnavailable
 
 async def migrate(settings):
     repo=PostgresRepository(settings)

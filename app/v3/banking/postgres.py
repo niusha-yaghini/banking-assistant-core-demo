@@ -4,9 +4,10 @@ The row is locked by financial workflows; read-only callers never mutate existin
 balances. Historical fixture generations remain readable.
 """
 from datetime import datetime, timezone
-from ..storage.ports import StorageUnavailable, NotFound
-from .fixtures import authorize, make_snapshot, select_entity
-from .contracts import validate_result
+from app.v3.application.ports.storage import StorageUnavailable, NotFound
+from .fixtures import make_snapshot
+from app.v3.domain.banking.access import authorize, select_entity
+from app.v3.domain.banking.contracts import validate_result
 
 
 async def current_fixture_version(conn):
@@ -37,7 +38,7 @@ async def load_bank(conn,context,*,lock=False):
         if row.get('bank_revision',0)==0:
             if row['data']!=seed or row.get('workflow_data',{}): raise ValueError('Invalid seed')
         else:
-            from ..data_access.fixture_view import semantic_view
+            from app.v3.domain.queries.fixture_view import semantic_view
             data=row['data']; metadata=row['workflow_data']
             semantic_view(data,context.customer_id,metadata=metadata)
             # Identity, labels, links, original installment amounts, due dates,
@@ -79,7 +80,7 @@ class PostgresTransactionalBank:
 
     async def commit_effect(self, conn, context, bank, data, metadata, revision):
         from psycopg.types.json import Jsonb
-        from ..storage.ports import VersionConflict
+        from app.v3.application.ports.storage import VersionConflict
         result = await conn.execute('''UPDATE niusha_v3.mock_bank_snapshots SET data=%s,workflow_data=%s,bank_revision=%s
             WHERE customer_id=%s AND generation=%s AND bank_revision=%s''',
             (Jsonb(data),Jsonb(metadata),revision,context.customer_id,bank['generation'],bank['bank_revision']))

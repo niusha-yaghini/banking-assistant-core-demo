@@ -4,7 +4,7 @@ import re
 from ..agent.argument_normalization import (
     ArgumentNormalizationError, decode_container, check_budget, shape,
 )
-from .catalog import field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
+from app.v3.domain.queries.catalog import field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
 
 PREDICATE_OPS = ('EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'IN', 'BETWEEN', 'IS_NULL', 'IN_PERIOD')
 GROUP_OPS = ('AND', 'OR')

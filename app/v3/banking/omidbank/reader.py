@@ -3,11 +3,11 @@ from datetime import datetime, timezone, date
 from hashlib import sha256
 from .client import Client
 from .identity import for_owner
-from ..fixtures import authorize, select_entity
-from ..contracts import validate_result
-from ...calendar import jalali_to_date
-from ...storage.ports import StorageUnavailable
-from ...security.context import AccessDenied
+from app.v3.domain.banking.access import authorize, select_entity
+from app.v3.domain.banking.contracts import validate_result
+from app.v3.domain.calendar import jalali_to_date
+from app.v3.application.ports.storage import StorageUnavailable
+from app.v3.domain.security.context import AccessDenied
 
 class OmidBankReader:
     def __init__(self,settings): self.settings=settings
@@ -152,7 +152,7 @@ class OmidBankReader:
                 'principal_rial':values['amount'],'success':values['success']}
 
     async def card_details(self, context, alias):
-        from ...calendar import jalali_display
+        from app.v3.domain.calendar import jalali_display
         data,meta=await self.snapshot_with_metadata(context)
         matches=[c for c in data['cards']['items'] if c['alias']==alias]
         if len(matches)!=1: raise AccessDenied('ACCESS_DENIED')

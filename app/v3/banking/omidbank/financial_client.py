@@ -5,7 +5,7 @@ from jsonschema import Draft202012Validator
 from .client import Client
 from .crypto import seal, decode_response
 from .financial_contracts import _OPERATIONS, validate_payload
-from ...workflows.domain import canonical
+from app.v3.domain.financial.domain import canonical
 
 logger = logging.getLogger("uvicorn.error")
 FINAL_OPERATIONS = frozenset({'transfer_to_own', 'pay_installment', 'transfer_to_other_step3',

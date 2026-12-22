@@ -3,9 +3,9 @@ import logging
 from .financial_client import FINAL_OPERATIONS
 from .financial_contracts import validate_payload
 from .identity import owner
-from ...security.context import AccessDenied
-from ...storage.ports import VersionConflict
-from ...workflows.domain import digest
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import VersionConflict
+from app.v3.domain.financial.domain import digest
 
 logger = logging.getLogger('uvicorn.error')
 

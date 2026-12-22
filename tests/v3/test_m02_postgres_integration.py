@@ -14,10 +14,10 @@ from fastapi.testclient import TestClient
 from app import main
 from app.v3.config.settings import V3Settings
 from app.v3.contracts import ConversationState, ExecutionEvent, RunStatus, ConversationScope
-from app.v3.security.context import Session, AccessDenied
+from app.v3.domain.security.context import Session, AccessDenied
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.storage.ports import NotFound, StorageUnavailable, VersionConflict, Cursor
+from app.v3.application.ports.storage import NotFound, StorageUnavailable, VersionConflict, Cursor
 from app.v3.storage.redis_cache import RedisCache
 from app.v3.conversations.service import COOKIE
 

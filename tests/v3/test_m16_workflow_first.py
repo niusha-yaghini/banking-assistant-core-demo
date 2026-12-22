@@ -153,7 +153,7 @@ def test_collection_fallback_does_not_bypass_invalid_binding(bad):
 def test_runtime_snapshot_and_metrics():
     from app.v3.runtime.agent_runtime import AgentRuntime
     from app.v3.contracts import RunStatus
-    from app.v3.security.context import Session
+    from app.v3.domain.security.context import Session
     from app.v3.observability.evaluation import summarize, compare
     from test_m03_agent import AgentRepository
     from test_m02_postgres_integration import make_chat
@@ -200,7 +200,7 @@ def test_native_ollama_terminal_without_finalize_http():
 
 
 def test_workflow_first_coexists_with_financial_prompt_without_execution_authority():
-    from app.v3.workflows.domain import PERMISSION as PREPARE_PERMISSION
+    from app.v3.domain.financial.domain import PERMISSION as PREPARE_PERMISSION
     from app.v3.state.memory import MemorySession
     from app.v3.contracts import ConversationState
     async def scenario():

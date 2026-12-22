@@ -7,11 +7,11 @@ from unittest.mock import AsyncMock
 import shutil
 import pytest
 from app.v3.contracts import ConversationState
-from app.v3.workflows.contracts import Plan, TransferRequest
-from app.v3.workflows.domain import directory, quote, apply
+from app.v3.domain.financial.contracts import Plan, TransferRequest
+from app.v3.domain.financial.domain import directory, quote, apply
 from app.v3.workflows.service import FinancialWorkflowService, resolve_transfer, resolve_queued_step, complete_card_slots
 from app.v3.workflows.stateful import next_step, transfer_context, transfer_changes
-from app.v3.workflows.transfer_slots import ground_transfer, ground_named_transfer
+from app.v3.domain.financial.transfer_slots import ground_transfer, ground_named_transfer
 from app.v3.workflows.routing import TransferContinuation
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run

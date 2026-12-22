@@ -8,8 +8,8 @@ unambiguous spoken threshold uses the MOCK product's default toman.
 import re
 from decimal import InvalidOperation
 
-from ..intelligence.provider import ProviderError
-from ..security.synthetic_text import _decimal_text, _money_expression
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.security.synthetic_text import _decimal_text, _money_expression
 
 _WORDS = {
     'صفر': 0, 'یک': 1, 'دو': 2, 'سه': 3, 'چهار': 4, 'پنج': 5,

@@ -10,7 +10,7 @@ from app.v3.agent.registry import banking_registry, CapabilityRegistry
 from app.v3.banking.fixtures import MockBankingReader, make_snapshot, PERMISSION
 from app.v3.contracts import ConversationState
 from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from app.v3.state.memory import MemorySession
 from app.v3.workflows.analytical import AffordabilityArguments, affordability, render_result
 from app.v3.workflows.service import FinancialWorkflowService

@@ -2,10 +2,10 @@
 from typing import Literal, Annotated
 from pydantic import Field
 from ..contracts import Contract
-from ..intelligence.provider import ProviderError
-from .contracts import Alias, TransferMethod, TransferRequest, SourceCondition, Plan, amount_in_rial
-from .transfer_slots import _MONEY, _literal, ground_transfer, alias_variants
-from .domain import directory
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.financial.contracts import Alias, TransferMethod, TransferRequest, SourceCondition, Plan, amount_in_rial
+from app.v3.domain.financial.transfer_slots import _MONEY, _literal, ground_transfer, alias_variants
+from app.v3.domain.financial.domain import directory
 
 Phrase=Annotated[str,Field(strict=True,min_length=1,max_length=80)]
 
@@ -23,7 +23,7 @@ _COMPARISONS={'GT':{'بیشتر از','بالاتر از','بزرگتر از','�
 
 def grounded_terms(request, text):
     """Pure validation available both before dispatch and under the bank lock."""
-    from .service import alias_key
+    from app.v3.domain.financial.aliases import alias_key
     text=alias_key(text)
     def exact_span(phrase):
         phrase=alias_key(phrase)

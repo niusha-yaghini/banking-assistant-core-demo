@@ -1,8 +1,8 @@
 """Validate atomic memory commits independently of the model-facing proposal."""
 from ..contracts import ConversationState, Observation, TaskStatus
-from ..storage.ports import VersionConflict
-from ..security.synthetic_text import safe_text
-from ..data_access.catalog import BANK_DATA_SOURCES, COMPUTE_SOURCE
+from app.v3.application.ports.storage import VersionConflict
+from app.v3.domain.security.synthetic_text import safe_text
+from app.v3.domain.queries.catalog import BANK_DATA_SOURCES, COMPUTE_SOURCE
 
 
 def validate_commit(current,run,memory):

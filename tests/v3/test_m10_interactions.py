@@ -14,7 +14,7 @@ from app.v3.interactions.service import (EventBody, InvalidInteraction, proposal
     fingerprint, historical_text, TTL)
 from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.context.initial import context_messages
-from app.v3.storage.ports import VersionConflict, NotFound
+from app.v3.application.ports.storage import VersionConflict, NotFound
 from app.v3.runtime.agent_runtime import AgentRuntime
 from app.v3.runtime import agent_runtime
 from test_m03_agent import make_run, Scripted, AgentRepository, agent_repo, SETTINGS, agent_app

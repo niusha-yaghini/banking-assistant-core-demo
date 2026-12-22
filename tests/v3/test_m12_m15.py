@@ -7,11 +7,11 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
-from app.v3.workflows.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
-from app.v3.workflows import domain
+from app.v3.domain.financial.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
+from app.v3.domain.financial import domain
 from app.v3.workflows.service import FinancialWorkflowService, binding, parse_proposal
-from app.v3.security.context import AccessDenied, Session
-from app.v3.storage.ports import NotFound, VersionConflict
+from app.v3.domain.security.context import AccessDenied, Session
+from app.v3.application.ports.storage import NotFound, VersionConflict
 from app.v3.runtime.agent_runtime import AgentRuntime
 from app.v3.observability.evaluation import summarize, project_timeline, redact, compare
 from app.v3.contracts import RunStatus
@@ -183,7 +183,7 @@ def test_real_batch_ledger_duplicate_reset_and_migration(settings):
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)
         bank=PostgresBankingReader(repo);s=await bank.snapshot(ctx);p=batch(s);service=FinancialWorkflowService(repo)
         op=await service.prepare(ctx,Prepare(client_event_id='prepare',expected_version=0,plan=p));assert op['confirmable'] and await bank.snapshot(ctx)==s
-        from app.v3.workflows.contracts import OtpRequest
+        from app.v3.domain.financial.contracts import OtpRequest
         issued=await service.issue_otp(ctx,op['operation_id'],OtpRequest(**{k:op[k] for k in ('expected_version','revision','digest','challenge')}))
         conf=Confirm(otp=issued['demo_code'],client_event_id='confirm',expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
         result,duplicate=await asyncio.gather(service.change(ctx,op['operation_id'],conf,'CONFIRM'),service.change(ctx,op['operation_id'],conf,'CONFIRM'))

@@ -4,20 +4,20 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
 from ..contracts import Contract, NonNegativeInt, TextBlock, CollectionBlock, ChartBlock, ChartPoint, InteractionBlock, InteractionOption
-from ..data_access.contracts import Period, SemanticPeriod
+from app.v3.domain.queries.contracts import Period, SemanticPeriod
 from ..data_access.tool_arguments import period_schema
-from ..calendar import resolve_period
+from app.v3.domain.calendar import resolve_period
 from uuid import uuid4
 from ..interactions.service import TTL
 from ..agent.capabilities import Capability
-from ..banking.fixtures import authorize, PERMISSION
-from ..calendar import jalali_parts, jalali_to_date, jalali_display
-from ..data_access.fixture_view import semantic_view, subtract_months
-from ..intelligence.provider import ProviderError
+from app.v3.domain.banking.access import authorize, PERMISSION
+from app.v3.domain.calendar import jalali_parts, jalali_to_date, jalali_display
+from app.v3.domain.queries.fixture_view import semantic_view, subtract_months
+from app.v3.application.ports.llm import ProviderError
 from ..responses.binding import RenderedResponse
-from .transfer_slots import matching_aliases
-from .contracts import Alias, Plan
-from .domain import quote, Rejected
+from app.v3.domain.financial.transfer_slots import matching_aliases
+from app.v3.domain.financial.contracts import Alias, Plan
+from app.v3.domain.financial.domain import quote, Rejected
 from .result_selection import ResultFilter, select_results
 
 SOURCE = 'analytical-workflow-v1'
@@ -152,7 +152,7 @@ async def snapshot(reader,context):
 def _loan_matches(loans, alias):
     # Resolve a model-extracted label, not a natural-language intent. A bank/loan
     # prefix is a presentation variant; ambiguity always fails closed.
-    from .service import alias_key
+    from app.v3.domain.financial.aliases import alias_key
     exact=matching_aliases(loans,alias)
     if exact: return exact
     def stem(value):
@@ -170,8 +170,8 @@ def _explicit_aliases(rows, request, *, loan=False):
     (including possessive variants) and the canonical bank/loan prefix variant.
     """
     import re
-    from .service import alias_key
-    from .transfer_slots import alias_variants
+    from app.v3.domain.financial.aliases import alias_key
+    from app.v3.domain.financial.transfer_slots import alias_variants
     text=alias_key(request)
     def mentioned(row):
         label=alias_key(row['alias'])
@@ -352,8 +352,8 @@ def ground_account_scope(proposed, observations, context, run, parents):
     query. This does not affect server-issued selection continuations.
     """
     import re
-    from .service import alias_key
-    from .transfer_slots import alias_variants
+    from app.v3.domain.financial.aliases import alias_key
+    from app.v3.domain.financial.transfer_slots import alias_variants
     result=dict(proposed)
     text=alias_key(run.original_request)
     def mentioned(phrase):

@@ -7,8 +7,8 @@ from pydantic import ValidationError
 from app.v3.contracts import MemorySnapshot, HistoricalEntity, PresentedCollection, ConversationState, RunStatus
 from app.v3.workflows.routing import SequenceRequest, InstallmentRequest, InstallmentContinuation, resolve_installment
 from app.v3.workflows.stateful import next_step, installment_changes
-from app.v3.workflows.contracts import Plan, Revision, Confirm, OtpRequest
-from app.v3.workflows.domain import quote, apply, directory, CONFIRM_PERMISSION
+from app.v3.domain.financial.contracts import Plan, Revision, Confirm, OtpRequest
+from app.v3.domain.financial.domain import quote, apply, directory, CONFIRM_PERMISSION
 from app.v3.workflows.service import FinancialWorkflowService, resolve_transfer
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run, CONFIG

@@ -1,6 +1,6 @@
 """Read-only bank adapter boundary. No model or database dependency."""
 from typing import Protocol
-from ..security.context import SecurityContext
+from app.v3.domain.security.context import SecurityContext
 
 
 class BankingReader(Protocol):

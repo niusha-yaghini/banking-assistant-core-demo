@@ -5,7 +5,7 @@ from app.v3.contracts import RunStatus
 from app.v3.runtime.agent_runtime import AgentRuntime
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.storage.ports import StorageUnavailable
+from app.v3.application.ports.storage import StorageUnavailable
 from test_m02_postgres_integration import settings, principal, make_chat, run
 
 

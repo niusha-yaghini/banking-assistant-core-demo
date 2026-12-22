@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import shutil
 import pytest
 from app.v3.contracts import ConversationState
-from app.v3.workflows.contracts import Plan, Revision
-from app.v3.workflows.domain import directory, quote, apply
+from app.v3.domain.financial.contracts import Plan, Revision
+from app.v3.domain.financial.domain import directory, quote, apply
 from app.v3.workflows.edit_controls import edit_controls
 from app.v3.workflows.service import FinancialWorkflowService, public, binding
 from test_m11_financial_workflows import fixture, DAY

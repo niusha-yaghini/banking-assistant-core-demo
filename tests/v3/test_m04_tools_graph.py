@@ -15,10 +15,10 @@ from app.v3.agent.executor import resolve
 from app.v3.agent.graph import Graph, GraphIntegrityError, project_graph
 from app.v3.agent.loop import execute
 from app.v3.banking.fixtures import MockBankingReader, PERMISSION, ENTITIES
-from app.v3.banking.contracts import validate_result
+from app.v3.domain.banking.contracts import validate_result
 from app.v3.intelligence.provider import MockProvider, ProviderError, Reply
-from app.v3.security.context import AccessDenied
-from app.v3.security.synthetic_text import safe_text, safe_observed_response
+from app.v3.domain.security.context import AccessDenied
+from app.v3.domain.security.synthetic_text import safe_text, safe_observed_response
 from app.v3.runtime import agent_runtime
 from test_m03_agent import make_run, Scripted, agent_repo
 from test_m02_conversations import app_for, client, establish, create, ENV

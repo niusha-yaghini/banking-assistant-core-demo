@@ -1,5 +1,5 @@
 """Translate a scoped, approved transfer into the simulator's rail-specific steps."""
-from ...workflows.domain import Rejected
+from app.v3.domain.financial.domain import Rejected
 
 RAILS = {'OWN': 1, 'INTERNAL': 2, 'SATNA': 3, 'PAYA': 4, 'CARD_TO_CARD': 6, 'POL': 7}
 
@@ -62,7 +62,7 @@ async def transfer_quote(client, plan, q, bank, *, reserved=False):
     name = inquiry['destinationCardInfo']
     if not name or len(name) > 80:
         raise Rejected('UNVERIFIED_DESTINATION')
-    from ...security.synthetic_text import safe_text
+    from app.v3.domain.security.synthetic_text import safe_text
     if not safe_text(name):
         raise Rejected('UNVERIFIED_DESTINATION')
     return {**q, 'rail': rail, 'fee_rial': fee, 'total_debit_rial': amount + fee,

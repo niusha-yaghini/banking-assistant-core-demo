@@ -8,15 +8,16 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from secrets import token_hex, compare_digest
 from ..contracts import ConversationState, ExecutionEvent, FinancialBlock, Response, ResponseOrigin, Run, RunStatus, ExecutionOwner
-from ..storage.ports import NotFound, VersionConflict, StorageUnavailable
-from ..security.context import AccessDenied
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.storage import NotFound, VersionConflict, StorageUnavailable
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.llm import ProviderError
 from ..banking.provider import local_transactions
-from .contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
-from .domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
+from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
+from app.v3.domain.financial.domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
 
+from app.v3.domain.financial.aliases import alias_key
 from . import mock_otp, installment_funding
-from ..calendar import jalali_display
+from app.v3.domain.calendar import jalali_display
 
 TTL=timedelta(minutes=10)
 MAX_OPERATIONS=1000
@@ -28,7 +29,7 @@ PROMPT=('\nMOCK financial proposals only, never execution. For one simple uncond
 
 def parse_proposal(raw, *, allowed, context, run, observations=None):
     from ..interactions.service import _strict_json
-    from ..intelligence.provider import ProviderError
+    from app.v3.application.ports.llm import ProviderError
     from pydantic import ValidationError
     import re
     if not isinstance(raw,str): return None
@@ -44,7 +45,7 @@ def parse_proposal(raw, *, allowed, context, run, observations=None):
     if not allowed: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
     authorize(context); context.require_access(run.scope)
     try:
-        from .contracts import Proposal
+        from app.v3.domain.financial.contracts import Proposal
         if data['kind']=='financial_transfer_request':
             return TransferRequest.model_validate(data)
         if data['kind']=='financial_revision':
@@ -66,7 +67,7 @@ def parse_proposal(raw, *, allowed, context, run, observations=None):
 def now(): return datetime.now(timezone.utc)
 
 def binding(context,operation_id,revision,plan,q,bank,state_version,expiry):
-    from .contracts import persisted_plan
+    from app.v3.domain.financial.contracts import persisted_plan
     return digest({'scope':context.scope.model_dump(),'operation_id':operation_id,'revision':revision,
                    'plan':persisted_plan(plan),'quote':q,'generation':bank['generation'],
                    'bank_revision':bank['bank_revision'],'state_version':state_version,'expires_at':expiry.astimezone(timezone.utc).isoformat()})
@@ -248,7 +249,7 @@ class FinancialWorkflowService:
         except Rejected as exc:
             q={'missing':plan.missing()}
             if isinstance(plan,Plan) and plan.balance_condition and plan.source_account_id:
-                from .batch import condition_view
+                from app.v3.domain.financial.batch import condition_view
                 q['balance_condition']=condition_view(plan.balance_condition,bank['data'],bank['workflow_data'],context.customer_id)
                 return q,'FAILED',str(exc)
             return q,'WAITING_INPUT',str(exc)
@@ -294,7 +295,7 @@ class FinancialWorkflowService:
                 raise VersionConflict('CONDITION_DEPENDENCY_CHANGED')
         if 'destination_reference' in changes: raise ValueError('Use structured destination input')
         if 'destination_input' in changes:
-            from .recipient_resolution import destination_token
+            from app.v3.domain.financial.recipient_resolution import destination_token
             old=Plan.model_validate(row['plan'])
             if old.kind!='TRANSFER' or not old.target_hint or old.destination_id or old.destination_account_id or old.destination_reference or set(changes)!={'destination_input'}:
                 raise ValueError('Destination input not expected')
@@ -349,7 +350,7 @@ class FinancialWorkflowService:
                     'status':r['status'],'source_label':r['quote'].get('source_label'),'target_label':r['quote'].get('target_label')}
                    for r in rows if r['status'] in PENDING and r['generation_valid']][:12]
             return DraftDirectory(items=items).model_dump(mode='json')
-        from .domain import PERMISSION
+        from app.v3.domain.financial.domain import PERMISSION
         return Capability('list_financial_drafts','Read scoped pending MOCK operation references for revision only; no authority or execution.',EmptyArguments,read,
             permissions=PERMISSION,source='financial-draft-directory-v1',result_schema=DraftDirectory,trace_arguments=False)
 
@@ -412,7 +413,7 @@ class FinancialWorkflowService:
                     'generation':bank['generation']}
 
         from .routing import InstallmentRequest, InstallmentContinuation, TransferContinuation, SequenceRequest, resolve_installment
-        from .transfer_slots import ground_transfer, ground_named_transfer
+        from app.v3.domain.financial.transfer_slots import ground_transfer, ground_named_transfer
         from .referenced_amount import ground_referenced_amount
         def diagnose(before,after,step_index=None):
             if argument_diagnostics is not None and context.environment=='MOCK':
@@ -481,7 +482,7 @@ class FinancialWorkflowService:
             req=ground_transfer(plan,run.original_request)
             req=ground_named_transfer(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id),allow_partial=True)
             req=ground_referenced_amount(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
-            from .recipient_resolution import unauthorized_source
+            from app.v3.domain.financial.recipient_resolution import unauthorized_source
             req=unauthorized_source(req,run.original_request,directory(bank['data'],bank['workflow_data'],context.customer_id))
             diagnose(plan,req)
             plan=resolve_transfer(req,bank,context.customer_id,require_method=True)
@@ -737,15 +738,10 @@ def terminal_summary(row):
 
 
 
-def alias_key(value):
-    import unicodedata
-    return ' '.join(unicodedata.normalize('NFKC',value).translate(str.maketrans('يك','یک')).replace('\u200c',' ').split())
-
-
 def resolve_transfer(request,bank,customer_id,*,require_method=False):
     """Resolve a unique account/card reference; cards retain linked account identity."""
-    from .transfer_slots import matching_aliases
-    from .recipient_resolution import recipient_matches
+    from app.v3.domain.financial.transfer_slots import matching_aliases
+    from app.v3.domain.financial.recipient_resolution import recipient_matches
     rows=directory(bank['data'],bank['workflow_data'],customer_id)
     accounts=rows['accounts']; cards=[r for r in rows['cards'] if r['status']=='ACTIVE']
     def endpoints(alias, *, source):

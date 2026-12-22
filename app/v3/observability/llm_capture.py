@@ -4,7 +4,7 @@ import re
 from copy import deepcopy
 from ..intelligence.provider import chat_body
 from ..intelligence.vllm import vllm_chat_body
-from ..security.synthetic_text import safe_text, structural_error, _LONG, _decimal_text, _guard_text
+from app.v3.domain.security.synthetic_text import safe_text, structural_error, _LONG, _decimal_text, _guard_text
 
 CAPTURE_EVENTS = frozenset({'LLM_INPUT_CAPTURED','LLM_OUTPUT_CAPTURED'})
 MAX_CAPTURE_BYTES = 100_000

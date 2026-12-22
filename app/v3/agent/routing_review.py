@@ -3,7 +3,7 @@ from dataclasses import replace
 import json
 
 from ..context.initial import context_bytes
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 from ..interactions.service import _strict_json
 
 

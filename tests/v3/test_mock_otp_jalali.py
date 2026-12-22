@@ -4,16 +4,16 @@ import json
 from datetime import date, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
-from app.v3.calendar import jalali_display
+from app.v3.domain.calendar import jalali_display
 from app.v3.workflows import mock_otp
-from app.v3.workflows.contracts import Confirm, OtpRequest, TransferRequest
+from app.v3.domain.financial.contracts import Confirm, OtpRequest, TransferRequest
 from app.v3.workflows.service import resolve_transfer, parse_proposal
-from app.v3.workflows.domain import apply, quote, CONFIRM_PERMISSION
+from app.v3.domain.financial.domain import apply, quote, CONFIRM_PERMISSION
 from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.agent.loop import execute
 from app.v3.agent.registry import banking_registry
 from app.v3.banking.fixtures import MockBankingReader
-from app.v3.data_access.fixture_view import semantic_view
+from app.v3.domain.queries.fixture_view import semantic_view
 from app.v3.observability.evaluation import redact
 from test_m11_financial_workflows import fixture, transfer, DAY
 from test_m03_agent import Scripted
@@ -90,7 +90,7 @@ def test_one_inference_name_transfer_proposal_no_authority():
 
 def test_latest_same_day_transactions_are_first_in_semantic_query():
     from app.v3.data_access.service import SemanticBankingService
-    from app.v3.data_access.contracts import QueryArguments
+    from app.v3.domain.queries.contracts import QueryArguments
     _,ctx,s=fixture();p=transfer(s,amount=5000);q,_=quote(p,s,{},ctx.customer_id)
     changed,metadata,_=apply(p,q,s,{},ctx.customer_id,'f'*32,DAY)
     class Reader:
@@ -105,7 +105,7 @@ def test_latest_same_day_transactions_are_first_in_semantic_query():
 def test_schema_six_required_for_sequential_financial_runtime():
     from contextlib import asynccontextmanager
     from app.v3.storage.postgres import PostgresRepository
-    from app.v3.storage.ports import StorageUnavailable
+    from app.v3.application.ports.storage import StorageUnavailable
     class Cursor:
         def __init__(self,row):self.row=row
         async def fetchone(self):return self.row

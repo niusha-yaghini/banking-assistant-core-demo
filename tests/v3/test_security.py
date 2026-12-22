@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.v3.contracts import ConversationScope
-from app.v3.security.context import AccessDenied, Session
+from app.v3.domain.security.context import AccessDenied, Session
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=timezone.utc)
 SCOPE = ConversationScope(customer_id="CUSTOMER-1", conversation_id="CONV-1")

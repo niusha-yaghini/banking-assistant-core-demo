@@ -6,13 +6,13 @@ import asyncio
 import re
 from fastapi import APIRouter, HTTPException, Request, Response, Query
 from pydantic import ValidationError
-from ..banking.fixtures import ENTITIES, authorize
-from ..data_access.fixture_view import semantic_view
-from ..storage.ports import StorageUnavailable
-from ..data_access.contracts import DescribeArguments, DescribeResult, QueryArguments, QueryResult
+from app.v3.domain.banking.access import ENTITIES, authorize
+from app.v3.domain.queries.fixture_view import semantic_view
+from app.v3.application.ports.storage import StorageUnavailable
+from app.v3.domain.queries.contracts import DescribeArguments, DescribeResult, QueryArguments, QueryResult
 from .agent_routes import RouteID, NO_STORE
 from ..computation.contracts import AnalysisArguments, ComputationResult
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 
 
 

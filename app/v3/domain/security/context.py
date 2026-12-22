@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from pydantic import AwareDatetime, Field
 
-from ..contracts import ConversationScope, Environment, Identifier, VersionedContract
+from ..types import ConversationScope, Environment, Identifier, VersionedContract
 
 
 class AccessDenied(PermissionError):

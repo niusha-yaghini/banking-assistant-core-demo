@@ -5,13 +5,13 @@ from typing import Literal
 from pydantic import Field
 from ..contracts import Contract, NonNegativeInt, TextBlock, CollectionBlock, CardDetailsBlock
 from ..agent.capabilities import Capability
-from ..banking.fixtures import PERMISSION, authorize
+from app.v3.domain.banking.access import PERMISSION, authorize
 from ..responses.binding import RenderedResponse
-from ..intelligence.provider import ProviderError
-from .contracts import Alias
-from .transfer_slots import matching_aliases
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.financial.contracts import Alias
+from app.v3.domain.financial.transfer_slots import matching_aliases
 from .analytical import money
-from ..calendar import jalali_display
+from app.v3.domain.calendar import jalali_display
 
 SOURCE = 'extended-read-workflow-v1'
 NAMES = ('compare_financial_totals', 'card_details', 'bank_details')

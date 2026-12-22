@@ -5,11 +5,11 @@ from dataclasses import replace
 from copy import deepcopy
 from time import monotonic
 from uuid import uuid4
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 from ..context.initial import context_messages, context_bytes, PROMPT_VERSION, SYSTEM, SYSTEM_WORKFLOW, banking_system
-from ..security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from ..responses.binding import render_response
-from ..data_access.catalog import BANK_DATA_SOURCES
+from app.v3.domain.queries.catalog import BANK_DATA_SOURCES
 from ..context.semantic import model_data
 from ..context.adaptive import fit_context, memory_hint
 from ..context.discovery import DiscoverySession, DISCOVERY_NAME, DISCOVERY_VERSION
@@ -47,7 +47,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             extra=[replace(cap,eager_schema=False) for cap in extra]
     else:
         entries=list(authorized.values())
-    from ..workflows.domain import PERMISSION as FINANCIAL_PERMISSION
+    from app.v3.domain.financial.domain import PERMISSION as FINANCIAL_PERMISSION
     from ..workflows import routing as financial_routing
     from ..workflows import read_plan
     financial_allowed=bool(allow_financial and settings.financial_workflows_enabled

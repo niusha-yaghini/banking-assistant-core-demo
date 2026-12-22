@@ -14,9 +14,9 @@ from uuid import uuid4
 from pydantic import Field, JsonValue, ValidationError, model_validator
 from ..contracts import (Contract, Identifier, InteractionSpec, InteractionBlock,
     InteractionOption, InteractionField, NonNegativeInt, ExecutionOwner)
-from ..security.synthetic_text import safe_text, safe_stored_assistant
-from ..storage.ports import VersionConflict
-from ..intelligence.provider import ProviderError
+from app.v3.domain.security.synthetic_text import safe_text, safe_stored_assistant
+from app.v3.application.ports.storage import VersionConflict
+from app.v3.application.ports.llm import ProviderError
 from .values import InvalidInteraction, validate_field_value
 
 TTL = timedelta(minutes=30)
@@ -82,7 +82,7 @@ def proposal(raw, *, allowed, observations, context, run):
         return None  # Existing response parser handles malformed JSON.
     if not isinstance(candidate, dict) or candidate.get('kind') != 'interaction':
         return None
-    from ..data_access.catalog import BANK_DATA_SOURCES
+    from app.v3.domain.queries.catalog import BANK_DATA_SOURCES
     if (not allowed or context.environment != 'MOCK' or
             any(o.source in BANK_DATA_SOURCES for o in observations.values())):
         raise ProviderError('INVALID_RESPONSE_BINDING')

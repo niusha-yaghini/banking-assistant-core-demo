@@ -46,9 +46,9 @@ def test_financial_contracts_are_not_read_client_operations():
 
 def test_completed_payment_dates_require_remote_evidence():
     import pytest
-    from app.v3.data_access.contracts import QueryArguments
+    from app.v3.domain.queries.contracts import QueryArguments
     from app.v3.data_access.service import SemanticBankingService
-    from app.v3.storage.ports import StorageUnavailable
+    from app.v3.application.ports.storage import StorageUnavailable
 
     class Completed(RemoteReader):
         recorded=False

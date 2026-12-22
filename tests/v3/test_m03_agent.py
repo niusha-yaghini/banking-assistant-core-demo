@@ -9,13 +9,13 @@ import pytest
 from pydantic import ValidationError
 from app.v3.config.settings import V3Settings
 from app.v3.contracts import Run, RunStatus, ExecutionEvent, ExecutionOwner, Message, ConversationScope
-from app.v3.security.context import Session, AccessDenied
-from app.v3.security.synthetic_text import safe_text
+from app.v3.domain.security.context import Session, AccessDenied
+from app.v3.domain.security.synthetic_text import safe_text
 from app.v3.intelligence.provider import Reply, MockProvider, OllamaProvider, ProviderError, token_counts
 from app.v3.agent.loop import execute
 from app.v3.context.initial import context_messages
 from app.v3.agent.capabilities import initial_capabilities
-from app.v3.storage.ports import NotFound, VersionConflict
+from app.v3.application.ports.storage import NotFound, VersionConflict
 from app.v3.storage import runtime as storage_runtime
 from test_m02_conversations import FakeRepository, NOW, ENV, app_for, client, establish, create
 

@@ -10,10 +10,10 @@ from dataclasses import replace
 from time import monotonic
 
 from .binding import BoundResponse, TextPart, ReferencePart, CollectionPart, _parse, render_response, validated_observation, _CURRENCY, _ROW_FIELDS, _SUMMARY_FIELDS, _COVERAGE_FIELDS, row_fields, _QUERY_PAGE_FIELDS, _QUERY_PERIODS
-from ..security.synthetic_text import _decimal_text, structural_error
-from ..data_access.catalog import BANK_DATA_SOURCES, QUERY_SOURCE, COMPUTE_SOURCE
-from ..intelligence.provider import ProviderError
-from ..security.context import AccessDenied
+from app.v3.domain.security.synthetic_text import _decimal_text, structural_error
+from app.v3.domain.queries.catalog import BANK_DATA_SOURCES, QUERY_SOURCE, COMPUTE_SOURCE
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.security.context import AccessDenied
 from ..observability.llm_capture import input_capture, output_capture
 from ..context.initial import context_bytes, PROMPT_VERSION
 from ..context.semantic import fit_previews

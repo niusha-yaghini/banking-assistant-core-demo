@@ -8,10 +8,10 @@ from datetime import date
 from operator import gt, ge, eq, ne, lt, le
 from .contracts import persisted_plan, BatchPlan, BatchMember, Plan, CatalogCondition
 from . import domain
-from ..data_access.fixture_view import semantic_view
-from ..data_access.catalog import CATALOG, field_spec
-from ..data_access.contracts import Predicate, predicates
-from ..data_access.service import _matches
+from ..queries.fixture_view import semantic_view
+from ..queries.catalog import CATALOG, field_spec
+from ..queries.contracts import Predicate, predicates
+from ..queries.predicates import _matches
 from ..security.context import AccessDenied
 
 OPS={'GT':gt,'GTE':ge,'EQ':eq,'NE':ne,'LT':lt,'LTE':le}

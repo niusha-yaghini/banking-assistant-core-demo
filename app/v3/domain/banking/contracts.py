@@ -1,7 +1,7 @@
 """Typed and bounded MOCK read result contracts, no sensitive bank fields."""
 from typing import Annotated, Generic, Literal, TypeVar
 from pydantic import Field, model_validator
-from ..contracts import Contract, Identifier, NonNegativeInt, PositiveInt, Text
+from ..types import Contract, Identifier, NonNegativeInt, PositiveInt, Text
 
 ISODate = Annotated[str, Field(strict=True, pattern=r'^\d{4}-\d{2}-\d{2}$')]
 AccountID = Annotated[str, Field(strict=True, pattern=r'^acct-[0-9a-f]{16}-(main|salary|savings|[0-9a-f]{24})$')]

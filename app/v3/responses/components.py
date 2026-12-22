@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from types import MappingProxyType
 from ..contracts import (ChartBlock, ChartPoint, CollectionBlock, DividerBlock,
                          MetricBlock, ProgressBlock, TextBlock)
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 
 COMPONENT_VERSION = 1
 COMPONENTS = MappingProxyType({

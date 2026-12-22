@@ -1,14 +1,14 @@
 import asyncio
 from datetime import date
 import pytest
-from app.v3.calendar import resolve_period
-from app.v3.data_access.contracts import SemanticPeriod, QueryArguments
+from app.v3.domain.calendar import resolve_period
+from app.v3.domain.queries.contracts import SemanticPeriod, QueryArguments
 from app.v3.data_access.tool_arguments import normalize_query_arguments
 from app.v3.agent.repair_constraints import constraints, enforce
 from app.v3.agent.tool_validation import CallEnvelopeError
 from app.v3.computation.contracts import AnalysisArguments
 from app.v3.computation.engine import analyze_rows
-from app.v3.data_access.fixture_view import semantic_view
+from app.v3.domain.queries.fixture_view import semantic_view
 from test_m05_semantic_queries import setup
 
 PERIOD={'kind':'CURRENT_MONTH'}

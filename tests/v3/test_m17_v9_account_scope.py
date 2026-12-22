@@ -6,12 +6,12 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 from app.v3.banking.fixtures import make_snapshot
-from app.v3.data_access.fixture_view import semantic_view
+from app.v3.domain.queries.fixture_view import semantic_view
 from app.v3.interactions.service import EventBody, resolve, proposal, InvalidInteraction
 from app.v3.workflows.analytical import (ALL_ACCOUNTS, SpendingArguments, spending_from_rows, account_choice)
 from app.v3.contracts import InteractionBlock, ExecutionOwner, RunStatus
-from app.v3.storage.ports import VersionConflict
-from app.v3.security.context import AccessDenied
+from app.v3.application.ports.storage import VersionConflict
+from app.v3.domain.security.context import AccessDenied
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run, CONFIG
 from test_m16_workflow_first import call

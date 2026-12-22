@@ -9,10 +9,10 @@ from datetime import date
 from pydantic import model_validator
 from ..agent.capabilities import Capability
 from ..contracts import Contract, TextBlock, Identifier, NonNegativeInt
-from ..intelligence.provider import ProviderError
-from ..security.synthetic_text import safe_text
-from .contracts import TransferRequest, BatchPlan, Alias, Plan, Scale, TransferMethod
-from .domain import PERMISSION, authorize
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.security.synthetic_text import safe_text
+from app.v3.domain.financial.contracts import TransferRequest, BatchPlan, Alias, Plan, Scale, TransferMethod
+from app.v3.domain.financial.domain import PERMISSION, authorize
 from .service import NOTICE
 from .installment_funding import FundingRequest, schema as funding_schema
 from .conditional_transfer import ConditionalTransferRequest
@@ -259,8 +259,8 @@ def render(call, observation, context, run):
 
 def resolve_installment(request,bank,customer_id,*,memory=None):
     """Resolve names and requested selector under the existing bank lock."""
-    from .transfer_slots import matching_aliases
-    from .domain import directory
+    from app.v3.domain.financial.transfer_slots import matching_aliases
+    from app.v3.domain.financial.domain import directory
     rows=directory(bank['data'],bank['workflow_data'],customer_id)
     def matches(items,alias):
         return matching_aliases(items,alias)

@@ -1,10 +1,10 @@
 """Generic registered capabilities, shared with the direct analytical API."""
 from ..agent.capabilities import Capability
 from ..agent.argument_normalization import decode_container
-from ..banking.fixtures import PERMISSION
-from ..data_access.catalog import CATALOG
+from app.v3.domain.banking.access import PERMISSION
+from app.v3.domain.queries.catalog import CATALOG
 from ..data_access.tool_arguments import normalize_query_arguments, query_native_schema, period_schema
-from ..data_access.contracts import QueryArguments
+from app.v3.domain.queries.contracts import QueryArguments
 from .contracts import AnalysisArguments, ArithmeticArguments, ResolvedArithmetic, ComputationResult, SOURCE
 from .engine import ComputationService, calculate
 from .references import resolve_arithmetic, resolve_analysis

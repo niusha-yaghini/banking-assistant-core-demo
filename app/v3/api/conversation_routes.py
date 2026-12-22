@@ -5,8 +5,8 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query,
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from ..contracts import Identifier, Conversation, ConversationState, MemorySnapshot, Message
 from ..conversations.service import ConversationService, COOKIE
-from ..security.context import AccessDenied
-from ..storage.ports import Cursor, NotFound, StorageUnavailable, VersionConflict
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import Cursor, NotFound, StorageUnavailable, VersionConflict
 
 NO_STORE={'Cache-Control':'no-store'}
 
@@ -193,7 +193,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
         snapshot=(await safe(service.repo.state(context))).memory
-        from ..banking.fixtures import PERMISSION
+        from app.v3.domain.banking.access import PERMISSION
         if not PERMISSION.issubset(context.permissions):
             snapshot=MemorySnapshot.model_validate({**snapshot.model_dump(),'facts':[],'presentations':[],'selection':None})
         return snapshot
@@ -233,7 +233,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
         from ..interactions.service import _strict_json
-        from ..security.synthetic_text import safe_text
+        from app.v3.domain.security.synthetic_text import safe_text
         import re
         try:
             if request.headers.get('content-type','').split(';')[0].strip().lower()!='application/json': raise ValueError()

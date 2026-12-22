@@ -7,11 +7,11 @@ from fastapi import APIRouter, HTTPException, Request, Response, Query, Path
 from fastapi.responses import StreamingResponse
 from pydantic import Field, ValidationError, TypeAdapter
 from ..contracts import Contract, Identifier, NonNegativeInt, RunStatus
-from ..security.context import AccessDenied
-from ..storage.ports import NotFound, StorageUnavailable
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import NotFound, StorageUnavailable
 from ..runtime.agent_runtime import TERMINAL
 from ..agent.graph import project_graph, GraphIntegrityError
-from ..security.synthetic_text import safe_text
+from app.v3.domain.security.synthetic_text import safe_text
 from ..observability.llm_capture import CAPTURE_EVENTS
 from ..interactions.service import _strict_json
 from ..observability.evaluation import redact, summarize, project_timeline

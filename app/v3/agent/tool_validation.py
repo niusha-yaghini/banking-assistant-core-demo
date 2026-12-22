@@ -1,5 +1,5 @@
 """Bounded diagnostics for rejected calls. Never retain model-supplied values."""
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 from .argument_normalization import shape
 
 
@@ -80,7 +80,7 @@ def repair_feedback(name, details):
     if details.get('stage')=='READ_PLAN':
         hint+=' Use distinct short ASCII IDs. Copy each displayed step id exactly into outputs once. References require an earlier step id and a path. Never use descriptions or generated labels as references.'
     if any(i.get('reason')=='INVALID_INCLUDE' for i in details.get('issues',[])):
-        from ..data_access.catalog import CATALOG
+        from app.v3.domain.queries.catalog import CATALOG
         hint+=' Valid relation names by entity: '+ '; '.join(n+': '+', '.join(v.relations) for n,v in CATALOG.items() if v.relations)+'. Do not invent include names.'
     if any('period' in i.get('path',[]) or i.get('reason')=='PERIOD_NOT_SUPPORTED' for i in details.get('issues',[])):
         hint+=' This month = {kind:CURRENT_MONTH}; a named Jalali month = {kind:JALALI_MONTH,month:N}; never mix kind with from/to.'

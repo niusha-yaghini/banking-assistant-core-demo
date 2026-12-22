@@ -1,62 +1,13 @@
-"""Versioned internal records for M01; not authorization or execution grants.
-
-These contracts establish identities, scope, lifecycle vocabulary and typed
-payloads. Repositories, transitions, tool schemas, financial validation and
-response components are implemented in their respective later milestones.
-Do not treat successful model validation as proof of ownership or freshness.
-"""
-
+"""Versioned conversation records, observations and public response contracts."""
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import AwareDatetime, Field, JsonValue, field_validator, model_validator
 
-
-def _nonblank(value: str) -> str:
-    if not value.strip():
-        raise ValueError("Text must not be blank")
-    return value  # Preserve original user text and whitespace.
-
-
-Identifier = Annotated[str, Field(strict=True, min_length=1, max_length=128,
-                                  pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")]
-Text = Annotated[str, Field(strict=True, min_length=1), AfterValidator(_nonblank)]
-NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
-PositiveInt = Annotated[int, Field(strict=True, ge=1)]
-JsonObject = dict[str, JsonValue]
-Environment = Literal["MOCK", "SANDBOX", "PRODUCTION"]
-
-
-class Contract(BaseModel):
-    """Strict field sets; top-level immutable records, not deep-frozen storage."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, validate_default=True,
-                              allow_inf_nan=False)
-
-
-class VersionedContract(Contract):
-    schema_version: Literal[1] = 1
-
-    @field_validator("schema_version", mode="before")
-    @classmethod
-    def exact_schema_version(cls, value):
-        if type(value) is not int or value != 1:
-            raise ValueError("Unsupported schema version")
-        return value
-
-
-class ConversationScope(Contract):
-    customer_id: Identifier
-    conversation_id: Identifier
-
-
-class ScopedContract(VersionedContract):
-    customer_id: Identifier
-    conversation_id: Identifier
-
-    @property
-    def scope(self) -> ConversationScope:
-        return ConversationScope(customer_id=self.customer_id, conversation_id=self.conversation_id)
+from app.v3.domain.types import (
+    Contract, ConversationScope, Environment, Identifier, JsonObject, NonNegativeInt,
+    PositiveInt, ScopedContract, Text, ValueReference, VersionedContract,
+)
 
 
 class ExecutionOwner(StrEnum):
@@ -186,7 +137,7 @@ class HistoricalEntity(ScopedContract):
 
     @model_validator(mode="after")
     def safe_alias(self):
-        from .security.synthetic_text import safe_text
+        from app.v3.domain.security.synthetic_text import safe_text
         if self.alias is not None and not safe_text(self.alias):
             raise ValueError("Unsafe historical alias")
         return self
@@ -247,7 +198,7 @@ class TaskRecord(Contract):
         if o.status not in (OperationStatus.DRAFT, OperationStatus.WAITING_INPUT,
                             OperationStatus.SUCCEEDED, OperationStatus.CANCELLED):
             raise ValueError("Invalid read-only operation lifecycle")
-        from .security.synthetic_text import safe_text
+        from app.v3.domain.security.synthetic_text import safe_text
         keys = {'subject','scope','period','amount','unit','filter','sort','limit','constraint','method','destination'}
         if (len(t.goal)>256 or not safe_text(t.goal) or not set(o.canonical_parameters)<=keys
                 or any(not isinstance(v,str) or not 1<=len(v)<=256 or not safe_text(v)
@@ -271,7 +222,7 @@ class ConversationNote(ScopedContract):
 
     @model_validator(mode="after")
     def safe_note(self):
-        from .security.synthetic_text import safe_text
+        from app.v3.domain.security.synthetic_text import safe_text
         if not safe_text(self.text): raise ValueError("Unsafe conversation note")
         return self
 
@@ -403,13 +354,6 @@ class ToolCall(ScopedContract):
     observation_refs: tuple[Identifier, ...] = ()
     error: ExecutionError | None = None
     created_at: AwareDatetime
-
-
-class ValueReference(Contract):
-    """A data reference only; M04 resolves paths and enforces types and scope."""
-
-    observation_id: Identifier
-    path: tuple[Identifier | NonNegativeInt, ...] = ()
 
 
 class Observation(ScopedContract):
@@ -562,7 +506,7 @@ class InteractionSpec(Contract):
 
     @model_validator(mode="after")
     def shape(self):
-        from .security.synthetic_text import safe_text, _decimal_text
+        from app.v3.domain.security.synthetic_text import safe_text, _decimal_text
         import re
         # Conservative form-label DLP: never solicit credentials or identifiers.
         # This is a security constraint, not intent routing.
@@ -661,7 +605,7 @@ class CardDetailsBlock(Contract):
 
     @model_validator(mode='after')
     def safe_aliases(self):
-        from .security.synthetic_text import safe_text
+        from app.v3.domain.security.synthetic_text import safe_text
         if len(set(self.card_aliases))!=len(self.card_aliases) or not all(safe_text(a) for a in self.card_aliases):
             raise ValueError('Invalid card aliases')
         return self
@@ -694,7 +638,7 @@ class Response(ScopedContract):
         financial=tuple(b for b in self.blocks if isinstance(b,FinancialBlock))
         if (len(financial)>2 or (len(financial)==2 and (financial[0].type!='receipt' or financial[0].status!='SUCCEEDED' or financial[1].type!='operation_summary' or financial[0].operation_id==financial[1].operation_id))) or (financial and (interactions or self.binding_refs or self.origin not in (ResponseOrigin.WORKFLOW,ResponseOrigin.BACKEND))):
             raise ValueError("Invalid financial snapshot")
-        from .security.synthetic_text import structural_error
+        from app.v3.domain.security.synthetic_text import structural_error
         # Defense in depth for stored backend components, even when reconstructed
         # from history. Binding validation and units remain the renderer's job.
         visible=[]

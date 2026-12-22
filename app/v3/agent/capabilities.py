@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from typing import Callable, Literal, Awaitable
 from ..contracts import Contract, JsonObject
-from ..security.context import SecurityContext
+from app.v3.domain.security.context import SecurityContext
 
 
 class EmptyArguments(Contract):
@@ -61,7 +61,7 @@ class Capability:
     def authorize(self, context, scope):
         context.require_access(scope, permissions=self.permissions)
         if context.environment != 'MOCK':
-            from ..security.context import AccessDenied
+            from app.v3.domain.security.context import AccessDenied
             raise AccessDenied('ACCESS_DENIED')
 
 

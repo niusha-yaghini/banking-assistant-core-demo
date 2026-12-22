@@ -1,26 +1,9 @@
 """Independent native chat provider; no reasoning or raw payload logging."""
-from dataclasses import dataclass, field
-from typing import Protocol
+from app.v3.application.ports.llm import Provider, ProviderError, Reply
 import httpx
 import json
 import time
 import asyncio
-
-
-class ProviderError(RuntimeError):
-    pass
-
-
-@dataclass(frozen=True)
-class Reply:
-    content: str
-    calls: tuple[dict, ...] = ()
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    # Technical metadata only; never retain the thinking text itself.
-    finish_reason: str | None = field(default=None, compare=False)
-    reasoning_present: bool = field(default=False, compare=False)
-    provider_metrics: dict = field(default_factory=dict, compare=False)
 
 
 def token_counts(data, input_key, output_key):
@@ -45,10 +28,6 @@ def ollama_metrics(data):
     if reason in ('stop','length'):
         metrics['provider_finish_reason']=reason
     return metrics
-
-
-class Provider(Protocol):
-    async def infer(self, messages: list[dict], tools: list[dict]) -> Reply: ...
 
 
 def chat_body(s, messages, tools, *, response_schema=None):

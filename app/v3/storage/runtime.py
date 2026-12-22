@@ -1,7 +1,7 @@
 """Storage composition, bounded readiness probes, optional Redis."""
 from .postgres import PostgresRepository
 from .redis_cache import RedisCache
-from .ports import StorageUnavailable
+from app.v3.application.ports.storage import StorageUnavailable
 
 class StorageRuntime:
     def __init__(self, settings, telemetry=None):

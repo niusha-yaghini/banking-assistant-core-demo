@@ -1,8 +1,8 @@
 """Registry integration; the Agent composes the same backend query capability."""
 from ..agent.capabilities import Capability
-from ..banking.fixtures import PERMISSION
-from .catalog import QUERY_SOURCE, CATALOG
-from .contracts import QueryArguments, QueryResult, DescribeArguments, DescribeResult
+from app.v3.domain.banking.access import PERMISSION
+from app.v3.domain.queries.catalog import QUERY_SOURCE, CATALOG
+from app.v3.domain.queries.contracts import QueryArguments, QueryResult, DescribeArguments, DescribeResult
 from .tool_arguments import query_native_schema, normalize_query_arguments
 
 

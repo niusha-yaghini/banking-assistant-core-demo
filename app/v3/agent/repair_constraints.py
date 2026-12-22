@@ -27,7 +27,7 @@ def constraints(calls):
             if not any(q.get(k) is not None for k in ('period','filter')): continue
             try:
                 q=normalize_query_arguments(q,[])
-                from ..data_access.contracts import QueryArguments
+                from app.v3.domain.queries.contracts import QueryArguments
                 QueryArguments.model_validate({k:v for k,v in q.items() if k!='period'})
             except (ValueError, TypeError, KeyError, CallEnvelopeError, ArgumentNormalizationError):
                 # Malformed filters cannot safely be compared; require their

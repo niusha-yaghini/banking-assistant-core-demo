@@ -1,8 +1,8 @@
 """M08 context profiles and conservative, explicitly byte-based budgeting."""
 import json
 import unicodedata
-from ..intelligence.provider import ProviderError
-from ..banking.fixtures import PERMISSION
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.banking.access import PERMISSION
 from .initial import context_bytes
 from .semantic import fit_previews
 

@@ -1,7 +1,7 @@
 """Typed, bounded semantic query DSL and result envelopes."""
 from typing import Annotated, Literal
 from pydantic import Field, model_validator
-from ..contracts import Contract, ValueReference, JsonObject, Identifier, NonNegativeInt
+from ..types import Contract, ValueReference, JsonObject, Identifier, NonNegativeInt
 from .catalog import CATALOG, EntityName, field_spec, valid_value, PERIOD_FIELDS, installment_status_field, INSTALLMENT_STATUS_GROUPS
 
 FieldName = Annotated[str, Field(strict=True, min_length=1, max_length=64, pattern=r'^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$')]

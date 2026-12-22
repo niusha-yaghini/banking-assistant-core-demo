@@ -1,9 +1,9 @@
 """Bounded pure arithmetic over backend-owned semantic rows and typed scalars."""
 from collections import defaultdict
 from fractions import Fraction
-from ..banking.fixtures import authorize
-from ..data_access.catalog import CATALOG, field_spec
-from ..intelligence.provider import ProviderError
+from app.v3.domain.banking.access import authorize
+from app.v3.domain.queries.catalog import CATALOG, field_spec
+from app.v3.application.ports.llm import ProviderError
 from .contracts import AnalysisArguments, ResolvedArithmetic, Evidence, MAX_INT, MAX_ROWS, MAX_FRACTION, toman, validate_result, round_even, ratio_text
 
 

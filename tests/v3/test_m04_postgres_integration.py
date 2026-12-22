@@ -7,9 +7,9 @@ from app.v3.storage.postgres import SCHEMA_VERSION
 from app.v3.banking.postgres import PostgresBankingReader
 from app.v3.contracts import RunStatus
 from app.v3.runtime.agent_runtime import AgentRuntime
-from app.v3.security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from app.v3.storage.postgres import PostgresRepository
-from app.v3.storage.ports import NotFound
+from app.v3.application.ports.storage import NotFound
 from app.v3.storage.migrate import migrate
 from test_m02_postgres_integration import settings, principal, make_chat, run
 

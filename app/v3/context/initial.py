@@ -1,7 +1,7 @@
 """Initial chronological context; no cross-chat memory or extra inference."""
 import json
-from ..intelligence.provider import ProviderError
-from ..security.synthetic_text import safe_text, safe_stored_assistant
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.security.synthetic_text import safe_text, safe_stored_assistant
 
 PROMPT_VERSION = 'm10-v1-structured-interactions'
 SYSTEM = ('شما نیوشا، دستیار بانکی آزمایشی هستید. به زبان کاربر پاسخ بده. '

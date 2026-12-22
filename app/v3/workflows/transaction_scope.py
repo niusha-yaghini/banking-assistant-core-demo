@@ -13,14 +13,14 @@ from typing import Literal
 from uuid import uuid4
 from pydantic import Field, model_validator
 from ..contracts import Contract, JsonObject, InteractionBlock, InteractionOption, TextBlock
-from ..data_access.contracts import QueryArguments, predicates
+from app.v3.domain.queries.contracts import QueryArguments, predicates
 from ..computation.contracts import AnalysisArguments
-from ..intelligence.provider import ProviderError
+from app.v3.application.ports.llm import ProviderError
 from ..interactions.values import InvalidInteraction
 from ..responses.binding import RenderedResponse
 from .analytical import ALL_ACCOUNTS, explicit_each
-from .service import alias_key
-from .transfer_slots import alias_variants
+from app.v3.domain.financial.aliases import alias_key
+from app.v3.domain.financial.transfer_slots import alias_variants
 
 TERMINAL_TOOLS=('query_and_present','aggregate_and_present','count_and_present')
 ALL_PHRASES=('همه حساب ها','همه حساب هام','همه حساب هایم','همه حسابام','همه حسابها','تمام حساب ها','تمام حساب هام','تمام حسابام','کل حساب ها','کل حسابام','کل حساب هام','همه حساب های من','تمام حساب های من','همه حسابهای من','در کل')
@@ -62,7 +62,7 @@ def strip_simple_scope(node):
         children=[c for p in node['children'] if (c:=strip_simple_scope(p)) is not None]
         return None if not children else children[0] if len(children)==1 else {'op':'AND','children':children}
     if node.get('op')=='OR':
-        from ..data_access.contracts import Group
+        from app.v3.domain.queries.contracts import Group
         if any(p.field in SCOPE_FIELDS for p in predicates(Group.model_validate(node))):
             raise ProviderError('INVALID_TOOL_CALL')
         return node
@@ -210,8 +210,8 @@ async def before_dispatch(validated,executor,catalog,settings,context,run):
 
 
 async def resume(block,body,bank,context,settings,run,*,record=None):
-    from ..banking.fixtures import authorize,select_entity
-    from ..data_access.fixture_view import semantic_view
+    from app.v3.domain.banking.access import authorize,select_entity
+    from app.v3.domain.queries.fixture_view import semantic_view
     from ..agent.registry import banking_registry,CapabilityRegistry
     from ..agent.executor import ReadExecutor
     from ..agent.graph import ExecutionTrace

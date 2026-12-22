@@ -4,14 +4,14 @@ Opaque token is server-issued and stored only as a hash; session validity is
 checked from PostgreSQL on each request. Losing the cookie loses demo access.
 """
 import logging
-from ..storage.ports import StorageUnavailable
+from app.v3.application.ports.storage import StorageUnavailable
 
 logger = logging.getLogger("uvicorn.error")
 
 from datetime import datetime, timezone, timedelta
-from ..security.context import Session
+from app.v3.domain.security.context import Session
 from hashlib import sha256
-from ..banking.fixtures import PERMISSION as MOCK_BANKING_PERMISSION
+from app.v3.domain.banking.access import PERMISSION as MOCK_BANKING_PERMISSION
 
 COOKIE = 'niusha_v3_demo'
 PERMISSIONS = frozenset({'conversation.read','conversation.write'})
@@ -41,7 +41,7 @@ class ConversationService:
     async def issue_bank(self, username=None, previous=None):
         from ..banking.omidbank.identity import identities,owner
         from ..banking.omidbank.client import Client
-        from ..security.context import AccessDenied
+        from app.v3.domain.security.context import AccessDenied
         settings=self.runtime.settings
         identity=identities(settings).get(username or settings.default_demo_user)
         if not identity: raise AccessDenied('ACCESS_DENIED')

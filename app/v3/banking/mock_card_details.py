@@ -4,7 +4,7 @@ The leading zero namespaces are deliberately non-real; CVV2 is a test label,
 not an authentication value. No real credential storage or validation is provided.
 """
 from hashlib import sha256
-from ..security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from .fixtures import authorize
 
 

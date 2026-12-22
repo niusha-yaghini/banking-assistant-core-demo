@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from ..banking.contracts import validate_result
 from ..security.context import AccessDenied
-from ..data_access.fixture_view import semantic_view
+from ..queries.fixture_view import semantic_view
 from .contracts import Plan, amount_in_rial
 
 POLICY_VERSION = 'm11-mock-v1'

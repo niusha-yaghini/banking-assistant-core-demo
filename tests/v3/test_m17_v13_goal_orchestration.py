@@ -3,14 +3,14 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
-from app.v3.calendar import resolve_period
-from app.v3.data_access.contracts import SemanticPeriod
-from app.v3.data_access.fixture_view import semantic_view
+from app.v3.domain.calendar import resolve_period
+from app.v3.domain.queries.contracts import SemanticPeriod
+from app.v3.domain.queries.fixture_view import semantic_view
 from app.v3.workflows.analytical import SpendingArguments, spending_from_rows, ALL_ACCOUNTS
 from app.v3.workflows.transaction_scope import resume, PendingTransaction, scope_from_text
 from app.v3.workflows.conditional_transfer import ConditionalTransferRequest, resolve
-from app.v3.workflows.domain import quote, apply, Rejected
-from app.v3.workflows.contracts import Plan
+from app.v3.domain.financial.domain import quote, apply, Rejected
+from app.v3.domain.financial.contracts import Plan
 from app.v3.intelligence.provider import ProviderError
 from app.v3.interactions.service import EventBody
 from app.v3.banking.fixtures import make_snapshot

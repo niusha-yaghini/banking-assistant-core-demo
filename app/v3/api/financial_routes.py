@@ -2,9 +2,9 @@
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 from ..interactions.service import _strict_json
-from ..workflows.contracts import Prepare, Revision, Confirm, RemoteConfirm, Cancel, OtpRequest
+from app.v3.domain.financial.contracts import Prepare, Revision, Confirm, RemoteConfirm, Cancel, OtpRequest
 from ..contracts import Contract, NonNegativeInt
-from ..storage.ports import VersionConflict
+from app.v3.application.ports.storage import VersionConflict
 from typing import Literal
 
 class ResetBody(Contract):

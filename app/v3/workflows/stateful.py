@@ -4,9 +4,9 @@ The existing financial operation row is the state machine. The only write path
 is the trusted revision endpoint, with its scope/version/generation checks.
 No model output can confirm an operation or grant execution authority.
 """
-from .contracts import Plan, amount_in_rial
-from .domain import directory, quote, Rejected
-from ..calendar import jalali_display
+from app.v3.domain.financial.contracts import Plan, amount_in_rial
+from app.v3.domain.financial.domain import directory, quote, Rejected
+from app.v3.domain.calendar import jalali_display
 
 
 def next_step(plan, snapshot, metadata, customer_id, *, error=None):
@@ -110,7 +110,7 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
     if 'amount' in missing:
         return step('amount', 'چه مبلغی منتقل کنم؟', input_kind='amount')
     if plan.kind=='TRANSFER' and plan.target_hint and not (plan.destination_id or plan.destination_account_id or plan.destination_reference):
-        from .recipient_resolution import recipient_matches, KINDS
+        from app.v3.domain.financial.recipient_resolution import recipient_matches, KINDS
         matches=recipient_matches(rows['destinations'],plan.target_hint)
         if matches:
             return step('destination',f'منظورتان از «{plan.target_hint}» کدام گیرنده است؟',
@@ -129,7 +129,7 @@ def next_step(plan, snapshot, metadata, customer_id, *, error=None):
             {'label':'کارت به کارت','changes':{'transfer_method':'CARD_TO_CARD'},'disabled':bool(dest and dest['kind']!='SYNTHETIC_CARD')},
             {'label':'انتقال بین بانکی' if plan.target_hint else 'انتقال بین بانکی (در دسترس نیست)','changes':{'transfer_method':'INTERBANK'},'disabled':not bool(plan.target_hint)}))
     if plan.kind=='TRANSFER' and plan.target_hint and not (plan.destination_id or plan.destination_account_id or plan.destination_reference):
-        from .recipient_resolution import KINDS
+        from app.v3.domain.financial.recipient_resolution import KINDS
         kind=KINDS.get(plan.transfer_method)
         if kind:
             label={'CARD':'شماره کارت','ACCOUNT':'شماره حساب','IBAN':'شماره شبا'}[kind]
@@ -219,7 +219,7 @@ def transfer_context(row, bank, customer_id):
 def transfer_changes(request, bank, customer_id):
     """Map only explicitly supplied changes. Omitted parameters stay unchanged."""
     from .service import resolve_transfer
-    from .contracts import TransferRequest
+    from app.v3.domain.financial.contracts import TransferRequest
     provided=request.model_dump(exclude_none=True,exclude={'operation_id','revision'})
     resolved=resolve_transfer(TransferRequest.model_validate(provided),bank,customer_id)
     changes={}

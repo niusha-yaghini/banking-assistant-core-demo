@@ -1,7 +1,7 @@
 """Explicit provider composition; never fall back to synthetic data."""
 from dataclasses import dataclass
-from .ports import BankingReader, LocalTransactionalBank
-from ..storage.ports import StorageUnavailable
+from app.v3.application.ports.banking import BankingReader, LocalTransactionalBank
+from app.v3.application.ports.storage import StorageUnavailable
 
 
 @dataclass(frozen=True)

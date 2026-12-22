@@ -1,7 +1,7 @@
 """Only correlated, fresh simulator proof can settle a reserved operation."""
 from .identity import for_owner
 from .client import Client
-from ...storage.ports import StorageUnavailable
+from app.v3.application.ports.storage import StorageUnavailable
 
 
 async def lookup_receipt(settings, context, dispatch, amount):

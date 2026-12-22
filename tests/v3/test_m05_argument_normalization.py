@@ -13,10 +13,10 @@ from app.v3.agent.argument_normalization import (
 from app.v3.agent.executor import ReadExecutor
 from app.v3.agent.registry import banking_registry
 from app.v3.banking.fixtures import MockBankingReader
-from app.v3.data_access.contracts import QueryArguments
+from app.v3.domain.queries.contracts import QueryArguments
 from app.v3.data_access.tool_arguments import normalize_query_arguments
 from app.v3.intelligence.provider import OllamaProvider, ProviderError, Reply
-from app.v3.security.context import AccessDenied
+from app.v3.domain.security.context import AccessDenied
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m05_semantic_queries import bind_table, last_observation
 from test_m05_tool_recovery import RecoveringProvider, run_case, final

@@ -12,9 +12,9 @@ from secrets import token_hex
 from .financial_client import FinancialClient
 from .identity import for_owner
 from .confirmed_transfer import transfer_quote, request_otp
-from ...storage.ports import StorageUnavailable, VersionConflict
-from ...workflows.domain import Rejected, digest
-from ...workflows.recipient_resolution import KINDS
+from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
+from app.v3.domain.financial.domain import Rejected, digest
+from app.v3.domain.financial.recipient_resolution import KINDS
 
 
 def scope(context):

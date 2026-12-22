@@ -9,9 +9,9 @@ from time import monotonic
 from uuid import uuid4
 from pydantic import ValidationError, TypeAdapter
 from ..contracts import Contract, JsonObject, Observation, ToolCall, ToolCallStatus, ValueReference
-from ..security.context import AccessDenied
-from ..storage.ports import StorageUnavailable, NotFound
-from ..intelligence.provider import ProviderError
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import StorageUnavailable, NotFound
+from app.v3.application.ports.llm import ProviderError
 from .capabilities import Capability
 from .tool_validation import ToolArgumentError
 from .argument_normalization import normalize_envelope, check_budget, ArgumentNormalizationError
@@ -30,7 +30,7 @@ def resolve(value, observations, context, run_id, parents):
                 if obs.run_id!=run_id or not obs.valid_until or obs.valid_until<=datetime.now(timezone.utc):
                     raise ValueError()
                 if obs.source == 'conversation-memory-v1':
-                    from ..banking.fixtures import PERMISSION
+                    from app.v3.domain.banking.access import PERMISSION
                     context.require_access(obs.scope, permissions=PERMISSION)
                     if (len(ref.path)!=3 or ref.path[0]!='entities' or type(ref.path[1]) is not int
                             or ref.path[2] not in ('entity_id','alias')):

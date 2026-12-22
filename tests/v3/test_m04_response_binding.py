@@ -12,7 +12,7 @@ from app.v3.banking.fixtures import MockBankingReader, PERMISSION
 from app.v3.contracts import Observation, RunStatus
 from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.responses.binding import render_response
-from app.v3.security.synthetic_text import safe_stored_assistant
+from app.v3.domain.security.synthetic_text import safe_stored_assistant
 from app.v3.observability.llm_capture import CAPTURE_EVENTS
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project, perform
 from test_m02_postgres_integration import settings, principal, make_chat, run as run_real

@@ -11,7 +11,7 @@ import re
 import operator
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from ..calendar import jalali_display
+from app.v3.domain.calendar import jalali_display
 from typing import Annotated, Literal
 
 from pydantic import Field, ValidationError, model_validator
@@ -19,15 +19,15 @@ from pydantic import Field, ValidationError, model_validator
 from .operands import monetary_operand
 from .components import block, chart, progress
 from ..state.memory import DisplayedRows
-from ..banking.contracts import validate_result
-from ..data_access.catalog import QUERY_SOURCE, COMPUTE_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label, field_spec, CATALOG
-from ..data_access.contracts import validate_query_result
+from app.v3.domain.banking.contracts import validate_result
+from app.v3.domain.queries.catalog import QUERY_SOURCE, COMPUTE_SOURCE, BANK_DATA_SOURCES, visible_fields, field_label, field_spec, CATALOG
+from app.v3.domain.queries.contracts import validate_query_result
 from ..computation.contracts import validate_result as validate_compute_result, METRIC_FIELDS
-from ..banking.fixtures import PERMISSION
+from app.v3.domain.banking.access import PERMISSION
 from ..contracts import Contract, ValueReference, ResponseBlock
-from ..intelligence.provider import ProviderError
-from ..security.context import AccessDenied
-from ..security.synthetic_text import structural_error, response_error, safe_text, _decimal_text
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.security.context import AccessDenied
+from app.v3.domain.security.synthetic_text import structural_error, response_error, safe_text, _decimal_text
 
 
 class TextPart(Contract):

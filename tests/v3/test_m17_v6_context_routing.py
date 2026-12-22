@@ -11,8 +11,8 @@ from app.v3.banking.fixtures import MockBankingReader
 from app.v3.contracts import ConversationState
 from app.v3.intelligence.provider import ProviderError, ollama_metrics
 from app.v3.state.memory import MemorySession
-from app.v3.workflows.contracts import Plan
-from app.v3.workflows.domain import quote, apply
+from app.v3.domain.financial.contracts import Plan
+from app.v3.domain.financial.domain import quote, apply
 from app.v3.workflows.service import FinancialWorkflowService, public
 from test_m16_workflow_first import call
 from test_m16_financial_routing import CONFIG

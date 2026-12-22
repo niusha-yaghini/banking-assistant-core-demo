@@ -26,7 +26,7 @@ def _literal(match):
 
 
 def ground_transfer(request, text, *, multiple_transfers=False, continuation=False):
-    from .service import alias_key
+    from .aliases import alias_key
     text=alias_key(text)
     phrase=alias_key(request.amount_phrase) if request.amount_phrase else ''
     occurrences=list(re.finditer(r'(?<!\w)'+re.escape(phrase)+r'(?!\w)',text)) if phrase else []
@@ -83,13 +83,13 @@ def ground_transfer(request, text, *, multiple_transfers=False, continuation=Fal
 
 
 def alias_variants(value):
-    from .service import alias_key
+    from .aliases import alias_key
     key=alias_key(value)
     return {key,key+'م',key+'ام',key+' م',key+' ام',key+' من',key.replace(' ','')}
 
 
 def matching_aliases(items, alias):
-    from .service import alias_key
+    from .aliases import alias_key
     if not alias: return []
     label=alias_key(alias)
     return [item for item in items if label in alias_variants(item['alias']) or label.replace(' ','') in {v.replace(' ','') for v in alias_variants(item['alias'])}]
@@ -112,7 +112,7 @@ def ground_named_transfer(request, text, rows, *, multiple_transfers=False, allo
     money + name) prevents borrowing the payer of a later installment. A
     sequence with multiple transfers needs explicit per-step model slots.
     """
-    from .service import alias_key
+    from .aliases import alias_key
     if multiple_transfers or source_dependency: return request
     text=alias_key(text)
     if _AMBIGUOUS.search(text): return request

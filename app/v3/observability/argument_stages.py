@@ -37,7 +37,7 @@ def model_stages(raw, validated, resolved):
 
 
 def grounding_stage(before,after,rows,step_index=None):
-    from ..workflows.transfer_slots import matching_aliases
+    from app.v3.domain.financial.transfer_slots import matching_aliases
     a=before.model_dump(exclude_none=True); b=after.model_dump(exclude_none=True)
     tables={'source_alias':rows['accounts']+rows['cards'],
             'target_alias':rows['accounts']+rows['cards']+rows['destinations']}

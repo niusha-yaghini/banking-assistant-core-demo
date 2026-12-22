@@ -1,8 +1,8 @@
 """M11 proposals contain no authority. Only the trusted event endpoint confirms."""
 from typing import Annotated, Literal
 from pydantic import Field, StrictStr, StrictInt, TypeAdapter, model_validator
-from ..contracts import Contract, Identifier, NonNegativeInt, ValueReference
-from ..data_access.contracts import Predicate, Group, QueryArguments, predicates
+from ..types import Contract, Identifier, NonNegativeInt, ValueReference
+from ..queries.contracts import Predicate, Group, QueryArguments, predicates
 from ..security.synthetic_text import safe_text
 
 Kind = Literal['TRANSFER', 'PAY_INSTALLMENT', 'REGISTER_DESTINATION']

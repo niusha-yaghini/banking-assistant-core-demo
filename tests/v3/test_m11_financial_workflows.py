@@ -11,13 +11,13 @@ from app.v3.config.settings import V3Settings
 from app.v3.banking.fixtures import make_snapshot
 from app.v3.banking.postgres import PostgresBankingReader
 from app.v3.contracts import ConversationState, FinancialBlock, Response, ResponseOrigin, RunStatus
-from app.v3.data_access.fixture_view import semantic_view
-from app.v3.security.context import AccessDenied
-from app.v3.storage.ports import NotFound, VersionConflict
+from app.v3.domain.queries.fixture_view import semantic_view
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import NotFound, VersionConflict
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.workflows.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
-from app.v3.workflows.domain import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
+from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
+from app.v3.domain.financial.domain import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
 from app.v3.workflows.service import FinancialWorkflowService, binding, public, parse_proposal, historical_summary, terminal_summary
 from app.v3.agent.loop import execute
 from app.v3.agent.registry import banking_registry
@@ -235,7 +235,7 @@ def test_real_agent_preparation_confirmation_is_zero_inference_and_failure_rolls
 @pytest.mark.parametrize('variant',['valid','expired','missing_expiry','other_run','wrong_tool','other_scope','wrong_revision'])
 def test_agent_revision_requires_fresh_directory_evidence(variant):
     from app.v3.contracts import Observation
-    from app.v3.workflows.contracts import DraftRevision
+    from app.v3.domain.financial.contracts import DraftRevision
     run,ctx,_=fixture();stamp=NOW()
     data={'source':'financial-draft-directory-v1','items':[{'operation_id':'op','revision':1,'kind':'TRANSFER','status':'WAITING_INPUT'}]}
     raw=json.dumps({'kind':'financial_revision','operation_id':'op','revision':1,'changes':{'amount':500}})

@@ -3,9 +3,9 @@
 These are presentation data, not capabilities or execution grants. Every selected
 alternative still passes through the ordinary version-bound revision endpoint.
 """
-from .contracts import Plan, SCALE_FACTORS, amount_in_rial
-from .domain import directory
-from ..calendar import jalali_display
+from app.v3.domain.financial.contracts import Plan, SCALE_FACTORS, amount_in_rial
+from app.v3.domain.financial.domain import directory
+from app.v3.domain.calendar import jalali_display
 
 
 def edit_controls(plan, snapshot, metadata, customer_id):

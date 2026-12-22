@@ -11,8 +11,8 @@ import secrets
 
 from ..contracts import (Conversation, ConversationScope, ConversationState, ExecutionEvent,
                          ExecutionOwner, Message, Run, RunStatus, ExecutionBudget, Identifier, MemorySnapshot, Response, Observation, InteractionBlock, TextBlock)
-from ..security.context import SecurityContext, Session, AccessDenied
-from .ports import Cursor, NotFound, StorageUnavailable, VersionConflict
+from app.v3.domain.security.context import SecurityContext, Session, AccessDenied
+from app.v3.application.ports.storage import Cursor, NotFound, StorageUnavailable, VersionConflict
 from pydantic import TypeAdapter, ValidationError
 
 SCHEMA_VERSION = 13

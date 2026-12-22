@@ -7,11 +7,11 @@ claims are never used as proof. No intent routing or execution authority here.
 import re
 from fractions import Fraction
 
-from ..intelligence.provider import ProviderError
-from .domain import MAX_AMOUNT_RIAL
+from app.v3.application.ports.llm import ProviderError
+from app.v3.domain.financial.domain import MAX_AMOUNT_RIAL
 from ..responses.operands import _WORDS
 from ..computation.references import exact_user_operand
-from .transfer_slots import alias_variants, matching_aliases, _AMBIGUOUS, _MONEY
+from app.v3.domain.financial.transfer_slots import alias_variants, matching_aliases, _AMBIGUOUS, _MONEY
 
 _RATIOS = {'نصف': Fraction(1, 2), 'نیم': Fraction(1, 2), 'یک دوم': Fraction(1, 2),
            'یک سوم': Fraction(1, 3), 'دو سوم': Fraction(2, 3),
@@ -29,7 +29,7 @@ _END = re.compile(r'^(?:$|\s*(?:[،.!؟]|(?:را|رو|از|به|تو|داخل|م
 
 
 def ground_referenced_amount(request, text, rows, *, continuation=False):
-    from .service import alias_key
+    from app.v3.domain.financial.aliases import alias_key
     text = alias_key(text)
     phrase = alias_key(request.amount_phrase) if request.amount_phrase else ''
     marks = [m for m in _RATIO.finditer(text)
