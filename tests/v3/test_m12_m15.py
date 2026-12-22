@@ -10,7 +10,8 @@ from pydantic import ValidationError
 from app.v3.domain.financial.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
 from app.v3.domain.financial import rules as domain
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import binding, parse_proposal
+from app.v3.application.workflows.proposals import parse_proposal
+from app.v3.application.workflows.service import binding
 from app.v3.domain.security.context import AccessDenied, Session
 from app.v3.application.ports.storage import NotFound, VersionConflict
 from app.v3.composition.agent_runtime import AgentRuntime

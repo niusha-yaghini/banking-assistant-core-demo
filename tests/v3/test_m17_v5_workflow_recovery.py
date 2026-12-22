@@ -10,7 +10,7 @@ from app.v3.domain.financial.contracts import Plan, Revision
 from app.v3.domain.financial.rules import directory, quote, apply
 from app.v3.application.workflows.stateful import next_step
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import public
+from app.v3.application.workflows.presentation import public
 from test_m11_financial_workflows import fixture, DAY
 
 

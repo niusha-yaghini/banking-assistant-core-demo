@@ -19,7 +19,9 @@ from app.v3.storage.migrate import migrate
 from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
 from app.v3.domain.financial.rules import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import binding, public, parse_proposal, historical_summary, terminal_summary
+from app.v3.application.workflows.presentation import public, historical_summary, terminal_summary
+from app.v3.application.workflows.proposals import parse_proposal
+from app.v3.application.workflows.service import binding
 from app.v3.application.agent.loop import execute
 from app.v3.application.agent.registry import banking_registry
 from app.v3.infrastructure.llm.provider import Reply, ProviderError

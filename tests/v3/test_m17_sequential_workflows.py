@@ -10,7 +10,7 @@ from app.v3.application.workflows.stateful import next_step, installment_changes
 from app.v3.domain.financial.contracts import Plan, Revision, Confirm, OtpRequest
 from app.v3.domain.financial.rules import quote, apply, directory, CONFIRM_PERMISSION
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import resolve_transfer
+from app.v3.application.workflows.transfers import resolve_transfer
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run, CONFIG
 from test_m16_workflow_first import call

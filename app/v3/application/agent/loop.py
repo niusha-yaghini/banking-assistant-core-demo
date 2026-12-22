@@ -90,7 +90,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     financial_prompt=(financial_routing.POLICY if workflow_names else financial_routing.LEGACY_POLICY) if financial_allowed else ''
     financial_detail=''
     if financial_allowed:
-        from ..workflows.service import PROMPT
+        from ..workflows.proposals import PROMPT
         financial_detail='' if workflow_names else PROMPT
         system_extra=system_extra.removesuffix(hint)+financial_prompt+financial_detail+hint if hint and system_extra.endswith(hint) else system_extra+financial_prompt+financial_detail
     interaction_prompt=''
@@ -325,7 +325,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 raise ProviderError('INCOMPLETE_RESPONSE')
             try:
                 from ..interactions.service import proposal, NOTICE, historical_text
-                from ..workflows.service import parse_proposal
+                from ..workflows.proposals import parse_proposal
                 from ..workflows.routing import NOTICE as FINANCIAL_NOTICE
                 financial=parse_proposal(reply.content,allowed=financial_allowed,context=context,run=run,observations=executor.observations)
                 interaction=proposal(reply.content, allowed=allow_interactions, observations=executor.observations, context=context,run=run) if financial is None else None

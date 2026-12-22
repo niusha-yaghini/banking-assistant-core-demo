@@ -4,124 +4,39 @@ All writes lock the conversation before the owner bank row. Local mock effects
 commit atomically. The remote specialization reserves before sending and
 reconciles independently.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
+from secrets import compare_digest, token_hex
 from uuid import uuid4
-from secrets import token_hex, compare_digest
-from ..contracts import ConversationState, ExecutionEvent, FinancialBlock, Response, ResponseOrigin, Run, RunStatus, ExecutionOwner
-from app.v3.application.ports.storage import NotFound, VersionConflict, StorageUnavailable
-from app.v3.domain.security.context import AccessDenied
-from app.v3.application.ports.llm import ProviderError
+
 from app.v3.application.ports.financial import FinancialLedger, WorkflowStore
-from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
-from app.v3.domain.financial.rules import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
+from app.v3.application.ports.llm import ProviderError
+from app.v3.application.ports.storage import NotFound, StorageUnavailable, VersionConflict
+from app.v3.domain.financial.contracts import (
+    Cancel, Confirm, DraftDirectory, DraftRevision, OtpRequest, Plan, Prepare,
+    Revision, TransferRequest, parse_plan,
+)
+from app.v3.domain.financial.rules import (
+    CONFIRM_PERMISSION, PENDING, TERMINAL, Rejected, apply, authorize, digest, directory, quote,
+)
+from app.v3.domain.security.context import AccessDenied
+from ..contracts import (
+    ConversationState, ExecutionEvent, ExecutionOwner, FinancialBlock,
+    Response, ResponseOrigin, Run, RunStatus,
+)
+from . import installment_funding, mock_otp
+from .clock import now
+from .presentation import historical_summary, public, terminal_summary
+from .transfers import complete_card_slots, resolve_transfer
 
-from .transfers import resolve_transfer, complete_card_slots
-from . import mock_otp, installment_funding
-from app.v3.domain.calendar import jalali_display
+TTL = timedelta(minutes=10)
+MAX_OPERATIONS = 1000
 
-TTL=timedelta(minutes=10)
-MAX_OPERATIONS=1000
-PROMPT=('\nMOCK financial proposals only, never execution. For one simple unconditional transfer by name use final JSON {\"kind\":\"financial_transfer_request\",\"source_alias\":\"account name\",\"target_alias\":\"account or synthetic destination name\",\"amount\":123,\"unit\":\"TOMAN\"}. Copy user values; omit unknowns. Backend resolves unique scoped aliases, previews, then requires explicit UI confirmation and demo OTP. Never ask for OTP in chat. For transfer, full installment payment or synthetic destination registration final JSON may be '
-        '{"kind":"financial_proposal","plan":{"kind":"TRANSFER","source_account_id":"observed id","destination_account_id":"observed id","amount":123,"unit":"TOMAN"}}. '
-        'Other kinds PAY_INSTALLMENT (source_account_id,installment_id), REGISTER_DESTINATION (alias,destination_kind:SYNTHETIC_ACCOUNT|SYNTHETIC_CARD). '
-        'TRANSFER destination_id OR destination_account_id; omit unknowns. For revisions read list_financial_drafts then final {"kind":"financial_revision","operation_id":"observed id","revision":0,"changes":{"amount":123}} (null clears, omission keeps). Cancel via UI. Never invent amount/unit/ID, substitute source, discard conditions, or authorize. BATCH: members=[{plan: complete transfer or installment, condition?:{account_id,op:GT|GTE|EQ|NE|LT|LTE,amount_rial} or {entity,filter (catalog predicate/group),quantifier:EXISTS|NOT_EXISTS}}], or funding={source_account_ids (explicit order),destination_account_id or destination_id,amount,unit,reserve_rial,max_per_source_rial,max_sources}. Only explicit delegation; STOP_ON_FAILURE. Preserve conditions. Text confirmation is not authority.')
-
-def parse_proposal(raw, *, allowed, context, run, observations=None):
-    from ..interactions.service import _strict_json
-    from app.v3.application.ports.llm import ProviderError
-    from pydantic import ValidationError
-    import re
-    if not isinstance(raw,str): return None
-    raw=raw.strip()
-    if raw.startswith('```'):
-        match=re.fullmatch(r'```(?:json)?[ \t]*\r?\n(.*?)\r?\n```',raw,re.S|re.I)
-        if not match: return None
-        raw=match[1]
-    if not raw.startswith('{') or len(raw)>32000: return None
-    try: data=_strict_json(raw)
-    except (ValueError,RecursionError): return None
-    if not isinstance(data,dict) or data.get('kind') not in ('financial_proposal','financial_revision','financial_transfer_request'): return None
-    if not allowed: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
-    authorize(context); context.require_access(run.scope)
-    try:
-        from app.v3.domain.financial.contracts import Proposal
-        if data['kind']=='financial_transfer_request':
-            return TransferRequest.model_validate(data)
-        if data['kind']=='financial_revision':
-            rev=DraftRevision.model_validate(data)
-            # Explicitly use fresh scoped directory evidence, not invented IDs.
-            found=False
-            for o in (observations or {}).values():
-                if (o.source=='financial-draft-directory-v1' and o.tool_name=='list_financial_drafts'
-                        and o.scope==run.scope and o.run_id==run.run_id and o.valid_until and o.valid_until>now()):
-                    found=found or any(item.operation_id==rev.operation_id and item.revision==rev.revision for item in DraftDirectory.model_validate(o.data).items)
-            if not found: raise ProviderError('INVALID_FINANCIAL_PROPOSAL')
-            return rev
-        plan=Proposal.model_validate(data).plan
-        members=[plan] if isinstance(plan,Plan) else [m.plan for m in plan.members or []]
-        if any(m.source_hint or m.target_hint or m.destination_reference or m.balance_condition for m in members): raise ValueError('UI-only destination fields')
-        return plan
-    except (ValidationError,ValueError): raise ProviderError('INVALID_FINANCIAL_PROPOSAL') from None
-
-def now(): return datetime.now(timezone.utc)
 
 def binding(context,operation_id,revision,plan,q,bank,state_version,expiry):
     from app.v3.domain.financial.contracts import persisted_plan
     return digest({'scope':context.scope.model_dump(),'operation_id':operation_id,'revision':revision,
                    'plan':persisted_plan(plan),'quote':q,'generation':bank['generation'],
                    'bank_revision':bank['bank_revision'],'state_version':state_version,'expires_at':expiry.astimezone(timezone.utc).isoformat()})
-
-def public(row,bank,state,*,include_challenge=True,include_step=True):
-    live=row['status']=='AWAITING_CONFIRMATION' and row['generation']==bank['generation'] and row['bank_revision']==bank['bank_revision'] and row['state_version']==state.version and not state.active_run_ref and row['expires_at']>now()
-    # Never return challenges in snapshots, list or audit; only scoped live GET/event responses.
-    result={k:row[k] for k in ('operation_id','revision','status','plan','quote','expires_at','receipt','error_code')}
-    result.update(expected_version=state.version,confirmable=bool(live),synthetic=True,
-                  needs_revision=row['status'] in PENDING and (row['bank_revision']!=bank['bank_revision'] or row['state_version']!=state.version or row['expires_at']<=now()),
-                  generation_valid=row['generation']==bank['generation'])
-    if (include_step and row['status']=='WAITING_INPUT' and result['generation_valid'] and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
-        from .stateful import next_step
-        result['next_step']=next_step(row['plan'],bank['data'],bank['workflow_data'],state.customer_id,error=row.get('error_code'))
-        if row['plan']['kind']=='TRANSFER':
-            from .stateful import transfer_context
-            result['draft_labels']=transfer_context(row,bank,state.customer_id)
-    if (include_step and row['status'] in PENDING and result['generation_valid']
-            and row['plan']['kind'] in ('TRANSFER','PAY_INSTALLMENT') and not state.active_run_ref):
-        from .edit_controls import edit_controls
-        result['edit_controls']=edit_controls(row['plan'],bank['data'],bank['workflow_data'],state.customer_id)
-        if row['plan'].get('member_condition'): result['edit_controls']=[]
-        if row['plan'].get('balance_condition'):
-            result['edit_controls']=[c for c in result['edit_controls'] if c['slot'] not in ('source_account_id','source_card_id','amount','unit','transfer_method')]
-    payment=installment_funding.payment_for(row.get('sequence_tail'))
-    if include_step and payment and row['status'] in PENDING and result['generation_valid'] and not state.active_run_ref:
-        info,reason=installment_funding.details(Plan.model_validate(row['plan']),payment,bank,state.customer_id)
-        result['funding_summary']=info
-        if reason: result['next_step']=installment_funding.recovery(Plan.model_validate(row['plan']),payment,bank,state.customer_id,reason)
-        if 'edit_controls' in result:
-            # Target, currency and shortfall are derived from the fixed payment dependency.
-            result['edit_controls']=[c for c in result['edit_controls'] if c['slot'] not in ('amount','unit','destination','destination_card_id')]
-            # A card may still be selected on the fixed destination account.
-    if row['plan'].get('balance_condition'):
-        c=row['quote'].get('balance_condition',{})
-        result['goal_state']={'balance':'COMPLETED' if c else 'PENDING','condition':'MET' if c.get('matched') else 'NOT_MET' if c else 'PENDING',
-            'preparation':row['status'],'execution':'COMPLETED' if row['status']=='SUCCEEDED' else 'SKIPPED' if row['status'] in TERMINAL else 'PENDING'}
-    if row.get('sequence_tail'):
-        from .ranked_installments import selection_view
-        ranked=selection_view(row,bank,state.customer_id) if include_step and result['generation_valid'] and not state.active_run_ref and row['status']=='WAITING_INPUT' else None
-        if ranked is not None and row['status']=='WAITING_INPUT':
-            result['next_step']=ranked; result['edit_controls']=[]
-        else: result['sequence_remaining']=len(row['sequence_tail'])
-    if row.get('next_operation_id'): result['next_operation_id']=row['next_operation_id']
-    if result.get('next_step') and row['expires_at']>now():
-        from .fast_path import choice_token
-        result['selection_token']=choice_token(row,result['next_step'])
-    if live and include_challenge:
-        result.update(digest=row['digest'],challenge=row['challenge'])
-        if bank.get('remote'):
-            result['otp_status']='NOT_ISSUED' if row['quote'].get('otp_required') else 'NOT_REQUIRED'
-        else:
-            result['otp_status']=mock_otp.state(row,now())
-        if row.get('otp_expires_at'): result['otp_expires_at']=row['otp_expires_at']
-    return result
 
 class FinancialWorkflowService:
     def __init__(self, repo: WorkflowStore, bank, ledger: FinancialLedger):
@@ -643,59 +558,6 @@ class FinancialWorkflowService:
             await self.ledger.invalidate_owner(conn, context)
             state=await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')
             return {'synthetic':True,'generation':bank['generation']+1,'expected_version':state.version}
-
-
-def historical_summary(row):
-    """Exact historical quote text; credentials/IDs/challenges are never embedded."""
-    q=row['quote']
-    if row['status']=='FAILED' and q.get('member_condition'):
-        return 'شرط این مرحله برقرار نیست. این مرحله و مراحل بعدی اجرا نمی‌شوند. رسیدهای قبلی معتبرند.'
-    if row['status']=='FAILED' and q.get('funds_condition'):
-        c=q['funds_condition']
-        return f"موجودی قابل برداشت {c['observed_rial']:,} ریال و مبلغ لازم {c['required_rial']:,} ریال است. این قسط پرداخت نشد."
-    if row['status']=='FAILED' and not q.get('balance_condition'):
-        if row.get('error_code')=='UNSUPPORTED_DESTINATION_REGISTRATION':
-            return 'ثبت مستقل مقصد در این شبیه‌ساز پشتیبانی نمی‌شود.'
-        return 'شرایط عملیات برقرار نیست. هیچ پرداختی انجام نشده است.'
-    if q.get('balance_condition'):
-        c=q['balance_condition']; symbol={'GT':'بیشتر از','GTE':'حداقل','LT':'کمتر از','LTE':'حداکثر','EQ':'برابر','NE':'نابرابر با'}[c['op']]
-        msg=f"موجودی {c['account_label']}: {c['observed_rial']:,} ریال. شرط: {symbol} {c['amount_rial']:,} ریال. "
-        if not c['matched']: return msg+'شرط برقرار نیست؛ انتقال انجام نمی‌شود.'
-        if row['status']=='FAILED': return msg+'شرط برقرار است اما انتقال قابل آماده‌سازی نیست؛ هیچ انتقالی انجام نشده است.'
-        return msg+'شرط برقرار است؛ انتقال در انتظار تکمیل و تأیید شماست. هنوز اجرا نشده است.'
-    kinds={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}
-    if row['plan']['kind']=='BATCH':
-        if row['status']!='AWAITING_CONFIRMATION': return 'پیش‌نویس گروه نیاز به اصلاح دارد.'
-        return f"پیش‌نمایش گروه شامل {len(q['items'])} عضو؛ مجموع برداشت برنامه‌ریزی‌شده {q['total_debit_rial']:,} ریال. ترتیب و شروط اعضا را بررسی کنید. هنوز اجرا نشده است."
-    label=kinds[row['plan']['kind']]
-    if installment_funding.payment_for(row.get('sequence_tail')) and row['status']!='AWAITING_CONFIRMATION':
-        return 'عملیات اول از دو عملیات: تأمین کسری قسط. مبلغ از موجودی و مبلغ قسط محاسبه شده است؛ هنوز انتقال انجام نشده است.'
-    if row['status']!='AWAITING_CONFIRMATION':
-        if row['plan'].get('source_hint'): return 'مبدأ در میان حساب‌ها یا کارت‌های در اختیار شما نیست؛ انتقال از حساب شخص دیگر مجاز نیست.'
-        return f'ابتدا {label} را تکمیل می‌کنیم.' if row.get('sequence_tail') else f'برای تکمیل {label}، اطلاعات باقی‌مانده را مشخص کنید.'
-    amount=f"{q['amount_rial']:,} ریال"; fee=f"{q['fee_rial']:,} ریال"
-    source=f"از {q['source_label']} " if q['source_label'] else ''
-    due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
-    return f"پیش‌نمایش {label} {source}به {q['target_label']}{due}؛ مبلغ {amount}، کارمزد {fee}. هنوز اجرا نشده است."
-
-
-def terminal_summary(row):
-    if row['status'] in ('UNKNOWN','DISPATCHING'):
-        return 'نتیجه بانکی هنوز مشخص نیست. فقط وضعیت را استعلام کنید و درخواست را تکرار نکنید.'
-    if row['plan']['kind']=='BATCH' and row['receipt'] is not None:
-        r=row['receipt']; return f"نتیجه گروه: {r['executed_count']} عضو موفق، {r['skipped_count']} عضو رد شده به دلیل شرط. وضعیت {r['status']}. جزئیات اعضا در رسید قابل مشاهده است."
-    if row['status']=='SUCCEEDED':
-        receipt=row['receipt']; q=receipt['quote']
-        source=f"از {q['source_label']} " if q['source_label'] else ''
-        label={'TRANSFER':'انتقال وجه','PAY_INSTALLMENT':'پرداخت قسط','REGISTER_DESTINATION':'ثبت مقصد مصنوعی'}[row['plan']['kind']]
-        due=f"، سررسید {jalali_display(q['installment_due_date'])}" if q['installment_due_date'] else ''
-        progress=' این مرحله انجام شد ولی آماده‌سازی مرحله بعد متوقف شد.' if row.get('error_code')=='SEQUENCE_STOPPED' else ''
-        return (f"رسید {label}: {source}به {q['target_label']}{due}؛ "
-                f"مبلغ {q['amount_rial']:,} ریال، کارمزد {q['fee_rial']:,} ریال. "
-                f"تاریخ {jalali_display(receipt['executed_date'])}.{progress}")
-    labels={'FAILED':'ناموفق','CANCELLED':'لغو شده','EXPIRED':'منقضی شده','INVALIDATED':'نامعتبر شده'}
-    return f"عملیات {labels[row['status']]} است. هیچ اثر مالی از این عملیات ثبت نشده است." + (
-        ' مراحل بعدی اجرا نمی‌شوند و رسیدهای قبلی معتبرند.' if row.get('sequence_tail') else '')
 
 
 def resolve_queued_step(entry, previous, bank, customer_id):

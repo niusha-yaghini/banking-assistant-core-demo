@@ -117,7 +117,7 @@ Open [V3 Chat](http://127.0.0.1:8000/). Omit the Compose command when PostgreSQL
 V3 is the sole application. `/` and `/v3` serve the same guarded UI; `/api/v3/*` remains unchanged. `scripts.run_v3` is a compatibility alias for `scripts.run`. V3 is enabled by default; explicit `NIUSHA_V3_ENABLED=false` remains a maintenance switch. Storage, agent, LAN and financial actions still require their existing opt-ins. Remove obsolete `NIUSHA_V2_*` entries from your local `.env` manually. No database migration or banking provider change is part of B10.
 
 - `app/main.py`: application composition and public static mounts.
-- `app/v3/`: agent, banking, storage, workflows and API.
+- `app/v3/` follows the [V3 Clean Architecture guide](docs/architecture/v3/clean-architecture.md). It describes module ownership, startup wiring and migration checks.
 - `static/v3/`, `static/fonts/`: public UI assets.
 - `tests/v3/`: regression tests.
 

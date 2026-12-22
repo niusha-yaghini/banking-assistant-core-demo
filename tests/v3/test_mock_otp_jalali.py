@@ -7,7 +7,8 @@ from pydantic import ValidationError
 from app.v3.domain.calendar import jalali_display
 from app.v3.application.workflows import mock_otp
 from app.v3.domain.financial.contracts import Confirm, OtpRequest, TransferRequest
-from app.v3.application.workflows.service import resolve_transfer, parse_proposal
+from app.v3.application.workflows.proposals import parse_proposal
+from app.v3.application.workflows.transfers import resolve_transfer
 from app.v3.domain.financial.rules import apply, quote, CONFIRM_PERMISSION
 from app.v3.infrastructure.llm.provider import Reply, ProviderError
 from app.v3.application.agent.loop import execute

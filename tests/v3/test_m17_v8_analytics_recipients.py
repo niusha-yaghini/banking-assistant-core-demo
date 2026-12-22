@@ -6,7 +6,7 @@ import pytest
 from app.v3.application.banking.fixtures import make_snapshot
 from app.v3.domain.financial.rules import directory, quote, apply
 from app.v3.domain.financial.contracts import Plan, TransferRequest
-from app.v3.application.workflows.service import resolve_transfer, complete_card_slots
+from app.v3.application.workflows.transfers import resolve_transfer, complete_card_slots
 from app.v3.application.workflows.stateful import next_step
 from app.v3.domain.financial.recipient_resolution import recipient_matches, destination_token, unauthorized_source
 from test_m16_workflow_first import run, call

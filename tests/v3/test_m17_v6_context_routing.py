@@ -14,7 +14,7 @@ from app.v3.application.state.memory import MemorySession
 from app.v3.domain.financial.contracts import Plan
 from app.v3.domain.financial.rules import quote, apply
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import public
+from app.v3.application.workflows.presentation import public
 from test_m16_workflow_first import call
 from test_m16_financial_routing import CONFIG
 from test_m08_hybrid_context import Scenario, names

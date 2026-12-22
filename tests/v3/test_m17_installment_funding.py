@@ -10,7 +10,8 @@ from app.v3.application.contracts import ConversationState
 from app.v3.application.workflows import installment_funding as funding
 from app.v3.domain.financial.rules import quote, apply, directory
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import public, resolve_queued_step
+from app.v3.application.workflows.presentation import public
+from app.v3.application.workflows.service import resolve_queued_step
 from app.v3.application.ports.storage import VersionConflict
 from app.v3.infrastructure.llm.provider import ProviderError
 from test_m11_financial_workflows import fixture, DAY

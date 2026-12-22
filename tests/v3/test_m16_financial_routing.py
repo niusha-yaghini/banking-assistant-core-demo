@@ -11,7 +11,7 @@ from app.v3.application.state.memory import MemorySession
 from app.v3.domain.financial.contracts import TransferRequest, BatchPlan, OtpRequest, Confirm, Revision
 from app.v3.domain.financial.rules import PERMISSION, CONFIRM_PERMISSION, quote, apply
 from app.v3.application.workflows.routing import InstallmentRequest, resolve_installment, POLICY
-from app.v3.application.workflows.service import resolve_transfer
+from app.v3.application.workflows.transfers import resolve_transfer
 from test_m11_financial_workflows import fixture, DAY, transfer
 from test_m16_workflow_first import CFG, call
 from test_m08_hybrid_context import Scenario, names

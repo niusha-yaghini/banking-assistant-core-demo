@@ -10,7 +10,8 @@ from app.v3.application.contracts import ConversationState
 from app.v3.domain.financial.contracts import Plan, TransferRequest
 from app.v3.domain.financial.rules import directory, quote, apply
 from app.v3.composition.banking import local_workflow
-from app.v3.application.workflows.service import resolve_transfer, resolve_queued_step, complete_card_slots
+from app.v3.application.workflows.service import resolve_queued_step
+from app.v3.application.workflows.transfers import resolve_transfer, complete_card_slots
 from app.v3.application.workflows.stateful import next_step, transfer_context, transfer_changes
 from app.v3.domain.financial.transfer_slots import ground_transfer, ground_named_transfer
 from app.v3.application.workflows.routing import TransferContinuation

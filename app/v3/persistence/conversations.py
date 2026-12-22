@@ -579,7 +579,7 @@ class ConversationStore:
             financial_slots=None
             argument_diagnostics=[] if self.settings.capture and context.environment=="MOCK" else None
             if financial_plan is not None:
-                from app.v3.application.workflows.service import historical_summary
+                from app.v3.application.workflows.presentation import historical_summary
                 from app.v3.application.contracts import FinancialBlock, ResponseOrigin
                 if (status!=RunStatus.COMPLETED or assistant_response is None or memory is not None
                         or assistant_response.interaction_refs or assistant_response.binding_refs or termination_reason!='FINANCIAL_PREPARATION'):

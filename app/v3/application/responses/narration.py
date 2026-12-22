@@ -14,7 +14,7 @@ class Narration:
 
 
 def financial_facts(row, request):
-    from ..workflows.service import historical_summary
+    from ..workflows.presentation import historical_summary
     from ..workflows.installment_funding import FundingRequest
     facts={'summary':historical_summary(row),'status':row['status'],
            'operation':row['plan']['kind'],'execution_status':'NOT_EXECUTED',
