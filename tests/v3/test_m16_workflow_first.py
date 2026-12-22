@@ -2,11 +2,11 @@
 import asyncio
 import json
 import pytest
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.config.settings import V3Settings
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.infrastructure.settings import V3Settings
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m08_hybrid_context import Scenario, names, last_result
 from test_m04_response_binding import bound, ref
@@ -151,10 +151,10 @@ def test_collection_fallback_does_not_bypass_invalid_binding(bad):
 
 
 def test_runtime_snapshot_and_metrics():
-    from app.v3.runtime.agent_runtime import AgentRuntime
-    from app.v3.contracts import RunStatus
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.application.contracts import RunStatus
     from app.v3.domain.security.context import Session
-    from app.v3.observability.evaluation import summarize, compare
+    from app.v3.application.observability.evaluation import summarize, compare
     from test_m03_agent import AgentRepository
     from test_m02_postgres_integration import make_chat
     from test_m07_state_memory import run_turn
@@ -184,7 +184,7 @@ def test_config_activation_requires_hybrid():
 
 def test_native_ollama_terminal_without_finalize_http():
     import httpx
-    from app.v3.intelligence.provider import OllamaProvider
+    from app.v3.infrastructure.llm.provider import OllamaProvider
     requests=[]
     def transport(request):
         body=json.loads(request.content);requests.append((request.url.path,body))
@@ -200,9 +200,9 @@ def test_native_ollama_terminal_without_finalize_http():
 
 
 def test_workflow_first_coexists_with_financial_prompt_without_execution_authority():
-    from app.v3.domain.financial.domain import PERMISSION as PREPARE_PERMISSION
-    from app.v3.state.memory import MemorySession
-    from app.v3.contracts import ConversationState
+    from app.v3.domain.financial.rules import PERMISSION as PREPARE_PERMISSION
+    from app.v3.application.state.memory import MemorySession
+    from app.v3.application.contracts import ConversationState
     async def scenario():
         base,ctx=banking_context();ctx=ctx.model_copy(update={'permissions':ctx.permissions|PREPARE_PERMISSION})
         base=base.model_copy(update={'original_request':'مجموع موجودی حساب‌هایم را نشان بده'})

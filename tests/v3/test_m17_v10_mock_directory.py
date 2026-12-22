@@ -6,13 +6,13 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 from app.v3.api.banking_routes import inspect_snapshot
-from app.v3.banking.fixtures import make_snapshot, MockBankingReader
-from app.v3.banking.postgres import current_fixture_version
+from app.v3.application.banking.fixtures import make_snapshot, MockBankingReader
+from app.v3.persistence.banking import current_fixture_version
 from app.v3.domain.queries.fixture_view import semantic_view
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import StorageUnavailable
 from app.v3.domain.financial.contracts import Plan
-from app.v3.domain.financial.domain import quote, apply
+from app.v3.domain.financial.rules import quote, apply
 from app.v3.domain.financial.recipient_resolution import destination_token
 from test_m11_financial_workflows import fixture, DAY
 

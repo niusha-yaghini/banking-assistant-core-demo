@@ -8,15 +8,15 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from app.v3.agent.loop import execute
-from app.v3.contracts import InteractionSpec, Response, RunStatus, ExecutionOwner, TextBlock
-from app.v3.interactions.service import (EventBody, InvalidInteraction, proposal, resolve,
+from app.v3.application.agent.loop import execute
+from app.v3.application.contracts import InteractionSpec, Response, RunStatus, ExecutionOwner, TextBlock
+from app.v3.application.interactions.service import (EventBody, InvalidInteraction, proposal, resolve,
     fingerprint, historical_text, TTL)
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.context.initial import context_messages
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.context.initial import context_messages
 from app.v3.application.ports.storage import VersionConflict, NotFound
-from app.v3.runtime.agent_runtime import AgentRuntime
-from app.v3.runtime import agent_runtime
+from app.v3.composition.agent_runtime import AgentRuntime
+from app.v3.composition import agent_runtime
 from test_m03_agent import make_run, Scripted, AgentRepository, agent_repo, SETTINGS, agent_app
 from test_m02_conversations import app_for, client, establish, create, ENV
 from test_m04_response_binding import evidence
@@ -180,7 +180,7 @@ def test_http_zero_inference_retry_and_scope(monkeypatch,agent_repo):
 
 
 def test_real_postgres_interaction_restart_atomic_retry_and_supersession(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'intelligence_provider':'mock','capture':False})

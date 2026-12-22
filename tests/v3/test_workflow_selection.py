@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.v3.intelligence.provider import ProviderError, Reply
+from app.v3.infrastructure.llm.provider import ProviderError, Reply
 from test_m08_hybrid_context import names
 from test_m16_workflow_first import call
 from test_m17_v12_generalized_recovery import Recovering, run_case
@@ -62,8 +62,8 @@ def test_conditional_terms_checked_before_proposal_and_cannot_be_downgraded(drop
 def test_compound_transaction_choice_resumes_whole_plan_without_inference():
     from test_m11_financial_workflows import fixture
     from test_m17_v12_generalized_recovery import CONFIG32
-    from app.v3.interactions.service import EventBody
-    from app.v3.workflows.transaction_scope import resume
+    from app.v3.application.interactions.service import EventBody
+    from app.v3.application.workflows.transaction_scope import resume
 
     plan={'steps':[
         {'id':'balances','tool':'account_overview','arguments':{'presentation':'metric'}},
@@ -117,7 +117,7 @@ def test_plan_repair_identifies_invalid_step_without_replaying_its_arguments():
 
 
 def test_equivalent_currency_spelling_preserves_both_conditional_amounts():
-    from app.v3.workflows.conditional_transfer import ConditionalTransferRequest,grounded_terms
+    from app.v3.application.workflows.conditional_transfer import ConditionalTransferRequest,grounded_terms
     terms=ConditionalTransferRequest(threshold_phrase='ده میلیون تومان',amount_phrase='دو میلیون تومان',
                                      comparison_phrase='بیشتر از',op='GT')
     text='اگر موجودی بیشتر از ده میلیون تومنه، دو میلیون تومن منتقل کن'
@@ -147,8 +147,8 @@ def test_independent_final_reads_share_plan_and_preserve_output_order():
 def test_comparison_preserves_both_directions_after_one_scope_question(pair):
     from test_m04_tools_graph import native
     from test_m11_financial_workflows import fixture
-    from app.v3.workflows.analytical import account_choice,money
-    from app.v3.interactions.service import EventBody
+    from app.v3.application.workflows.analytical import account_choice,money
+    from app.v3.application.interactions.service import EventBody
     directions=('CREDIT','DEBIT') if pair else ('BOTH',)
     calls=tuple(native('compare_spending',{'direction':direction,'period':{'kind':'CURRENT_MONTH'}})
                 for direction in directions)
@@ -169,7 +169,7 @@ def test_comparison_preserves_both_directions_after_one_scope_question(pair):
 
 def test_batch_composition_never_combines_mixed_authority_or_periods():
     from test_m04_tools_graph import native
-    from app.v3.workflows.read_plan import combine_terminal_reads
+    from app.v3.application.workflows.read_plan import combine_terminal_reads
     exposed={'execute_read_plan','account_overview','compare_spending','prepare_transfer'}
     assert combine_terminal_reads([native('account_overview'),native('prepare_transfer')],exposed) is None
     assert combine_terminal_reads([native('compare_spending',{'direction':'CREDIT','last_n':2}),
@@ -268,7 +268,7 @@ def test_reviewed_arguments_are_subject_to_native_validation():
 
 
 def test_review_falls_back_to_native_retry_when_format_exceeds_budget():
-    from app.v3.agent.routing_review import review_request
+    from app.v3.application.agent.routing_review import review_request
     messages=[{'role':'system','content':'policy'},{'role':'user','content':'سلام'}]
     tools=[{'function':{'name':'account_overview'}}]
     request,schema,size=review_request(messages,tools,4096)

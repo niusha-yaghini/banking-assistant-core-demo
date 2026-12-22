@@ -3,8 +3,8 @@ import hmac
 from typing import Annotated
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
-from ..contracts import Identifier, Conversation, ConversationState, MemorySnapshot, Message
-from ..conversations.service import COOKIE
+from app.v3.application.contracts import Identifier, Conversation, ConversationState, MemorySnapshot, Message
+from app.v3.application.conversations.service import COOKIE
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import Cursor, NotFound, StorageUnavailable, VersionConflict
 
@@ -192,7 +192,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
 
     @router.get('/conversations/{conversation_id}/history-export')
     async def history_export(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
-        from ..observability.evaluation import redact
+        from app.v3.application.observability.evaluation import redact
         import json
         session=await principal(request,response)
         chat,context=await safe(service.bind(session,conversation_id))
@@ -215,7 +215,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
     async def rename(request:Request,response:Response,conversation_id:Annotated[str,Path(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$',max_length=128)]):
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
-        from ..interactions.service import _strict_json
+        from app.v3.application.interactions.service import _strict_json
         from app.v3.domain.security.synthetic_text import safe_text
         import re
         try:

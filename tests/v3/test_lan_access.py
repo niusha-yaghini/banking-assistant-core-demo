@@ -6,8 +6,8 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from app import main
-from app.v3.config.settings import V3Settings
-from app.v3.security.local_access import allow_local
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.api.local_access import allow_local
 
 LAN = {
     "NIUSHA_V3_ENABLED": "true",

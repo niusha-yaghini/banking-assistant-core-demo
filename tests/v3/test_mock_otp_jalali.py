@@ -5,16 +5,16 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 from app.v3.domain.calendar import jalali_display
-from app.v3.workflows import mock_otp
+from app.v3.application.workflows import mock_otp
 from app.v3.domain.financial.contracts import Confirm, OtpRequest, TransferRequest
-from app.v3.workflows.service import resolve_transfer, parse_proposal
-from app.v3.domain.financial.domain import apply, quote, CONFIRM_PERMISSION
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader
+from app.v3.application.workflows.service import resolve_transfer, parse_proposal
+from app.v3.domain.financial.rules import apply, quote, CONFIRM_PERMISSION
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader
 from app.v3.domain.queries.fixture_view import semantic_view
-from app.v3.observability.evaluation import redact
+from app.v3.application.observability.evaluation import redact
 from test_m11_financial_workflows import fixture, transfer, DAY
 from test_m03_agent import Scripted
 from test_m16_workflow_first import CFG
@@ -77,8 +77,8 @@ def test_one_inference_name_transfer_proposal_no_authority():
         raw=json.dumps({'kind':'financial_transfer_request','source_alias':'حساب پس انداز','target_alias':'حساب اصلی','amount':5_000_000,'unit':'TOMAN'})
         provider=Scripted(Reply(raw));events=[]
         async def record(k,p):events.append((k,p))
-        from app.v3.contracts import ConversationState
-        from app.v3.state.memory import MemorySession
+        from app.v3.application.contracts import ConversationState
+        from app.v3.application.state.memory import MemorySession
         memory=MemorySession(ctx,run,ConversationState(**run.scope.model_dump(),active_run_ref=run.run_id))
         r=await execute(provider,cfg,run,[],record,ctx,banking_registry(MockBankingReader(DAY),settings=cfg),memory=memory,return_rendered=True,allow_interactions=True,allow_financial=True)
         assert isinstance(r.financial_plan,TransferRequest) and len(provider.requests)==1
@@ -89,7 +89,7 @@ def test_one_inference_name_transfer_proposal_no_authority():
 
 
 def test_latest_same_day_transactions_are_first_in_semantic_query():
-    from app.v3.data_access.service import SemanticBankingService
+    from app.v3.application.data_access.service import SemanticBankingService
     from app.v3.domain.queries.contracts import QueryArguments
     _,ctx,s=fixture();p=transfer(s,amount=5000);q,_=quote(p,s,{},ctx.customer_id)
     changed,metadata,_=apply(p,q,s,{},ctx.customer_id,'f'*32,DAY)
@@ -104,7 +104,7 @@ def test_latest_same_day_transactions_are_first_in_semantic_query():
 
 def test_schema_six_required_for_sequential_financial_runtime():
     from contextlib import asynccontextmanager
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.application.ports.storage import StorageUnavailable
     class Cursor:
         def __init__(self,row):self.row=row

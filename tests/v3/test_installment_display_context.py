@@ -5,7 +5,7 @@ from test_m16_workflow_expansion import terminal
 from test_m16_workflow_first import run, call, CFG
 from test_m08_hybrid_context import Scenario, names
 from test_m04_tools_graph import native
-from app.v3.intelligence.provider import Reply
+from app.v3.infrastructure.llm.provider import Reply
 
 @pytest.mark.parametrize('extra',[{}, {'fields':['amount_toman','due_date','status'],'include':[]}, {'fields':['loan.alias','amount_toman','status'],'include':['loan']}])
 def test_installment_list_includes_authoritative_parent(extra):

@@ -7,16 +7,16 @@ from uuid import uuid4
 import httpx
 import pytest
 from pydantic import ValidationError
-from app.v3.config.settings import V3Settings
-from app.v3.contracts import Run, RunStatus, ExecutionEvent, ExecutionOwner, Message, ConversationScope
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.application.contracts import Run, RunStatus, ExecutionEvent, ExecutionOwner, Message, ConversationScope
 from app.v3.domain.security.context import Session, AccessDenied
 from app.v3.domain.security.synthetic_text import safe_text
-from app.v3.intelligence.provider import Reply, MockProvider, OllamaProvider, ProviderError, token_counts
-from app.v3.agent.loop import execute
-from app.v3.context.initial import context_messages
-from app.v3.agent.capabilities import initial_capabilities
+from app.v3.infrastructure.llm.provider import Reply, MockProvider, OllamaProvider, ProviderError, token_counts
+from app.v3.application.agent.loop import execute
+from app.v3.application.context.initial import context_messages
+from app.v3.application.agent.capabilities import initial_capabilities
 from app.v3.application.ports.storage import NotFound, VersionConflict
-from app.v3.storage import runtime as storage_runtime
+from app.v3.composition import runtime as storage_runtime
 from test_m02_conversations import FakeRepository, NOW, ENV, app_for, client, establish, create
 
 SETTINGS = V3Settings()
@@ -192,7 +192,7 @@ class AgentRepository(FakeRepository):
         if state.version!=expected_state_version or run.version!=expected_run_version or state.active_run_ref!=run_id:raise VersionConflict()
         checkpoint=None; memory_diff=None
         if memory is not None:
-            from app.v3.state.persistence import validate_commit,validate_evidence
+            from app.v3.application.state.persistence import validate_commit,validate_evidence
             assert status==RunStatus.COMPLETED
             checkpoint,memory_diff=validate_commit(state,run,memory)
             validate_evidence(state,run,memory,[e.payload['observation'] for e in self.audit.get(k,[]) if e.run_id==run_id and e.type=='OBSERVATION_CREATED'])
@@ -204,8 +204,8 @@ class AgentRepository(FakeRepository):
 
     async def accept_interaction(self,ctx,interaction_id,body):
         # Fake for API/runtime tests only. Real transaction exercised separately.
-        from app.v3.interactions.service import fingerprint,resolve
-        from app.v3.contracts import Response,TextBlock
+        from app.v3.application.interactions.service import fingerprint,resolve
+        from app.v3.application.contracts import Response,TextBlock
         ctx.require_access(ctx.scope,permissions=frozenset({'conversation.write'}))
         k=self.key(ctx);digest=fingerprint(interaction_id,body);key=(*k,body.client_event_id)
         if key in self.interaction_ids:
@@ -284,7 +284,7 @@ def test_http_sensitive_text_rejected_before_write(monkeypatch,agent_repo):
 
 
 def test_runtime_timeout_releases_conversation_and_preserves_input():
-    from app.v3.runtime.agent_runtime import AgentRuntime
+    from app.v3.composition.agent_runtime import AgentRuntime
     class Slow:
         async def infer(self,messages,tools):await asyncio.sleep(10)
     async def scenario():
@@ -306,7 +306,7 @@ def test_runtime_timeout_releases_conversation_and_preserves_input():
 
 
 def test_runtime_queued_job_and_conversation_conflict():
-    from app.v3.runtime.agent_runtime import AgentRuntime
+    from app.v3.composition.agent_runtime import AgentRuntime
     class HeldProvider:
         def __init__(self):self.entered=asyncio.Event();self.release=asyncio.Event();self.calls=0
         async def infer(self,messages,tools):
@@ -333,7 +333,7 @@ def test_ollama_performance_flags(streaming):
     settings = V3Settings.from_environment({'NIUSHA_V3_LLM_STREAMING':str(streaming).lower(),
                                             'NIUSHA_V3_LLM_THINKING':'false'})
     assert settings.llm_streaming is streaming and settings.llm_thinking is False
-    from app.v3.intelligence.provider import chat_body
+    from app.v3.infrastructure.llm.provider import chat_body
     assert chat_body(settings, [], [])['stream'] is streaming
     assert chat_body(settings, [], [])['think'] is False
 
@@ -360,7 +360,7 @@ def test_ollama_stream_aggregates_text_calls_and_metrics():
     assert reply.reasoning_present and 'private' not in repr(reply)
     assert reply.provider_metrics['provider_total_ms'] == 12
     assert reply.provider_metrics['provider_ttft_ms'] >= 0
-    from app.v3.observability.llm_capture import output_capture
+    from app.v3.application.observability.llm_capture import output_capture
     assert output_capture(reply)['provider_metrics']['provider_ttft_ms'] >= 0
 
 

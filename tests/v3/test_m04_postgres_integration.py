@@ -1,14 +1,14 @@
 """Opt-in real M04 PostgreSQL migration, bank seed, DAG and isolation proof."""
 import asyncio
 import pytest
-from app.v3.agent.graph import project_graph
-from app.v3.banking.fixtures import PERMISSION
-from app.v3.storage.postgres import SCHEMA_VERSION
-from app.v3.banking.postgres import PostgresBankingReader
-from app.v3.contracts import RunStatus
-from app.v3.runtime.agent_runtime import AgentRuntime
+from app.v3.application.agent.graph import project_graph
+from app.v3.application.banking.fixtures import PERMISSION
+from app.v3.composition.postgres import SCHEMA_VERSION
+from app.v3.persistence.banking import PostgresBankingReader
+from app.v3.application.contracts import RunStatus
+from app.v3.composition.agent_runtime import AgentRuntime
 from app.v3.domain.security.context import AccessDenied
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.composition.postgres import PostgresRepository
 from app.v3.application.ports.storage import NotFound
 from app.v3.storage.migrate import migrate
 from test_m02_postgres_integration import settings, principal, make_chat, run

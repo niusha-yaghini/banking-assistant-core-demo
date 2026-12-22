@@ -5,20 +5,20 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from app.v3.banking.omidbank.client import Client
-from app.v3.banking.omidbank.financial_client import FinancialClient, OutcomeUnknown
-from app.v3.banking.omidbank.identity import owner
-from app.v3.banking.omidbank.reader import OmidBankReader
-from app.v3.banking.omidbank.receipt_lookup import lookup_receipt
-from app.v3.banking.provider import financial_service, local_transactions
-from app.v3.banking.fixtures import make_snapshot
-from app.v3.config.settings import V3Settings
-from app.v3.runtime.foundation import build_conversations
+from app.v3.infrastructure.omidbank.client import Client
+from app.v3.infrastructure.omidbank.financial_client import FinancialClient, OutcomeUnknown
+from app.v3.infrastructure.omidbank.identity import owner
+from app.v3.infrastructure.omidbank.reader import OmidBankReader
+from app.v3.infrastructure.omidbank.receipt_lookup import lookup_receipt
+from app.v3.composition.banking import financial_service, local_transactions
+from app.v3.application.banking.fixtures import make_snapshot
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.composition.foundation import build_conversations
 from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.composition.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
 from app.v3.domain.financial.contracts import Plan, Prepare, Revision, OtpRequest, RemoteConfirm, BatchPlan, BatchMember
-from app.v3.domain.financial.domain import digest
+from app.v3.domain.financial.rules import digest
 from test_m02_postgres_integration import settings, now, run, make_chat
 from types import SimpleNamespace
 
@@ -107,7 +107,7 @@ class BankDouble:
                 self.issued = client.headers['Authorization']
             if operation in ('transfer_to_other_step3','card_transfer','approve_paya','approve_satna','approve_pol'):
                 assert self.issued==client.headers['Authorization']
-            from app.v3.banking.omidbank.financial_contracts import validate_payload
+            from app.v3.infrastructure.omidbank.financial_contracts import validate_payload
             validate_payload(operation,payload)
             return await self.call(operation,payload,**kwargs)
 
@@ -249,7 +249,7 @@ def test_session_bound_otp_and_rejection(settings,monkeypatch,method,rail,destin
 
 
 def test_unbound_condition_is_preserved_and_false_stops_before_dispatch(settings,monkeypatch):
-    from app.v3.workflows.conditional_transfer import ConditionalTransferRequest, resolve
+    from app.v3.application.workflows.conditional_transfer import ConditionalTransferRequest, resolve
     async def scenario():
         service,ctx,opts,bank=await setup(settings,monkeypatch)
         snapshot=await service.bank.load(None,ctx)
@@ -271,8 +271,8 @@ def test_unbound_condition_is_preserved_and_false_stops_before_dispatch(settings
 
 
 def test_scoped_date_tie_excludes_other_installments_and_undated_rows(settings,monkeypatch):
-    from app.v3.workflows.routing import resolve_installment, InstallmentRequest
-    from app.v3.workflows.stateful import next_step
+    from app.v3.application.workflows.routing import resolve_installment, InstallmentRequest
+    from app.v3.application.workflows.stateful import next_step
     async def scenario():
         service,ctx,_,bank=await setup(settings,monkeypatch)
         snapshot=await service.bank.load(None,ctx)
@@ -324,7 +324,7 @@ def test_dispatch_publication_sql_without_postgres():
     # concurrency and transaction behavior are covered by the integration test.
     import sqlite3
     from contextlib import asynccontextmanager
-    from app.v3.banking.omidbank.dispatch import RemoteDispatch
+    from app.v3.infrastructure.omidbank.dispatch import RemoteDispatch
     db = sqlite3.connect(':memory:')
     db.execute("ATTACH DATABASE ':memory:' AS niusha_v3")
     db.create_function('now', 0, lambda: 'now')
@@ -336,7 +336,7 @@ def test_dispatch_publication_sql_without_postgres():
     @asynccontextmanager
     async def connection():
         yield Connection()
-    from app.v3.storage.financial_ledger import PostgresLedger
+    from app.v3.persistence.financial_ledger import PostgresLedger
     dispatch = RemoteDispatch(SimpleNamespace(connection=connection), PostgresLedger())
     ctx = SimpleNamespace(customer_id='c', conversation_id='chat')
     async def ack(*args, **kwargs):
@@ -364,7 +364,7 @@ def test_dispatch_publication_sql_without_postgres():
 
 
 def test_local_reader_rejects_remote_configuration_before_connection():
-    from app.v3.banking.postgres import PostgresBankingReader
+    from app.v3.persistence.banking import PostgresBankingReader
     cfg, _ = config('postgresql://localhost/unused')
     async def scenario():
         with pytest.raises(StorageUnavailable, match='BANKING_PROVIDER_MISMATCH'):

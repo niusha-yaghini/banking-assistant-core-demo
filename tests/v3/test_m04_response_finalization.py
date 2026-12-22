@@ -6,13 +6,13 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.contracts import RunStatus
-from app.v3.intelligence.provider import OllamaProvider, ProviderError, Reply
-from app.v3.responses.binding import BoundResponse
-from app.v3.responses.finalization import diagnostics
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.application.contracts import RunStatus
+from app.v3.infrastructure.llm.provider import OllamaProvider, ProviderError, Reply
+from app.v3.application.responses.binding import BoundResponse
+from app.v3.application.responses.finalization import diagnostics
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m04_response_binding import bound, ref, text
 from test_m02_postgres_integration import settings, principal, make_chat, run as run_real
@@ -163,10 +163,10 @@ def test_ollama_transport_sends_schema_only_on_repair_and_capture_matches():
 
 
 def test_real_postgres_repair_persistence(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.runtime.agent_runtime import AgentRuntime
-    from app.v3.agent.graph import project_graph
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.application.agent.graph import project_graph
     async def perform():
         config=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'intelligence_provider':'mock','capture':True})
         await migrate(config);repo=PostgresRepository(config);_,owner=await principal(repo)

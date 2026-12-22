@@ -9,21 +9,21 @@ from pydantic import ValidationError
 from app.v3.domain.queries.catalog import CATALOG, QUERY_SOURCE, visible_fields
 from app.v3.domain.queries.contracts import QueryArguments, DescribeArguments, QueryResult
 from app.v3.domain.queries.fixture_view import semantic_view, subtract_months
-from app.v3.data_access.service import SemanticBankingService
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.application.data_access.service import SemanticBankingService
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import StorageUnavailable
-from app.v3.config.settings import V3Settings
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.contracts import Observation
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.responses.binding import render_response
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.contracts import Observation
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.responses.binding import render_response
 from app.v3.domain.security.synthetic_text import safe_text
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m03_agent import agent_repo
 from test_m02_conversations import app_for, client, establish, create, ENV
-from app.v3.runtime import agent_runtime
+from app.v3.composition import agent_runtime
 
 
 def run(coro): return asyncio.run(coro)

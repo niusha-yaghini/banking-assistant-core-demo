@@ -7,15 +7,15 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from app import main
-from app.v3.config.settings import V3Settings
-from app.v3.contracts import Conversation, ConversationState, ConversationScope, Message
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.application.contracts import Conversation, ConversationState, ConversationScope, Message
 from app.v3.domain.security.context import Session, AccessDenied
-from app.v3.storage.postgres import PostgresRepository, session_owner
+from app.v3.composition.postgres import PostgresRepository, session_owner
 from app.v3.application.ports.storage import NotFound, StorageUnavailable, VersionConflict
 from app.v3.api.conversation_routes import parse_cursor, page
-from app.v3.storage import runtime as storage_runtime
-from app.v3.storage.redis_cache import RedisCache
-from app.v3.conversations.service import COOKIE
+from app.v3.composition import runtime as storage_runtime
+from app.v3.persistence.redis_cache import RedisCache
+from app.v3.application.conversations.service import COOKIE
 
 NOW=lambda: datetime.now(timezone.utc)
 ENV={"NIUSHA_V3_ENABLED":"true","NIUSHA_V3_STORAGE_ENABLED":"true",

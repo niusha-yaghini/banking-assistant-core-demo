@@ -8,17 +8,17 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 from app.v3.domain.financial.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
-from app.v3.domain.financial import domain
-from app.v3.banking.provider import local_workflow
-from app.v3.workflows.service import binding, parse_proposal
+from app.v3.domain.financial import rules as domain
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.service import binding, parse_proposal
 from app.v3.domain.security.context import AccessDenied, Session
 from app.v3.application.ports.storage import NotFound, VersionConflict
-from app.v3.runtime.agent_runtime import AgentRuntime
-from app.v3.observability.evaluation import summarize, project_timeline, redact, compare
-from app.v3.contracts import RunStatus
-from app.v3.banking.fixtures import make_snapshot
-from app.v3.banking.postgres import PostgresBankingReader
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.composition.agent_runtime import AgentRuntime
+from app.v3.application.observability.evaluation import summarize, project_timeline, redact, compare
+from app.v3.application.contracts import RunStatus
+from app.v3.application.banking.fixtures import make_snapshot
+from app.v3.persistence.banking import PostgresBankingReader
+from app.v3.composition.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
 from test_m11_financial_workflows import fixture, transfer, DAY, NOW
 from test_m03_agent import AgentRepository, make_run, SETTINGS, agent_app, agent_repo, client, establish, create

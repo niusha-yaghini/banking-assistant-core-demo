@@ -3,10 +3,10 @@ import asyncio
 import os
 from pathlib import Path
 from dotenv import dotenv_values
-from app.v3.config.settings import V3Settings
-from app.v3.intelligence.vllm import VLLMProvider
-from app.v3.intelligence.provider import ProviderError
-from app.v3.agent.argument_normalization import normalize_envelope
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.infrastructure.llm.vllm import VLLMProvider
+from app.v3.infrastructure.llm.provider import ProviderError
+from app.v3.application.agent.argument_normalization import normalize_envelope
 
 
 async def check(settings):

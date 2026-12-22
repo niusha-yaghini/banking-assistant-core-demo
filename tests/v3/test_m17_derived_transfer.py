@@ -5,13 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
 
-from app.v3.contracts import ConversationState
-from app.v3.intelligence.provider import ProviderError
+from app.v3.application.contracts import ConversationState
+from app.v3.infrastructure.llm.provider import ProviderError
 from app.v3.domain.financial.contracts import TransferRequest
-from app.v3.domain.financial.domain import directory, quote, apply
-from app.v3.workflows.referenced_amount import ground_referenced_amount
-from app.v3.banking.provider import local_workflow
-from app.v3.workflows.stateful import next_step
+from app.v3.domain.financial.rules import directory, quote, apply
+from app.v3.application.workflows.referenced_amount import ground_referenced_amount
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.stateful import next_step
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run
 from test_m16_workflow_first import call
@@ -42,7 +42,7 @@ def test_direct_or_legacy_read_transfer_uses_fresh_exact_rial(monkeypatch,legacy
     r,ctx,bank=bank_fixture();before=deepcopy(bank)
     r=r.model_copy(update={'original_request':QUESTION})
     state=ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id)
-    monkeypatch.setattr('app.v3.banking.postgres.load_bank',AsyncMock(return_value=bank))
+    monkeypatch.setattr('app.v3.persistence.banking.load_bank',AsyncMock(return_value=bank))
     svc=local_workflow(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
     svc._create=AsyncMock(return_value={})
     asyncio.run(svc.prepare_for_run(None,ctx,state,r,rendered.financial_plan))

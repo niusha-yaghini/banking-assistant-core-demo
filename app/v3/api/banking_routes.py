@@ -6,10 +6,10 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request, Response, Query
 from pydantic import ValidationError
 from app.v3.domain.banking.access import ENTITIES
-from ..banking.inspection import inspect_snapshot
+from app.v3.application.banking.inspection import inspect_snapshot
 from app.v3.domain.queries.contracts import DescribeArguments, DescribeResult, QueryArguments, QueryResult
 from .agent_routes import RouteID, NO_STORE
-from ..computation.contracts import AnalysisArguments, ComputationResult
+from app.v3.application.computation.contracts import AnalysisArguments, ComputationResult
 from app.v3.application.ports.llm import ProviderError
 
 

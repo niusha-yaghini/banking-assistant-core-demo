@@ -4,9 +4,9 @@ from uuid import uuid4
 
 import pytest
 
-from app.v3.banking.omidbank.client import Client
-from app.v3.config.settings import V3Settings
-from app.v3.conversations.service import COOKIE
+from app.v3.infrastructure.omidbank.client import Client
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.application.conversations.service import COOKIE
 from test_m02_conversations import ENV, app_for, client, create
 from test_m03_agent import agent_repo
 

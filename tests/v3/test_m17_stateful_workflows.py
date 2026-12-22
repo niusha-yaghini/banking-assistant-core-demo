@@ -7,16 +7,16 @@ from pydantic import ValidationError
 from app.v3.domain.calendar import resolve_period, jalali_to_date
 from app.v3.domain.queries.contracts import SemanticPeriod
 from app.v3.domain.financial.contracts import Plan
-from app.v3.workflows.stateful import next_step, transfer_changes
-from app.v3.workflows.routing import TransferContinuation
-from app.v3.domain.financial.domain import quote, apply
-from app.v3.workflows.read_plan import ReadPlan
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry, CapabilityRegistry
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.banking.provider import local_workflow
-from app.v3.contracts import ConversationState
-from app.v3.state.memory import MemorySession
+from app.v3.application.workflows.stateful import next_step, transfer_changes
+from app.v3.application.workflows.routing import TransferContinuation
+from app.v3.domain.financial.rules import quote, apply
+from app.v3.application.workflows.read_plan import ReadPlan
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry, CapabilityRegistry
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.composition.banking import local_workflow
+from app.v3.application.contracts import ConversationState
+from app.v3.application.state.memory import MemorySession
 from test_m16_workflow_first import run, call
 from test_m16_financial_routing import CONFIG
 from test_m08_hybrid_context import Scenario, names

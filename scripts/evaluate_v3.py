@@ -5,8 +5,8 @@ Use comparable fixture/model/hardware/settings; run completion is NOT correctnes
 import argparse
 import json
 from pathlib import Path
-from app.v3.observability.evaluation import summarize, compare
-from app.v3.interactions.service import _strict_json
+from app.v3.application.observability.evaluation import summarize, compare
+from app.v3.application.interactions.service import _strict_json
 
 
 def main():

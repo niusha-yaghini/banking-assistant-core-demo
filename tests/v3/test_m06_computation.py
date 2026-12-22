@@ -5,15 +5,15 @@ from datetime import datetime, timezone, timedelta
 from fractions import Fraction
 import pytest
 from pydantic import ValidationError
-from app.v3.computation.contracts import AnalysisArguments, ResolvedArithmetic, Scalar, Evidence, ComputationResult, MAX_INT, toman, round_even
-from app.v3.computation.engine import ComputationService, calculate
-from app.v3.computation.references import scalar_ref, exact_user_operand
+from app.v3.application.computation.contracts import AnalysisArguments, ResolvedArithmetic, Scalar, Evidence, ComputationResult, MAX_INT, toman, round_even
+from app.v3.application.computation.engine import ComputationService, calculate
+from app.v3.application.computation.references import scalar_ref, exact_user_operand
 from app.v3.domain.queries.fixture_view import semantic_view
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.contracts import Observation
-from app.v3.runtime import agent_runtime
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.contracts import Observation
+from app.v3.composition import agent_runtime
 from test_m05_semantic_queries import setup, SemanticScript, last_observation, bind_table
 from test_m04_tools_graph import SETTINGS, DAY, native, project
 from test_m03_agent import agent_repo
@@ -139,7 +139,7 @@ def test_composed_agent_graph_and_binding():
 
 
 def test_direct_compute_api(monkeypatch,agent_repo):
-    from app.v3.banking.fixtures import MockBankingReader
+    from app.v3.application.banking.fixtures import MockBankingReader
     reader=MockBankingReader(DAY);monkeypatch.setattr(agent_runtime, 'build_banking_provider', lambda repo: agent_runtime.BankingProvider(reader))
     env={**ENV,'NIUSHA_V3_AGENT_ENABLED':'true','NIUSHA_V3_INTELLIGENCE_PROVIDER':'mock','NIUSHA_V3_MOCK_BANKING_ENABLED':'true'}
     with client(app_for(monkeypatch,env=env)) as c:

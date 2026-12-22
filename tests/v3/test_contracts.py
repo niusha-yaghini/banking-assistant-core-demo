@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from app.v3.contracts import (
+from app.v3.application.contracts import (
     Conversation, ConversationState, ExecutionEvent, Interaction, Message,
     Observation, Operation, Response, Run, Task, ToolCall, ValueReference,
 )

@@ -2,10 +2,10 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 from app.v3.domain.queries.contracts import QueryArguments
-from app.v3.data_access.tool_arguments import normalize_query_arguments
+from app.v3.application.data_access.tool_arguments import normalize_query_arguments
 from app.v3.domain.queries.fixture_view import semantic_view
-from app.v3.computation.contracts import AnalysisArguments
-from app.v3.computation.engine import analyze_rows
+from app.v3.application.computation.contracts import AnalysisArguments
+from app.v3.application.computation.engine import analyze_rows
 from test_m05_semantic_queries import setup
 
 @pytest.mark.parametrize('operand,expected',[('OUTSTANDING',{'UNPAID','OVERDUE'}),('UNPAID',{'UNPAID','OVERDUE'}),('NOT_OVERDUE',{'UNPAID'}),('OVERDUE',{'OVERDUE'}),('PAID',{'PAID'})])

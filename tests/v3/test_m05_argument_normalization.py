@@ -7,15 +7,15 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.v3.agent.argument_normalization import (
+from app.v3.application.agent.argument_normalization import (
     MAX_ARGUMENT_BYTES, ArgumentNormalizationError, normalize_envelope,
 )
-from app.v3.agent.executor import ReadExecutor
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader
+from app.v3.application.agent.executor import ReadExecutor
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader
 from app.v3.domain.queries.contracts import QueryArguments
-from app.v3.data_access.tool_arguments import normalize_query_arguments
-from app.v3.intelligence.provider import OllamaProvider, ProviderError, Reply
+from app.v3.application.data_access.tool_arguments import normalize_query_arguments
+from app.v3.infrastructure.llm.provider import OllamaProvider, ProviderError, Reply
 from app.v3.domain.security.context import AccessDenied
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m05_semantic_queries import bind_table, last_observation

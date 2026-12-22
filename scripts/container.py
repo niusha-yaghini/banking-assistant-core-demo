@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from app.v3.application.ports.storage import StorageUnavailable
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.composition.postgres import PostgresRepository
 from scripts.run import launch_settings
 
 

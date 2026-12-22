@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from .contracts import FoundationHealth, StorageHealth, AgentHealth
 from .conversation_routes import install_conversation_routes
 from ..application.health import FoundationStatus
-from ..security.local_access import allow_local
+from .local_access import allow_local
 
 _PAGE = Path(__file__).with_name("playground.html")
 _NO_STORE = {"Cache-Control": "no-store"}

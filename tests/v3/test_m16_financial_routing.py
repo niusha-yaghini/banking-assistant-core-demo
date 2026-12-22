@@ -2,16 +2,16 @@
 import asyncio
 from copy import deepcopy
 import pytest
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry, CapabilityRegistry
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.contracts import ConversationState, RunStatus
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.state.memory import MemorySession
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry, CapabilityRegistry
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.application.contracts import ConversationState, RunStatus
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.state.memory import MemorySession
 from app.v3.domain.financial.contracts import TransferRequest, BatchPlan, OtpRequest, Confirm, Revision
-from app.v3.domain.financial.domain import PERMISSION, CONFIRM_PERMISSION, quote, apply
-from app.v3.workflows.routing import InstallmentRequest, resolve_installment, POLICY
-from app.v3.workflows.service import resolve_transfer
+from app.v3.domain.financial.rules import PERMISSION, CONFIRM_PERMISSION, quote, apply
+from app.v3.application.workflows.routing import InstallmentRequest, resolve_installment, POLICY
+from app.v3.application.workflows.service import resolve_transfer
 from test_m11_financial_workflows import fixture, DAY, transfer
 from test_m16_workflow_first import CFG, call
 from test_m08_hybrid_context import Scenario, names
@@ -28,7 +28,7 @@ async def run(provider, *, config=CONFIG, enabled=True, permission=True, events=
     mem=MemorySession(ctx,r,ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id))
     events=[] if events is None else events
     async def record(k,p): events.append((k,p))
-    from app.v3.banking.provider import local_workflow
+    from app.v3.composition.banking import local_workflow
     registry=banking_registry(MockBankingReader(DAY),settings=config)
     if enabled and config.financial_workflows_enabled:
         registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
@@ -160,10 +160,10 @@ def test_invalid_read_answer_can_replan_instead_of_forced_read_only_repair():
 
 
 def test_real_native_transfer_preview_otp_and_history(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.runtime.agent_runtime import AgentRuntime
-    from app.v3.banking.postgres import PostgresBankingReader
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.persistence.banking import PostgresBankingReader
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'financial_workflows_enabled':True,'workflow_first_enabled':True,'intelligence_provider':'mock','tool_catalog_mode':'hybrid','num_ctx':16384,'max_output_tokens':2048})
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo)

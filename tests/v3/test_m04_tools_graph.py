@@ -7,19 +7,19 @@ from types import SimpleNamespace
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
-from app.v3.config.settings import V3Settings
-from app.v3.contracts import Observation, Contract, NonNegativeInt, ConversationScope
-from app.v3.agent.capabilities import Capability, EmptyArguments
-from app.v3.agent.registry import CapabilityRegistry, banking_registry
-from app.v3.agent.executor import resolve
-from app.v3.agent.graph import Graph, GraphIntegrityError, project_graph
-from app.v3.agent.loop import execute
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION, ENTITIES
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.application.contracts import Observation, Contract, NonNegativeInt, ConversationScope
+from app.v3.application.agent.capabilities import Capability, EmptyArguments
+from app.v3.application.agent.registry import CapabilityRegistry, banking_registry
+from app.v3.application.agent.executor import resolve
+from app.v3.application.agent.graph import Graph, GraphIntegrityError, project_graph
+from app.v3.application.agent.loop import execute
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION, ENTITIES
 from app.v3.domain.banking.contracts import validate_result
-from app.v3.intelligence.provider import MockProvider, ProviderError, Reply
+from app.v3.infrastructure.llm.provider import MockProvider, ProviderError, Reply
 from app.v3.domain.security.context import AccessDenied
 from app.v3.domain.security.synthetic_text import safe_text, safe_observed_response
-from app.v3.runtime import agent_runtime
+from app.v3.composition import agent_runtime
 from test_m03_agent import make_run, Scripted, agent_repo
 from test_m02_conversations import app_for, client, establish, create, ENV
 

@@ -1,7 +1,7 @@
 import asyncio
 import pytest
-from app.v3.agent.tool_validation import repair_feedback
-from app.v3.workflows.informational import field_hint
+from app.v3.application.agent.tool_validation import repair_feedback
+from app.v3.application.workflows.informational import field_hint
 from test_m16_workflow_first import run, call
 from test_m08_hybrid_context import Scenario
 

@@ -7,7 +7,7 @@ persists effects. Never split an installment or silently substitute sources.
 from datetime import date
 from operator import gt, ge, eq, ne, lt, le
 from .contracts import persisted_plan, BatchPlan, BatchMember, Plan, CatalogCondition
-from . import domain
+from . import rules as domain
 from ..queries.fixture_view import semantic_view
 from ..queries.catalog import CATALOG, field_spec
 from ..queries.contracts import Predicate, predicates

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app import main
-from app.v3.config.settings import V3Settings
+from app.v3.infrastructure.settings import V3Settings
 
 
 def app_for(monkeypatch, environment, **options):

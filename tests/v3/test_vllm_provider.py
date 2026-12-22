@@ -4,12 +4,12 @@ import json
 import httpx
 import pytest
 from pydantic import ValidationError
-from app.v3.config.settings import V3Settings
-from app.v3.intelligence.vllm import VLLMProvider, vllm_chat_body, wire_messages
-from app.v3.intelligence.provider import ProviderError
-from app.v3.observability.llm_capture import input_capture
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.infrastructure.llm.vllm import VLLMProvider, vllm_chat_body, wire_messages
+from app.v3.infrastructure.llm.provider import ProviderError
+from app.v3.application.observability.llm_capture import input_capture
 from app.v3.api.contracts import AgentHealth
-from app.v3.agent.capabilities import initial_capabilities
+from app.v3.application.agent.capabilities import initial_capabilities
 from test_m03_agent import perform
 
 CFG = V3Settings(intelligence_provider='vllm', vllm_url='http://10.0.0.42:8000/v1', model='glm-5.3-flash',vllm_api_key='fake-test-key')

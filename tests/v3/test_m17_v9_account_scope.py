@@ -5,11 +5,11 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
-from app.v3.banking.fixtures import make_snapshot
+from app.v3.application.banking.fixtures import make_snapshot
 from app.v3.domain.queries.fixture_view import semantic_view
-from app.v3.interactions.service import EventBody, resolve, proposal, InvalidInteraction
-from app.v3.workflows.analytical import (ALL_ACCOUNTS, SpendingArguments, spending_from_rows, account_choice)
-from app.v3.contracts import InteractionBlock, ExecutionOwner, RunStatus
+from app.v3.application.interactions.service import EventBody, resolve, proposal, InvalidInteraction
+from app.v3.application.workflows.analytical import (ALL_ACCOUNTS, SpendingArguments, spending_from_rows, account_choice)
+from app.v3.application.contracts import InteractionBlock, ExecutionOwner, RunStatus
 from app.v3.application.ports.storage import VersionConflict
 from app.v3.domain.security.context import AccessDenied
 from test_m11_financial_workflows import fixture, DAY
@@ -42,7 +42,7 @@ def test_first_ask_scope_and_continue_without_provider(args,question):
         result=account_choice(saved,body,data,{},ctx,3)
         expected=spending_from_rows(day,rows,SpendingArguments.model_validate({**args,**({'all_accounts':True} if option.label==ALL_ACCOUNTS else {'account_alias':option.label})}),3)
         table=next(b for b in result.blocks if b.type=='table')
-        from app.v3.workflows.analytical import money
+        from app.v3.application.workflows.analytical import money
         assert [r[1] for r in table.rows]==[money(m.amount_rial) if m.amount_rial is not None else 'داده کافی نیست' for m in expected.months]
         assert not result.interaction_refs and len(provider.requests)==1
         assert ('همه حساب‌ها' if option.label==ALL_ACCOUNTS else option.label) in result.content
@@ -83,14 +83,14 @@ def test_selection_and_model_cannot_forge_backend_plan():
     with pytest.raises(InvalidInteraction):resolve(block,EventBody(client_event_id='bad',expected_version=1,revision=0,selected=('forged',)),'درخواست',now)
     with pytest.raises(VersionConflict):resolve(block,EventBody(client_event_id='bad',expected_version=1,revision=1,selected=(block.options[0].option_id,)),'درخواست',now)
     with pytest.raises(AccessDenied):account_choice(block,EventBody(client_event_id='bad',expected_version=1,revision=0,selected=(block.options[0].option_id,)),data,{},ctx.model_copy(update={'permissions':ctx.permissions-{'mock_banking.read'}}),3)
-    from app.v3.interactions.service import InteractionProposal
+    from app.v3.application.interactions.service import InteractionProposal
     with pytest.raises(ValidationError):InteractionProposal.model_validate({'kind':'interaction','spec':{'kind':'action_buttons','prompt':'انتخاب حساب','options':['همه'],'continuation':'collect','analysis_request':{'last_n':3}}})
 
 
 def test_real_analytical_choice_persists_and_completes(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.runtime.agent_runtime import AgentRuntime
+    from app.v3.composition.agent_runtime import AgentRuntime
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'workflow_first_enabled':True,'intelligence_provider':'mock','tool_catalog_mode':'hybrid'})
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo)
@@ -128,7 +128,7 @@ def test_guessed_scope_requires_selection(guessed):
 def test_browser_analytical_choice_sends_one_opaque_selection():
     import shutil
     from pathlib import Path
-    from app.v3.contracts import Response
+    from app.v3.application.contracts import Response
     pw=pytest.importorskip('playwright.sync_api');chromium=shutil.which('chromium')
     if not chromium:pytest.skip('Optional system Chromium not installed')
     r,_,_=fixture();p=Scenario(call('compare_spending',{'last_n':3}))

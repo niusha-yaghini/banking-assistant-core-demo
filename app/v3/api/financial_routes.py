@@ -1,9 +1,9 @@
 """Trusted simulator financial ingress; never an LLM tool. JSON only, bounded input."""
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
-from ..interactions.service import _strict_json
+from app.v3.application.interactions.service import _strict_json
 from app.v3.domain.financial.contracts import Prepare, Revision, Confirm, RemoteConfirm, Cancel, OtpRequest
-from ..contracts import Contract, NonNegativeInt
+from app.v3.application.contracts import Contract, NonNegativeInt
 from app.v3.application.ports.storage import VersionConflict
 from typing import Literal
 

@@ -8,8 +8,8 @@
 !app/v3/**/*.py
 !app/v3/**/*.sql
 !app/v3/api/playground.html
-!app/v3/banking/omidbank/*.json
-!app/v3/banking/omidbank/simulator-public.pem
+!app/v3/infrastructure/omidbank/*.json
+!app/v3/infrastructure/omidbank/simulator-public.pem
 !scripts/
 !scripts/__init__.py
 !scripts/run.py

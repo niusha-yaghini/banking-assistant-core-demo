@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import uvicorn
 from dotenv import dotenv_values
-from app.v3.config.settings import V3Settings
+from app.v3.infrastructure.settings import V3Settings
 
 
 def launch_settings(file_values, process_values, *, legacy_agent=False):

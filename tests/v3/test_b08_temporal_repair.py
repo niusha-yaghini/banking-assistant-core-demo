@@ -3,11 +3,11 @@ from datetime import date
 import pytest
 from app.v3.domain.calendar import resolve_period
 from app.v3.domain.queries.contracts import SemanticPeriod, QueryArguments
-from app.v3.data_access.tool_arguments import normalize_query_arguments
-from app.v3.agent.repair_constraints import constraints, enforce
-from app.v3.agent.tool_validation import CallEnvelopeError
-from app.v3.computation.contracts import AnalysisArguments
-from app.v3.computation.engine import analyze_rows
+from app.v3.application.data_access.tool_arguments import normalize_query_arguments
+from app.v3.application.agent.repair_constraints import constraints, enforce
+from app.v3.application.agent.tool_validation import CallEnvelopeError
+from app.v3.application.computation.contracts import AnalysisArguments
+from app.v3.application.computation.engine import analyze_rows
 from app.v3.domain.queries.fixture_view import semantic_view
 from test_m05_semantic_queries import setup
 
@@ -56,7 +56,7 @@ def test_repair_cannot_drop_period_or_filter():
 def test_remote_undated_coverage_survives_count_and_sum():
     from test_omidbank_workflow_reads import RemoteReader
     from test_m04_tools_graph import banking_context
-    from app.v3.data_access.service import SemanticBankingService
+    from app.v3.application.data_access.service import SemanticBankingService
     class Reader(RemoteReader):
         async def snapshot_with_metadata(self,ctx):
             data,meta=await super().snapshot_with_metadata(ctx)

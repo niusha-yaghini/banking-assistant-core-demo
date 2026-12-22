@@ -44,7 +44,7 @@ def test_semantic_retry_cannot_switch_to_financial_preparation():
 
 
 def test_no_tool_retry_preserves_backend_clarification():
-    from app.v3.intelligence.provider import Reply
+    from app.v3.infrastructure.llm.provider import Reply
     p=Recovering(call('installment_affordability',{**AFF,'account_alias':'حساب حقوق'}),Reply(''))
     result,events,reader=asyncio.run(run_case(p))
     assert reader.reads==1 and result.financial_plan is None

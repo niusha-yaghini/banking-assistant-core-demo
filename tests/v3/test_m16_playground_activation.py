@@ -7,9 +7,9 @@ from typing import get_args
 import pytest
 
 from app.v3.api.contracts import AgentHealth
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.runtime import agent_runtime
-from app.v3.intelligence.provider import Reply
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.composition import agent_runtime
+from app.v3.infrastructure.llm.provider import Reply
 from test_m02_conversations import ENV, app_for, client, establish, create
 from test_m03_agent import agent_repo
 from test_omidbank_login import demo_app

@@ -5,16 +5,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import shutil
 import pytest
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry, CapabilityRegistry
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.contracts import ConversationState
-from app.v3.intelligence.provider import ProviderError, ollama_metrics
-from app.v3.state.memory import MemorySession
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry, CapabilityRegistry
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.application.contracts import ConversationState
+from app.v3.infrastructure.llm.provider import ProviderError, ollama_metrics
+from app.v3.application.state.memory import MemorySession
 from app.v3.domain.financial.contracts import Plan
-from app.v3.domain.financial.domain import quote, apply
-from app.v3.banking.provider import local_workflow
-from app.v3.workflows.service import public
+from app.v3.domain.financial.rules import quote, apply
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.service import public
 from test_m16_workflow_first import call
 from test_m16_financial_routing import CONFIG
 from test_m08_hybrid_context import Scenario, names

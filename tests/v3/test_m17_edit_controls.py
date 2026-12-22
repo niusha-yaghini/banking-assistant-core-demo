@@ -5,12 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 import shutil
 import pytest
-from app.v3.contracts import ConversationState
+from app.v3.application.contracts import ConversationState
 from app.v3.domain.financial.contracts import Plan, Revision
-from app.v3.domain.financial.domain import directory, quote, apply
-from app.v3.workflows.edit_controls import edit_controls
-from app.v3.banking.provider import local_workflow
-from app.v3.workflows.service import public, binding
+from app.v3.domain.financial.rules import directory, quote, apply
+from app.v3.application.workflows.edit_controls import edit_controls
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.service import public, binding
 from test_m11_financial_workflows import fixture, DAY
 
 

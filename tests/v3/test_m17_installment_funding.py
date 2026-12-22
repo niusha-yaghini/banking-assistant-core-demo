@@ -6,13 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
-from app.v3.contracts import ConversationState
-from app.v3.workflows import installment_funding as funding
-from app.v3.domain.financial.domain import quote, apply, directory
-from app.v3.banking.provider import local_workflow
-from app.v3.workflows.service import public, resolve_queued_step
+from app.v3.application.contracts import ConversationState
+from app.v3.application.workflows import installment_funding as funding
+from app.v3.domain.financial.rules import quote, apply, directory
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.service import public, resolve_queued_step
 from app.v3.application.ports.storage import VersionConflict
-from app.v3.intelligence.provider import ProviderError
+from app.v3.infrastructure.llm.provider import ProviderError
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run
 from test_m16_workflow_first import call
@@ -51,7 +51,7 @@ def test_funding_one_inference_and_two_confirmable_operations(monkeypatch):
     r,ctx,bank=seed_bank();before=deepcopy(bank)
     r=r.model_copy(update={'original_request':QUESTION})
     state=ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id)
-    monkeypatch.setattr('app.v3.banking.postgres.load_bank',AsyncMock(return_value=bank))
+    monkeypatch.setattr('app.v3.persistence.banking.load_bank',AsyncMock(return_value=bank))
     service=local_workflow(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
     service._create=AsyncMock(return_value={})
     asyncio.run(service.prepare_for_run(None,ctx,state,r,rendered.financial_plan))
@@ -150,14 +150,14 @@ def test_real_funding_transfer_then_payment_with_separate_confirmation(settings,
     # Exercise the original sequence with its fixed balances and 30M installment.
     async def original_fixture(conn):
         return 1
-    monkeypatch.setattr("app.v3.banking.postgres.current_fixture_version", original_fixture)
-    from app.v3.banking.postgres import PostgresBankingReader
+    monkeypatch.setattr("app.v3.persistence.banking.current_fixture_version", original_fixture)
+    from app.v3.persistence.banking import PostgresBankingReader
     from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, OtpRequest
-    from app.v3.domain.financial.domain import CONFIRM_PERMISSION
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.domain.financial.rules import CONFIRM_PERMISSION
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.runtime.agent_runtime import AgentRuntime
-    from app.v3.contracts import RunStatus
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.application.contracts import RunStatus
     from test_m02_postgres_integration import principal, make_chat, run as run_real
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'financial_workflows_enabled':True,'workflow_first_enabled':True,'intelligence_provider':'mock','tool_catalog_mode':'hybrid','num_ctx':16384,'max_output_tokens':2048})

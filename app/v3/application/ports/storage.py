@@ -5,7 +5,7 @@ from typing import Protocol, AsyncContextManager
 from dataclasses import dataclass
 
 from app.v3.domain.errors import NotFound, StorageUnavailable, VersionConflict
-from app.v3.contracts import Conversation, ConversationState, ExecutionEvent, Message, Run, RunStatus, MemorySnapshot, Response
+from ..contracts import Conversation, ConversationState, ExecutionEvent, Message, Run, RunStatus, MemorySnapshot, Response
 from app.v3.domain.security.context import SecurityContext, Session
 
 @dataclass(frozen=True)

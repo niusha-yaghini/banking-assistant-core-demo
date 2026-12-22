@@ -1,7 +1,7 @@
 import pytest
-from app.v3.interactions.fast_path import resolve
-from app.v3.workflows.fast_path import choice_token, match
-from app.v3.config.settings import V3Settings
+from app.v3.application.interactions.fast_path import resolve
+from app.v3.application.workflows.fast_path import choice_token, match
+from app.v3.infrastructure.settings import V3Settings
 
 OPTIONS=[{'label':'حساب روزمره','changes':{'source_account_id':'a'}}, {'label':'حساب اندوخته','changes':{'source_account_id':'b'},'aliases':['اندوخته']}, {'label':'حساب سوم','changes':{'source_account_id':'c'}}]
 ROW={'operation_id':'op','revision':1}
@@ -43,10 +43,10 @@ def test_runtime_bypasses_inference_and_narration(status,expected_calls):
     import asyncio
     from test_m03_agent import AgentRepository, make_run, SETTINGS
     from app.v3.domain.security.context import Session
-    from app.v3.runtime.agent_runtime import AgentRuntime
-    from app.v3.intelligence.provider import Reply
-    from app.v3.contracts import RunStatus
-    from app.v3.agent.graph import project_graph
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.infrastructure.llm.provider import Reply
+    from app.v3.application.contracts import RunStatus
+    from app.v3.application.agent.graph import project_graph
     class Repo(AgentRepository):
         async def accept_message(self,ctx,client_id,content,version,*,selection_token=None):
             run=await super().accept_message(ctx,client_id,content,version)

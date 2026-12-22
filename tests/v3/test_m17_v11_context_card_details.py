@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 import shutil
 import pytest
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.banking.mock_card_details import card_details
-from app.v3.contracts import CardDetailsBlock, ResponseBlock
-from app.v3.intelligence.provider import Reply
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.application.banking.mock_card_details import card_details
+from app.v3.application.contracts import CardDetailsBlock, ResponseBlock
+from app.v3.infrastructure.llm.provider import Reply
 from app.v3.domain.security.context import AccessDenied
 from pydantic import TypeAdapter
 from test_m16_financial_routing import CONFIG, run
