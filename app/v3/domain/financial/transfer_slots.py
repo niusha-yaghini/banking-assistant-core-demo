@@ -54,6 +54,11 @@ def ground_transfer(request, text, *, multiple_transfers=False, continuation=Fal
             amount=None;scale=None
     if literal:
         coefficient,literal_scale,expanded,unit=literal
+        # Some providers return both the fully expanded number and the
+        # matching scale. Only a unique, verbatim user span can prove that
+        # applying this scale again would multiply the amount twice.
+        if scoped and literal_scale and scale == literal_scale and amount == expanded:
+            amount = coefficient
         if amount is None or amount*SCALE_FACTORS[scale]==expanded or (scale is None and amount==coefficient):
             # Preserve expanded integers if already correctly extracted.
             if amount is None or (scale is None and amount!=expanded):

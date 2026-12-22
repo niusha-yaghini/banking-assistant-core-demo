@@ -210,10 +210,13 @@ def transfer_context(row, bank, customer_id):
         inst=next((r for r in rows['installments'] if r['installment_id']==p.installment_id),None)
         loan=next((r for r in rows['loans'] if r['loan_id']==(inst['loan_id'] if inst else p.loan_id)),None)
         return {'kind':p.kind,'source_alias':account.get(p.source_account_id),'loan_alias':loan['alias'] if loan else None,
-                'due_date':inst['due_date'] if inst else None,'missing':p.missing()}
+                'due_date':inst['due_date'] if inst else p.selection_due_date,'missing':p.missing(),
+                **({'require_sufficient_funds':True} if p.require_sufficient_funds else {})}
     return {'kind':'TRANSFER','source_alias':cards.get(p.source_card_id) or account.get(p.source_account_id) or p.source_hint,
             'target_alias':cards.get(p.destination_card_id) or account.get(p.destination_account_id) or destinations.get(p.destination_id) or p.target_hint,
-            'amount':p.amount,'unit':p.unit,'scale':p.scale,'transfer_method':p.transfer_method,'missing':p.missing()}
+            'amount':p.amount,'unit':p.unit,'scale':p.scale,'transfer_method':p.transfer_method,'missing':p.missing(),
+            **({'balance_condition':p.balance_condition.model_dump(include={'op','amount_rial'})}
+               if p.balance_condition else {})}
 
 
 def transfer_changes(request, bank, customer_id):
@@ -241,15 +244,13 @@ def transfer_changes(request, bank, customer_id):
 def installment_changes(request, current, bank, customer_id, memory):
     from .routing import resolve_installment, InstallmentRequest
     data=request.model_dump(exclude_none=True,exclude={'operation_id','revision'})
-    # A new selector may omit the already chosen loan name.
-    if request.selector and not request.loan_alias and current.loan_id:
-        rows=directory(bank['data'],bank['workflow_data'],customer_id)
-        loan=next((r for r in rows['loans'] if r['loan_id']==current.loan_id),None)
-        if loan: data['loan_alias']=loan['alias']
-    resolved=resolve_installment(InstallmentRequest.model_validate(data),bank,customer_id,memory=memory)
+    retained = current.loan_id if request.selector and not request.loan_alias else None
+    resolved = resolve_installment(InstallmentRequest.model_validate(data), bank, customer_id,
+                                   memory=memory, retained_loan_id=retained)
     changes={}
     if request.source_alias is not None: changes['source_account_id']=resolved.source_account_id
     if any(getattr(request,k) is not None for k in ('loan_alias','selector','row_number')):
-        changes.update(installment_id=resolved.installment_id,loan_id=resolved.loan_id)
+        changes.update(installment_id=resolved.installment_id, loan_id=resolved.loan_id,
+                       selection_due_date=resolved.selection_due_date)
     if not changes: raise ValueError('Empty installment update')
     return changes

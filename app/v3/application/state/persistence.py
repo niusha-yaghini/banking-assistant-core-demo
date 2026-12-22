@@ -95,3 +95,27 @@ def validate_evidence(current,run,memory,rows):
                 and o.data.get('resolved_ordinal')==s.ordinal and any(p.get('presentation_id')==s.presentation_id for p in o.data.get('presentations',[]))
                 for o in observations.values()):
             raise VersionConflict('INVALID_SELECTION_EVIDENCE')
+
+
+def resumed_display(current, context, run, rendered, trace_events):
+    """Bind a synchronous interaction's displayed identities to its own evidence.
+
+    The backend run starts and ends in the same transaction. The working
+    snapshot is run-bound for validation, never published as an active run.
+    """
+    from ..contracts import ExecutionOwner, RunStatus
+    from .memory import MemorySession
+
+    if (current.active_run_ref is not None or run.execution_owner != ExecutionOwner.BACKEND
+            or run.status != RunStatus.COMPLETED or run.interaction_ref not in current.pending_interaction_refs):
+        raise VersionConflict('MEMORY_SCOPE_OR_RUN_CONFLICT')
+    working = current.model_copy(update={'active_run_ref': run.run_id, 'execution_owner': run.execution_owner})
+    session = MemorySession(context, run, working)
+    rows = [data['observation'] for kind, data in trace_events if kind == 'OBSERVATION_CREATED']
+    observations = [Observation.model_validate({**row, **run.scope.model_dump()}) for row in rows]
+    session.accept(rendered, {obs.observation_id: obs for obs in observations}, commit_proposals=False)
+    if session.accepted is None:
+        return current.memory, None
+    _, diff = validate_commit(working, run, session.accepted)
+    validate_evidence(working, run, session.accepted, rows)
+    return session.accepted, diff

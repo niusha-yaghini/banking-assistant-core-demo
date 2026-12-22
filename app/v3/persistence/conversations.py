@@ -502,9 +502,15 @@ class ConversationStore:
                     type='RESPONSE_VALIDATED',run_id=run.run_id,timestamp=stamp,payload={'node_id':'response',
                         'node_type':'RESPONSE','name':'response','parents':response_parents,'status':'PENDING','inference_count':0})
                 await self._write_state(conn,state,next_state,graph_event)
-                final=next_state.model_copy(update={'version':next_state.version+1,'last_event_sequence':next_state.last_event_sequence+1})
+                memory, memory_diff = current.memory, None
+                if transaction_pending and analytical_response.displayed_rows:
+                    from app.v3.application.state.persistence import resumed_display
+                    memory, memory_diff = resumed_display(current, context, run, analytical_response, trace_events)
+                final=next_state.model_copy(update={'version':next_state.version+1,
+                    'last_event_sequence':next_state.last_event_sequence+1, 'memory':memory})
                 terminal=ExecutionEvent(**scope.model_dump(),event_id=new_id(),sequence=final.last_event_sequence,
-                    type='RUN_COMPLETED',run_id=run.run_id,timestamp=stamp,payload={'reason':reason,'response':snapshot.model_dump(mode='json')})
+                    type='RUN_COMPLETED',run_id=run.run_id,timestamp=stamp,payload={'reason':reason,'response':snapshot.model_dump(mode='json'),
+                        **({'memory_diff':memory_diff} if memory_diff else {})})
                 await self._write_state(conn,next_state,final,terminal,message_added=True)
             return run
 

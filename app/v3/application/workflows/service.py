@@ -199,7 +199,7 @@ class FinancialWorkflowService:
             changes={'destination_reference':(self.bank.destination(context,old.transfer_method,changes['destination_input'])
                                               if bank.get('remote') else destination_token(changes['destination_input'],old.transfer_method,context.customer_id))}
         values={**row['plan'],**changes}
-        if (row['plan'].get('selection_due_date') and row['plan'].get('installment_id')
+        if ('selection_due_date' not in changes and row['plan'].get('selection_due_date') and row['plan'].get('installment_id')
                 and any(k in changes and changes[k]!=row['plan'].get(k) for k in ('loan_id','installment_id'))):
             # Editing an already chosen row starts a new explicit selection.
             values['selection_due_date']=None
@@ -358,6 +358,9 @@ class FinancialWorkflowService:
                      'installment_request':m.request().model_dump(mode='json') if m.kind=='PAY_INSTALLMENT' and m.row_number is None else None}
                     for m,p in zip(tail,resolved[1:],strict=True)]
             return await create(conn,context,state,bank,resolved[0],'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE',sequence_tail=queued)
+        # Only the scoped installment resolver may set this internal constraint.
+        # Never widen the public DraftRevision/Revision contract.
+        derived_selection = {}
         if isinstance(plan,(TransferContinuation,InstallmentContinuation)):
             from .stateful import transfer_changes, installment_changes
             draft=await self._operation(conn,context,plan.operation_id)
@@ -372,6 +375,8 @@ class FinancialWorkflowService:
                 changes=transfer_changes(req,bank,context.customer_id)
             else:
                 changes=installment_changes(plan,Plan.model_validate(draft['plan']),bank,context.customer_id,state.memory)
+                if 'selection_due_date' in changes:
+                    derived_selection['selection_due_date'] = changes.pop('selection_due_date')
             plan=DraftRevision(kind='financial_revision',operation_id=plan.operation_id,revision=plan.revision,changes=changes)
         elif isinstance(plan,TransferRequest):
             req=ground_transfer(plan,run.original_request)
@@ -404,7 +409,8 @@ class FinancialWorkflowService:
             if 'ranked_selection' in proposal.changes or (row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates')): raise ValueError('Ranked selection requires UI')
             if row['status'] not in PENDING or row['generation']!=bank['generation'] or row['revision']!=proposal.revision:
                 raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
-            plan,rev,expiry,q,status,error,challenge,new_digest=await self._revise(context,state,bank,row,proposal.changes)
+            plan,rev,expiry,q,status,error,challenge,new_digest=await self._revise(
+                context,state,bank,row,{**proposal.changes, **derived_selection})
             if preview:
                 return {**row,'plan':plan.model_dump(mode='json'),'quote':q,'status':status,'error_code':error,
                         'bank_revision':bank['bank_revision'],'generation':bank['generation']}

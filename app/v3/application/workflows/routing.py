@@ -8,6 +8,7 @@ from pydantic import Field
 from datetime import date
 from pydantic import model_validator
 from ..agent.capabilities import Capability
+from ..agent.argument_normalization import normalize_steps
 from ..contracts import Contract, TextBlock, Identifier, NonNegativeInt
 from app.v3.application.ports.llm import ProviderError
 from app.v3.domain.security.synthetic_text import safe_text
@@ -20,9 +21,9 @@ from .conditional_transfer import ConditionalTransferRequest
 NOTICE = 'پیش‌نویس عملیات آماده بررسی است؛ هنوز هیچ عملیات مالی انجام نشده است.'
 SOURCE = 'financial-preparation-v1'
 # Essential in every phase. This is guidance, never an authorization switch.
-POLICY = ('\nOnly for explicit financial actions: call prepare_* immediately, EVEN WITH {}. '
+POLICY = ('\nOnly for explicit financial actions: call prepare_* immediately, even for incomplete actions. Edit with continue_*. '
           'The UI asks for missing slots and offers verified choices. Do not ask in chat. '
-          'Copy stated aliases and amounts in original units, never convert. Omit unknowns. '
+          'Fill every stated role and condition. Use amount_phrase verbatim including currency, never convert. Omit unknowns. '
           'Preserve conditions and order: prepare_conditional_transfer, prepare_sequence, prepare_batch. '
           'Discover missing tools. UI confirms each step. No execution or OTP in chat.')
 LEGACY_POLICY = ('\nMOCK financial preparation is available, not read-only overall. Only trusted UI confirmation and demo OTP can execute. '
@@ -55,7 +56,7 @@ def continuation_capability(active):
         return {**raw,'operation_id':active['operation_id'],'revision':active['revision']}
     def schema(value):
         value=_compact_schema(value)
-        value['properties'].pop('operation_id',None);value['properties'].pop('revision',None)
+        value['properties'] = {k: v for k, v in value['properties'].items() if k in allowed}
         value.pop('required',None)
         return value
     import json
@@ -117,6 +118,7 @@ class SequenceMember(Contract):
     transfer_method: TransferMethod | None = None
     amount_phrase: Annotated[str, Field(strict=True,min_length=1,max_length=80)] | None = None
     source_from_previous: Literal['SOURCE','DESTINATION'] | None = None
+    require_sufficient_funds: bool | None = None
     loan_alias: Alias | None = None
     selector: Literal['FIRST_UNPAID','EXACT_DUE_DATE'] | None = None
     due_date: str | None = None
@@ -143,19 +145,30 @@ class SequenceRequest(Contract):
     def dependencies(self):
         if self.steps[0].source_from_previous:
             raise ValueError('First step has no predecessor')
+        for previous, current in zip(self.steps, self.steps[1:]):
+            if current.source_from_previous == 'DESTINATION' and previous.kind != 'TRANSFER':
+                raise ValueError('Previous step has no destination account')
         return self
 
 
 def sequence_schema(_):
-    s={'type':'string'}
-    item={'type':'object','additionalProperties':False,'required':['kind'],'properties':{
-        'kind':{'enum':['TRANSFER','PAY_INSTALLMENT']},'source_alias':{'type':'string','description':'FROM account/card; copy literal name with prefix.'},'target_alias':{'type':'string','description':'TO account/card/person; copy name.'},
-        'amount':{'type':'integer'},'unit':{'enum':['IRR','TOMAN']},'scale':{'enum':['UNIT','THOUSAND','MILLION','BILLION']},
-        'transfer_method':{'enum':['INTERNAL','CARD_TO_CARD','INTERBANK']},
-        'amount_phrase':{'type':'string','description':'Copy exact amount and unit for this step. Omit numeric amount when using the phrase.'},
-        'source_from_previous':{'enum':['SOURCE','DESTINATION']},'loan_alias':s,
-        'selector':{'enum':['FIRST_UNPAID','EXACT_DUE_DATE']},'due_date':s,'row_number':{'type':'integer'}}}
-    return {'type':'object','required':['steps'],'additionalProperties':False,'properties':{'steps':{'type':'array','minItems':2,'maxItems':5,'items':item}}}
+    # A flat union incorrectly advertises installment selectors on transfers.
+    def step(kind, fields):
+        return {'type': 'object', 'additionalProperties': False, 'required': ['kind'], 'properties': {
+            'kind': {'const': kind}, 'source_alias': {'type': 'string'},
+            'source_from_previous': {'enum': ['SOURCE', 'DESTINATION']}, **fields}}
+
+    text = {'type': 'string'}
+    transfer = step('TRANSFER', {
+        'target_alias': text, 'amount_phrase': {'type':'string', 'description':'Exact amount and unit. Omit amount and scale when copied.'},
+        'amount': {'type': 'integer'},
+        'unit': {'enum': ['IRR', 'TOMAN']}, 'scale': {'enum': ['UNIT', 'THOUSAND', 'MILLION', 'BILLION']},
+        'transfer_method': {'enum': ['INTERNAL', 'CARD_TO_CARD', 'INTERBANK']}})
+    payment = step('PAY_INSTALLMENT', {
+        'loan_alias': text, 'selector': {'enum': ['FIRST_UNPAID', 'EXACT_DUE_DATE']},
+        'due_date': text, 'row_number': {'type': 'integer'}, 'require_sufficient_funds': {'type': 'boolean'}})
+    return {'type': 'object', 'required': ['steps'], 'additionalProperties': False, 'properties': {
+        'steps': {'type': 'array', 'minItems': 2, 'maxItems': 5, 'items': {'oneOf': [transfer, payment]}}}}
 
 
 class BatchArguments(BatchPlan):
@@ -197,6 +210,10 @@ def _compact_schema(schema):
                 schema['properties'][key].pop(attr,None)
     for key,description in (('source_alias','FROM account/card.'),('target_alias','TO account/card/person.')):
         if key in schema['properties']: schema['properties'][key]['description']=description
+    if 'operation_id' not in schema['properties'] and 'selector' in schema['properties']:
+        schema['required'] = ['source_alias', 'loan_alias']
+        for key in schema['required']:
+            schema['properties'][key] = {'type': ['string', 'null']}
     if 'threshold_phrase' in schema['properties']:
         # Require an explicit decision for each role in the advertised schema.
         # Null and omission both leave the choice to the scoped form.
@@ -213,6 +230,31 @@ def _compact_schema(schema):
     return schema
 
 
+def without_row_selection(cap):
+    """A disabled recall grant also disables implicit historical selectors."""
+    from dataclasses import replace
+
+    def schema(value):
+        value = cap.model_schema_adapter(value)
+        props = value['properties']
+        props.pop('row_number', None)
+        if 'steps' in props:
+            for variant in props['steps']['items']['oneOf']:
+                variant['properties'].pop('row_number', None)
+        return value
+
+    def normalize(raw, changes):
+        data = cap.argument_normalizer(raw, changes) if cap.argument_normalizer else raw
+        steps = data.get('steps')
+        parts = steps if isinstance(steps, list) else [data]
+        if any(isinstance(part, dict) and 'row_number' in part for part in parts):
+            raise ProviderError('INVALID_TOOL_CALL')
+        return data
+
+    return replace(cap, model_schema_adapter=schema, argument_normalizer=normalize,
+                   description=cap.description.replace(' or displayed row_number', ''))
+
+
 def capabilities():
     return [Capability('prepare_ranked_installments',
         'Prepare PAYMENT of 1–5 ranked installments only on an explicit payment request. For a sorted list use query_and_present.',
@@ -222,19 +264,19 @@ def capabilities():
         ConditionalTransferRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=False),
         Capability('prepare_transfer',
-        'Start a single transfer. All fields optional, {} opens the form. Copy FROM/TO aliases. Loan debt/account balance fraction or percent: copy exact amount_phrase, omit amount/unit. Literal amount=coefficient if scale, else expanded. Keep original currency.',
+        'Single transfer. Copy FROM/TO names and exact amount_phrase. For fractions of loan debt/account balance omit amount/unit. Numeric amount=coefficient if scaled, else expanded.',
         TransferArguments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_installment_payment',
-        'Start a single installment payment. {} opens selection. Displayed row: row_number only. Otherwise loan_alias; FIRST_UNPAID or EXACT_DUE_DATE only if requested. Omit unknowns.',
+        'Pay installment. Copy debit source_alias and loan_alias or displayed row_number. Preserve selector and require_sufficient_funds if stated.',
         InstallmentRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=_compact_schema,eager_schema=True),
         Capability('prepare_installment_funding','Cover first unpaid installment shortfall from named funding account, then pay from named payment account. Backend computes exact IRR; no amount/unit. Omit unknown method.',
         FundingRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
         model_schema_adapter=funding_schema,eager_schema=True),
-        Capability('prepare_sequence','2–5 ordered actions; extract all stated slots per step. Copy FROM/TO names, not IDs; no guessed unit/method. source_from_previous only if explicit. Separate confirmation.',
+        Capability('prepare_sequence','2–5 ordered actions. Copy exact amount_phrase and names. Use source_alias OR source_from_previous, never both.',
         SequenceRequest,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
-        model_schema_adapter=sequence_schema,eager_schema=True),
+        model_schema_adapter=sequence_schema,argument_normalizer=normalize_steps,eager_schema=True),
         Capability('prepare_batch',
         'Prepare a MOCK group/conditional/funding plan with observed scoped IDs, exact members/order/conditions or explicitly delegated funding. STOP_ON_FAILURE. Preview only; no execution.',
         BatchArguments,_propose,permissions=PERMISSION,source=SOURCE,result_schema=PreparedProposal,node_type='WORKFLOW',
@@ -258,7 +300,7 @@ def render(call, observation, context, run):
                             terminal_workflow=call.capability.name,observation_nodes=(observation.producer_node_id,))
 
 
-def resolve_installment(request,bank,customer_id,*,memory=None):
+def resolve_installment(request,bank,customer_id,*,memory=None,retained_loan_id=None):
     """Resolve names and requested selector under the existing bank lock."""
     from app.v3.domain.financial.transfer_slots import matching_aliases
     from app.v3.domain.financial.rules import directory
@@ -270,6 +312,12 @@ def resolve_installment(request,bank,customer_id,*,memory=None):
     ids={a['account_id'] for a in accounts+cards}
     accounts=[a for a in rows['accounts'] if a['account_id'] in ids]
     loans=matches(rows['loans'],request.loan_alias)
+    if retained_loan_id is not None:
+        # An edit keeps the authoritative selection even when aliases collide.
+        loans = [r for r in rows['loans'] if r['loan_id'] == retained_loan_id]
+        if len(loans) != 1 or request.loan_alias or request.row_number:
+            from ..ports.storage import VersionConflict
+            raise VersionConflict('STALE_OR_TERMINAL_OPERATION')
     candidates=[]
     if request.row_number is not None:
         # Ordinals refer to the latest displayed collection, never the bank's raw order.
@@ -295,12 +343,11 @@ def resolve_installment(request,bank,customer_id,*,memory=None):
             candidates=[r for r in candidates if r['status'] in ('UNPAID','OVERDUE')]
     if len(candidates)==1 and not loans:
         loans=[r for r in rows['loans'] if r['loan_id']==candidates[0]['loan_id']]
-    due=None
-    if bank['workflow_data'].get('remote') and request.selector and (not request.loan_alias or len(loans)==1):
-        if request.selector=='EXACT_DUE_DATE':
-            due=request.due_date
-        elif candidates:
-            due=candidates[0]['due_date']
+    # Keep an exact date even when it has no match. Otherwise the next
+    # interaction would silently offer installments outside the requested date.
+    due = request.due_date
+    if request.selector == 'FIRST_UNPAID' and candidates and (len(candidates) > 1 or bank['workflow_data'].get('remote')):
+        due = candidates[0]['due_date']
     return Plan(kind='PAY_INSTALLMENT',selection_due_date=due,require_sufficient_funds=request.require_sufficient_funds,source_account_id=accounts[0]['account_id'] if len(accounts)==1 else None,
                 installment_id=candidates[0]['installment_id'] if len(candidates)==1 else None,
                 loan_id=loans[0]['loan_id'] if len(loans)==1 else None)

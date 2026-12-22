@@ -4,7 +4,7 @@ from pydantic import Field
 from ..contracts import Contract, Identifier
 from ..agent.capabilities import Capability
 from ..preferences import AgentPreferences
-from .retrieval import compact_tool, shortlist
+from .retrieval import compact_tool, field_labels, shortlist
 from app.v3.application.ports.llm import ProviderError
 
 DISCOVERY_NAME = 'discover_capabilities'
@@ -31,6 +31,7 @@ class DiscoverySession:
         self.strategy = mode if selection == "default" else selection
         self.pinned = set()
         self.candidates = []
+        self.titles = titles or {}
         for cap in catalog.values():
             cap.authorize(context, run.scope)
         self.schemas = {name: cap.native_schema() for name, cap in catalog.items()}
@@ -60,13 +61,31 @@ class DiscoverySession:
 
     def capability(self):
         def validate(raw, changes):
+            # Normalize a single registry name or a serialized JSON array.
+            # No tokenization, fuzzy matching or expansion of unknown names.
+            value = raw.get('names')
+            if isinstance(value, str):
+                if value in self.catalog:
+                    changes.append({'path':['names'], 'operation':'singleton_array',
+                                    'received_type':'string', 'normalized_type':'array'})
+                    raw = {**raw, 'names': [value]}
+                elif value.lstrip().startswith('['):
+                    from ..agent.argument_normalization import decode_container
+                    raw = {**raw, 'names': decode_container(value, ('names',), 'array', changes)}
             # Validate known names before any sibling is dispatched.
             try:
                 args = DiscoveryArguments.model_validate(raw)
             except ValueError:
                 return raw
             self._authorize_names(args.names)
-            if any(n in self.selected for n in args.names):
+            # Authorize the complete request first. A model can repeat a pinned
+            # or retrieved name along with a new one. Load only the missing set.
+            missing = [name for name in args.names if name not in self.selected]
+            if missing:
+                return {**raw, 'names': missing}
+            # A pre-retrieved suggestion may be explicitly selected for
+            # retention. Never repeatedly discover it or promote hidden tools.
+            if not set(args.names) <= set(self.candidates) - self.discovered:
                 raise ProviderError('INVALID_TOOL_CALL')
             return raw
 
@@ -79,7 +98,16 @@ class DiscoverySession:
             value['properties']['names']['items'] = {'type': 'string', 'enum': sorted(set(self.catalog)-self.selected)}
             return value
 
-        return Capability(DISCOVERY_NAME, 'Load only needed authorized tool schemas by name for the next inference.',
+        description = 'Load only needed authorized tool schemas by name for the next inference.'
+        if self.strategy in ('on_demand_retrieval', 'pre_retrieval'):
+            # Registry-owned labels only. A name in this index never grants access.
+            labels = [f'{name}={self.titles[name]}' for name in self.catalog
+                      if name not in self.selected and name in self.titles]
+            if labels:
+                description += ' ' + ' | '.join(labels)
+            if 'aggregate_and_present' in self.catalog and 'aggregate_and_present' not in self.selected:
+                description += ' | aggregate_and_present supports ' + field_labels('aggregate_and_present')
+        return Capability(DISCOVERY_NAME, description,
                           DiscoveryArguments, read, source=DISCOVERY_SOURCE, result_schema=DiscoveryResult,
                           argument_normalizer=validate, model_schema_adapter=schema, trace_arguments=False)
 
@@ -88,8 +116,16 @@ class DiscoverySession:
             return ''
         # Registry-owned metadata only. Never interpolate user or tool text.
         if compact:
-            names=sorted(set(self.catalog)-self.selected)
-            return '\nFor uncovered goals, discover only required names from the discovery tool enum.' if names else ''
+            if not set(self.catalog) - self.selected:
+                return ''
+            guide = '\nFor uncovered goals, discover only required names from the discovery tool enum.'
+            if self.strategy == 'on_demand_retrieval':
+                guide += ('\nبرای کشف ابزار، اول نوع خروجی را تشخیص بده و سپس دادهٔ موردنیاز آن را مشخص کن. '
+                          'ابزار عمومی محاسبه را برای نتیجهٔ عددی، ابزار جستجو را برای سطرها و ارتباط میان آن‌ها')
+                if any(name.startswith('prepare_') for name in self.catalog):
+                    guide += ' و گردش کار مالی را برای انجام عملیات'
+                guide += ' انتخاب کن. اگر ابزار فعلی تمام خواسته را پوشش نمی‌دهد، ابزار دیگری را کشف کن.'
+            return guide
         entries = '\n'.join(f'{n} (v{c.version}): {c.description[:120]}' for n,c in self.catalog.items() if n not in self.selected)
         return ('\nAuthorized capability directory (names without native schema):\n' + entries +
                 '\nUse discover_capabilities to load required missing schemas; then call them. '

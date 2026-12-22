@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 from typing import Literal
-from pydantic import Field
+from pydantic import Field, model_validator
 from ..contracts import Contract, NonNegativeInt, TextBlock, CollectionBlock, CardDetailsBlock
 from ..agent.capabilities import Capability
 from app.v3.domain.banking.access import PERMISSION, authorize
@@ -24,9 +24,24 @@ class TotalsArguments(Contract):
     operation: Literal['DIVIDE','SUBTRACT','COMPARE'] = 'DIVIDE'
     completion: Literal['final'] = 'final'
 
+    @model_validator(mode='after')
+    def distinct_totals(self):
+        if self.left == self.right:
+            raise ValueError('Distinct measures required')
+        return self
+
+
 class CardArguments(Contract):
     card_alias: Alias | None = None
+    card_aliases: list[Alias] | None = Field(default=None, min_length=1, max_length=5)
     completion: Literal['final'] = 'final'
+
+    @model_validator(mode='after')
+    def one_selection(self):
+        if self.card_aliases and (self.card_alias or len(set(self.card_aliases)) != len(self.card_aliases)):
+            raise ValueError('Conflicting card selection')
+        return self
+
 
 class TotalsResult(Contract):
     source: Literal['extended-read-workflow-v1'] = SOURCE
@@ -102,21 +117,27 @@ def capabilities(reader):
         data=await reader.snapshot(ctx)
         authorize(ctx)
         rows=data['cards']['items']
-        if args.card_alias: rows=matching_aliases(rows,args.card_alias)
+        if args.card_alias:
+            rows = matching_aliases(rows, args.card_alias)
+        elif args.card_aliases:
+            matches = [matching_aliases(rows, alias) for alias in args.card_aliases]
+            # A partially matched group must never look like a complete selection.
+            rows = [group[0] for group in matches] if all(len(group) == 1 for group in matches) else []
         aliases=list(dict.fromkeys(row['alias'] for row in rows))
         return CardSelectionResult(aliases=aliases,status='SUCCESS' if aliases else 'NO_MATCH').model_dump(mode='json')
     def total_schema(_):
         return {'type':'object','required':['left','right'],'additionalProperties':False,'properties':{
             'left':{'enum':list(LABELS)},'right':{'enum':list(LABELS)},'operation':{'enum':['DIVIDE','SUBTRACT','COMPARE']}}}
     def card_schema(_):
-        return {'type':'object','additionalProperties':False,'properties':{'card_alias':{'type':'string'}}}
+        return {'type':'object','additionalProperties':False,'properties':{
+            'card_alias':{'type':'string'}, 'card_aliases':{'type':'array','maxItems':5,'items':{'type':'string'}}}}
     async def details(ctx,args):
         return (await remote_details(reader,ctx,args)).model_dump(mode='json')
     extra=[Capability('bank_details','Account/card links, available funds, transfer_limits or loan details. For transactions supply opaque transaction_id from list_transactions. Final.',
         DetailArguments,details,permissions=PERMISSION,source=SOURCE,result_schema=DetailResult,node_type='WORKFLOW',
         trace_arguments=False)] if hasattr(reader,'transaction_details') else []
-    return [*extra,Capability('compare_financial_totals','Compare total outstanding loan debt and total account balances from one snapshot. DIVIDE left/right, SUBTRACT left-right, or COMPARE. Final.',TotalsArguments,totals,permissions=PERMISSION,source=SOURCE,result_schema=TotalsResult,node_type='WORKFLOW',model_schema_adapter=total_schema,eager_schema=False),
-            Capability('card_details','Show masked card metadata, linked account and expiry; not balances. Omit card_alias to choose. No secrets.',CardArguments,cards,permissions=PERMISSION,source=SOURCE,result_schema=CardSelectionResult,node_type='WORKFLOW',model_schema_adapter=card_schema,eager_schema=False)]
+    return [*extra,Capability('compare_financial_totals','Compare two DISTINCT totals, loan debt vs account balance. DIVIDE left/right, SUBTRACT left-right, or COMPARE.',TotalsArguments,totals,permissions=PERMISSION,source=SOURCE,result_schema=TotalsResult,node_type='WORKFLOW',model_schema_adapter=total_schema,eager_schema=False),
+            Capability('card_details','Masked card details and linked account. One call with card_alias or card_aliases. Omit both for all cards.',CardArguments,cards,permissions=PERMISSION,source=SOURCE,result_schema=CardSelectionResult,node_type='WORKFLOW',model_schema_adapter=card_schema,eager_schema=False)]
 
 
 def render(call,obs,context,run):

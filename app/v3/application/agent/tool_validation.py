@@ -28,6 +28,10 @@ class ToolArgumentError(ProviderError):
         # Root model validators use fixed backend messages. Translate only an
         # explicit allowlist to stable codes, never serialize exception text.
         reasons = {
+            'Distinct measures required': 'DISTINCT_MEASURES_REQUIRED',
+            'Conflicting source reference': 'SOURCE_ALIAS_AND_DEPENDENCY',
+            'Previous step has no destination account': 'MISSING_DESTINATION_DEPENDENCY',
+            'First step has no predecessor': 'FIRST_STEP_DEPENDENCY',
             'Invalid plan outputs': 'INVALID_OUTPUT_STEP_IDS',
             'Duplicate plan step': 'DUPLICATE_STEP_ID',
             'Invalid plan dependency': 'INVALID_STEP_REFERENCE',
@@ -77,6 +81,13 @@ def repair_feedback(name, details):
             if name in ('query_banking','query_and_present') else
             ' compute_banking uses query:{entity,filter,include,period,sort}, operation, field/group_by as appropriate. For AND/OR use children, exact enum values from catalog (e.g. ACTIVE); COUNT omits field. Omit limit/cursor. For ALLOCATE ground target_rial in allocation_target_phrase exactly from the user; constraints are hypothetical only.' if name in ('compute_banking','aggregate_and_present') else
             ' compute_values needs left observation_id/path and right another reference or exact user phrase/unit; use compatible units.' if name in ('compute_values','calculate_and_present') else '')
+    if name == 'compare_financial_totals':
+        hint += (' Two distinct measures are required. For a single total, discover or use an aggregate '
+                 'workflow with the requested scope. Never introduce a comparison that was not requested.')
+    if name == 'prepare_sequence':
+        hint += (' Each step must match its kind. Only PAY_INSTALLMENT accepts row_number. '
+                 'Use source_alias OR source_from_previous. For an explicit dependency omit source_alias, '
+                 'preserve the previous role and copy the exact amount_phrase for each transfer.')
     if details.get('stage')=='READ_PLAN':
         hint+=' Use distinct short ASCII IDs. Copy each displayed step id exactly into outputs once. References require an earlier step id and a path. Never use descriptions or generated labels as references.'
     if any(i.get('reason')=='INVALID_INCLUDE' for i in details.get('issues',[])):

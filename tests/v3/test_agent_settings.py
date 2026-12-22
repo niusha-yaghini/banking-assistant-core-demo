@@ -229,3 +229,37 @@ def test_browser_preferences_apply_to_real_next_message(studio_app, chromium, mo
         assert len(provider.requests) == 1
         page.close()
         assert not errors
+
+
+def test_mixed_discovery_keeps_explicit_terminal_schema_and_projects_fields_once():
+    def count(messages, tools):
+        assert 'count_and_present' in names(tools)
+        assert json.dumps(tools).count('remaining_debt_rial') == 1
+        return call('count_and_present', {'entity': 'loans'})
+
+    events = []
+    provider = Scenario(call(DISCOVER, {'names': ['list_cards', 'count_and_present']}), count)
+    result = turn(provider, AgentPreferences(retrieval_mode='on_demand_retrieval', pinned=('list_cards',)),
+                  request='چند وام دارم؟', events=events)
+    assert result.terminal_workflow == 'count_and_present'
+    assert started(events)[1]['discovered_tool_names'] == ['count_and_present']
+    assert not any(kind == 'TOOL_REJECTED' for kind, _ in events)
+
+
+def test_mixed_discovery_rejects_entire_request_for_disabled_name():
+    provider = Scenario(call(DISCOVER, {'names': ['list_cards', 'count_and_present', 'list_accounts']}))
+    events = []
+    with pytest.raises(ProviderError, match='INVALID_TOOL_CALL'):
+        turn(provider, AgentPreferences(retrieval_mode='on_demand_retrieval', pinned=('list_cards',),
+                                        disabled=('list_accounts',)), events=events)
+    assert not any(kind == 'TOOL_STARTED' for kind, _ in events)
+
+
+@pytest.mark.parametrize("value", ["count_and_present", '["count_and_present"]'])
+def test_discovery_normalizes_unambiguous_transport_forms_only(value):
+    provider = Scenario(call(DISCOVER, {"names":value}), call("count_and_present", {"entity":"cards"}))
+    result = turn(provider, AgentPreferences(retrieval_mode="on_demand_retrieval"), request="تعداد کارت‌ها")
+    assert result.terminal_workflow == "count_and_present"
+    provider = Scenario(call(DISCOVER, {"names":"count_and_present,list_cards"}))
+    with pytest.raises(ProviderError, match="INVALID_TOOL_CALL"):
+        turn(provider, AgentPreferences(retrieval_mode="on_demand_retrieval"))

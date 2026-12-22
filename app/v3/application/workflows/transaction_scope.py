@@ -187,4 +187,4 @@ async def resume(block,body,bank,context,settings,run,*,record=None):
     heading=TextBlock(content='محدوده حساب: '+label)
     # Existing backend interaction commit stores validated blocks atomically;
     # no stale or unpersisted observation refs are included in its response.
-    return replace(rendered,content=heading.content+'\n'+rendered.content,blocks=(heading,*rendered.blocks),proposal=None,observation_nodes=(),binding_count=0,displayed_rows=(),terminal_workflow=pending.tool)
+    return replace(rendered,content=heading.content+'\n'+rendered.content,blocks=(heading,*rendered.blocks),proposal=None,observation_nodes=(),binding_count=0,terminal_workflow=pending.tool)

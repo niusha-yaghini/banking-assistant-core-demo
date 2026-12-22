@@ -17,7 +17,7 @@ SOURCE='read-plan-proposal-v1'
 ALLOWED=('query_and_present','aggregate_and_present','calculate_and_present','account_overview')
 
 
-def combine_terminal_reads(calls, exposed):
+def combine_terminal_reads(calls, exposed, *, initial=True):
     """Compile independent, advertised terminal outputs into one validated call.
 
     Leave mixed batches, intermediate reads, encoded arguments and unknown
@@ -34,6 +34,17 @@ def combine_terminal_reads(calls, exposed):
         if not isinstance(args,dict) or args.get('completion','final')!='final':
             return None
         parts.append((fn['name'],args))
+    if all(name == 'card_details' for name, _ in parts):
+        from .read_extensions import CardArguments
+        try:
+            aliases = [CardArguments.model_validate(args).card_alias for _, args in parts]
+            if not all(aliases) or len(set(aliases)) != len(aliases):
+                return None
+            return {'name': 'card_details', 'arguments': {'card_aliases': aliases}}
+        except ValidationError:
+            return None
+    if not initial:
+        return None
     if all(name in ALLOWED for name,_ in parts) and 'execute_read_plan' in exposed:
         steps=[{'id':f'r{i}','tool':name,'arguments':args} for i,(name,args) in enumerate(parts)]
         return {'name':'execute_read_plan','arguments':{'steps':steps,'outputs':[s['id'] for s in steps]}}
@@ -69,6 +80,10 @@ def observation_refs(value):
 
 def normalize_outputs(raw, changes):
     """Resolve a unique tool label only for display, never for a dependency."""
+    from ..agent.argument_normalization import decode_container, normalize_steps
+    raw = normalize_steps(raw, changes)
+    if isinstance(raw.get('outputs'), str):
+        raw = {**raw, 'outputs': decode_container(raw['outputs'], ('outputs',), 'array', changes)}
     outputs,steps=raw.get('outputs'),raw.get('steps')
     if not isinstance(outputs,list) or not isinstance(steps,list) or not 1<=len(steps)<=5:
         return raw
@@ -133,7 +148,7 @@ def capability(catalog):
                 'properties':{'id':{'type':'string','description':'Unique short ASCII alphanumeric key without spaces.'},'tool':{'enum':list(allowed)},'arguments':{'type':'object'}}}},
             'outputs':{'type':'array','minItems':1,'maxItems':5,'items':{'type':'string'}}}}
     return Capability('execute_read_plan',
-        'Sole read-only call: up to five steps. query/aggregate: flat entity/filter/include/field/operation; calculate_and_present: ADD/SUBTRACT/MULTIPLY/DIVIDE/COMPARE, left ref, right ref or {phrase,unit}. refs={step_ref:earlier step id,path:[...]} (aggregate items,0,result_rial; query items,0,field). outputs lists exact step IDs to display. No payments.' + (' account_overview provides summary.total_balance_rial.' if 'account_overview' in allowed else ''),
+        'Sole read-only call: up to five steps. Ordered rows: query_and_present with sort=[{field,direction}]. query/aggregate: flat entity/filter/include/field/operation; calculate_and_present: ADD/SUBTRACT/MULTIPLY/DIVIDE/COMPARE, left ref, right ref or {phrase,unit}. refs={step_ref:earlier step id,path:[...]} (aggregate items,0,result_rial; query items,0,field). outputs lists exact step IDs to display. No payments.' + (' account_overview is unsorted and unfiltered, provides summary.total_balance_rial.' if 'account_overview' in allowed else ''),
         ReadPlan,accept,permissions=PERMISSION,source=SOURCE,result_schema=Accepted,node_type='WORKFLOW',
         argument_normalizer=normalize,model_schema_adapter=schema,eager_schema=False)
 

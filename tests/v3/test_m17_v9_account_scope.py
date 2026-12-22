@@ -87,7 +87,8 @@ def test_selection_and_model_cannot_forge_backend_plan():
     with pytest.raises(ValidationError):InteractionProposal.model_validate({'kind':'interaction','spec':{'kind':'action_buttons','prompt':'انتخاب حساب','options':['همه'],'continuation':'collect','analysis_request':{'last_n':3}}})
 
 
-def test_real_analytical_choice_persists_and_completes(settings):
+@pytest.mark.parametrize('transactions', [False, True])
+def test_real_analytical_choice_persists_and_completes(settings, transactions):
     from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
     from app.v3.composition.agent_runtime import AgentRuntime
@@ -96,7 +97,8 @@ def test_real_analytical_choice_persists_and_completes(settings):
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo)
         owner=owner.model_copy(update={'permissions':owner.permissions|{'mock_banking.read'}})
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)
-        provider=Scenario(call('compare_spending',{'last_n':3,'direction':'CREDIT'}))
+        provider=Scenario(call('query_and_present', {'entity':'transactions', 'limit':3,
+            'fields':['date','amount_rial']}) if transactions else call('compare_spending',{'last_n':3,'direction':'CREDIT'}))
         rt=AgentRuntime(cfg,repo,provider);await rt.start()
         try:
             admitted=await rt.submit(ctx,uuid4().hex,'واریزی سه ماه اخیر چقدر بوده؟',(await repo.state(ctx)).version)
@@ -115,6 +117,15 @@ def test_real_analytical_choice_persists_and_completes(settings):
         assert len(provider.requests)==1 and not (await reopened.state(ctx)).pending_interaction_refs
         msg=next(m for m in await reopened.messages(ctx,10) if m.response and m.run_id==result.run_id)
         assert any(b.type=='table' for b in msg.response.blocks) and 'همه حساب‌ها' in msg.content
+        if transactions:
+            saved = (await PostgresRepository(cfg).state(ctx)).memory
+            assert saved.version == state.memory.version + 1
+            assert len(saved.presentations) == 1
+            table = saved.presentations[0]
+            assert table.entity == 'transactions' and table.source_run_id == result.run_id
+            assert [row.row_index for row in table.rows] == [0, 1, 2]
+            assert all(row.entity_id for row in table.rows)
+            assert not (await reopened.state(other)).memory.presentations
     run_real(scenario())
 
 

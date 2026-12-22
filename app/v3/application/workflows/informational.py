@@ -25,6 +25,21 @@ def field_hint():
         name + ':' + ','.join(r + '->' + rel.target for r, rel in entity.relations.items())
         for name, entity in CATALOG.items() if entity.relations) + '.'
 
+def with_field_hint(tools):
+    """Advertise the catalog once even when the query wrapper is hidden or compacted."""
+    readers = {'query_and_present', 'aggregate_and_present', 'count_and_present',
+               'query_banking', 'compute_banking', 'execute_read_plan'}
+    candidates = [t['function'] for t in tools if t['function']['name'] in readers]
+    if not candidates:
+        return tools
+    hint = field_hint()
+    if any(hint in fn['description'] for fn in candidates):
+        return tools
+    target = candidates[0]
+    updated = dict(target, description=target['description'] + ' Join: include=[relation], fields=[relation.field].' + hint)
+    return [dict(t, function=updated) if t['function'] is target else t for t in tools]
+
+
 @dataclass(frozen=True)
 class WorkflowSpec:
     name: str

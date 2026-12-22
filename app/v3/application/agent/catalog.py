@@ -6,7 +6,7 @@ from pydantic import Field
 from ..preferences import Value, AgentPreferences, PreferenceSnapshot
 from ..ports.storage import PreferenceStore, VersionConflict, StorageUnavailable
 from ..responses.narration import enabled as narration_available
-from ..workflows import routing, read_plan
+from ..workflows import routing, read_plan, presented_row
 from ..workflows.catalog import registry_entries
 from ..workflows.informational import SPECS
 from app.v3.domain.financial.rules import PERMISSION
@@ -14,6 +14,7 @@ from .registry import CapabilityRegistry
 
 # Localized metadata for the editor and lexical retrieval, never intent rules.
 TITLES = {
+    presented_row.NAME: "بازخوانی ردیف نمایش‌داده‌شده",
     "available_capabilities": "قابلیت‌های دستیار",
     "get_customer_profile": "مشخصات مشتری",
     "list_accounts": "فهرست حساب‌ها و موجودی",
@@ -51,6 +52,7 @@ TITLES = {
 MEMORY = ("propose_task_change", "propose_memory_note", "recall_conversation")
 REQUIRES = {
     **{spec.name: (spec.primitive,) for spec in SPECS},
+    presented_row.NAME: presented_row.REQUIRES,
     "account_overview": ("list_accounts",),
     "list_transactions": ("list_accounts",),
     "execute_read_plan": read_plan.ALLOWED[:3],
@@ -88,7 +90,7 @@ class Catalog:
     workflow_first: bool
 
 
-def build_catalog(settings, available, permissions, financial, preferences, *, extra=(), active=None):
+def build_catalog(settings, available, permissions, financial, preferences, *, extra=(), active=None, presented=()):
     authorized = {c.name: c for c in available.values() if c.permissions <= permissions}
     blocked = blocked_names(preferences.disabled)
     large = settings.num_ctx >= 32768
@@ -101,6 +103,11 @@ def build_catalog(settings, available, permissions, financial, preferences, *, e
     preparations = []
     if first:
         extra = [replace(c, eager_schema=False) for c in extra]
+        recall = next((cap for cap in extra if cap.name == 'recall_conversation'), None)
+        if (presented and recall and 'query_and_present' in workflows and presented_row.NAME not in blocked
+                and recall.permissions <= permissions):
+            entries.append(presented_row.capability(recall, set(presented), eager=large))
+            workflows = workflows | {presented_row.NAME}
         if financial and settings.financial_workflows_enabled and settings.mock_banking_enabled and PERMISSION <= permissions:
             preparations = [replace(c, eager_schema=True) if large and c.name == "prepare_conditional_transfer" else c
                             for c in routing.capabilities() if c.name not in blocked]
@@ -113,6 +120,9 @@ def build_catalog(settings, available, permissions, financial, preferences, *, e
                 continuation = routing.continuation_capability(active)
                 if continuation.name.replace("continue_", "prepare_") not in blocked:
                     preparations.append(continuation)
+    if 'recall_conversation' in blocked:
+        uses_rows = {'prepare_installment_payment', 'continue_installment_payment', 'prepare_sequence'}
+        preparations = [routing.without_row_selection(c) if c.name in uses_rows else c for c in preparations]
     approved = CapabilityRegistry(c for c in [*entries, *preparations, *extra]
                                   if c.name not in blocked and c.permissions <= permissions)
     return Catalog(approved, workflows, frozenset(c.name for c in preparations), first)
@@ -160,6 +170,8 @@ class AgentStudio:
         for name in MEMORY:
             if name == "recall_conversation" or "conversation.write" in session.permissions:
                 groups[name] = "memory"
+        if all(name in groups for name in presented_row.REQUIRES):
+            groups[presented_row.NAME] = 'workflows'
         return tuple(CatalogEntry(name=n, title=TITLES.get(n, n), group=g, requires=REQUIRES.get(n, ()))
                      for n, g in groups.items())
 

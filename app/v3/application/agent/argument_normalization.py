@@ -104,3 +104,10 @@ def normalize_envelope(raw):
     changes = []
     check_budget(raw)
     return decode_container(raw, (), 'object', changes), changes
+
+
+def normalize_steps(raw, changes):
+    """Ollama may encode an array in a string. Never infer missing step data."""
+    if isinstance(raw.get('steps'), str):
+        return {**raw, 'steps': decode_container(raw['steps'], ('steps',), 'array', changes)}
+    return raw
