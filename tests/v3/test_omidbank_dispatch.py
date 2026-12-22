@@ -13,7 +13,7 @@ from app.v3.banking.omidbank.receipt_lookup import lookup_receipt
 from app.v3.banking.provider import financial_service, local_transactions
 from app.v3.banking.fixtures import make_snapshot
 from app.v3.config.settings import V3Settings
-from app.v3.conversations.service import ConversationService
+from app.v3.runtime.foundation import build_conversations
 from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
 from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
@@ -130,8 +130,7 @@ async def setup(settings, monkeypatch):
     bank=BankDouble()
     bank.install(monkeypatch)
     token=await repo.issue_bank_identity(owner(identity),now()+timedelta(days=1))
-    runtime=SimpleNamespace(settings=cfg,storage=SimpleNamespace(repository=repo))
-    session=await ConversationService(runtime).identify(token)
+    session=await build_conversations(cfg,repo).identify(token)
     _, ctx=await make_chat(repo,session)
     service=financial_service(repo)
     options=await service.options(ctx)

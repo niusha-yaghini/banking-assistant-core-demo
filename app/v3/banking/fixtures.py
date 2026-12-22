@@ -92,6 +92,10 @@ class MockBankingReader:
         self.as_of=as_of or datetime.now(timezone.utc).date()
         self.version=version
 
+    async def card_details(self, context, alias):
+        from .mock_card_details import card_details
+        return await card_details(self, context, alias)
+
     async def snapshot(self,context):
         return make_snapshot(context,self.as_of,version=self.version)
 

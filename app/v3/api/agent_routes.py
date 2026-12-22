@@ -9,7 +9,7 @@ from pydantic import Field, ValidationError, TypeAdapter
 from ..contracts import Contract, Identifier, NonNegativeInt, RunStatus
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import NotFound, StorageUnavailable
-from ..runtime.agent_runtime import TERMINAL
+from ..runtime.scheduler import TERMINAL
 from ..agent.graph import project_graph, GraphIntegrityError
 from app.v3.domain.security.synthetic_text import safe_text
 from ..observability.llm_capture import CAPTURE_EVENTS

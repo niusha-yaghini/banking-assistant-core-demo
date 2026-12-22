@@ -1,7 +1,7 @@
 """Application-scoped V3 lifecycle with optional storage and agent."""
 
 from contextlib import asynccontextmanager
-from enum import StrEnum
+from ..application.health import FoundationStatus
 from secrets import token_bytes
 
 from ..config.settings import V3Settings
@@ -10,12 +10,11 @@ from ..storage.runtime import StorageRuntime
 from .agent_runtime import AgentRuntime
 
 
-class FoundationStatus(StrEnum):
-    DISABLED = "disabled"
-    INVALID_CONFIGURATION = "invalid_configuration"
-    NOT_STARTED = "not_started"
-    FOUNDATION_READY = "foundation_ready"
-    STORAGE_UNAVAILABLE = "storage_unavailable"
+def build_conversations(settings, repository):
+    from ..conversations.service import ConversationService
+    from ..banking.omidbank.login import OmidBankDirectory
+    directory = OmidBankDirectory(settings) if settings.banking_provider == "omidbank" else None
+    return ConversationService(settings, repository, directory)
 
 
 class FoundationRuntime:
@@ -27,6 +26,7 @@ class FoundationRuntime:
         self._started = False
         self.demo_cookie_key: bytes | None = None
         self.storage = StorageRuntime(settings, telemetry=telemetry) if settings and settings.enabled and settings.storage_enabled else None
+        self.conversations = build_conversations(settings, self.storage.repository) if self.storage else None
         self.agent = AgentRuntime(settings, self.storage.repository) if self.storage and settings.agent_enabled else None
 
     @property

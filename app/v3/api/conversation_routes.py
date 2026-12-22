@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, Query, Path
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from ..contracts import Identifier, Conversation, ConversationState, MemorySnapshot, Message
-from ..conversations.service import ConversationService, COOKIE
+from ..conversations.service import COOKIE
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import Cursor, NotFound, StorageUnavailable, VersionConflict
 
@@ -48,7 +48,7 @@ def page(items, limit, timestamp_field, id_field):
 
 def install_conversation_routes(app: FastAPI,runtime,require_local):
     router=APIRouter(prefix='/api/v3',tags=['V3 Conversations'])
-    service=ConversationService(runtime)
+    service=runtime.conversations
 
     def guard(request,response):
         require_local(request)
@@ -112,21 +112,8 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
         guard(request, response)
         if runtime.settings.banking_provider != 'omidbank':
             raise HTTPException(404, 'Not Found', headers=NO_STORE)
-        from ..banking.omidbank.identity import identities, owner
         session = await safe(service.identify(browser_token(request)))
-        users = identities(runtime.settings)
-        active = next((k for k, v in users.items() if session and owner(v) == session.customer_id), None)
-        def suffix(value):
-            return value[-2:] if len(value) >= 10 and value.isdecimal() else '••'
-
-        return {
-            'active': active,
-            'default': runtime.settings.default_demo_user,
-            'users': [{'username': k, 'display_name': v['display_name'],
-                       'masked_mobile': '09•• ••• ••' + suffix(v['mobile_number']),
-                       'masked_national_code': '••••••••' + suffix(v['national_code'])}
-                      for k, v in users.items()],
-        }
+        return {**service.profiles(session, masked=True), 'default': runtime.settings.default_demo_user}
 
     @router.post('/demo-login')
     async def demo_login(request: Request, response: Response, body: SwitchBody):
@@ -152,11 +139,7 @@ def install_conversation_routes(app: FastAPI,runtime,require_local):
     @router.get('/demo-users')
     async def demo_users(request:Request,response:Response):
         session=await principal(request,response)
-        if runtime.settings.banking_provider!='omidbank': return {'users':[], 'active':None}
-        from ..banking.omidbank.identity import identities,owner
-        users=identities(runtime.settings)
-        return {'users':[{'username':k,'display_name':v['display_name']} for k,v in users.items()],
-                'active':next(k for k,v in users.items() if owner(v)==session.customer_id)}
+        return service.profiles(session)
 
     @router.post('/demo-users/switch')
     async def switch_user(request:Request,response:Response,body:SwitchBody):

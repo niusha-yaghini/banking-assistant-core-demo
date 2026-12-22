@@ -398,6 +398,11 @@ class FinancialWorkflowService:
         view=public(row,bank,state.model_copy(update={'active_run_ref':None}),include_challenge=False)
         return match(row,view.get('next_step'),run.selection_token,run.original_request)
 
+    async def preview_for_run(self,context,run,plan):
+        state=await self.repo.state(context)
+        async with self.repo.connection() as conn:
+            return await self.prepare_for_run(conn,context,state,run,plan,preview=True)
+
     async def prepare_for_run(self,conn,context,state,run,plan,*,preview=False,argument_diagnostics=None):
         """Only called within the existing agent terminal transaction, no execution."""
         self._enabled(context)

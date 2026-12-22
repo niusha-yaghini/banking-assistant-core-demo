@@ -7,14 +7,14 @@ from fastapi.responses import FileResponse
 
 from .contracts import FoundationHealth, StorageHealth, AgentHealth
 from .conversation_routes import install_conversation_routes
-from ..runtime.foundation import FoundationRuntime, FoundationStatus
+from ..application.health import FoundationStatus
 from ..security.local_access import allow_local
 
 _PAGE = Path(__file__).with_name("playground.html")
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-def install_routes(app: FastAPI, runtime: FoundationRuntime, *, local_development: bool) -> None:
+def install_routes(app: FastAPI, runtime, *, local_development: bool) -> None:
     router = APIRouter(tags=["V3 Foundation"])
 
     def require_local(request: Request) -> None:

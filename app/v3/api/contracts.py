@@ -4,7 +4,7 @@ from typing import Literal
 
 from .. import ASSISTANT_VERSION, MILESTONE, SCHEMA_VERSION
 from ..contracts import Contract
-from ..runtime.foundation import FoundationStatus
+from ..application.health import FoundationStatus
 
 
 class FoundationHealth(Contract):

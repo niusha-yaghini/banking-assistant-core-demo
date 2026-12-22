@@ -66,6 +66,10 @@ class PostgresBankingReader:
                 'financial_enabled':bool(getattr(self.repository.settings,'financial_workflows_enabled',False)),
                 'generation':row.get('generation',1),'bank_revision':row.get('bank_revision',0)}
 
+    async def card_details(self, context, alias):
+        from .mock_card_details import card_details
+        return await card_details(self, context, alias)
+
     async def snapshot(self,context):
         return (await self.snapshot_with_metadata(context))[0]
 

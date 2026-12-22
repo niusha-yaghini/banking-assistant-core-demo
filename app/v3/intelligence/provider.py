@@ -1,5 +1,6 @@
 """Independent native chat provider; no reasoning or raw payload logging."""
 from app.v3.application.ports.llm import Provider, ProviderError, Reply
+from ..application.inference_requests import chat_body
 import httpx
 import json
 import time
@@ -28,20 +29,6 @@ def ollama_metrics(data):
     if reason in ('stop','length'):
         metrics['provider_finish_reason']=reason
     return metrics
-
-
-def chat_body(s, messages, tools, *, response_schema=None):
-    """Shared exact request shape for provider and sanitized capture."""
-    body = {'model': s.model, 'messages': messages, 'tools': tools, 'stream': s.llm_streaming,
-            'think': s.llm_thinking,
-            'keep_alive': '30m', 'options': {'num_ctx': s.num_ctx, 'num_predict': s.max_output_tokens,
-            'temperature': 0.1 if tools else 0.7, 'top_p': 0.8, 'top_k': 20, 'seed': 42}}
-    if response_schema is not None:
-        if tools:
-            raise ProviderError('INVALID_RESPONSE_FORMAT')
-        body['format'] = response_schema
-        body['options']['temperature'] = 0.0  # structured finalization only
-    return body
 
 
 class OllamaProvider:

@@ -5,7 +5,7 @@ not an authentication value. No real credential storage or validation is provide
 """
 from hashlib import sha256
 from app.v3.domain.security.context import AccessDenied
-from .fixtures import authorize
+from app.v3.domain.banking.access import authorize
 
 
 def _digits(kind, ref, length):
