@@ -9,7 +9,8 @@ from app.v3.contracts import ConversationState
 from app.v3.domain.financial.contracts import Plan, Revision
 from app.v3.domain.financial.domain import directory, quote, apply
 from app.v3.workflows.stateful import next_step
-from app.v3.workflows.service import FinancialWorkflowService, public
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import public
 from test_m11_financial_workflows import fixture, DAY
 
 
@@ -40,7 +41,7 @@ def test_recovery_same_loan_then_fresh_source_and_independent_quote():
     choices=[o for o in step['options'] if o['changes']['installment_id']]
     assert [o['changes']['installment_id'] for o in choices]==[small['installment_id']]
     changes=choices[0]['changes'];assert changes['source_account_id'] is None
-    service=FinancialWorkflowService(SimpleNamespace())
+    service=local_workflow(SimpleNamespace())
     # Use the actual revision method; no model, no execution, same operation.
     p,rev,expiry,q,status,error,challenge,digest=service._revision(ctx,state,bank,row,Revision(client_event_id='select',expected_version=2,revision=0,changes=changes).changes)
     assert rev==1 and status=='WAITING_INPUT' and challenge is None and error is None

@@ -28,10 +28,10 @@ async def run(provider, *, config=CONFIG, enabled=True, permission=True, events=
     mem=MemorySession(ctx,r,ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id))
     events=[] if events is None else events
     async def record(k,p): events.append((k,p))
-    from app.v3.workflows.service import FinancialWorkflowService
+    from app.v3.banking.provider import local_workflow
     registry=banking_registry(MockBankingReader(DAY),settings=config)
     if enabled and config.financial_workflows_enabled:
-        registry=CapabilityRegistry([*registry.values(),FinancialWorkflowService(None).directory_capability()])
+        registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
     result=await execute(provider,config,r,[],record,ctx,registry,memory=mem,return_rendered=True,allow_interactions=True,allow_financial=enabled)
     return result,events
 

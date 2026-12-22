@@ -9,7 +9,8 @@ import pytest
 from app.v3.contracts import ConversationState
 from app.v3.domain.financial.contracts import Plan, TransferRequest
 from app.v3.domain.financial.domain import directory, quote, apply
-from app.v3.workflows.service import FinancialWorkflowService, resolve_transfer, resolve_queued_step, complete_card_slots
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import resolve_transfer, resolve_queued_step, complete_card_slots
 from app.v3.workflows.stateful import next_step, transfer_context, transfer_changes
 from app.v3.domain.financial.transfer_slots import ground_transfer, ground_named_transfer
 from app.v3.workflows.routing import TransferContinuation
@@ -46,7 +47,7 @@ def test_original_sequence_recovers_endpoints_and_unknown_currency(monkeypatch,b
     state=ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id)
     bank={'data':seed,'workflow_data':{},'generation':1,'bank_revision':0}
     monkeypatch.setattr('app.v3.banking.postgres.load_bank',AsyncMock(return_value=bank))
-    service=FinancialWorkflowService(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
+    service=local_workflow(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
     service._create=AsyncMock(return_value={})
     asyncio.run(service.prepare_for_run(None,ctx,state,r,rendered.financial_plan))
     p=service._create.call_args.args[4];tail=service._create.call_args.kwargs['sequence_tail']

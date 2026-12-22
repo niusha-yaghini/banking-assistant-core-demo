@@ -11,8 +11,9 @@ logger = logging.getLogger('uvicorn.error')
 
 
 class RemoteDispatch:
-    def __init__(self, repository):
+    def __init__(self, repository, ledger):
         self.repository = repository
+        self.ledger = ledger
 
     async def reserve(self, conn, context, row, client, operation, payload, guard):
         context.require_access(context.scope, permissions=frozenset({'omidbank.confirm'}))
@@ -26,12 +27,8 @@ class RemoteDispatch:
         guard_digest = digest(guard) if guard else None
         fingerprint = digest([operation, row['digest'], guard_digest])
         key = (context.customer_id, context.conversation_id, row['operation_id'])
-        result = await conn.execute("""
-            INSERT INTO niusha_v3.remote_dispatch
-            (customer_id,conversation_id,operation_id,request_digest,operation,status,guard_digest)
-            VALUES (%s,%s,%s,%s,%s,'DISPATCHING',%s)
-            ON CONFLICT DO NOTHING RETURNING operation_id""", (*key, fingerprint, operation, guard_digest))
-        if not await result.fetchone():
+        result = await self.ledger.reserve_dispatch(conn, key, fingerprint, operation, guard_digest)
+        if not result:
             raise VersionConflict('DISPATCH_ALREADY_RESERVED')
         return {'operation_ref': row['operation_id'], 'phase_ref': 'FINAL:0', 'payload_digest': fingerprint}
 
@@ -50,14 +47,7 @@ class RemoteDispatch:
                 # A concurrent status lookup may have moved DISPATCHING to UNKNOWN.
                 # Preserve late evidence, but never overwrite terminal proof or a
                 # different transaction reference. ACKNOWLEDGED is not success.
-                await conn.execute("""UPDATE niusha_v3.remote_dispatch
-                    SET status='ACKNOWLEDGED',transaction_id=%s,updated_at=now()
-                    WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s
-                    AND status IN ('DISPATCHING','UNKNOWN','ACKNOWLEDGED')
-                    AND (transaction_id IS NULL OR transaction_id=%s)""", (tid, *key, tid))
+                await self.ledger.acknowledge_dispatch(conn, key, tid)
             else:
                 # A transport failure cannot invalidate evidence already recorded.
-                await conn.execute("""UPDATE niusha_v3.remote_dispatch
-                    SET status='UNKNOWN',updated_at=now()
-                    WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s
-                    AND status='DISPATCHING' AND transaction_id IS NULL""", key)
+                await self.ledger.mark_unknown(conn, key)

@@ -9,7 +9,8 @@ from app.v3.workflows.routing import SequenceRequest, InstallmentRequest, Instal
 from app.v3.workflows.stateful import next_step, installment_changes
 from app.v3.domain.financial.contracts import Plan, Revision, Confirm, OtpRequest
 from app.v3.domain.financial.domain import quote, apply, directory, CONFIRM_PERMISSION
-from app.v3.workflows.service import FinancialWorkflowService, resolve_transfer
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import resolve_transfer
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run, CONFIG
 from test_m16_workflow_first import call
@@ -173,7 +174,7 @@ def test_row_routing_with_history_at_real_context_budget(continuation):
     rows=directory(seed,{},ctx.customer_id)['installments'];ids=[i['installment_id'] for i in sorted((r for r in rows if r['status']=='UNPAID'),key=lambda r:(r['due_date'],-r['amount_rial']))]
     mem=MemorySession(ctx,r,ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id,memory=presentation(r,ctx,ids)))
     registry=banking_registry(MockBankingReader(DAY),settings=CONFIG)
-    registry=CapabilityRegistry([*registry.values(),FinancialWorkflowService(None).directory_capability()])
+    registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
     active={'operation_id':'active','revision':1,'summary':{'kind':'PAY_INSTALLMENT','source_alias':None,'loan_alias':'وام ازدواج','due_date':'2027-01-07','missing':['source_account_id']}} if continuation else None
     def choose(messages,tools):
         assert 'Latest installment list: 3 numbered rows' in messages[0]['content']

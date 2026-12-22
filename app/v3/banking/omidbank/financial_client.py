@@ -5,15 +5,12 @@ from jsonschema import Draft202012Validator
 from .client import Client
 from .crypto import seal, decode_response
 from .financial_contracts import _OPERATIONS, validate_payload
+from app.v3.application.ports.financial import OutcomeUnknown
 from app.v3.domain.financial.domain import canonical
 
 logger = logging.getLogger("uvicorn.error")
 FINAL_OPERATIONS = frozenset({'transfer_to_own', 'pay_installment', 'transfer_to_other_step3',
                               'card_transfer', 'approve_paya', 'approve_satna', 'approve_pol'})
-
-
-class OutcomeUnknown(RuntimeError):
-    pass
 
 
 class FinancialClient(Client):

@@ -18,7 +18,8 @@ from app.v3.storage.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
 from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
 from app.v3.domain.financial.domain import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
-from app.v3.workflows.service import FinancialWorkflowService, binding, public, parse_proposal, historical_summary, terminal_summary
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import binding, public, parse_proposal, historical_summary, terminal_summary
 from app.v3.agent.loop import execute
 from app.v3.agent.registry import banking_registry
 from app.v3.intelligence.provider import Reply, ProviderError
@@ -164,7 +165,7 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         owner=owner.model_copy(update={'permissions':owner.permissions|CONFIRM_PERMISSION|{'mock_banking.reset'}})
         foreign=foreign.model_copy(update={'permissions':foreign.permissions|CONFIRM_PERMISSION})
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner);_,outsider=await make_chat(repo,foreign)
-        service=FinancialWorkflowService(repo);bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx)
+        service=local_workflow(repo);bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx)
         plan=transfer(seed)
         body=Prepare(client_event_id='prepare',expected_version=0,plan=plan)
         op=await service.prepare(ctx,body);assert op['confirmable'] and (await bank.snapshot(ctx))==seed
@@ -195,7 +196,7 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         changed=await bank.snapshot(other);assert changed['accounts']['items'][0]['balance_rial']==seed['accounts']['items'][0]['balance_rial']-2000
         assert [(r['direction'],r['amount_rial']) for r in changed['transactions']['items'][:2]]==[('DEBIT',2000),('CREDIT',2000)]
         assert 'otp_digest' not in one and 'demo_code' not in one
-        reopened=FinancialWorkflowService(PostgresRepository(cfg));assert (await reopened.get(ctx,op['operation_id']))['receipt']==one['receipt']
+        reopened=local_workflow(PostgresRepository(cfg));assert (await reopened.get(ctx,op['operation_id']))['receipt']==one['receipt']
         msgs=await repo.messages(ctx,100);assert len(msgs)==2 and msgs[0].response.blocks[0].type=='receipt'
         assert len([e for e in await repo.events(ctx) if e.type=='FINANCIAL_CONFIRM'])==1
         # Reset affects all same-owner pending operations but not historical receipts.

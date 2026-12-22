@@ -9,7 +9,8 @@ import pytest
 from pydantic import ValidationError
 from app.v3.domain.financial.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
 from app.v3.domain.financial import domain
-from app.v3.workflows.service import FinancialWorkflowService, binding, parse_proposal
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import binding, parse_proposal
 from app.v3.domain.security.context import AccessDenied, Session
 from app.v3.application.ports.storage import NotFound, VersionConflict
 from app.v3.runtime.agent_runtime import AgentRuntime
@@ -181,7 +182,7 @@ def test_real_batch_ledger_duplicate_reset_and_migration(settings):
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'financial_workflows_enabled':True,'intelligence_provider':'mock'})
         await migrate(cfg);await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo);owner=owner.model_copy(update={'permissions':owner.permissions|domain.CONFIRM_PERMISSION|{'mock_banking.reset'}})
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)
-        bank=PostgresBankingReader(repo);s=await bank.snapshot(ctx);p=batch(s);service=FinancialWorkflowService(repo)
+        bank=PostgresBankingReader(repo);s=await bank.snapshot(ctx);p=batch(s);service=local_workflow(repo)
         op=await service.prepare(ctx,Prepare(client_event_id='prepare',expected_version=0,plan=p));assert op['confirmable'] and await bank.snapshot(ctx)==s
         from app.v3.domain.financial.contracts import OtpRequest
         issued=await service.issue_otp(ctx,op['operation_id'],OtpRequest(**{k:op[k] for k in ('expected_version','revision','digest','challenge')}))

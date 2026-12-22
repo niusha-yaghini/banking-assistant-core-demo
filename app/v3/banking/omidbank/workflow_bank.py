@@ -27,6 +27,14 @@ class WorkflowBank:
         self.settings = reader.settings
         self._values = {}
 
+    def final_payload(self, plan, quote, bank, body, step):
+        from .confirmed_transfer import final_payload
+        return final_payload(plan, quote, bank, body, step)
+
+    async def lookup_receipt(self, context, journal, amount):
+        from .receipt_lookup import lookup_receipt
+        return await lookup_receipt(self.settings, context, journal, amount)
+
     def _remember(self, key, value, seconds):
         if len(self._values) >= 500:
             raise StorageUnavailable('BANK_SESSION_CAPACITY')

@@ -3,12 +3,7 @@ import logging
 from secrets import compare_digest, token_hex
 from uuid import uuid4
 
-from psycopg.types.json import Jsonb
-from ..banking.omidbank.workflow_bank import WorkflowBank
-from ..banking.omidbank.dispatch import RemoteDispatch
-from ..banking.omidbank.confirmed_transfer import final_payload
-from ..banking.omidbank.financial_client import OutcomeUnknown
-from ..banking.omidbank.receipt_lookup import lookup_receipt
+from app.v3.application.ports.financial import OutcomeUnknown, RemoteBank, Dispatch
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
 from app.v3.domain.financial.contracts import BatchPlan, BalanceCondition, Plan, RemoteConfirm, OtpRequest, parse_plan
@@ -21,9 +16,9 @@ EMPTY_BANK = {'generation': 1, 'bank_revision': 0, 'remote': True}
 
 
 class OmidBankWorkflow(FinancialWorkflowService):
-    def __init__(self, repo, reader):
-        super().__init__(repo, WorkflowBank(reader))
-        self.dispatch = RemoteDispatch(repo)
+    def __init__(self, repo, bank: RemoteBank, ledger, dispatch: Dispatch):
+        super().__init__(repo, bank, ledger)
+        self.dispatch = dispatch
 
     def _can_confirm(self, context):
         return 'omidbank.confirm' in context.permissions
@@ -109,17 +104,13 @@ class OmidBankWorkflow(FinancialWorkflowService):
         return plan, rev, expiry, q, status, error, challenge, signature
 
     async def _state_only(self, conn, context):
-        await self.repo._get(conn, context.scope, lock=True)
-        return await self.repo._state(conn, context.scope)
+        return await self.repo.lock_state(conn, context)
 
     async def list(self, context):
         self._enabled(context)
         async with self.repo.connection() as conn:
             state = await self._state_only(conn, context)
-            rows = await (await conn.execute("""
-                SELECT * FROM niusha_v3.financial_operations WHERE customer_id=%s AND conversation_id=%s
-                ORDER BY (status IN ('UNKNOWN','DISPATCHING')) DESC,created_at DESC LIMIT 100""",
-                self._args(context))).fetchall()
+            rows = await self.ledger.list_remote_operations(conn, context)
             return {'items': [public(r, EMPTY_BANK, state, include_challenge=False, include_step=False)
                               for r in rows], 'expected_version': state.version}
 
@@ -151,21 +142,14 @@ class OmidBankWorkflow(FinancialWorkflowService):
         if fresh != row['quote'] or row['expires_at'] <= now():
             raise VersionConflict('REQUOTE_REQUIRED')
         # A profile switch revokes the old cookie even if already in flight.
-        session = await (await conn.execute("""
-            SELECT 1 FROM niusha_v3.bank_demo_sessions WHERE customer_id=%s AND token_hash=%s
-            AND expires_at>clock_timestamp() FOR SHARE""",
-            (context.customer_id, context.session_id.removeprefix('demo-session-')))).fetchone()
+        session = await self.ledger.active_session(conn, context)
         if not session:
             raise AccessDenied('ACCESS_DENIED')
         return bank, inquiry
 
     async def _invalidate(self, conn, context, state, row):
         # Commit the revocation even when the changed terms later revert.
-        row = await (await conn.execute("""
-            UPDATE niusha_v3.financial_operations SET status='WAITING_INPUT',challenge=NULL,
-            otp_digest=NULL,otp_expires_at=NULL,error_code='REQUOTE_REQUIRED',updated_at=now()
-            WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *""",
-            (*self._args(context), row['operation_id']))).fetchone()
+        row = await self.ledger.invalidate_quote(conn, context, row)
         state = await self._state_event(conn, context, state, row, 'REQUOTE_REQUIRED')
         return public(row, EMPTY_BANK, state, include_step=False)
 
@@ -187,9 +171,7 @@ class OmidBankWorkflow(FinancialWorkflowService):
                 except (Rejected, OutcomeUnknown, ValueError):
                     raise VersionConflict('OTP_UNAVAILABLE') from None
             # Persist just the challenge binding, never a bank reference or OTP.
-            await conn.execute("""UPDATE niusha_v3.financial_operations SET otp_digest=%s,
-                otp_expires_at=%s WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s""",
-                (row['digest'], expiry, *self._args(context), operation_id))
+            await self.ledger.bind_remote_otp(conn, context, operation_id, row, expiry)
             return {'synthetic': True, 'operation_id': operation_id, 'revision': row['revision'],
                     'expires_at': expiry}
 
@@ -206,11 +188,8 @@ class OmidBankWorkflow(FinancialWorkflowService):
                 prior = await self._prior(conn, context, body.client_event_id, event_digest, action)
                 if prior is None:
                     state, row, plan = await self._trusted(conn, context, operation_id, body)
-                    await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (context.customer_id,))
-                    pending = await (await conn.execute("""
-                        SELECT 1 FROM niusha_v3.remote_dispatch WHERE customer_id=%s
-                        AND status IN ('DISPATCHING','ACKNOWLEDGED','UNKNOWN') LIMIT 1""",
-                        (context.customer_id,))).fetchone()
+                    await self.ledger.lock_dispatch_owner(conn, context)
+                    pending = await self.ledger.pending_dispatch(conn, context)
                     if pending:
                         raise VersionConflict('RECONCILIATION_REQUIRED')
                     grant = self.bank.grant(context, row)
@@ -223,12 +202,9 @@ class OmidBankWorkflow(FinancialWorkflowService):
                         return await self._invalidate(conn, context, state, row)
                     if grant and grant['expires_at'] <= now():
                         raise VersionConflict('OTP_SESSION_EXPIRED')
-                    operation, payload, guard = final_payload(plan, row['quote'], bank, body, grant and grant['step'])
+                    operation, payload, guard = self.bank.final_payload(plan, row['quote'], bank, body, grant and grant['step'])
                     tracking = await self.dispatch.reserve(conn, context, row, client, operation, payload, guard)
-                    consumed = await (await conn.execute("""
-                        UPDATE niusha_v3.financial_operations SET status='DISPATCHING',challenge=NULL,
-                        updated_at=now() WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s
-                        RETURNING *""", (*self._args(context), operation_id))).fetchone()
+                    consumed = await self.ledger.consume_challenge(conn, context, operation_id)
                     await self._event(conn, context, body.client_event_id, event_digest, action, consumed)
                     await self._state_event(conn, context, state, consumed, 'DISPATCHING')
             # Exiting the connection commits the consumed challenge and reservation.
@@ -256,13 +232,11 @@ class OmidBankWorkflow(FinancialWorkflowService):
 
     async def _reconcile(self, conn, context, state, row):
         key = (*self._args(context), row['operation_id'])
-        journal = await (await conn.execute("""
-            SELECT * FROM niusha_v3.remote_dispatch WHERE customer_id=%s AND conversation_id=%s
-            AND operation_id=%s FOR UPDATE""", key)).fetchone()
+        journal = await self.ledger.lock_dispatch(conn, key)
         if not journal:
             raise StorageUnavailable('DISPATCH_MISSING')
         try:
-            status, details = await lookup_receipt(self.repo.settings, context, journal, row['quote']['amount_rial'])
+            status, details = await self.bank.lookup_receipt(context, journal, row['quote']['amount_rial'])
         except (StorageUnavailable, ValueError, TypeError, KeyError) as exc:
             logger.warning('OMIDBANK_RECONCILIATION_FAILED error_type=%s', type(exc).__name__)
             status, details = 'UNKNOWN', None
@@ -274,19 +248,13 @@ class OmidBankWorkflow(FinancialWorkflowService):
             receipt = {**details, 'operation_id': row['operation_id'], 'kind': row['plan']['kind'],
                        'status': status, 'synthetic': True, 'quote': row['quote']}
             error = None
-        await conn.execute("""UPDATE niusha_v3.remote_dispatch SET status=%s,
-            transaction_id=coalesce(%s,transaction_id),updated_at=now()
-            WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s""",
-            (status, details and details['transaction_id'], *key))
-        row = await (await conn.execute("""UPDATE niusha_v3.financial_operations
-            SET status=%s,receipt=%s,error_code=%s,updated_at=now()
-            WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *""",
-            (status, Jsonb(receipt) if receipt else None, error, *key))).fetchone()
+        await self.ledger.record_proof(conn, key, status, details)
+        row = await self.ledger.settle_operation(conn, key, status, receipt, error)
         state = await self._state_event(conn, context, state, row, 'RECONCILED')
         following = None
         if receipt and row['sequence_tail']:
             try:
-                async with conn.transaction():
+                async with self.ledger.savepoint(conn):
                     bank = await self.bank.load(conn, context)
                     first, *tail = row['sequence_tail']
                     if first.get('source_from_previous') == 'DESTINATION' and not row['plan'].get('destination_account_id'):
@@ -297,9 +265,6 @@ class OmidBankWorkflow(FinancialWorkflowService):
             except (ValueError, AccessDenied, StorageUnavailable, VersionConflict, OutcomeUnknown) as exc:
                 logger.warning('OMIDBANK_SEQUENCE_STOPPED error_type=%s', type(exc).__name__)
                 following = None
-            row = await (await conn.execute("""UPDATE niusha_v3.financial_operations
-                SET next_operation_id=%s,error_code=%s WHERE customer_id=%s AND conversation_id=%s
-                AND operation_id=%s RETURNING *""", (following and following['operation_id'],
-                None if following else 'SEQUENCE_STOPPED', *key))).fetchone()
+            row = await self.ledger.finish_sequence(conn, key, following)
         state = await self._terminal_history(conn, context, state, row, 'CONFIRM', following)
         return row, state

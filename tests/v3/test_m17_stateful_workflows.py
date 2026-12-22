@@ -14,7 +14,7 @@ from app.v3.workflows.read_plan import ReadPlan
 from app.v3.agent.loop import execute
 from app.v3.agent.registry import banking_registry, CapabilityRegistry
 from app.v3.banking.fixtures import MockBankingReader
-from app.v3.workflows.service import FinancialWorkflowService
+from app.v3.banking.provider import local_workflow
 from app.v3.contracts import ConversationState
 from app.v3.state.memory import MemorySession
 from test_m16_workflow_first import run, call
@@ -68,7 +68,7 @@ def test_natural_language_continuation_keeps_existing_amount():
     r,ctx,seed=fixture();r=r.model_copy(update={'original_request':'از حساب حقوقم'})
     ctx=ctx.model_copy(update={'permissions':ctx.permissions-{'mock_banking.confirm','mock_banking.reset'}})
     registry=banking_registry(MockBankingReader(DAY),settings=CONFIG)
-    registry=CapabilityRegistry([*registry.values(),FinancialWorkflowService(None).directory_capability()])
+    registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
     mem=MemorySession(ctx,r,ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id))
     active={'operation_id':'a'*32,'revision':1,'summary':{'kind':'TRANSFER','amount':500,'unit':'TOMAN','missing':['source_account_id','destination']}}
     def choose(messages,tools):

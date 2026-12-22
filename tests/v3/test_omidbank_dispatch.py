@@ -336,7 +336,8 @@ def test_dispatch_publication_sql_without_postgres():
     @asynccontextmanager
     async def connection():
         yield Connection()
-    dispatch = RemoteDispatch(SimpleNamespace(connection=connection))
+    from app.v3.storage.financial_ledger import PostgresLedger
+    dispatch = RemoteDispatch(SimpleNamespace(connection=connection), PostgresLedger())
     ctx = SimpleNamespace(customer_id='c', conversation_id='chat')
     async def ack(*args, **kwargs):
         return {'transactionId': '71'}

@@ -13,7 +13,7 @@ from app.v3.intelligence.provider import Reply, ProviderError
 from app.v3.domain.security.context import AccessDenied
 from app.v3.state.memory import MemorySession
 from app.v3.workflows.analytical import AffordabilityArguments, affordability, render_result
-from app.v3.workflows.service import FinancialWorkflowService
+from app.v3.banking.provider import local_workflow
 from app.v3.workflows.read_plan import ReadPlan
 from test_m04_tools_graph import native, project
 from test_m08_hybrid_context import Scenario, names
@@ -47,7 +47,7 @@ async def run_case(provider,question=QUESTION,events=None,config=CONFIG32):
     events=[] if events is None else events
     async def record(k,p): events.append((k,p))
     catalog=banking_registry(reader,settings=config)
-    catalog=CapabilityRegistry([*catalog.values(),FinancialWorkflowService(None).directory_capability()])
+    catalog=CapabilityRegistry([*catalog.values(),local_workflow(None).directory_capability()])
     try:
         result=await execute(provider,config,r,[],record,ctx,catalog,memory=mem,return_rendered=True,allow_interactions=True,allow_financial=True)
         return result,events,reader

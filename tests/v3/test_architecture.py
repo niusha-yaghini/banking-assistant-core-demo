@@ -38,3 +38,13 @@ def test_inward_dependencies():
                 if not permitted:
                     violations.append(f"{path.relative_to(ROOT)}:{line} imports {target}")
     assert not violations, "\n".join(violations)
+
+
+def test_financial_ledger_covers_the_application_port():
+    from inspect import signature
+    from app.v3.application.ports.financial import FinancialLedger
+    from app.v3.storage.financial_ledger import PostgresLedger
+
+    for name, method in vars(FinancialLedger).items():
+        if not name.startswith("_") and callable(method):
+            assert signature(getattr(PostgresLedger, name)) == signature(method), name

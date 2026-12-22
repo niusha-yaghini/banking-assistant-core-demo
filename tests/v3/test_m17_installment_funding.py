@@ -9,7 +9,8 @@ from pydantic import ValidationError
 from app.v3.contracts import ConversationState
 from app.v3.workflows import installment_funding as funding
 from app.v3.domain.financial.domain import quote, apply, directory
-from app.v3.workflows.service import FinancialWorkflowService, public, resolve_queued_step
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import public, resolve_queued_step
 from app.v3.application.ports.storage import VersionConflict
 from app.v3.intelligence.provider import ProviderError
 from test_m11_financial_workflows import fixture, DAY
@@ -32,7 +33,7 @@ def seed_bank(main=10_000_000,savings=800_000_000,salary=120_000_000):
 
 
 def operation(p,tail,bank,ctx):
-    service=FinancialWorkflowService(SimpleNamespace())
+    service=local_workflow(SimpleNamespace())
     q,status,error=service._quote(p,bank,ctx,tail)
     return dict(operation_id='funding',revision=0,status=status,plan=p.model_dump(),quote=q,
                 expires_at=datetime.now(timezone.utc)+timedelta(minutes=5),receipt=None,error_code=error,
@@ -51,7 +52,7 @@ def test_funding_one_inference_and_two_confirmable_operations(monkeypatch):
     r=r.model_copy(update={'original_request':QUESTION})
     state=ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id)
     monkeypatch.setattr('app.v3.banking.postgres.load_bank',AsyncMock(return_value=bank))
-    service=FinancialWorkflowService(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
+    service=local_workflow(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
     service._create=AsyncMock(return_value={})
     asyncio.run(service.prepare_for_run(None,ctx,state,r,rendered.financial_plan))
     p=service._create.call_args.args[4];tail=service._create.call_args.kwargs['sequence_tail']
@@ -105,7 +106,7 @@ def test_insufficient_source_checked_before_method(salary,has_alternative):
 def test_revision_recalculates_shortfall_and_protects_dependency():
     r,ctx,bank=seed_bank();p,tail=funding.resolve(funding.FundingRequest(**ARGS),bank,ctx.customer_id,QUESTION)
     row=operation(p,tail,bank,ctx);state=ConversationState(**r.scope.model_dump(),version=2)
-    svc=FinancialWorkflowService(SimpleNamespace())
+    svc=local_workflow(SimpleNamespace())
     for changes in ({'unit':'TOMAN'},{'amount':1_000_000},{'destination_account_id':bank['data']['accounts']['items'][1]['account_id']}):
         with pytest.raises(VersionConflict,match='FUNDING_DEPENDENCY_CHANGED'):
             svc._revision(ctx,state,bank,row,changes)

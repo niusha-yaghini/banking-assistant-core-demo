@@ -13,7 +13,8 @@ from app.v3.intelligence.provider import ProviderError, ollama_metrics
 from app.v3.state.memory import MemorySession
 from app.v3.domain.financial.contracts import Plan
 from app.v3.domain.financial.domain import quote, apply
-from app.v3.workflows.service import FinancialWorkflowService, public
+from app.v3.banking.provider import local_workflow
+from app.v3.workflows.service import public
 from test_m16_workflow_first import call
 from test_m16_financial_routing import CONFIG
 from test_m08_hybrid_context import Scenario, names
@@ -54,7 +55,7 @@ async def pending_case(provider,events=None, config=CONFIG, reproduce_trace=Fals
     memory=MemorySession(ctx,run,state)
     active={'operation_id':'payment','revision':0,'summary':{'kind':'PAY_INSTALLMENT','loan_alias':loan['alias'],'source_alias':None,'due_date':large['due_date'],'missing':['source_account_id']}}
     reader=CurrentReader(seed);registry=banking_registry(reader,settings=config)
-    registry=CapabilityRegistry([*registry.values(),FinancialWorkflowService(None).directory_capability()])
+    registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
     events=[] if events is None else events
     async def record(k,p):events.append((k,p))
     result=await execute(provider,config,run,[],record,ctx,registry,memory=memory,return_rendered=True,

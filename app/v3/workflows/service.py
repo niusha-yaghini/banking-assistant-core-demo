@@ -1,8 +1,8 @@
-"""M11 durable workflow ledger, trusted event boundary and reconciliation.
+"""Orchestrate drafts, changes and confirmations through bank and ledger ports.
 
-All writes lock the conversation and then the owner bank row. Execution is a
-local synthetic database transaction: balance, receipt, event and state commit
-or roll back together. No remote effect or automatic retry is possible.
+All writes lock the conversation before the owner bank row. Local mock effects
+commit atomically. The remote specialization reserves before sending and
+reconciles independently.
 """
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -11,7 +11,7 @@ from ..contracts import ConversationState, ExecutionEvent, FinancialBlock, Respo
 from app.v3.application.ports.storage import NotFound, VersionConflict, StorageUnavailable
 from app.v3.domain.security.context import AccessDenied
 from app.v3.application.ports.llm import ProviderError
-from ..banking.provider import local_transactions
+from app.v3.application.ports.financial import FinancialLedger, WorkflowStore
 from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, DraftRevision, DraftDirectory, parse_plan, OtpRequest, TransferRequest
 from app.v3.domain.financial.domain import authorize, digest, quote, apply, directory, Rejected, PENDING, TERMINAL, CONFIRM_PERMISSION
 
@@ -125,9 +125,10 @@ def public(row,bank,state,*,include_challenge=True,include_step=True):
     return result
 
 class FinancialWorkflowService:
-    def __init__(self,repo,bank=None):
-        self.repo=repo
-        self.bank=bank if bank is not None else local_transactions(repo)
+    def __init__(self, repo: WorkflowStore, bank, ledger: FinancialLedger):
+        self.repo = repo
+        self.bank = bank
+        self.ledger = ledger
 
     def _can_confirm(self,context):
         return CONFIRM_PERMISSION.issubset(context.permissions)
@@ -137,8 +138,7 @@ class FinancialWorkflowService:
         authorize(context,confirm=confirm)
 
     async def _locked(self,conn,context):
-        await self.repo._get(conn,context.scope,lock=True)
-        state=await self.repo._state(conn,context.scope)
+        state=await self.repo.lock_state(conn,context)
         bank=await self.bank.load(conn,context,lock=True)
         if 'generation' not in bank: raise StorageUnavailable('FINANCIAL_SCHEMA_REQUIRED')
         return state,bank
@@ -146,26 +146,21 @@ class FinancialWorkflowService:
     def _args(self,context): return (context.customer_id,context.conversation_id)
 
     async def _operation(self,conn,context,operation_id):
-        row=await (await conn.execute('''SELECT * FROM niusha_v3.financial_operations
-            WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s FOR UPDATE''',(*self._args(context),operation_id))).fetchone()
+        row=await self.ledger.lock_operation(conn, context, operation_id)
         if not row: raise NotFound('NOT_FOUND')
         return row
 
     async def _prior(self,conn,context,event_id,request_digest,action):
-        row=await (await conn.execute('''SELECT operation_id,request_digest,action FROM niusha_v3.financial_events
-            WHERE customer_id=%s AND conversation_id=%s AND client_event_id=%s''',(*self._args(context),event_id))).fetchone()
+        row=await self.ledger.prior_event(conn, context, event_id)
         if row:
             if row['request_digest']!=request_digest or row['action']!=action: raise VersionConflict('FINANCIAL_EVENT_CONFLICT')
             return await self._operation(conn,context,row['operation_id'])
         return None
 
     async def _event(self,conn,context,event_id,request_digest,action,row):
-        from psycopg.types.json import Jsonb
         snapshot={k:row[k] for k in ('plan','quote','digest','generation','bank_revision','state_version','receipt','error_code')}
         snapshot['expires_at']=row['expires_at'].isoformat()
-        await conn.execute('''INSERT INTO niusha_v3.financial_events
-            (customer_id,conversation_id,client_event_id,operation_id,request_digest,action,result_status,revision,snapshot)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)''',(*self._args(context),event_id,row['operation_id'],request_digest,action,row['status'],row['revision'],Jsonb(snapshot)))
+        await self.ledger.append_event(conn, context, event_id=event_id, request_digest=request_digest, action=action, row=row, snapshot=snapshot)
 
     async def _state_event(self,conn,context,state,row,action):
         updates={}
@@ -176,7 +171,7 @@ class FinancialWorkflowService:
         event=ExecutionEvent(**context.scope.model_dump(),event_id=uuid4().hex,sequence=proposed.last_event_sequence,
             type='FINANCIAL_'+action,timestamp=now(),payload={'operation_id':row['operation_id'],'revision':row['revision'],
                 'status':row['status'],'error_code':row['error_code'],'synthetic':True})
-        await self.repo._write_state(conn,state,proposed,event)
+        await self.repo.write_event(conn,state,proposed,event)
         return proposed
 
     async def _terminal_history(self,conn,context,state,row,action,next_row=None):
@@ -184,8 +179,7 @@ class FinancialWorkflowService:
 
         No model call, and no claim of success before the database commits.
         """
-        from ..storage.postgres import json_data
-        stamp=now(); args=self._args(context)
+        stamp=now()
         user_text='تأیید عملیات' if action=='CONFIRM' else 'لغو عملیات'
         reason='FINANCIAL_'+row['status']
         run=Run(**context.scope.model_dump(),run_id=uuid4().hex,message_id=uuid4().hex,
@@ -203,16 +197,13 @@ class FinancialWorkflowService:
             content+='\n'+next_content
         snapshot=Response(**context.scope.model_dump(),response_id=uuid4().hex,run_id=run.run_id,
             origin=ResponseOrigin.WORKFLOW,created_at=stamp,blocks=blocks)
-        await conn.execute('''INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id)
-            VALUES (%s,%s,%s,'user',%s,%s,%s)''',(*args,run.message_id,user_text,stamp,run.run_id))
-        await conn.execute('''INSERT INTO niusha_v3.runs(customer_id,conversation_id,run_id,message_id,status,version,created_at,data)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)''',(*args,run.run_id,run.message_id,run.status.value,run.version,stamp,
-                json_data(run,('customer_id','conversation_id','run_id','message_id','status','version','created_at'))))
+        await self.ledger.add_user_message(conn, context, run, user_text, stamp)
+        await self.ledger.add_run(conn, context, run, stamp)
         async def event(current,kind,payload,*,message=False):
             next_state=ConversationState.model_validate({**current.model_dump(),'version':current.version+1,'last_event_sequence':current.last_event_sequence+1,'pending_interaction_refs':()})
             record=ExecutionEvent(**context.scope.model_dump(),event_id=uuid4().hex,sequence=next_state.last_event_sequence,
                 type=kind,run_id=run.run_id,timestamp=now(),payload=payload)
-            await self.repo._write_state(conn,current,next_state,record,message_added=message)
+            await self.repo.write_event(conn,current,next_state,record,message_added=message)
             return next_state
         state=await event(state,'FINANCIAL_ACTION_ACCEPTED',{'node_id':'request','node_type':'USER_INTERACTION','name':'mock_financial_event','parents':[],'status':'SUCCESS','inference_count':0},message=True)
         parent='request'
@@ -230,8 +221,7 @@ class FinancialWorkflowService:
         # not a successful debit. The separate business outcome is authoritative.
         state=await event(state,'FINANCIAL_OUTCOME_RECORDED',{'node_id':'workflow','node_type':'WORKFLOW','name':'mock_financial_outcome','parents':[parent],'status':'SUCCESS','business_outcome':row['status'],'inference_count':0})
         state=await event(state,'RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'verified_financial_outcome','parents':['workflow'],'status':'PENDING','inference_count':0})
-        await conn.execute('''INSERT INTO niusha_v3.messages(customer_id,conversation_id,message_id,role,content,created_at,run_id,response_id)
-            VALUES (%s,%s,%s,'assistant',%s,%s,%s,%s)''',(*args,uuid4().hex,content,stamp+timedelta(microseconds=1),run.run_id,snapshot.response_id))
+        await self.ledger.add_assistant_message(conn, context, run, snapshot, content, stamp)
         return await event(state,'RUN_COMPLETED',{'reason':reason,'response':snapshot.model_dump(mode='json')},message=True)
 
     def _quote(self,plan,bank,context,sequence_tail=None):
@@ -261,24 +251,17 @@ class FinancialWorkflowService:
         return self._revision(context,state,bank,row,changes)
 
     async def _create(self,conn,context,state,bank,plan,event_id,request_digest,action,sequence_tail=None):
-        from psycopg.types.json import Jsonb
         # Bound per-chat storage; durable receipts are never discarded to make room.
-        count=await (await conn.execute('SELECT count(*) AS n FROM niusha_v3.financial_operations WHERE customer_id=%s AND conversation_id=%s',self._args(context))).fetchone()
+        count=await self.ledger.operation_count(conn, context)
         if count['n']>=MAX_OPERATIONS: raise VersionConflict('FINANCIAL_OPERATION_LIMIT')
         operation_id=uuid4().hex; expiry=now()+TTL
         plan=complete_card_slots(plan,bank,context.customer_id)
         q,status,error=await self._prepare_quote(plan,bank,context,sequence_tail)
         challenge=token_hex(16) if status=='AWAITING_CONFIRMATION' else None
         d=binding(context,operation_id,0,plan,q,bank,state.version+1,expiry)
-        row=await (await conn.execute('''INSERT INTO niusha_v3.financial_operations
-            (customer_id,conversation_id,operation_id,revision,status,generation,bank_revision,state_version,plan,quote,digest,challenge,expires_at,error_code)
-            VALUES (%s,%s,%s,0,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-            (*self._args(context),operation_id,status,bank['generation'],bank['bank_revision'],state.version+1,
-             Jsonb(plan.model_dump(mode='json')),Jsonb(q),d,challenge,expiry,error))).fetchone()
+        row=await self.ledger.insert_operation(conn, context, operation_id=operation_id, status=status, bank=bank, state=state, plan=plan, q=q, d=d, challenge=challenge, expiry=expiry, error=error)
         if sequence_tail:
-            row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET sequence_tail=%s
-                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
-                (Jsonb(sequence_tail),*self._args(context),operation_id))).fetchone()
+            row=await self.ledger.attach_sequence(conn, context, operation_id, sequence_tail)
         await self._event(conn,context,event_id,request_digest,action,row)
         return row
 
@@ -359,16 +342,12 @@ class FinancialWorkflowService:
         self._enabled(context)
         async with self.repo.connection() as conn:
             if getattr(self.repo.settings,'banking_provider',None)=='omidbank':
-                await self.repo._get(conn,context.scope,lock=True)
-                state=await self.repo._state(conn,context.scope)
+                state=await self.repo.lock_state(conn,context)
                 bank={'generation':1}
             else:
                 state,bank=await self._locked(conn,context)
             if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
-            rows=await (await conn.execute("""SELECT * FROM niusha_v3.financial_operations
-                WHERE customer_id=%s AND conversation_id=%s AND generation=%s
-                AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION') AND expires_at>now()
-                ORDER BY created_at DESC LIMIT 2""",(*self._args(context),bank['generation']))).fetchall()
+            rows=await self.ledger.active_drafts(conn, context, bank)
             if len(rows)!=1 or rows[0]['plan']['kind'] not in ('TRANSFER','PAY_INSTALLMENT'): return None
             from .stateful import transfer_context
             row=rows[0]
@@ -380,12 +359,9 @@ class FinancialWorkflowService:
     async def resolve_text_choice(self,context,run):
         self._enabled(context)
         async with self.repo.connection() as conn:
-            await self.repo._get(conn,context.scope,lock=True)
-            state=await self.repo._state(conn,context.scope)
+            state=await self.repo.lock_state(conn,context)
             if state.active_run_ref!=run.run_id: raise VersionConflict('RUN_NOT_ACTIVE')
-            rows=await (await conn.execute("""SELECT * FROM niusha_v3.financial_operations
-                WHERE customer_id=%s AND conversation_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')
-                AND expires_at>now() LIMIT 2""",self._args(context))).fetchall()
+            rows=await self.ledger.pending_choices(conn, context)
             if len(rows)!=1 or rows[0]['status']!='WAITING_INPUT': return 'STALE',None
             bank=await self.bank.load(conn,context)
             return self._match_text_choice(rows[0],bank,state,run)
@@ -509,7 +485,6 @@ class FinancialWorkflowService:
             if status!='RESOLVED' or verified!=plan: raise VersionConflict('STALE_TEXT_SELECTION')
             plan=DraftRevision(kind='financial_revision',operation_id=plan.operation_id,revision=plan.revision,changes=plan.changes)
         if isinstance(plan,DraftRevision):
-            from psycopg.types.json import Jsonb
             if 'destination_input' in plan.changes or 'destination_reference' in plan.changes: raise ValueError('Destination input requires UI')
             proposal=plan; row=await self._operation(conn,context,proposal.operation_id)
             if 'ranked_selection' in proposal.changes or (row.get('sequence_tail') and row['sequence_tail'][0].get('ranked_candidates')): raise ValueError('Ranked selection requires UI')
@@ -519,11 +494,7 @@ class FinancialWorkflowService:
             if preview:
                 return {**row,'plan':plan.model_dump(mode='json'),'quote':q,'status':status,'error_code':error,
                         'bank_revision':bank['bank_revision'],'generation':bank['generation']}
-            row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET revision=%s,status=%s,bank_revision=%s,state_version=%s,
-                plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,error_code=%s,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,updated_at=now()
-                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
-                (rev,status,bank['bank_revision'],state.version+1,Jsonb(plan.model_dump(mode='json')),Jsonb(q),new_digest,challenge,expiry,error,
-                 *self._args(context),proposal.operation_id))).fetchone()
+            row=await self.ledger.revise_draft(conn, context, proposal=proposal, rev=rev, status=status, bank=bank, state=state, plan=plan, q=q, new_digest=new_digest, challenge=challenge, expiry=expiry, error=error)
             await self._event(conn,context,'agent-'+run.run_id,digest(proposal.model_dump(mode='json')),'AGENT_REVISE',row)
             return row
         return await create(conn,context,state,bank,plan,'agent-'+run.run_id,digest(plan.model_dump(mode='json')),'AGENT_PREPARE')
@@ -546,8 +517,7 @@ class FinancialWorkflowService:
         self._enabled(context)
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context)
-            rows=await (await conn.execute('''SELECT * FROM niusha_v3.financial_operations WHERE customer_id=%s AND conversation_id=%s
-                ORDER BY created_at DESC,operation_id DESC LIMIT 100''',self._args(context))).fetchall()
+            rows=await self.ledger.list_operations(conn, context)
             return {'items':[public(row,bank,state,include_challenge=False,include_step=False) for row in rows], 'expected_version':state.version}
 
     async def get(self,context,operation_id):
@@ -581,9 +551,7 @@ class FinancialWorkflowService:
             if mock_otp.state(row,now())!='NOT_ISSUED':
                 raise VersionConflict('OTP_ALREADY_ISSUED_REVISE')
             code,hashed,expiry=mock_otp.issue(row['challenge'],row['expires_at'],now())
-            await conn.execute('''UPDATE niusha_v3.financial_operations SET otp_digest=%s,otp_expires_at=%s,otp_attempts=0
-                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s''',
-                (hashed,expiry,*self._args(context),operation_id))
+            await self.ledger.set_otp(conn, context, operation_id, hashed, expiry)
             return {'synthetic':True,'operation_id':operation_id,'revision':row['revision'],
                     'demo_code':code,'expires_at':expiry}
 
@@ -591,7 +559,6 @@ class FinancialWorkflowService:
         self._enabled(context,confirm=action=='CONFIRM')
         schema={'REVISE':Revision,'CONFIRM':Confirm,'CANCEL':Cancel}[action]
         body=schema.model_validate(body.model_dump()); d=digest({'operation_id':operation_id,'body':body.model_dump(mode='json')})
-        from psycopg.types.json import Jsonb
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context)
             prior=await self._prior(conn,context,body.client_event_id,d,action)
@@ -614,7 +581,7 @@ class FinancialWorkflowService:
                     else:
                         changes,tail=select(row,bank,context.customer_id,changes)
                         row={**row,'sequence_tail':tail}
-                        await conn.execute('UPDATE niusha_v3.financial_operations SET sequence_tail=%s WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s',(Jsonb(tail),*self._args(context),operation_id))
+                        await self.ledger.replace_tail(conn, context, operation_id, tail)
                 elif 'ranked_selection' in changes: raise ValueError('Unexpected selection')
                 plan,rev,expiry,q,status,error,challenge,new_digest=await self._revise(context,state,bank,row,changes)
             elif action=='CANCEL': status='CANCELLED'
@@ -633,9 +600,7 @@ class FinancialWorkflowService:
                     otp_error=mock_otp.check(row,body.otp,now())
                     if otp_error:
                         if otp_error=='OTP_INVALID':
-                            row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET otp_attempts=otp_attempts+1
-                                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
-                                (*self._args(context),operation_id))).fetchone()
+                            row=await self.ledger.increment_otp_attempts(conn, context, operation_id)
                         return {**public(row,bank,state),'otp_error':otp_error}
                     try:
                         payment=installment_funding.payment_for(row.get('sequence_tail'))
@@ -652,11 +617,7 @@ class FinancialWorkflowService:
                         await self.bank.commit_effect(conn,context,bank,data,metadata,bank_rev)
                         bank={**bank,'data':data,'workflow_data':metadata,'bank_revision':bank_rev}
             # Revisions and terminal outcomes consume old challenges atomically.
-            row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET revision=%s,status=%s,bank_revision=%s,state_version=%s,
-                plan=%s,quote=%s,digest=%s,challenge=%s,expires_at=%s,receipt=%s,error_code=%s,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,updated_at=now()
-                WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
-                (rev,status,bank_rev,state.version+1,Jsonb(plan.model_dump(mode='json')),Jsonb(q),new_digest,challenge,expiry,
-                 Jsonb(receipt) if receipt is not None else None,error,*self._args(context),operation_id))).fetchone()
+            row=await self.ledger.finish_revision(conn, context, operation_id=operation_id, rev=rev, status=status, bank_rev=bank_rev, state=state, plan=plan, q=q, new_digest=new_digest, challenge=challenge, expiry=expiry, receipt=receipt, error=error)
             await self._event(conn,context,body.client_event_id,d,action,row)
             state=await self._state_event(conn,context,state,row,action)
             if action in ('CONFIRM','CANCEL') and row['status'] in TERMINAL:
@@ -669,9 +630,7 @@ class FinancialWorkflowService:
                     next_plan=resolve_queued_step(first,row,bank,context.customer_id)
                     next_row=await self._create(conn,context,state.model_copy(update={'version':state.version+3}),bank,next_plan,
                         uuid4().hex,digest(first),'PREPARE',sequence_tail=tail)
-                    row=await (await conn.execute('''UPDATE niusha_v3.financial_operations SET next_operation_id=%s
-                        WHERE customer_id=%s AND conversation_id=%s AND operation_id=%s RETURNING *''',
-                        (next_row['operation_id'],*self._args(context),operation_id))).fetchone()
+                    row=await self.ledger.link_successor(conn, context, operation_id, next_row)
                 state=await self._terminal_history(conn,context,state,row,action,next_row)
                 if next_row is not None and next_row['state_version']!=state.version: raise VersionConflict('SEQUENCE_VERSION_MISMATCH')
             return public(row,bank,state,include_challenge=self._can_confirm(context))
@@ -679,12 +638,10 @@ class FinancialWorkflowService:
     async def reset_mock(self,context,expected_version):
         """Trusted scoped reset boundary exposed by M13; never an agent capability."""
         self._enabled(context);context.require_access(context.scope,permissions=frozenset({'mock_banking.reset'}))
-        from psycopg.types.json import Jsonb
         async with self.repo.connection() as conn:
             state,bank=await self._locked(conn,context);self._check_state(state,expected_version)
             await self.bank.reset(conn,context,now().date())
-            await conn.execute('''UPDATE niusha_v3.financial_operations SET status='INVALIDATED',challenge=NULL,otp_digest=NULL,otp_expires_at=NULL,otp_attempts=0,error_code='DATASET_RESET',updated_at=now()
-                WHERE customer_id=%s AND status IN ('WAITING_INPUT','AWAITING_CONFIRMATION')''',(context.customer_id,))
+            await self.ledger.invalidate_owner(conn, context)
             state=await self._state_event(conn,context,state,{'operation_id':'dataset','revision':bank['generation']+1,'status':'RESET','error_code':None},'RESET')
             return {'synthetic':True,'generation':bank['generation']+1,'expected_version':state.version}
 

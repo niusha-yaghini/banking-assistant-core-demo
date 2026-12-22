@@ -87,12 +87,12 @@ def test_conditional_transfer_one_llm_and_ambiguous_recipient():
     step=next_step(plan.model_dump(),bank['data'],{},ctx.customer_id)
     assert len([o for o in step['options'] if 'علی' in o['label']])==2
     option=next(o for o in step['options'] if 'علی' in o['label'])
-    from app.v3.workflows.service import FinancialWorkflowService
+    from app.v3.banking.provider import local_workflow
     r,_,_=fixture(); row={'plan':plan.model_dump(),'revision':0,'operation_id':'a'*32}
     from app.v3.contracts import ConversationState
     bank.update(generation=1,bank_revision=0)
     state=ConversationState(**ctx.scope.model_dump())
-    revised,_,_,preview,stage,_,_,_=FinancialWorkflowService(None)._revision(ctx,state,bank,row,option['changes'])
+    revised,_,_,preview,stage,_,_,_=local_workflow(None)._revision(ctx,state,bank,row,option['changes'])
     assert stage=='AWAITING_CONFIRMATION' and preview['amount_rial']==4_000_000
     assert preview['balance_condition']['matched'] and revised.balance_condition==plan.balance_condition
     data=deepcopy(bank['data']);salary=data['accounts']['items'][1];salary.update(balance_rial=5_000_000,balance_toman=500_000);data['accounts']['summary']={'total_balance_rial':1_055_000_000,'total_balance_toman':105_500_000}
