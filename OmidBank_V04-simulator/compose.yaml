@@ -1,0 +1,52 @@
+name: omidbank-simulator
+
+services:
+  bank-simulator:
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://package-mirror.liara.ir/repository/pypi/simple}
+    image: omidbank-simulator:rich-v2
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${BANK_BIND_IP:-192.168.250.199}:${BANK_PORT:-7060}:7060"
+    environment:
+      BANK_API_KEY: ${BANK_API_KEY:?Run python scripts/setup_local.py first}
+      BANK_PUBLIC_URL: ${BANK_PUBLIC_URL:-http://192.168.250.199:7060}
+      BANK_API_HOST: 0.0.0.0
+      BANK_API_PORT: "7060"
+      BANK_DATABASE: /state/bank.sqlite3
+      BANK_PRIVATE_KEY_FILE: /app/keys/simulator-private.pem
+      BANK_FIXTURE_FILE: /app/fixtures/customers.json
+      BANK_ALLOWED_HOSTS: ${BANK_ALLOWED_HOSTS:-192.168.250.199,localhost,127.0.0.1,bank-simulator}
+      BANK_ALLOWED_ORIGINS: ${BANK_ALLOWED_ORIGINS:-http://192.168.250.199:7060,http://localhost:3000,http://localhost:5173}
+      BANK_PASSWORD_CHANGE_PROFILE: ${BANK_PASSWORD_CHANGE_PROFILE:-unconfirmed}
+      BANK_SIM_SEED_PROFILE: ${BANK_SIM_SEED_PROFILE:-rich-v2}
+      BANK_SESSION_TTL_SECONDS: ${BANK_SESSION_TTL_SECONDS:-3600}
+      BANK_SIMULATION_OTP: "123456"
+      BANK_SIM_PAYMENT_PROFILE: ${BANK_SIM_PAYMENT_PROFILE:-unconfirmed}
+      BANK_EXPOSE_DOCS: "true"
+      TZ: Asia/Tehran
+    volumes:
+      - bank-simulator-data:/state
+      - ./keys:/app/keys:ro
+      - ./fixtures:/app/fixtures:ro
+      - ./tests/fixtures:/app/tests/fixtures:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "scripts/healthcheck.py"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    stop_grace_period: 30s
+
+volumes:
+  bank-simulator-data:

@@ -1,0 +1,17 @@
+.env
+.env.*
+keys/
+fixtures/
+tests/fixtures/
+reports/
+state/
+*.sqlite*
+*.pem
+*.key
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.zip
+SHA256SUMS.txt

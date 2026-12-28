@@ -69,6 +69,8 @@ for database readiness and translates loopback database and Redis URLs to
 database. A manually stopped database must be started again. For a fresh
 installation provision and migrate the database once using the section below.
 Keep the external simulator and Ollama reachable from Docker Desktop.
+The [standalone simulator source](OmidBank_V04-simulator/README.md) is included
+in this repository and has its own Compose project.
 
 ### Optional company LAN setup
 

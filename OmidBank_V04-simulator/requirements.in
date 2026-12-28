@@ -1,0 +1,6 @@
+# Versions retained from the supplied source project.
+fastapi==0.162.0
+uvicorn==0.34.3
+httpx==0.28.1
+jsonschema==4.23.0
+cryptography==50.0.2

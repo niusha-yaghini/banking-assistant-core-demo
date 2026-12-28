@@ -1,0 +1,17 @@
+__pycache__
+**/__pycache__
+*.pyc
+.git
+.venv
+.env
+state
+reports
+docs
+README_FA.md
+*.zip
+.env.*
+keys
+fixtures
+tests/fixtures
+**/*.pem
+**/*.key

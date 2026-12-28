@@ -1,0 +1,149 @@
+[
+  {
+    "file": "CardTransfer.pdf",
+    "sha256": "b3a1e466189afa4b1e7f09f99882fc763467636150c217737682f3dd4c8d52e7",
+    "bytes": 1292319,
+    "shipped_manifest_match": true,
+    "pages": 15
+  },
+  {
+    "file": "ChangeCardStatus.docx",
+    "sha256": "c1fc4b0da4b83d64b6548007b95932d225916ceb7dcde5c3517494f7375be5e6",
+    "bytes": 191356,
+    "shipped_manifest_match": true,
+    "tables": 13
+  },
+  {
+    "file": "ChangePassword.pdf",
+    "sha256": "5d2bd5ae54262ca7fd962f33d603a8538f3bf277eeb5cacddd52a416aa60f11d",
+    "bytes": 1171166,
+    "shipped_manifest_match": true,
+    "pages": 10
+  },
+  {
+    "file": "ChangeUserActiveState.pdf",
+    "sha256": "9fa313120cd72fb54a2b710c9d6aa8ad86b879449bb49817729017cedc0181e6",
+    "bytes": 1197316,
+    "shipped_manifest_match": true,
+    "pages": 9
+  },
+  {
+    "file": "ChangeUserName.pdf",
+    "sha256": "e153ed7f56f2ed474611513cd2c4dcb5aa28d3f6a2be73e275e19011e05328c5",
+    "bytes": 1179728,
+    "shipped_manifest_match": true,
+    "pages": 10
+  },
+  {
+    "file": "Cheque-Service-Reference.docx",
+    "sha256": "661945f099889cd46c20ec6cde80b30240d61eb5e058f6135a2383cdc2aa1551",
+    "bytes": 264477,
+    "shipped_manifest_match": true,
+    "tables": 140
+  },
+  {
+    "file": "CustomerInfo.pdf",
+    "sha256": "9da3d347784a368bd04ae6bcb3ad1fa374a4cfda39fc3cb03bf6f6a28088d115",
+    "bytes": 1156102,
+    "shipped_manifest_match": true,
+    "pages": 8
+  },
+  {
+    "file": "Encryption-omidbank.pdf",
+    "sha256": "5d59e69fa81a270a8d3920efc6d363fff3a5c9aa41cef2e2b6267a99bc3c120b",
+    "bytes": 868885,
+    "shipped_manifest_match": true,
+    "pages": 5
+  },
+  {
+    "file": "FacilityScore.docx",
+    "sha256": "9dae45878527ea621fe9aaf75965ff3cd72ce05546ba6b92d360728934bf8e98",
+    "bytes": 199093,
+    "shipped_manifest_match": true,
+    "tables": 19
+  },
+  {
+    "file": "Get Deposit And Card List.pdf",
+    "sha256": "1808a5a54206cbf730f255fc8f421a68016b3415f09ddd333220aec492336c19",
+    "bytes": 1106090,
+    "shipped_manifest_match": true,
+    "pages": 9
+  },
+  {
+    "file": "GiftCard.docx",
+    "sha256": "2944218c687d7a4cc147d5fa283c815338be0bffefe18589a24282659b1e694e",
+    "bytes": 256641,
+    "shipped_manifest_match": true,
+    "tables": 91
+  },
+  {
+    "file": "Installment.pdf",
+    "sha256": "93251b468a3722985ebe629b6ef649ac972b2d9d1f6f0c9ece81d23902c1bd8f",
+    "bytes": 1676610,
+    "shipped_manifest_match": true,
+    "pages": 22
+  },
+  {
+    "file": "Investment-Service-Reference.pdf",
+    "sha256": "94a8218df513e9af10cb9e2a54d28276c36b3c05bee0f750f6fbaa4a9e5e6121",
+    "bytes": 1922702,
+    "shipped_manifest_match": true,
+    "pages": 29
+  },
+  {
+    "file": "LoginUM.pdf",
+    "sha256": "74b4eca963e52f9424aba78e5f1b5e273c310ac264641c067aef3b6df4f6ddaf",
+    "bytes": 1070427,
+    "shipped_manifest_match": true,
+    "pages": 7
+  },
+  {
+    "file": "MobileTransfer.docx",
+    "sha256": "1f6137dcb9cbe6f314a7fd5d8fa23365a70b962f640428b0ac17eb84411c803b",
+    "bytes": 199844,
+    "shipped_manifest_match": true,
+    "tables": 21
+  },
+  {
+    "file": "SmartTransfer.pdf",
+    "sha256": "d7dcdb9799b281d3dab388edc847725e6bd21df7981e3b7d40533371c40c0eef",
+    "bytes": 6101632,
+    "shipped_manifest_match": true,
+    "pages": 44
+  },
+  {
+    "file": "WebView-Services-Reference.docx",
+    "sha256": "8620d82e957c04aa2af4efdc2d5d594d31f70a5ac87e67fc21183020b56e3c86",
+    "bytes": 235391,
+    "shipped_manifest_match": true,
+    "tables": 97
+  },
+  {
+    "file": "تبدیل شبا.pdf",
+    "sha256": "4bbb11c639b9e5ceb90295b8e4880959729da4238c3f6fcd45e96f53d859b2af",
+    "bytes": 1074027,
+    "shipped_manifest_match": true,
+    "pages": 6
+  },
+  {
+    "file": "صورتحساب.docx",
+    "sha256": "cc232619ac66ae65d956a190692a938090af810d9087aada71563b4738239bcd",
+    "bytes": 199789,
+    "shipped_manifest_match": true,
+    "tables": 12
+  },
+  {
+    "file": "صورتحساب.pdf",
+    "sha256": "428f7c21c3cfca6a46dad130083cf336d03279230183c04e400258df59b6ecdc",
+    "bytes": 1238207,
+    "shipped_manifest_match": true,
+    "pages": 10
+  },
+  {
+    "file": "عوارض جاده ای.pdf",
+    "sha256": "720982c79f0fbc30756b6149268a496a1272d20a6dab86eaaec6f0eadcb47ca9",
+    "bytes": 1433433,
+    "shipped_manifest_match": true,
+    "pages": 16
+  }
+]
