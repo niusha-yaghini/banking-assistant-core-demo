@@ -23,6 +23,10 @@ class VLLMProvider:
     async def repair_tools(self, messages, tools):
         return await self.infer(messages, tools)
 
+    async def review_read(self, messages, response_schema):
+        """Extract read constraints without exposing tools or customer data."""
+        return await self._request(messages, [], response_schema=response_schema)
+
     async def finalize(self, messages, response_schema):
         return await self._request(messages, [], response_schema=response_schema)
 

@@ -48,6 +48,10 @@ class OllamaProvider:
         """Offer structured routing only on the bounded pre-dispatch review."""
         return await self._request(messages, [], response_schema=response_schema)
 
+    async def review_read(self, messages, response_schema):
+        """Extract read constraints without exposing tools or customer data."""
+        return await self._request(messages, [], response_schema=response_schema)
+
     async def finalize(self, messages, response_schema):
         """Separate structured generation; native tools are never offered here."""
         return await self._request(messages, [], response_schema=response_schema)

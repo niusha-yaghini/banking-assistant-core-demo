@@ -28,6 +28,21 @@ ends browser sessions. Every permitted LAN visitor can select a demo profile.
   are eligible and the normal validation pipeline applies. When the format
   exceeds the input budget, the review uses native tools. Unverified numeric
   answers are never restored.
+- For the first ordinary read, Ollama and vLLM run a tool-free
+  `selection_protocol=READ_COVERAGE` check before dispatch. This adds one
+  inference within the run budget. It sees the current request and up to two
+  scoped user messages for context. It receives no proposal or bank rows.
+  It describes requested rows or scalars, enum restrictions, ordering and
+  limits. Only catalog fields and values may enter correction feedback.
+  A mismatch rejects the complete proposal and permits one bounded replan
+  with compatible enabled read workflows. Hidden schemas still require
+  discovery. A second mismatch stops the read. Review cannot prepare an
+  action. The terminal response still uses validated observations directly.
+- Coverage is a second model interpretation. Both passes may miss the same
+  qualification. Derived calculations, dependent steps and specialized
+  workflows retain their existing validators. The check does not independently
+  infer arbitrary numeric or temporal predicates. Existing structured scopes
+  are protected through retries.
 - Independent final reads can share a validated read plan of up to five steps.
   An account choice applies to all transaction steps on a fresh snapshot.
   Paired inflow and outflow totals share a scope and period. Transaction
@@ -36,6 +51,15 @@ ends browser sessions. Every permitted LAN visitor can select a demo profile.
   `RESPONSE_VALIDATED` in order. A completed text response alone does not
   establish that a workflow ran. Check the selected tool, missing fields and
   final state. Use synthetic requests only.
+
+For an opt-in model check, run
+`python -m pytest -q -s tests/v3/live_read_coverage.py` with the configured
+Ollama endpoint and `NIUSHA_V3_TEST_DATABASE_URL` pointing to an isolated
+`niusha_v3_test` instance. Use a separate test database instance from any
+other running agent suite. The test installs bank doubles, makes the highest
+balance account inactive and checks rendered results, ranking arguments and
+persisted row order across all four catalog settings. It never uses a real
+bank session. The file is excluded from default pytest discovery by name.
 
 Run `python -m pytest -q tests/v3` with an isolated `niusha_v3_test` database
 and the optional test Redis and Chromium dependencies. Focused regressions

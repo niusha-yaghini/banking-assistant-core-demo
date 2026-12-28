@@ -4,7 +4,7 @@ import re
 from ..agent.argument_normalization import (
     ArgumentNormalizationError, decode_container, check_budget, shape,
 )
-from app.v3.domain.queries.catalog import field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
+from app.v3.domain.queries.catalog import CATALOG, field_spec, installment_status_field, INSTALLMENT_STATUS_GROUPS
 
 PREDICATE_OPS = ('EQ', 'NE', 'GT', 'GTE', 'LT', 'LTE', 'IN', 'BETWEEN', 'IS_NULL', 'IN_PERIOD')
 GROUP_OPS = ('AND', 'OR')
@@ -67,6 +67,33 @@ def normalize_query_arguments(raw, changes):
     for key in ('fields', 'include'):
         if key in result and result[key] is not None:
             result[key] = decode_container(result[key], (key,), 'array', changes)
+    # An explicit join may use its target entity instead of its relation
+    # name. Resolve only a unique, authorized one-hop edge, never add a join.
+    entity = result.get('entity')
+    aliases = {}
+    if isinstance(entity, str) and entity in CATALOG and result.get('include'):
+        relations = CATALOG[entity].relations
+        includes = list(result['include'])
+        for index, target in enumerate(includes):
+            if not isinstance(target, str) or target in relations:
+                continue
+            matches = [name for name, edge in relations.items() if edge.target == target]
+            if len(matches) == 1:
+                aliases[target] = includes[index] = matches[0]
+                mark(('include', index), 'resolve_unique_relation', target, matches[0])
+        result['include'] = includes
+
+    def qualified(field, path):
+        if aliases and isinstance(field, str):
+            prefix, dot, suffix = field.partition('.')
+            if dot and prefix in aliases:
+                canonical = aliases[prefix] + dot + suffix
+                mark(path, 'resolve_unique_relation', field, canonical)
+                return canonical
+        return field
+
+    if aliases and result.get('fields'):
+        result['fields'] = [qualified(f, ('fields', i)) for i, f in enumerate(result['fields'])]
     if result.get('period') is not None:
         result['period'] = normalize_period(result['period'], changes)
     if 'sort' in result and result['sort'] is not None:
@@ -80,6 +107,8 @@ def normalize_query_arguments(raw, changes):
         for i, item in enumerate(sort):
             path = ('sort', i)
             item = dict(decode_container(item, path, 'object', changes))
+            if 'field' in item:
+                item['field'] = qualified(item['field'], path + ('field',))
             direction = item.get('direction')
             if type(direction) is str and direction.isascii() and direction.upper() in ('ASC', 'DESC') and direction != direction.upper():
                 mark(path + ('direction',), 'canonical_enum_case', direction, direction.upper())
@@ -128,6 +157,8 @@ def normalize_query_arguments(raw, changes):
             mark(path, 'unwrap_single_filter', node, node[0])
             node = node[0]
         node = dict(node)
+        if 'field' in node:
+            node['field'] = qualified(node['field'], path + ('field',))
         op = node.get('op')
         if type(op) is str and op.isascii() and op.upper() in (*PREDICATE_OPS, *GROUP_OPS):
             if op != op.upper():

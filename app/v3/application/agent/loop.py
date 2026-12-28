@@ -22,6 +22,7 @@ from ..preferences import PreferenceSnapshot
 from .executor import ReadExecutor
 from .tool_validation import repair_feedback, CallEnvelopeError
 from .graph import ExecutionTrace
+from . import read_coverage
 from .routing_review import review_request, review_proposal, routing_guidance
 
 
@@ -62,10 +63,13 @@ async def execute(provider, settings, run, history, record, context, capabilitie
     hybrid = discovery.mode == 'hybrid'
     catalog = CapabilityRegistry([*approved.values(), *([discovery.capability()] if hybrid else [])])
 
+    correcting_read = False
     include_fields = workflow_first and prefs.retrieval_mode != 'default' and settings.num_ctx >= 32768
 
     def advertised_tools(**kwargs):
         tools = discovery.tools(**kwargs)
+        if correcting_read:
+            tools = read_coverage.repair_tools(tools, contract)
         if include_fields:
             from ..workflows.informational import with_field_hint
             return with_field_hint(tools)
@@ -196,7 +200,10 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response','parents':list(rendered.observation_nodes),'data_parents':list(rendered.observation_nodes),'status':'PENDING','stop_reason':'VERIFIED_EVIDENCE_FALLBACK','fallback_reason':code,'component_count':len(rendered.blocks),'binding_count':rendered.binding_count,'response_mode':rendered.mode})
         return rendered if return_rendered else rendered.content
     history_available=sum(m.message_id!=run.message_id for m in history)
-    for iteration in range(1,max_iterations+1):
+    contract = None
+    reviewing = None
+    preserved_scopes = ()
+    for iteration in range(1, max_iterations + 1):
         context.require_access(run.scope, permissions=frozenset({'conversation.read'}))
         # Capability metadata is already known; do not advertise it again once
         # bank evidence is available. The approved catalog remains the authority.
@@ -218,13 +225,17 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # remains authoritative; no rejected/hidden tool acquires permission.
         # Restore normal exposure automatically on the next inference.
         repair_omit=tuple(n for n in (*discovery.selected,DISCOVERY_NAME) if n not in repair_targets) if pending_repair and repair_targets else ()
+        if correcting_read:
+            scope = read_coverage.compatible_tools(contract) | {DISCOVERY_NAME}
+            repair_omit = tuple(set(repair_omit) | (discovery.selected - scope))
+            pending_feedback += read_coverage.feedback(contract, approved)
         tools=advertised_tools(omit=(*omit,*repair_omit))
         exposed={tool['function']['name'] for tool in tools}
         reuse_hint=('\nThe previous tool batch reused an unchanged observation. Use existing evidence; call a different tool only for missing evidence, otherwise finalize.'
                     if previous_batch_reused and hybrid else '')
         messages[0]['content']=original_system+('' if repair_omit else discovery.directory(compact=workflow_selection or compact_continuation))+reuse_hint+pending_feedback
         budget_evicted=list(initial_evicted) if iteration==1 else []
-        while True:
+        while reviewing is None:
             # Keep full previews available for a second fit after shrinking
             # the optional schema catalog; a failed fit must not erase data.
             adaptive_workflow = bool(workflow_first and hybrid)
@@ -300,9 +311,20 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         if schema_recovery:
             repair_metadata={'phase':'WORKFLOW_ROUTING_REPAIR' if workflow_selection else 'SCHEMA_DISCOVERY_RECOVERY'}
         structured=None
-        if (workflow_selection and not pending_repair
+        selected_history = optional_history
+        if correcting_read and not pending_repair:
+            repair_metadata = {'phase': 'READ_COVERAGE_REPAIR', 'repair_attempt': 1}
+        if reviewing is not None:
+            budget = settings.num_ctx - settings.max_output_tokens
+            structured = read_coverage.review_request(messages, budget)
+            review_messages, review_schema, size, selected_history = structured
+            metrics = dict(context_bytes=size, context_budget_bytes_proxy=budget,
+                           context_headroom_bytes_proxy=budget-size, selection_protocol='READ_COVERAGE')
+            repair_metadata = {'phase': 'READ_COVERAGE'}
+        elif (workflow_selection
                 and all(o.tool_name == DISCOVERY_NAME for o in executor.observations.values())
-                and response_replan
+                and ((response_replan and not pending_repair)
+                     or (exposed == {DISCOVERY_NAME} and (pending_repair or schema_recovery or correcting_read)))
                 and callable(getattr(provider,'review_workflow',None))):
             budget=settings.num_ctx-settings.max_output_tokens
             structured=review_request(messages,tools,budget)
@@ -323,8 +345,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
             'native_tool_schema_bytes':context_bytes([],native_tools)-context_bytes([],[]),
             'full_tool_schema_bytes':context_bytes([],list(discovery.schemas.values()))-context_bytes([],[]),
             'discovered_tool_names':sorted(discovery.discovered),'discovery_fallback_used':discovery.fallback_used,
-            'history_available':history_available,'history_selected':optional_history,
-            'memory_index_included':bool(hint and system_extra.endswith(hint)),
+            'history_available':history_available,'history_selected':selected_history,
+            'memory_index_included':reviewing is None and bool(hint and system_extra.endswith(hint)),
             'interaction_prompt_included':bool(interaction_prompt and interaction_prompt in original_system),
             'observation_count':len(executor.observations),'reuse_count':reuse_count,'tool_proposals_consumed':count,
             'agent_elapsed_ms':int((monotonic()-run_started)*1000),
@@ -336,7 +358,11 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         semantic_target=None
         started=monotonic()
         try:
-            if structured:
+            if reviewing is not None:
+                reply = await asyncio.wait_for(provider.review_read(review_messages, review_schema),
+                                               settings.inference_timeout_seconds)
+                contract = read_coverage.parse(reply, messages)
+            elif structured:
                 raw=await asyncio.wait_for(provider.review_workflow(review_messages,review_schema),settings.inference_timeout_seconds)
                 reply=review_proposal(raw,exposed,reviewed_text)
             else:
@@ -360,6 +386,16 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         await trace.emit('INFERENCE_COMPLETED',{'node_id':inference,'status':'SUCCESS','iteration':iteration,
             'duration_ms':int((monotonic()-started)*1000),'input_tokens':reply.input_tokens,
             'output_tokens':reply.output_tokens,'tool_calls':len(reply.calls),**reply.provider_metrics})
+        audited = reviewing is not None
+        if audited:
+            if settings.capture:
+                sanitized = replace(reply, content=contract.model_dump_json())
+                await record('LLM_OUTPUT_CAPTURED', {'iteration': iteration, 'capture': output_capture(sanitized)})
+            reply, reviewing = reviewing, None
+        if correcting_read and (not reply.calls or not read_coverage.within_scope(reply.calls, exposed)):
+            if settings.capture:
+                await record('LLM_OUTPUT_CAPTURED', {'iteration': iteration, 'capture': output_capture(reply, error='INVALID_TOOL_CALL')})
+            raise ProviderError('INVALID_TOOL_CALL')
         if not reply.calls:
             if active_semantic_target:
                 if settings.capture:
@@ -487,6 +523,8 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                     if str(exc) != 'REPEATED_TOOL_CALL': raise
                     repeated.append(name)
                     continue
+                if correcting_read and name == DISCOVERY_NAME and not set(item.arguments.names) <= read_coverage.compatible_tools(contract):
+                    raise CallEnvelopeError('UNAVAILABLE_CAPABILITY')
                 if workflow_first and allow_interactions and "list_accounts" in prefs.disabled:
                     from ..workflows.read_contracts import query_of
                     if (query_of(name, item.normalized) is not None or
@@ -556,6 +594,9 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                         if 'aggregate_and_present' in repair_targets and 'query_and_present' not in repair_targets:
                             from ..workflows.informational import field_hint
                             pending_feedback+=field_hint()
+                if rejected_read_constraints:
+                    from .repair_constraints import repair_scope
+                    pending_feedback += repair_scope(rejected_read_constraints)
                 if name=='prepare_conditional_transfer' and name in exposed:
                     # A correction cannot replace a conditional action with an
                     # unconditional one, even if a provider ignores tool exposure.
@@ -629,18 +670,58 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 pending_feedback='\nThe explicit comparison and second monetary amount were not preserved. Replan the complete original request with an advertised condition-aware workflow (discover if necessary), or clarify. No rejected calls ran.'
                 dependencies=[inference]; data_parents=[]
                 continue
+        # An independent, tool-free pass checks the first ordinary read before
+        # dispatch. Neither discovery nor schema repair resets its constraints.
+        if (contract is None and workflow_first and not bank_evidence and not active_semantic_target
+                and all(o.tool_name == DISCOVERY_NAME for o in executor.observations.values())
+                and read_coverage.eligible(validated) and callable(getattr(provider, 'review_read', None))):
+            if iteration >= max_iterations:
+                raise ProviderError('ITERATION_BUDGET')
+            if settings.capture:
+                await record('LLM_OUTPUT_CAPTURED', {'iteration': iteration, 'capture': output_capture(reply,
+                    validated_calls=[{'function': {'name': c.capability.name, 'arguments':
+                        c.proposed if c.capability.trace_arguments else {}}} for c in validated])})
+            reviewing = reply
+            dependencies = [inference]
+            data_parents = []
+            continue
+        if contract is not None and not all(c.capability.name == DISCOVERY_NAME for c in validated):
+            if not read_coverage.covers(contract, validated, preserved_scopes):
+                count += len(validated)
+                retry = (not correcting_read and iteration < max_iterations
+                         and count < min(settings.max_tool_calls, run.budget.max_tool_calls))
+                for item in validated:
+                    await trace.emit('TOOL_REJECTED', {'node_id': uuid4().hex, 'node_type': item.capability.node_type,
+                        'parents': [inference], 'name': item.capability.name, 'status': 'FAILED',
+                        'error_code': 'INVALID_TOOL_CALL', 'repair_scheduled': retry,
+                        'tool_diagnostics': {'stage': 'GOAL_COVERAGE', 'issues': [{'reason': 'READ_OUTPUT_MISMATCH'}]}})
+                if settings.capture and not audited:
+                    await record('LLM_OUTPUT_CAPTURED', {'iteration': iteration, 'capture': output_capture(reply, error='INVALID_TOOL_CALL')})
+                if not retry:
+                    raise ProviderError('INVALID_TOOL_CALL')
+                preserved_scopes = tuple(read_coverage.preserved_scopes(validated))
+                # An independently revised workflow may itself need schema
+                # repair. The original run-wide repair ceiling still applies.
+                tool_repair_used = False
+                correcting_read = True
+                dependencies = [inference]
+                data_parents = []
+                continue
+            contract = None
+            preserved_scopes = ()
+            correcting_read = False
         if workflow_first and allow_interactions and 'list_accounts' in catalog:
             from ..workflows.transaction_scope import before_dispatch
             validated,scope_response,scope_mode=await before_dispatch(validated,executor,catalog,settings,context,run)
             if scope_mode:
                 await record('TRANSACTION_SCOPE_RESOLVED',{'mode':scope_mode,'inference_id':inference})
             if scope_response is not None:
-                if settings.capture:
+                if settings.capture and not audited:
                     await record('LLM_OUTPUT_CAPTURED',{'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
                 await trace.emit('RESPONSE_VALIDATED',{'node_id':'response','node_type':'RESPONSE','name':'response','parents':[inference],
                     'status':'PENDING','stop_reason':'PENDING_INTERACTION','workflow_name':'transaction_scope','response_mode':'INTERACTION','component_count':1})
                 return scope_response if return_rendered else scope_response.content
-        if settings.capture:
+        if settings.capture and not audited:
             await record('LLM_OUTPUT_CAPTURED', {'iteration':iteration,'capture':output_capture(reply,validated_calls=[{'function':{'name':item.capability.name,'arguments':item.proposed if item.capability.trace_arguments else {}}} for item in validated])})
         count+=len(validated)
         messages.append({'role':'assistant','content':'','tool_calls':[

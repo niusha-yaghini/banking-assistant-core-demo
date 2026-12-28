@@ -48,14 +48,19 @@ def constraints(calls):
                                 value = items[0] if len(items) == 1 else {'op': 'AND', 'children': items}
                         except _ERRORS:
                             value = query['all_of']
-                    if value is None or (key == 'sort' and value == []):
+                    # Empty containers express no predicate to retain. The
+                    # normal validator still rejects an empty filter object.
+                    if value is None or (key in ('sort', 'filter') and value in ([], {})):
                         continue
                     try:
-                        args = normalize_query_arguments({**base, key: value}, [])
+                        scope = base if key in ('filter', 'sort') else {'entity': query['entity']}
+                        args = normalize_query_arguments({**scope, key: value}, [])
                         typed = QueryArguments.model_validate(args)
                         kept[key] = typed.model_dump(mode='json', by_alias=True, exclude_none=True)[key]
                     except _ERRORS:
-                        kept[key] = None  # still required, but may be corrected
+                        # An out-of-range limit is not a valid page constraint.
+                        if key != 'limit':
+                            kept[key] = None  # still required, but may be corrected
                 if len(kept) > 1:
                     result.append(kept)
         except _ERRORS:
@@ -70,3 +75,20 @@ def enforce(previous, calls):
     for old in previous:
         if not any(all(k in new and (v is None or new[k] == v) for k, v in old.items()) for new in current):
             raise CallEnvelopeError('READ_REPAIR_CONSTRAINT_CHANGED')
+
+
+def repair_scope(previous):
+    """Describe the enforced shape using only catalog keys, never operands."""
+    from app.v3.domain.queries.catalog import CATALOG
+    entries = []
+    for request in previous:
+        name = request['entity']
+        if name not in CATALOG:
+            continue
+        spec = CATALOG[name]
+        fields = [f for f, item in spec.fields.items() if item.displayable]
+        entries.append(f'{name} (keep {", ".join(sorted(set(request) - {"entity"}))}, '
+                       f'direct fields {", ".join(fields)}, relations {", ".join(spec.relations) or "none"})')
+    if not entries:
+        return ''
+    return ' Keep the same entity for each rejected read. Correct invalid fields within that entity. ' + ' / '.join(entries)

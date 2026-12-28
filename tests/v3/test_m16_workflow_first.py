@@ -182,21 +182,31 @@ def test_config_activation_requires_hybrid():
     assert V3Settings.model_validate({**CFG.model_dump(),'workflow_first_enabled':'true'}).workflow_first_enabled
 
 
-def test_native_ollama_terminal_without_finalize_http():
+def test_native_ollama_read_review_before_dispatch_without_finalize_http():
     import httpx
     from app.v3.infrastructure.llm.provider import OllamaProvider
     requests=[]
     def transport(request):
         body=json.loads(request.content);requests.append((request.url.path,body))
         if request.url.path=='/api/show': return httpx.Response(200,json={'capabilities':['tools']})
-        assert 'format' not in body and 'aggregate_and_present' in names(body['tools'])
+        if 'format' in body:
+            assert body['tools'] == [] and 'outputs' in body['format']['properties']
+            assert [m['role'] for m in body['messages']] == ['system', 'user']
+            goal = dict(clause=body['messages'][-1]['content'], entity='accounts', operation='SUM',
+                        field='balance_toman', categories=[], sort=[], limit=None)
+            return httpx.Response(200, json={'done': True, 'done_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': json.dumps({'outputs': [goal]})},
+                'prompt_eval_count': 300, 'eval_count': 55})
+        assert 'aggregate_and_present' in names(body['tools'])
         return httpx.Response(200,json={'done':True,'done_reason':'stop','message':{'role':'assistant','content':'',
             'tool_calls':[native('aggregate_and_present',{'query':{'entity':'accounts'},'operation':'SUM','field':'balance_toman'})]},
             'prompt_eval_count':2500,'eval_count':70})
-    result,events=asyncio.run(run(OllamaProvider(CFG,httpx.MockTransport(transport))))
+    result,events=asyncio.run(run(OllamaProvider(CFG,httpx.MockTransport(transport)),
+                                  request='مجموع موجودی حساب‌ها به تومان'))
     assert '۱۱۷٬۰۰۰٬۰۰۰ تومان' in result.content
-    assert [x[0] for x in requests]==['/api/show','/api/chat']
-    assert sum(k=='INFERENCE_STARTED' for k,_ in events)==1
+    assert [x[0] for x in requests]==['/api/show','/api/chat','/api/chat']
+    assert [k for k, _ in events if k in ('INFERENCE_COMPLETED', 'TOOL_STARTED')] == [
+        'INFERENCE_COMPLETED', 'INFERENCE_COMPLETED', 'TOOL_STARTED']
 
 
 def test_workflow_first_coexists_with_financial_prompt_without_execution_authority():
