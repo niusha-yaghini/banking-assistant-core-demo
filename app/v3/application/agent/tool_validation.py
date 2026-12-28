@@ -101,7 +101,7 @@ def repair_feedback(name, details):
         hint=' Terminal final workflows, read plans and financial proposals must be the sole call. For intermediate reads use completion=continue, then finalize; for a compound goal choose one sufficient workflow or discover execute_read_plan. Preserve requested filters, account scope, result granularity and presentation. Do not replace a requested breakdown with a total.'
     return ('Backend validation rejected the entire previous tool batch; NO calls in that batch ran. '
             'Replan the original user request using the provided tool schemas and existing observations. '
-            'Submit a complete corrected batch or a single sufficient workflow; omit unused optional arguments. '
+            'Preserve each filter, period, ordering and result limit. Submit the complete corrected batch or one sufficient workflow. '
             'Do not invent fields, identifiers, filters or values. For unknown banking fields use describe_banking_catalog first. '
             'If no valid query is possible, ask for clarification or state the limitation. '
             'Validation diagnostics (no argument values): ' + json.dumps({'tool':name, **details}, ensure_ascii=True) + hint)

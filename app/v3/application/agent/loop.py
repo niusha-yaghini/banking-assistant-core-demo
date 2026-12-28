@@ -538,7 +538,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
                 tool_repair_used=True; tool_repairs+=1
                 count+=len(reply.calls)  # rejected proposals consume budget too
                 pending_feedback='\n'+repair_feedback(name,details)
-                if workflow_first and hybrid:
+                if workflow_first:
                     original_names={c.get('function',{}).get('name') for c in reply.calls
                         if isinstance(c,dict) and isinstance(c.get('function'),dict) and isinstance(c['function'].get('name'),str)}
                     if original_names and original_names<=exposed:
@@ -592,7 +592,7 @@ async def execute(provider, settings, run, history, record, context, capabilitie
         # A hidden known tool is not executable until its native schema has
         # been exposed. All calls above were validated; no sibling is dispatched.
         hidden=sorted({v.capability.name for v in validated if v.capability.name not in exposed})
-        if hybrid and hidden:
+        if hidden and (hybrid or repair_omit):
             within_budget=(DISCOVERY_NAME not in hidden and not (set(hidden)&set(omit)) and iteration<max_iterations
                            and count+len(reply.calls)<min(settings.max_tool_calls,run.budget.max_tool_calls))
             if workflow_selection:

@@ -143,7 +143,7 @@ def header(data, field):
         return labels[field] if field in labels else field_label(data['entity'],field)
     return field_label(data['entity'],field) if data.get('source')==QUERY_SOURCE else _HEADERS[field]
 
-_LABELS = {'ACTIVE': 'فعال', 'PAID': 'پرداخت‌شده', 'OVERDUE': 'معوق',
+_LABELS = {'ACTIVE': 'فعال', 'INACTIVE': 'غیرفعال', 'PAID': 'پرداخت‌شده', 'OVERDUE': 'معوق',
            'UNPAID': 'پرداخت‌نشده', 'CREDIT': 'واریز', 'DEBIT': 'برداشت',
            'SALARY':'حقوق','DEPOSIT':'سپرده‌گذاری','TRANSFER':'انتقال','PURCHASE':'خرید','BILL':'قبض','INSTALLMENT':'قسط','UNKNOWN':'نامشخص',
            'SYNTHETIC_ACCOUNT':'حساب آزمایشی','SYNTHETIC_CARD':'کارت آزمایشی','SYNTHETIC_IBAN':'شبای آزمایشی'}
