@@ -61,7 +61,7 @@ balance account inactive and checks rendered results, ranking arguments and
 persisted row order across all four catalog settings. It never uses a real
 bank session. The file is excluded from default pytest discovery by name.
 
-Run `python -m pytest -q tests/v3` with an isolated `niusha_v3_test` database
+Install the test runner with `python -m pip install "pytest>=8,<10"`. Run `python -m pytest -q tests/v3` with an isolated `niusha_v3_test` database
 and the optional test Redis and Chromium dependencies. Focused regressions
 live in `test_workflow_selection.py`, `test_omidbank_dispatch.py` and
 `test_m16_playground_activation.py`. Bank doubles verify dispatch behavior.
@@ -78,8 +78,8 @@ Use Python 3.12 and a single application worker. The existing private demo confi
 4. Stop the application and back up the Niusha database. Run the forward migration once per application database. The inspected application database was at 12. Only the dedicated test database was migrated here. Version 13 extends operation and dispatch statuses, adds the installment guard digest and unresolved-dispatch index, and permits up to eleven queued successors. No bank schema or banking rows need migration. Read-only OmidBank mode requires at least 11. Financial mode requires 13. Configuration checking does not check network connectivity or apply migrations.
 
 ```powershell
-Set-Location D:\Workspaces\banking-assistant-core
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-v3.txt
+# Run from the repository root
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 # New local PostgreSQL only. Skip when using the existing database.
 docker compose --env-file .env -f compose.v3.yml up -d --wait postgres-v3
 $env:NIUSHA_V3_ALLOW_LAN='false'
@@ -93,7 +93,7 @@ Open [V3 Chat](http://127.0.0.1:8000/). For read-only sessions use `$env:NIUSHA_
 
 ## Audit and runtime path
 
-The application workspace is `D:\Workspaces\banking-assistant-core`. The external simulator at `D:\Workspaces\bank-simulator` was inspected read-only. The reference set included the standalone 20261206 release, `contracts/operations.json`, OpenAPI, reference client and payloads, local extension and workflow docs, the simulator implementation and tests, and `..\BankSimulator-files\OmidBank_BankSimulator_Guide_FA_20261206.md`. Runtime uses only HTTP and the bundled Niusha contracts. There is no import or path dependency on that checkout.
+The external simulator at `D:\Workspaces\bank-simulator` was inspected read-only. The reference set included the standalone 20261206 release, `contracts/operations.json`, OpenAPI, reference client and payloads, local extension and workflow docs, the simulator implementation and tests, and `..\BankSimulator-files\OmidBank_BankSimulator_Guide_FA_20261206.md`. Runtime uses only HTTP and the bundled Niusha contracts. There is no import or path dependency on that checkout.
 
 - **B01–B02.** The simulator already had authentication, hybrid encryption and documented operation contracts. The provider factory separated readers from a local transactional bank. The latter assumes one PostgreSQL transaction can publish both debit and receipt. The remote adapter cannot make that assumption.
 - **B03–B05.** The profile selector, stable customers, owner-scoped chats and balance reads were functional. Some projections still required a completely dated schedule, used local category defaults or omitted limits and details. A loan for each profile has only snapshot rows. Missing dates now remain unknown, with original positions and guard revisions retained.

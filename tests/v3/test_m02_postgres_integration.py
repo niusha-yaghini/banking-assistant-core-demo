@@ -42,7 +42,7 @@ def settings():
     try:
         import psycopg  # noqa: F401
     except ImportError:
-        pytest.fail('Install requirements-v3.txt before real integration tests')
+        pytest.fail('Install requirements.txt before real integration tests')
     return V3Settings(enabled=True, storage_enabled=True, database_url=dsn)
 
 

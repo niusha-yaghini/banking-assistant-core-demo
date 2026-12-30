@@ -39,8 +39,8 @@ and `testing-strategy.md` before implementing a milestone. V3 is the sole runtim
   SecurityContext is required for chat content, State, runs and events. Do not
   rebind this context in agent tools. The browser demo credential is not bank
   authentication and never grants any banking permission.
-- Explicit migration precedes enabling storage. The new dependency list is
-  `requirements-v3.txt`; preserve required shared dependencies. On Windows use
+- Explicit migration precedes enabling storage. The runtime dependency list is
+  `requirements.txt`; preserve required shared dependencies. On Windows use
   `python -m scripts.run` for the compatible selector loop.
 - M02 storage primitives are reused by the opt-in M03 Agent Runtime. Keep
   message admission, response persistence and event sequencing transactional.

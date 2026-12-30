@@ -1,6 +1,5 @@
 **
-!requirements-runtime.txt
-!requirements-v3.txt
+!requirements.txt
 !app/
 !app/main.py
 !app/__init__.py

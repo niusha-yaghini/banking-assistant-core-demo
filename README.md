@@ -99,10 +99,10 @@ the two rules named `Niusha-V3-Block-Outside-LAN` and `Niusha-V3-Allow-LAN`.
 
 ## Niusha V3 with the OmidBank simulator
 
-Use the [V3 integration guide and API matrix](docs/architecture/v3/omidbank-integration.md) for the private synthetic demo. Start in `D:\Workspaces\banking-assistant-core` with Python 3.12 and the V3 settings in `docs/architecture/v3/v3.env.example`. Keep credentials in the ignored `.env`. Stop the application before migration and back up the application database. The simulator is an external HTTP service.
+Use the [V3 integration guide and API matrix](docs/architecture/v3/omidbank-integration.md) for the private synthetic demo. Start at the repository root with Python 3.12 and the V3 settings in `docs/architecture/v3/v3.env.example`. Keep credentials in the ignored `.env`. Stop the application before migration and back up the application database. The simulator is an external HTTP service.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-v3.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 # Only for a new local database using the bundled Compose file
 docker compose --env-file .env -f compose.v3.yml up -d --wait postgres-v3
 $env:NIUSHA_V3_ALLOW_LAN='false'
@@ -111,6 +111,8 @@ $env:NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED='true'
 .\.venv\Scripts\python.exe -m app.v3.storage.migrate
 .\.venv\Scripts\python.exe -m scripts.run --host 127.0.0.1 --port 8000
 ```
+
+For tests, install `pytest` separately with `.\.venv\Scripts\python.exe -m pip install "pytest>=8,<10"`. See the [test database setup](docs/architecture/v3/omidbank-integration.md) before running integration tests.
 
 Open [V3 Chat](http://127.0.0.1:8000/). Omit the Compose command when PostgreSQL is already running. Set the financial switch to `false` for read-only access. Enabling it exposes actual simulator actions. Use only authorized synthetic destinations and test profiles. Each visitor can select either configured profile.
 

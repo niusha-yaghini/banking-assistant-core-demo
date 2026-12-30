@@ -52,4 +52,4 @@ Stage A: V3 core with isolated Mock Banking, including read-only reasoning, tran
 ## Target packages
 `app/v3/{api,runtime,agent,intelligence,context,graph,tools,data_access,computation,workflows,banking,state,memory,storage,conversations,interactions,response,security,observability,config}/`, `app/v3/bootstrap.py`, `static/v3/`, `tests/v3/`. Create only what a milestone needs. Shared application wiring changes require explicit review and V2 regression checks. Never import V2 internals from V3.
 
-Read [decisions](architecture-decisions.md), [contracts](component-contracts.md), [invariants](security-invariants.md), [roadmap](implementation-roadmap.md), [testing](testing-strategy.md), [future development](future-development.md) and [repository preparation](repository-preparation.md).
+Read [decisions](architecture-decisions.md), [contracts](component-contracts.md), [invariants](security-invariants.md), [roadmap](implementation-roadmap.md), [testing](testing-strategy.md) and [future development](future-development.md).
