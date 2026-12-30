@@ -1,0 +1,113 @@
+/* OmidBank card palettes, adapted to the V3 account and masked card contracts. */
+[data-design="blue"] {
+  --hero: linear-gradient(125deg,#0e2244 0%,#174e8f 58%,#1e7f8e 120%);
+  --plastic: linear-gradient(135deg,#1f2fa0 0%,#2447b5 55%,#2f6cc4 100%);
+  --dot: #2a63b0;
+}
+[data-design="black"] {
+  --hero: linear-gradient(125deg,#05080f 0%,#1a2235 58%,#4a3f22 125%);
+  --plastic: linear-gradient(135deg,#050507 0%,#121216 60%,#1b1a1d 100%);
+  --dot: #0a1324;
+  --foil: #e3c27a;
+}
+[data-design="red"] {
+  --hero: linear-gradient(125deg,#4a070b 0%,#a8121a 58%,#e0262c 125%);
+  --plastic: linear-gradient(135deg,#9e0f16 0%,#c8161e 55%,#e0373c 100%);
+  --dot: #e0262c;
+}
+.hero {
+  position: relative; isolation: isolate; background: #0a1324;
+  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+  min-width: 0; min-height: 185px; padding: 20px;
+  border-radius: 24px; color: white; box-shadow: 0 20px 44px #0a132440;
+  touch-action: pan-y pinch-zoom;
+}
+.hero-surfaces, .hero-surfaces span, .hero-surfaces::after {
+  position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+}
+.hero-surfaces { z-index: -1; }
+.hero-surfaces span { opacity: 0; background: var(--hero); }
+.hero[data-design="blue"] .hero-surfaces [data-design="blue"],
+.hero[data-design="red"] .hero-surfaces [data-design="red"],
+.hero[data-design="black"] .hero-surfaces [data-design="black"] { opacity: 1; }
+.hero-surfaces::after {
+  content: "";
+  background: radial-gradient(circle at 50px 10px,#ffffff0f 130px,transparent 131px),
+              radial-gradient(circle at 150px calc(100% + 30px),#d6a5431f 90px,transparent 91px);
+}
+.hero button { color: inherit; border: 0; }
+.hero :focus-visible { outline-color: white; }
+.hero .mini-card, .hero .mini-card:enabled:hover {
+  width: 150px; aspect-ratio: 1.586; transform: rotate(-6deg); display: flex;
+  flex-direction: column; justify-content: space-between; flex: none;
+  border: 1px solid #ffffff33; border-radius: 12px; padding: 11px; text-align: start;
+  box-shadow: 0 12px 24px #0005; background: var(--plastic); color: var(--foil, white);
+}
+.hero .mini-card:disabled { cursor: default; opacity: 1; }
+.hero .mini-card:enabled:hover { transform: rotate(-2deg) translateY(-2px); }
+.mini-card span { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 700; gap: 6px; }
+.mini-card b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-card i { width: 20px; height: 15px; flex: none; border-radius: 3px; background: linear-gradient(135deg,#f0d48e,#b88a2e); }
+#v3-card-mask { letter-spacing: 1.5px; }
+.hero-info { display: flex; flex-direction: column; gap: 2px; flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+#v3-accounts { position: relative; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; max-height: 100px; overflow-y: auto; }
+#v3-accounts button { padding: 4px 9px; font-size: 12px; border-radius: 20px; background: #ffffff10; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#v3-accounts button:hover { background: #ffffff1f; }
+#v3-accounts button[aria-pressed="true"] { background: #ffffff38; }
+#v3-accounts button::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; background: var(--dot); box-shadow: 0 0 0 1.5px #ffffffb3; border-radius: 50%; }
+#v3-balance-label { font-size: 13px; opacity: .87; }
+#v3-balance-value { line-height: 1.55; font-size: clamp(23px, 4cqw, 32px); font-weight: 800; }
+#v3-last-activity { font-size: 12px; opacity: .83; }
+#v3-account-actions { display: flex; gap: 8px; }
+#v3-account-actions button, #v3-load-accounts { background: #ffffff1f; font-size: 12px; font-weight: 600; }
+#v3-load-accounts { margin-top: 8px; width: fit-content; }
+#v3-account-actions button { width: 68px; height: 68px; display: flex; flex-direction: column; gap: 4px; align-items: center; justify-content: center; border-radius: 18px; }
+#v3-account-actions button:enabled:hover, #v3-load-accounts:enabled:hover { background: #ffffff36; }
+.overview { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); gap: 16px 40px; padding: 14px 4px; }
+.overview:not(:has(.recent:not([hidden]))) { grid-template-columns: 1fr; }
+.recent .bar, #v3-overview-dialog header { justify-content: space-between; }
+.recent header button { border: 0; background: transparent; padding: 1px; font-size: 12px; font-weight: 600; }
+.recent header button:hover { text-decoration: underline; }
+.recent small, #v3-overview-dialog small, .recent p, .activity-row time { font-size: 12px; color: var(--muted); }
+#v3-transactions { margin: 12px 0 4px; }
+.activity-row { display: flex; gap: 12px; align-items: center; padding: 9px 0; font-size: 14px; }
+.activity-row + .activity-row { border-top: 1px solid var(--border); }
+.activity-row > span { width: 36px; height: 36px; font: 20px system-ui; display: grid; place-items: center; border-radius: 12px; background: var(--surface-2); }
+.activity-row.credit > span { background: var(--success-soft); }
+.activity-row.credit > span, .activity-row.credit bdi { color: var(--success); }
+.activity-row time { display: block; }
+.activity-row bdi { margin-inline-start: auto; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#v3-overview-dialog { width: min(460px,92vw); color: var(--text); background: var(--surface); padding: 0; border: 0; border-radius: 22px; box-shadow: var(--shadow-lg); }
+#v3-overview-dialog::backdrop { background: var(--scrim); }
+#v3-overview-dialog header { padding: 14px 20px; border-bottom: 1px solid var(--border); }
+#v3-overview-title { font-size: 16px; overflow-wrap: anywhere; }
+#v3-overview-content { max-height: 64dvh; padding: 12px 20px 20px; overflow-y: auto; overscroll-behavior: contain; }
+.card-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 14px; margin-bottom: 10px; border-radius: 16px; background: var(--surface-2); overflow-wrap: anywhere; }
+.card-row small { grid-column: 1/-1; }
+@container (max-width: 730px) {
+  .hero { padding: 20px; gap: 16px; }
+  .hero-info { flex-basis: 126px; }
+  .hero .mini-card, .hero .mini-card:enabled:hover { width: 112px; }
+  #v3-account-actions { flex: 1 0 100%; }
+  #v3-account-actions button { flex: 1; }
+  .overview { padding: 0; }
+}
+@container (max-width: 655px) {
+  .quick-grid { display: flex; overflow-x: auto; scroll-snap-type: x proximity; margin: 6px -12px 0; padding-inline: 12px; }
+  .quick-grid button { flex: 0 0 92px; scroll-snap-align: start; }
+  .overview { grid-template-columns: minmax(0, 1fr); }
+  .starters { min-width: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hero-surfaces span { transition: opacity .5s; }
+  .greeting, .hero, .recent, .quick-grid button { animation: appear .8s cubic-bezier(.22,1,.36,1) backwards; }
+  .hero { animation-delay: .15s; }
+  .recent { animation-delay: .4s; }
+  .quick-grid button { animation-duration: .6s; animation-delay: .35s; }
+  .quick-grid button:nth-child(2 of :not([hidden])) { animation-delay: .41s; }
+  .quick-grid button:nth-child(3 of :not([hidden])) { animation-delay: .47s; }
+  .quick-grid button:nth-child(4 of :not([hidden])) { animation-delay: .53s; }
+  .quick-grid button:nth-child(5 of :not([hidden])) { animation-delay: .59s; }
+  .quick-grid button:nth-child(6 of :not([hidden])) { animation-delay: .65s; }
+  @keyframes appear { from { opacity: 0; transform: translateY(14px); } }
+}

@@ -4,22 +4,22 @@ from copy import deepcopy
 import json
 from datetime import datetime, timedelta, timezone
 import pytest
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry, CapabilityRegistry
-from app.v3.agent.capabilities import Capability, EmptyArguments, CapabilityMetadata
-from app.v3.agent.executor import ReadExecutor
-from app.v3.agent.graph import ExecutionTrace
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.context.adaptive import memory_hint, fit_context, compact_duplicate_previews
-from app.v3.context.discovery import DISCOVERY_NAME
-from app.v3.context.initial import context_messages, context_bytes
-from app.v3.computation.tools import analysis_fingerprint
-from app.v3.data_access.tools import query_fingerprint
-from app.v3.data_access.catalog import CATALOG
-from app.v3.contracts import Message, ConversationScope
-from app.v3.intelligence.provider import Reply, ProviderError, MockProvider
-from app.v3.security.context import AccessDenied
-from app.v3.state.memory import TaskChange
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry, CapabilityRegistry
+from app.v3.application.agent.capabilities import Capability, EmptyArguments, CapabilityMetadata
+from app.v3.application.agent.executor import ReadExecutor
+from app.v3.application.agent.graph import ExecutionTrace
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.application.context.adaptive import memory_hint, fit_context, compact_duplicate_previews
+from app.v3.application.context.discovery import DISCOVERY_NAME
+from app.v3.application.context.initial import context_messages, context_bytes
+from app.v3.application.computation.tools import analysis_fingerprint
+from app.v3.application.data_access.tools import query_fingerprint
+from app.v3.domain.queries.catalog import CATALOG
+from app.v3.application.contracts import Message, ConversationScope
+from app.v3.infrastructure.llm.provider import Reply, ProviderError, MockProvider
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.state.memory import TaskChange
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m07_state_memory import fresh
 from test_m04_response_binding import bound, ref
@@ -367,7 +367,7 @@ def test_hybrid_context_with_large_history_preserves_native_roles_and_budget():
 
 def test_ollama_mock_transport_progressive_schema_and_metrics():
     import httpx
-    from app.v3.intelligence.provider import OllamaProvider
+    from app.v3.infrastructure.llm.provider import OllamaProvider
     cfg=HYBRID.model_copy(update={'intelligence_provider':'ollama'})
     requests=[]
     def handle(req):
@@ -390,7 +390,7 @@ def test_ollama_mock_transport_progressive_schema_and_metrics():
 
 
 def test_discovery_handler_checks_actual_context_permissions():
-    from app.v3.context.discovery import DiscoverySession, DiscoveryArguments
+    from app.v3.application.context.discovery import DiscoverySession, DiscoveryArguments
     run,ctx=banking_context()
     discovery=DiscoverySession(banking_registry(MockBankingReader(DAY)),ctx,run,'hybrid')
     low=ctx.model_copy(update={'permissions':ctx.permissions-PERMISSION})
@@ -416,7 +416,7 @@ def test_repeated_sum_regression_finalizes_with_authoritative_evidence():
 
 
 def test_hybrid_legacy_preview_never_changes_authoritative_rows():
-    from app.v3.context.semantic import model_data
+    from app.v3.application.context.semantic import model_data
     async def go():
         _,ctx=banking_context();original=await MockBankingReader(DAY).read(ctx,'transactions')
         preview=model_data(original,HYBRID.model_copy(update={'query_inline_rows':2}))

@@ -1,0 +1,236 @@
+{
+  "simulationOnly": true,
+  "notice": "SYNTHETIC ONLY: identifiers are not valid national IDs, cards or IBANs. OTP 123456 is local only. No SMS or settlement.",
+  "users": [
+    {
+      "nationalCode": "0000000001",
+      "mobileNumber": "09000000001",
+      "userName": "demo1",
+      "password": "<local-demo1-password>",
+      "v21DemoTransferContext": true,
+      "customerInfo": {
+        "firstName": "Demo",
+        "lastName": "User 1",
+        "customerFullName": "Demo User 1"
+      },
+      "deposits": [
+        {
+          "depositNumber": "D1001",
+          "mainCustomerNumber": "C1",
+          "depositTitle": "Synthetic account 1001",
+          "depositTypeTitle": "Synthetic current",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR000000000000000000001001",
+          "fullName": "Demo User 1",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": true,
+          "isChequeReceivableAccount": false,
+          "balance": 15000000000,
+          "availableBalance": 15000000000
+        },
+        {
+          "depositNumber": "D1002",
+          "mainCustomerNumber": "C1",
+          "depositTitle": "Synthetic account 1002",
+          "depositTypeTitle": "Synthetic current",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR000000000000000000001002",
+          "fullName": "Demo User 1",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": false,
+          "isChequeReceivableAccount": false,
+          "balance": 12000000000,
+          "availableBalance": 12000000000
+        }
+      ],
+      "cards": [
+        {
+          "cardNumber": "0000000000001001",
+          "depositNumber": "D1001",
+          "isOmidBank": true,
+          "isDefault": true,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 1999999999,
+          "_cvv2": "123",
+          "_expireYear": "09",
+          "_expireMonth": "12"
+        },
+        {
+          "cardNumber": "0000000000001002",
+          "depositNumber": "D1002",
+          "isOmidBank": true,
+          "isDefault": false,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 1999999999,
+          "_cvv2": "123",
+          "_expireYear": "09",
+          "_expireMonth": "12"
+        }
+      ],
+      "loans": {
+        "L1001": {
+          "amount": 9000,
+          "depositNumber": "D1001",
+          "auto": false,
+          "rows": [
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "nationalCode": "0000000002",
+      "mobileNumber": "09000000002",
+      "userName": "demo2",
+      "password": "<local-demo2-password>",
+      "v21DemoTransferContext": true,
+      "customerInfo": {
+        "firstName": "Demo",
+        "lastName": "User 2",
+        "customerFullName": "Demo User 2"
+      },
+      "deposits": [
+        {
+          "depositNumber": "D2001",
+          "mainCustomerNumber": "C2",
+          "depositTitle": "Synthetic account 2001",
+          "depositTypeTitle": "Synthetic current",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR000000000000000000002001",
+          "fullName": "Demo User 2",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": true,
+          "isChequeReceivableAccount": false,
+          "balance": 18000000000,
+          "availableBalance": 18000000000
+        },
+        {
+          "depositNumber": "D2002",
+          "mainCustomerNumber": "C2",
+          "depositTitle": "Synthetic account 2002",
+          "depositTypeTitle": "Synthetic current",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR000000000000000000002002",
+          "fullName": "Demo User 2",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": false,
+          "isChequeReceivableAccount": false,
+          "balance": 13000000000,
+          "availableBalance": 13000000000
+        }
+      ],
+      "cards": [
+        {
+          "cardNumber": "0000000000002001",
+          "depositNumber": "D2001",
+          "isOmidBank": true,
+          "isDefault": true,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 1999999999,
+          "_cvv2": "123",
+          "_expireYear": "09",
+          "_expireMonth": "12"
+        },
+        {
+          "cardNumber": "0000000000002002",
+          "depositNumber": "D2002",
+          "isOmidBank": true,
+          "isDefault": false,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 1999999999,
+          "_cvv2": "123",
+          "_expireYear": "09",
+          "_expireMonth": "12"
+        }
+      ],
+      "loans": {
+        "L2001": {
+          "amount": 9000,
+          "depositNumber": "D2001",
+          "auto": false,
+          "rows": [
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

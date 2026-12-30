@@ -2,9 +2,9 @@
 
 from typing import Literal
 
-from .. import ASSISTANT_VERSION, MILESTONE, SCHEMA_VERSION
-from ..contracts import Contract
-from ..runtime.foundation import FoundationStatus
+from app.v3.domain.version import ASSISTANT_VERSION, MILESTONE, SCHEMA_VERSION
+from app.v3.application.contracts import Contract
+from ..application.health import FoundationStatus
 
 
 class FoundationHealth(Contract):

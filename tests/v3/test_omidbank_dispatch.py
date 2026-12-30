@@ -5,20 +5,20 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from app.v3.banking.omidbank.client import Client
-from app.v3.banking.omidbank.financial_client import FinancialClient, OutcomeUnknown
-from app.v3.banking.omidbank.identity import owner
-from app.v3.banking.omidbank.reader import OmidBankReader
-from app.v3.banking.omidbank.receipt_lookup import lookup_receipt
-from app.v3.banking.provider import financial_service, local_transactions
-from app.v3.banking.fixtures import make_snapshot
-from app.v3.config.settings import V3Settings
-from app.v3.conversations.service import ConversationService
-from app.v3.storage.ports import StorageUnavailable, VersionConflict
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.infrastructure.omidbank.client import Client
+from app.v3.infrastructure.omidbank.financial_client import FinancialClient, OutcomeUnknown
+from app.v3.infrastructure.omidbank.identity import owner
+from app.v3.infrastructure.omidbank.reader import OmidBankReader
+from app.v3.infrastructure.omidbank.receipt_lookup import lookup_receipt
+from app.v3.composition.banking import local_transactions
+from app.v3.application.banking.fixtures import make_snapshot
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.composition.foundation import build_conversations
+from app.v3.application.ports.storage import StorageUnavailable, VersionConflict
+from app.v3.composition.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.workflows.contracts import Plan, Prepare, Revision, OtpRequest, RemoteConfirm, BatchPlan, BatchMember
-from app.v3.workflows.domain import digest
+from app.v3.domain.financial.contracts import Plan, Prepare, Revision, OtpRequest, RemoteConfirm, BatchPlan, BatchMember
+from app.v3.domain.financial.rules import digest
 from test_m02_postgres_integration import settings, now, run, make_chat
 from types import SimpleNamespace
 
@@ -49,7 +49,9 @@ class BankDouble:
         self.low = False
         self.issued = None
 
-    async def snapshot(self, context, *, private):
+    async def snapshot(self, context, *, private=None):
+        if private is None:
+            private={}
         data = make_snapshot(context, now().date())
         for entity in data.values():
             entity['source'] = 'omidbank-simulator-v1'
@@ -105,7 +107,7 @@ class BankDouble:
                 self.issued = client.headers['Authorization']
             if operation in ('transfer_to_other_step3','card_transfer','approve_paya','approve_satna','approve_pol'):
                 assert self.issued==client.headers['Authorization']
-            from app.v3.banking.omidbank.financial_contracts import validate_payload
+            from app.v3.infrastructure.omidbank.financial_contracts import validate_payload
             validate_payload(operation,payload)
             return await self.call(operation,payload,**kwargs)
 
@@ -128,10 +130,9 @@ async def setup(settings, monkeypatch):
     bank=BankDouble()
     bank.install(monkeypatch)
     token=await repo.issue_bank_identity(owner(identity),now()+timedelta(days=1))
-    runtime=SimpleNamespace(settings=cfg,storage=SimpleNamespace(repository=repo))
-    session=await ConversationService(runtime).identify(token)
+    session=await build_conversations(cfg,repo).identify(token)
     _, ctx=await make_chat(repo,session)
-    service=financial_service(repo)
+    service=repo.workflow
     options=await service.options(ctx)
     return service, ctx, options, bank
 
@@ -142,6 +143,25 @@ def binding(op):
 
 def confirm(op, **extra):
     return RemoteConfirm(**binding(op),client_event_id=uuid4().hex,action='CONFIRM_OMIDBANK',**extra)
+
+
+def test_dashboard_transfer_draft_to_confirmation_without_dispatch(settings,monkeypatch):
+    async def scenario():
+        service,ctx,opts,bank=await setup(settings,monkeypatch)
+        op=await service.prepare(ctx,Prepare(expected_version=0,client_event_id='start',
+            plan=Plan(kind='TRANSFER',transfer_method='UNSELECTED')))
+        for slot in ('amount','transfer_method','destination','source_account_id'):
+            assert not op['confirmable'] and op['next_step']['slot']==slot
+            step=op['next_step']
+            if slot=='amount':
+                changes={'amount':12500,'unit':'TOMAN','scale':None}
+            else:
+                changes=next(o['changes'] for o in step['options'] if not o.get('disabled'))
+            op=await service.change(ctx,op['operation_id'],Revision(client_event_id=uuid4().hex,
+                expected_version=op['expected_version'],revision=op['revision'],changes=changes),'REVISE')
+        assert op['status']=='AWAITING_CONFIRMATION' and op['confirmable']
+        assert op['quote']['amount_rial']==125000 and not bank.sent
+    run(scenario())
 
 
 def test_durable_unknown_duplicate_restart_then_dependency(settings,monkeypatch):
@@ -172,7 +192,7 @@ def test_durable_unknown_duplicate_restart_then_dependency(settings,monkeypatch)
         read_only_repo = PostgresRepository(service.repo.settings.model_copy(update={'financial_workflows_enabled': False}))
         with pytest.raises(VersionConflict, match='RECONCILIATION_REQUIRED'):
             await read_only_repo.delete(ctx, first['expected_version'])
-        service=financial_service(PostgresRepository(service.repo.settings))
+        service=PostgresRepository(service.repo.settings).workflow
         assert (await service.change(ctx,key,body,'CONFIRM'))['status']=='UNKNOWN'
         with pytest.raises(VersionConflict):
             await service.change(ctx,key,confirm(op),'CONFIRM')
@@ -212,7 +232,7 @@ def test_session_bound_otp_and_rejection(settings,monkeypatch,method,rail,destin
         with pytest.raises(VersionConflict):
             await service.change(ctx,key,body,'CONFIRM')
         await service.issue_otp(ctx,key,OtpRequest(**binding(op)))
-        restarted=financial_service(PostgresRepository(service.repo.settings))
+        restarted=PostgresRepository(service.repo.settings).workflow
         assert (await restarted.get(ctx,key))['otp_status']=='EXPIRED'
         with pytest.raises(VersionConflict):
             await restarted.issue_otp(ctx,key,OtpRequest(**binding(op)))
@@ -229,7 +249,7 @@ def test_session_bound_otp_and_rejection(settings,monkeypatch,method,rail,destin
 
 
 def test_unbound_condition_is_preserved_and_false_stops_before_dispatch(settings,monkeypatch):
-    from app.v3.workflows.conditional_transfer import ConditionalTransferRequest, resolve
+    from app.v3.application.workflows.conditional_transfer import ConditionalTransferRequest, resolve
     async def scenario():
         service,ctx,opts,bank=await setup(settings,monkeypatch)
         snapshot=await service.bank.load(None,ctx)
@@ -239,6 +259,7 @@ def test_unbound_condition_is_preserved_and_false_stops_before_dispatch(settings
         assert plan.balance_condition.amount_rial==100_000_000 and not plan.source_account_id
         draft=await service.prepare(ctx,Prepare(expected_version=0,client_event_id='prepare',plan=plan))
         assert not draft['confirmable']
+        assert draft['next_step']['slot']=='source_account_id'
         bank.low=True
         src=opts['accounts'][0]['account_id']
         result=await service.change(ctx,draft['operation_id'],Revision(expected_version=draft['expected_version'],
@@ -250,8 +271,8 @@ def test_unbound_condition_is_preserved_and_false_stops_before_dispatch(settings
 
 
 def test_scoped_date_tie_excludes_other_installments_and_undated_rows(settings,monkeypatch):
-    from app.v3.workflows.routing import resolve_installment, InstallmentRequest
-    from app.v3.workflows.stateful import next_step
+    from app.v3.application.workflows.routing import resolve_installment, InstallmentRequest
+    from app.v3.application.workflows.stateful import next_step
     async def scenario():
         service,ctx,_,bank=await setup(settings,monkeypatch)
         snapshot=await service.bank.load(None,ctx)
@@ -303,7 +324,7 @@ def test_dispatch_publication_sql_without_postgres():
     # concurrency and transaction behavior are covered by the integration test.
     import sqlite3
     from contextlib import asynccontextmanager
-    from app.v3.banking.omidbank.dispatch import RemoteDispatch
+    from app.v3.infrastructure.omidbank.dispatch import RemoteDispatch
     db = sqlite3.connect(':memory:')
     db.execute("ATTACH DATABASE ':memory:' AS niusha_v3")
     db.create_function('now', 0, lambda: 'now')
@@ -315,7 +336,8 @@ def test_dispatch_publication_sql_without_postgres():
     @asynccontextmanager
     async def connection():
         yield Connection()
-    dispatch = RemoteDispatch(SimpleNamespace(connection=connection))
+    from app.v3.persistence.financial_ledger import PostgresLedger
+    dispatch = RemoteDispatch(SimpleNamespace(connection=connection), PostgresLedger())
     ctx = SimpleNamespace(customer_id='c', conversation_id='chat')
     async def ack(*args, **kwargs):
         return {'transactionId': '71'}
@@ -342,9 +364,32 @@ def test_dispatch_publication_sql_without_postgres():
 
 
 def test_local_reader_rejects_remote_configuration_before_connection():
-    from app.v3.banking.postgres import PostgresBankingReader
+    from app.v3.persistence.banking import PostgresBankingReader
     cfg, _ = config('postgresql://localhost/unused')
     async def scenario():
         with pytest.raises(StorageUnavailable, match='BANKING_PROVIDER_MISMATCH'):
             await PostgresBankingReader(SimpleNamespace(settings=cfg)).snapshot_with_metadata(None)
     run(scenario())
+
+
+def test_composition_shares_reader_and_workflow_only_within_one_store():
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.application.agent.registry import banking_registry
+
+    settings, _ = config("postgresql://localhost/unused")
+    first = PostgresRepository(settings)
+    second = PostgresRepository(settings)
+    agent = AgentRuntime(settings, first)
+    assert agent.bank is first.banking.reader is first.workflow.bank.reader
+    assert agent.financial is first.workflow
+    assert second.workflow is not first.workflow
+    assert second.workflow.bank is not first.workflow.bank
+    assert second.banking.reader is not first.banking.reader
+    with pytest.raises(StorageUnavailable, match="BANKING_PROVIDER_MISMATCH"):
+        banking_registry(settings=settings)
+    with pytest.raises(StorageUnavailable, match="BANKING_PROVIDER_MISMATCH"):
+        AgentRuntime(settings, first, bank=second.banking.reader)
+    read_only = PostgresRepository(settings.model_copy(update={"financial_workflows_enabled": False}))
+    assert AgentRuntime(read_only.settings, read_only).financial is None
+    with pytest.raises(StorageUnavailable):
+        _ = read_only.workflow

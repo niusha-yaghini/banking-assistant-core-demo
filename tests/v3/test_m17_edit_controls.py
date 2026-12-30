@@ -5,11 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 import shutil
 import pytest
-from app.v3.contracts import ConversationState
-from app.v3.workflows.contracts import Plan, Revision
-from app.v3.workflows.domain import directory, quote, apply
-from app.v3.workflows.edit_controls import edit_controls
-from app.v3.workflows.service import FinancialWorkflowService, public, binding
+from app.v3.application.contracts import ConversationState
+from app.v3.domain.financial.contracts import Plan, Revision
+from app.v3.domain.financial.rules import directory, quote, apply
+from app.v3.application.workflows.edit_controls import edit_controls
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.presentation import public
+from app.v3.application.workflows.service import binding
 from test_m11_financial_workflows import fixture, DAY
 
 
@@ -32,7 +34,7 @@ def menus(view): return {x['slot']:x for x in view['edit_controls']}
 
 def revised(ctx,bank,state,row,changes):
     body=Revision(client_event_id='edit',expected_version=state.version,revision=row['revision'],changes=changes)
-    p,rev,exp,q,status,error,challenge,digest=FinancialWorkflowService(SimpleNamespace())._revision(ctx,state,bank,row,body.changes)
+    p,rev,exp,q,status,error,challenge,digest=local_workflow(SimpleNamespace())._revision(ctx,state,bank,row,body.changes)
     return {**row,'plan':p.model_dump(),'revision':rev,'expires_at':exp,'quote':q,'status':status,'error_code':error,'challenge':challenge,'digest':digest,'state_version':state.version+1}
 
 

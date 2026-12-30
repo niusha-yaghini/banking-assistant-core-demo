@@ -8,21 +8,21 @@ import shutil
 
 import pytest
 from pydantic import ValidationError
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.computation.contracts import AnalysisArguments, ResolvedArithmetic
-from app.v3.computation.engine import ComputationService, calculate
-from app.v3.contracts import Message, Observation, Response, RunStatus, ConversationState
-from app.v3.data_access.catalog import COMPUTE_SOURCE, QUERY_SOURCE
-from app.v3.data_access.contracts import QueryArguments
-from app.v3.data_access.service import SemanticBankingService
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.responses.binding import render_response
-from app.v3.responses.finalization import response_schema, verified_fallback
-from app.v3.runtime.agent_runtime import AgentRuntime
-from app.v3.security.context import Session
-from app.v3.state.memory import MemorySession, TaskChange
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.application.computation.contracts import AnalysisArguments, ResolvedArithmetic
+from app.v3.application.computation.engine import ComputationService, calculate
+from app.v3.application.contracts import Message, Observation, Response, RunStatus, ConversationState
+from app.v3.domain.queries.catalog import COMPUTE_SOURCE, QUERY_SOURCE
+from app.v3.domain.queries.contracts import QueryArguments
+from app.v3.application.data_access.service import SemanticBankingService
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.responses.binding import render_response
+from app.v3.application.responses.finalization import response_schema, verified_fallback
+from app.v3.composition.agent_runtime import AgentRuntime
+from app.v3.domain.security.context import Session
+from app.v3.application.state.memory import MemorySession, TaskChange
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m04_response_binding import evidence, render, bound, ref, text
 from test_m03_agent import AgentRepository, agent_repo
@@ -224,9 +224,9 @@ def test_snapshot_envelope_rejects_cross_scope_invalid_block_and_sensitive_text(
 
 
 def test_real_postgres_m09_snapshot_scope_restart_and_atomicity(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.storage.ports import NotFound
+    from app.v3.application.ports.storage import NotFound
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'intelligence_provider':'mock','capture':False,'tool_catalog_mode':'hybrid'})
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo);owner=owner.model_copy(update={'permissions':owner.permissions|PERMISSION});_,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)

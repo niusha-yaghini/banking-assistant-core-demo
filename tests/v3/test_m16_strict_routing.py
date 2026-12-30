@@ -1,9 +1,9 @@
 """M16 routing regression: real application boundary, controlled model, mock data."""
 import asyncio
 import pytest
-from app.v3.config.settings import V3Settings
-from app.v3.intelligence.provider import MockProvider, ProviderError
-from app.v3.runtime import agent_runtime
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.infrastructure.llm.provider import MockProvider, ProviderError
+from app.v3.composition import agent_runtime
 from scripts.run_v3 import launch_settings
 from test_m16_workflow_first import run, call
 from test_m16_playground_activation import ENV_M16
@@ -11,10 +11,10 @@ from test_m08_hybrid_context import Scenario, names
 from test_m02_conversations import app_for, client, establish, create
 from test_m03_agent import agent_repo
 from test_m04_tools_graph import DAY
-from app.v3.banking.fixtures import MockBankingReader
+from app.v3.application.banking.fixtures import MockBankingReader
 
 HYBRID_ENV={k:v for k,v in ENV_M16.items() if k!='NIUSHA_V3_WORKFLOW_FIRST_ENABLED'}
-FIRST_TOOLS={'account_overview','query_and_present','aggregate_and_present','count_and_present','discover_capabilities'}
+FIRST_TOOLS={'installment_affordability','compare_spending','account_overview','query_and_present','aggregate_and_present','count_and_present','discover_capabilities'}
 QUERY={'entity':'accounts','fields':['alias','balance_toman']}
 FILTER={'field':'balance_toman','op':'GT','value':50_000_000}
 

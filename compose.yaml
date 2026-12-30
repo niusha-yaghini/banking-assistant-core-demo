@@ -1,0 +1,90 @@
+name: niusha-desktop
+services:
+  # Build the dependency layers once. This service never runs a container.
+  source:
+    build: .
+    scale: 0
+    network_mode: none
+  app:
+    # Give each explicit rebuild a fresh image, even when all source layers are cached.
+    build:
+      context: .
+      additional_contexts:
+        niusha_source: service:source
+      dockerfile_inline: |
+        FROM niusha_source
+        RUN python -c "from pathlib import Path; from uuid import uuid4; Path('/tmp/niusha-build').write_text(uuid4().hex)"
+      no_cache: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      desktop:
+        ipv4_address: 172.30.251.2
+    environment:
+      DESKTOP_BIND: "127.0.0.1"
+      NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED: "${NIUSHA_V3_FINANCIAL_WORKFLOWS_ENABLED:-false}"
+      NIUSHA_V3_ALLOW_LAN: "false"
+      NIUSHA_V3_STORAGE_ENABLED: "true"
+      NIUSHA_V3_DATABASE_URL: ${NIUSHA_V3_DATABASE_URL:?Missing V3 PostgreSQL URL}
+      NIUSHA_V3_BANKING_PROVIDER: ${NIUSHA_V3_BANKING_PROVIDER:?Select a V3 banking provider}
+      NIUSHA_V3_AGENT_ENABLED: ${NIUSHA_V3_AGENT_ENABLED:?Configure the V3 agent}
+      NIUSHA_V3_MOCK_BANKING_ENABLED: ${NIUSHA_V3_MOCK_BANKING_ENABLED:?Configure V3 banking}
+      NIUSHA_V3_ENABLED:
+      NIUSHA_V3_ENVIRONMENT:
+      NIUSHA_V3_ALLOWED_HOSTS:
+      NIUSHA_V3_ALLOWED_NETWORKS:
+      NIUSHA_V3_INTELLIGENCE_PROVIDER:
+      NIUSHA_V3_MODEL:
+      NIUSHA_V3_OLLAMA_URL:
+      NIUSHA_V3_VLLM_URL:
+      NIUSHA_V3_VLLM_API_KEY:
+      NIUSHA_V3_REDIS_URL:
+      NIUSHA_V3_CONTEXT_PROFILE:
+      NIUSHA_V3_TOOL_CATALOG_MODE:
+      NIUSHA_V3_NUM_CTX:
+      NIUSHA_V3_MAX_OUTPUT_TOKENS:
+      NIUSHA_V3_INFERENCE_TIMEOUT_SECONDS:
+      NIUSHA_V3_RUN_TIMEOUT_SECONDS:
+      NIUSHA_V3_COMPUTE_TIMEOUT_SECONDS:
+      NIUSHA_V3_CAPTURE:
+      NIUSHA_V3_WORKFLOW_FIRST_ENABLED:
+      NIUSHA_V3_READ_TOOL_TIMEOUT_SECONDS:
+      NIUSHA_V3_OMIDBANK_BASE_URL:
+      NIUSHA_V3_DEFAULT_DEMO_USER:
+      NIUSHA_V3_OMIDBANK_API_KEY:
+      NIUSHA_V3_OMIDBANK_DEMO_USERS:
+      NIUSHA_V3_OMIDBANK_PUBLIC_KEY:
+      NIUSHA_V3_LLM_THINKING:
+      NIUSHA_V3_LLM_STREAMING:
+      NIUSHA_V3_INTERACTION_FAST_PATH_ENABLED:
+      NIUSHA_V3_NARRATION_ENABLED:
+      NIUSHA_V3_NARRATION_MODE:
+      NIUSHA_V3_NARRATION_MAX_TOKENS:
+      NIUSHA_V3_NARRATION_TIMEOUT_SECONDS:
+      NIUSHA_V3_NARRATION_TEMPERATURE:
+      NIUSHA_V3_REDIS_NAMESPACE:
+      NIUSHA_V3_STORAGE_TIMEOUT_SECONDS:
+      NIUSHA_V3_MAX_STORAGE_CONNECTIONS:
+      NIUSHA_V3_DEMO_IDENTITY_DAYS:
+      NIUSHA_V3_MAX_ITERATIONS:
+      NIUSHA_V3_MAX_TOOL_CALLS:
+      NIUSHA_V3_MAX_CONCURRENT_INFERENCES:
+      NIUSHA_V3_MAX_PARALLEL_READ_TOOLS:
+      NIUSHA_V3_QUEUE_TIMEOUT_SECONDS:
+      NIUSHA_V3_TRANSACTION_WINDOW_MONTHS:
+      NIUSHA_V3_QUERY_DEFAULT_PAGE_SIZE:
+      NIUSHA_V3_QUERY_MAX_PAGE_SIZE:
+      NIUSHA_V3_QUERY_INLINE_ROWS:
+      NIUSHA_V3_OBSERVABILITY_LEVEL:
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v3/health', timeout=5).close()"]
+      interval: 15s
+      start_period: 45s
+      timeout: 7s
+      retries: 3
+networks:
+  desktop:
+    ipam:
+      config:
+        - subnet: 172.30.251.0/29
+          gateway: 172.30.251.1

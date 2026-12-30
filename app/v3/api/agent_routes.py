@@ -6,15 +6,16 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Request, Response, Query, Path
 from fastapi.responses import StreamingResponse
 from pydantic import Field, ValidationError, TypeAdapter
-from ..contracts import Contract, Identifier, NonNegativeInt, RunStatus
-from ..security.context import AccessDenied
-from ..storage.ports import NotFound, StorageUnavailable
-from ..runtime.agent_runtime import TERMINAL
-from ..agent.graph import project_graph, GraphIntegrityError
-from ..security.synthetic_text import safe_text
-from ..observability.llm_capture import CAPTURE_EVENTS
-from ..interactions.service import _strict_json
-from ..observability.evaluation import redact, summarize, project_timeline
+from app.v3.application.contracts import Contract, Identifier, NonNegativeInt, RunStatus
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import NotFound, StorageUnavailable
+from app.v3.application.agent.catalog import SettingsChange, SettingsView
+from app.v3.application.agent.scheduler import TERMINAL
+from app.v3.application.agent.graph import project_graph, GraphIntegrityError
+from app.v3.domain.security.synthetic_text import safe_text
+from app.v3.application.observability.llm_capture import CAPTURE_EVENTS
+from app.v3.application.interactions.service import _strict_json
+from app.v3.application.observability.evaluation import redact, summarize, project_timeline
 
 
 class MessageBody(Contract):
@@ -37,6 +38,19 @@ def public_run(run):
 
 
 def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
+    @router.get('/agent-settings', response_model=SettingsView)
+    async def agent_settings(request: Request, response: Response):
+        session = await principal(request, response)
+        return await safe(runtime.agent.studio.view(session))
+
+    @router.put('/agent-settings', response_model=SettingsView)
+    async def update_agent_settings(request: Request, response: Response, body: SettingsChange):
+        session = await principal(request, response)
+        try:
+            return await safe(runtime.agent.studio.view(session, body))
+        except ValueError:
+            raise HTTPException(422, 'Invalid catalog selection', headers=NO_STORE) from None
+
     @router.post('/conversations/{conversation_id}/messages', status_code=202)
     async def submit(request: Request, response: Response, conversation_id: RouteID):
         session = await principal(request, response)
@@ -60,7 +74,7 @@ def install_agent_routes(router: APIRouter, runtime, service, principal, safe):
 
     @router.post('/conversations/{conversation_id}/interactions/{interaction_id}/events')
     async def interaction_event(request: Request, response: Response, conversation_id: RouteID, interaction_id: RouteID):
-        from ..interactions.service import EventBody, InvalidInteraction, _strict_json
+        from app.v3.application.interactions.service import EventBody, InvalidInteraction, _strict_json
         session=await principal(request,response)
         _,context=await safe(service.bind(session,conversation_id))
         try:

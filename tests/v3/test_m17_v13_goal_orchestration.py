@@ -3,17 +3,17 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
-from app.v3.calendar import resolve_period
-from app.v3.data_access.contracts import SemanticPeriod
-from app.v3.data_access.fixture_view import semantic_view
-from app.v3.workflows.analytical import SpendingArguments, spending_from_rows, ALL_ACCOUNTS
-from app.v3.workflows.transaction_scope import resume, PendingTransaction, scope_from_text
-from app.v3.workflows.conditional_transfer import ConditionalTransferRequest, resolve
-from app.v3.workflows.domain import quote, apply, Rejected
-from app.v3.workflows.contracts import Plan
-from app.v3.intelligence.provider import ProviderError
-from app.v3.interactions.service import EventBody
-from app.v3.banking.fixtures import make_snapshot
+from app.v3.domain.calendar import resolve_period
+from app.v3.domain.queries.contracts import SemanticPeriod
+from app.v3.domain.queries.fixture_view import semantic_view
+from app.v3.application.workflows.analytical import SpendingArguments, spending_from_rows, ALL_ACCOUNTS
+from app.v3.application.workflows.transaction_scope import resume, PendingTransaction, scope_from_text
+from app.v3.application.workflows.conditional_transfer import ConditionalTransferRequest, resolve
+from app.v3.domain.financial.rules import quote, apply, Rejected
+from app.v3.domain.financial.contracts import Plan
+from app.v3.infrastructure.llm.provider import ProviderError
+from app.v3.application.interactions.service import EventBody
+from app.v3.application.banking.fixtures import make_snapshot
 from test_m17_v12_generalized_recovery import run_case, CONFIG32, Reader
 from test_m11_financial_workflows import fixture, DAY
 from test_m08_hybrid_context import Scenario, names
@@ -83,16 +83,16 @@ def test_conditional_transfer_one_llm_and_ambiguous_recipient():
     assert status=='WAITING_INPUT' and q['balance_condition']['matched'] and q['balance_condition']['observed_rial']==120_000_000
     assert plan.balance_condition.amount_rial==5_000_000 and plan.amount==400 and plan.scale=='THOUSAND'
     assert plan.target_hint=='علی'
-    from app.v3.workflows.stateful import next_step
+    from app.v3.application.workflows.stateful import next_step
     step=next_step(plan.model_dump(),bank['data'],{},ctx.customer_id)
     assert len([o for o in step['options'] if 'علی' in o['label']])==2
     option=next(o for o in step['options'] if 'علی' in o['label'])
-    from app.v3.workflows.service import FinancialWorkflowService
+    from app.v3.composition.banking import local_workflow
     r,_,_=fixture(); row={'plan':plan.model_dump(),'revision':0,'operation_id':'a'*32}
-    from app.v3.contracts import ConversationState
+    from app.v3.application.contracts import ConversationState
     bank.update(generation=1,bank_revision=0)
     state=ConversationState(**ctx.scope.model_dump())
-    revised,_,_,preview,stage,_,_,_=FinancialWorkflowService(None)._revision(ctx,state,bank,row,option['changes'])
+    revised,_,_,preview,stage,_,_,_=local_workflow(None)._revision(ctx,state,bank,row,option['changes'])
     assert stage=='AWAITING_CONFIRMATION' and preview['amount_rial']==4_000_000
     assert preview['balance_condition']['matched'] and revised.balance_condition==plan.balance_condition
     data=deepcopy(bank['data']);salary=data['accounts']['items'][1];salary.update(balance_rial=5_000_000,balance_toman=500_000);data['accounts']['summary']={'total_balance_rial':1_055_000_000,'total_balance_toman':105_500_000}

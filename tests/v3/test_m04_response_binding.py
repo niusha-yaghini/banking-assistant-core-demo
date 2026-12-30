@@ -6,14 +6,14 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.contracts import Observation, RunStatus
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.responses.binding import render_response
-from app.v3.security.synthetic_text import safe_stored_assistant
-from app.v3.observability.llm_capture import CAPTURE_EVENTS
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.application.contracts import Observation, RunStatus
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.application.responses.binding import render_response
+from app.v3.domain.security.synthetic_text import safe_stored_assistant
+from app.v3.application.observability.llm_capture import CAPTURE_EVENTS
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project, perform
 from test_m02_postgres_integration import settings, principal, make_chat, run as run_real
 
@@ -150,7 +150,7 @@ def test_same_run_snapshot_presentation_after_reuse_ttl(evidence):
     result=render(bound(ref('accounts-obs','summary','total_balance_toman')),(run,ctx,observations))
     assert result.content=='۱۱۷٬۰۰۰٬۰۰۰ تومان'
     # This change does not relax expiry in the tool-reference resolver.
-    from app.v3.agent.executor import resolve
+    from app.v3.application.agent.executor import resolve
     with pytest.raises(ProviderError,match='^INVALID_REFERENCE$'):
         resolve({'observation_id':'accounts-obs','path':['count']},observations,ctx,run.run_id,set())
 
@@ -226,9 +226,9 @@ def test_ui_rendered_tab_uses_validated_capture():
 
 
 def test_real_postgres_bound_response_persistence_and_capture(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.runtime.agent_runtime import AgentRuntime
+    from app.v3.composition.agent_runtime import AgentRuntime
     async def scenario():
         enabled=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'intelligence_provider':'mock','capture':True})
         await migrate(enabled);repo=PostgresRepository(enabled);_,owner=await principal(repo)

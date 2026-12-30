@@ -7,22 +7,22 @@ from uuid import uuid4
 from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
-from app.v3.contracts import (ConversationState, MemorySnapshot, RunStatus, Observation, TaskStatus,
+from app.v3.application.contracts import (ConversationState, MemorySnapshot, RunStatus, Observation, TaskStatus,
                              ExecutionOwner, ConversationScope)
-from app.v3.state.memory import (MemorySession, TaskChange, NoteChange, RecallArguments, MEMORY_SOURCE,
+from app.v3.application.state.memory import (MemorySession, TaskChange, NoteChange, RecallArguments, MEMORY_SOURCE,
                                  DisplayedRows, historical_row)
-from app.v3.state.persistence import validate_commit, validate_evidence
-from app.v3.storage.ports import VersionConflict
-from app.v3.security.context import AccessDenied, Session
-from app.v3.responses.binding import render_response, RenderedResponse
-from app.v3.data_access.service import SemanticBankingService
-from app.v3.data_access.contracts import QueryArguments
-from app.v3.context.semantic import model_data
-from app.v3.agent.executor import resolve
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.runtime.agent_runtime import AgentRuntime
+from app.v3.application.state.persistence import validate_commit, validate_evidence
+from app.v3.application.ports.storage import VersionConflict
+from app.v3.domain.security.context import AccessDenied, Session
+from app.v3.application.responses.binding import render_response, RenderedResponse
+from app.v3.application.data_access.service import SemanticBankingService
+from app.v3.domain.queries.contracts import QueryArguments
+from app.v3.application.context.semantic import model_data
+from app.v3.application.agent.executor import resolve
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.composition.agent_runtime import AgentRuntime
 from test_m04_tools_graph import banking_context, DAY, SETTINGS, native
 from test_m04_response_binding import bound, ref
 from test_m03_agent import AgentRepository, agent_repo
@@ -360,7 +360,7 @@ def test_memory_api_is_scoped_and_no_inference(monkeypatch,agent_repo):
 
 
 def test_real_postgres_memory_survives_restart_and_scope(settings):
-    from app.v3.storage.postgres import PostgresRepository
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
     async def scenario():
         enabled=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'intelligence_provider':'mock','capture':False})

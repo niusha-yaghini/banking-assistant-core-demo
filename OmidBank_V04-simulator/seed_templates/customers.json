@@ -1,0 +1,583 @@
+{
+  "simulationOnly": true,
+  "notice": "SYNTHETIC ONLY: identifiers are not valid national IDs, cards or IBANs. OTP 123456 is local only. No SMS or settlement.",
+  "users": [
+    {
+      "nationalCode": "0000000001",
+      "mobileNumber": "09000000001",
+      "userName": "demo1",
+      "password": "<local-demo1-password>",
+      "v21DemoTransferContext": true,
+      "customerInfo": {
+        "firstName": "آرمان",
+        "lastName": "فرهمند",
+        "customerFullName": "آرمان فرهمند"
+      },
+      "deposits": [
+        {
+          "depositNumber": "0900000001001",
+          "mainCustomerNumber": "C1",
+          "depositTitle": "حساب روزمره",
+          "depositTypeTitle": "جاری",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR360150000000900000001001",
+          "fullName": "آرمان فرهمند",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": true,
+          "isChequeReceivableAccount": false,
+          "balance": 15000000000,
+          "availableBalance": 15000000000
+        },
+        {
+          "depositNumber": "0900000001002",
+          "mainCustomerNumber": "C1",
+          "depositTitle": "حساب اندوخته",
+          "depositTypeTitle": "پس‌انداز",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR090150000000900000001002",
+          "fullName": "آرمان فرهمند",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": false,
+          "isChequeReceivableAccount": false,
+          "balance": 12000000000,
+          "availableBalance": 12000000000
+        }
+      ],
+      "cards": [
+        {
+          "cardNumber": "5892109000010016",
+          "depositNumber": "0900000001001",
+          "isOmidBank": true,
+          "isDefault": true,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 2026499399,
+          "_cvv2": "1234",
+          "_expireYear": "12",
+          "_expireMonth": "12"
+        },
+        {
+          "cardNumber": "5892109000010024",
+          "depositNumber": "0900000001002",
+          "isOmidBank": true,
+          "isDefault": false,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 2026499399,
+          "_cvv2": "1234",
+          "_expireYear": "12",
+          "_expireMonth": "12"
+        }
+      ],
+      "loans": {
+        "L1001": {
+          "amount": 9000000,
+          "depositNumber": "0900000001001",
+          "auto": false,
+          "rows": [
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            }
+          ]
+        }
+      },
+      "_fixture": {
+        "version": 4,
+        "loans": {
+          "L1001": {
+            "displayNumber": "14050100001001",
+            "contractType": "مرابحه",
+            "productName": "تسهیلات خرید کالا (آزمایشی)"
+          }
+        }
+      }
+    },
+    {
+      "nationalCode": "0000000002",
+      "mobileNumber": "09000000002",
+      "userName": "demo2",
+      "password": "<local-demo2-password>",
+      "v21DemoTransferContext": true,
+      "customerInfo": {
+        "firstName": "سپیده",
+        "lastName": "نیک‌پی",
+        "customerFullName": "سپیده نیک‌پی"
+      },
+      "deposits": [
+        {
+          "depositNumber": "0900000002001",
+          "mainCustomerNumber": "C2",
+          "depositTitle": "حساب روزمره",
+          "depositTypeTitle": "جاری",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR020150000000900000002001",
+          "fullName": "سپیده نیک‌پی",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": true,
+          "isChequeReceivableAccount": false,
+          "balance": 18000000000,
+          "availableBalance": 18000000000
+        },
+        {
+          "depositNumber": "0900000002002",
+          "mainCustomerNumber": "C2",
+          "depositTitle": "حساب اندوخته",
+          "depositTypeTitle": "پس‌انداز",
+          "depositTypeNumber": "1",
+          "depositState": "OPEN",
+          "depositIban": "IR720150000000900000002002",
+          "fullName": "سپیده نیک‌پی",
+          "openingDate": "1404/01/01",
+          "isLongTerm": false,
+          "isOmidBank": true,
+          "isDefault": false,
+          "isChequeReceivableAccount": false,
+          "balance": 13000000000,
+          "availableBalance": 13000000000
+        }
+      ],
+      "cards": [
+        {
+          "cardNumber": "5892109000020015",
+          "depositNumber": "0900000002001",
+          "isOmidBank": true,
+          "isDefault": true,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 2026499399,
+          "_cvv2": "1234",
+          "_expireYear": "12",
+          "_expireMonth": "12"
+        },
+        {
+          "cardNumber": "5892109000020023",
+          "depositNumber": "0900000002002",
+          "isOmidBank": true,
+          "isDefault": false,
+          "limitedStaticPinActivated": false,
+          "otpActivated": true,
+          "staticPinActivated": false,
+          "colorId": null,
+          "colorName": null,
+          "state": 1,
+          "expireDate": 2026499399,
+          "_cvv2": "1234",
+          "_expireYear": "12",
+          "_expireMonth": "12"
+        }
+      ],
+      "loans": {
+        "L2001": {
+          "amount": 9000000,
+          "depositNumber": "0900000002001",
+          "auto": false,
+          "rows": [
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            },
+            {
+              "payStatus": 0,
+              "penaltyAmount": 0,
+              "unpaidAmount": 3000000,
+              "payedAmount": 0,
+              "delayDay": 0,
+              "payDate": null
+            }
+          ]
+        }
+      },
+      "_fixture": {
+        "version": 4,
+        "loans": {
+          "L2001": {
+            "displayNumber": "14050200002001",
+            "contractType": "مرابحه",
+            "productName": "تسهیلات خرید کالا (آزمایشی)"
+          }
+        }
+      }
+    }
+  ],
+  "seededBeneficiaries": [
+    {
+      "id": "sim-contact-01",
+      "firstName": "علی",
+      "lastName": "رضایی",
+      "fullName": "علی رضایی",
+      "bank_key": "mellat",
+      "bank_name": "بانک ملت",
+      "bank_identity": "SIM_BANK_MELLAT",
+      "cardNumber": "6104339000400014",
+      "depositIban": "IR450129000000000000040001",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-02",
+      "firstName": "سارا",
+      "lastName": "محمدی",
+      "fullName": "سارا محمدی",
+      "bank_key": "melli",
+      "bank_name": "بانک ملی ایران",
+      "bank_identity": "SIM_BANK_MELLI",
+      "cardNumber": "6037999000400025",
+      "depositIban": "IR510179000000000000040002",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-03",
+      "firstName": "مهدی",
+      "lastName": "کریمی",
+      "fullName": "مهدی کریمی",
+      "bank_key": "saderat",
+      "bank_name": "بانک صادرات ایران",
+      "bank_identity": "SIM_BANK_SADERAT",
+      "cardNumber": "6037699000400039",
+      "depositIban": "IR760199000000000000040003",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-04",
+      "firstName": "نگار",
+      "lastName": "احمدی",
+      "fullName": "نگار احمدی",
+      "bank_key": "tejarat",
+      "bank_name": "بانک تجارت",
+      "bank_identity": "SIM_BANK_TEJARAT",
+      "cardNumber": "6273539000400048",
+      "depositIban": "IR230189000000000000040004",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-05",
+      "firstName": "امیرحسین",
+      "lastName": "حسینی",
+      "fullName": "امیرحسین حسینی",
+      "bank_key": "pasargad",
+      "bank_name": "بانک پاسارگاد",
+      "bank_identity": "SIM_BANK_PASARGAD",
+      "cardNumber": "5022299000400052",
+      "depositIban": "IR400579000000000000040005",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-06",
+      "firstName": "فاطمه",
+      "lastName": "موسوی",
+      "fullName": "فاطمه موسوی",
+      "bank_key": "saman",
+      "bank_name": "بانک سامان",
+      "bank_identity": "SIM_BANK_SAMAN",
+      "cardNumber": "6219869000400061",
+      "depositIban": "IR840569000000000000040006",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-07",
+      "firstName": "پارسا",
+      "lastName": "جعفری",
+      "fullName": "پارسا جعفری",
+      "bank_key": "sepah",
+      "bank_name": "بانک سپه",
+      "bank_identity": "OMIDBANK_SIMULATOR",
+      "cardNumber": "5892109000400076",
+      "depositIban": "IR580159000000000000040007",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-08",
+      "firstName": "نازنین",
+      "lastName": "مرادی",
+      "fullName": "نازنین مرادی",
+      "bank_key": "parsian",
+      "bank_name": "بانک پارسیان",
+      "bank_identity": "SIM_BANK_PARSIAN",
+      "cardNumber": "6221069000400080",
+      "depositIban": "IR750549000000000000040008",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-09",
+      "firstName": "حسین",
+      "lastName": "صادقی",
+      "fullName": "حسین صادقی",
+      "bank_key": "shahr",
+      "bank_name": "بانک شهر",
+      "bank_identity": "SIM_BANK_SHAHR",
+      "cardNumber": "5028069000400095",
+      "depositIban": "IR360619000000000000040009",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-10",
+      "firstName": "الناز",
+      "lastName": "اکبری",
+      "fullName": "الناز اکبری",
+      "bank_key": "eghtesad-novin",
+      "bank_name": "بانک اقتصاد نوین",
+      "bank_identity": "SIM_BANK_EGHTESAD_NOVIN",
+      "cardNumber": "6274129000400104",
+      "depositIban": "IR470559000000000000040010",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-11",
+      "firstName": "محمدرضا",
+      "lastName": "قاسمی",
+      "fullName": "محمدرضا قاسمی",
+      "bank_key": "mellat",
+      "bank_name": "بانک ملت",
+      "bank_identity": "SIM_BANK_MELLAT",
+      "cardNumber": "6104339000400113",
+      "depositIban": "IR660129000000000000040011",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-12",
+      "firstName": "ریحانه",
+      "lastName": "عباسی",
+      "fullName": "ریحانه عباسی",
+      "bank_key": "melli",
+      "bank_name": "بانک ملی ایران",
+      "bank_identity": "SIM_BANK_MELLI",
+      "cardNumber": "6037999000400124",
+      "depositIban": "IR720179000000000000040012",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-13",
+      "firstName": "آرش",
+      "lastName": "نادری",
+      "fullName": "آرش نادری",
+      "bank_key": "saderat",
+      "bank_name": "بانک صادرات ایران",
+      "bank_identity": "SIM_BANK_SADERAT",
+      "cardNumber": "6037699000400138",
+      "depositIban": "IR970199000000000000040013",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-14",
+      "firstName": "زهرا",
+      "lastName": "کاظمی",
+      "fullName": "زهرا کاظمی",
+      "bank_key": "tejarat",
+      "bank_name": "بانک تجارت",
+      "bank_identity": "SIM_BANK_TEJARAT",
+      "cardNumber": "6273539000400147",
+      "depositIban": "IR440189000000000000040014",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-15",
+      "firstName": "پویا",
+      "lastName": "رحیمی",
+      "fullName": "پویا رحیمی",
+      "bank_key": "pasargad",
+      "bank_name": "بانک پاسارگاد",
+      "bank_identity": "SIM_BANK_PASARGAD",
+      "cardNumber": "5022299000400151",
+      "depositIban": "IR610579000000000000040015",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-16",
+      "firstName": "مریم",
+      "lastName": "صالحی",
+      "fullName": "مریم صالحی",
+      "bank_key": "saman",
+      "bank_name": "بانک سامان",
+      "bank_identity": "SIM_BANK_SAMAN",
+      "cardNumber": "6219869000400160",
+      "depositIban": "IR080569000000000000040016",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-17",
+      "firstName": "کیان",
+      "lastName": "زمانی",
+      "fullName": "کیان زمانی",
+      "bank_key": "sepah",
+      "bank_name": "بانک سپه",
+      "bank_identity": "OMIDBANK_SIMULATOR",
+      "cardNumber": "5892109000400175",
+      "depositIban": "IR790159000000000000040017",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-18",
+      "firstName": "هانیه",
+      "lastName": "یوسفی",
+      "fullName": "هانیه یوسفی",
+      "bank_key": "parsian",
+      "bank_name": "بانک پارسیان",
+      "bank_identity": "SIM_BANK_PARSIAN",
+      "cardNumber": "6221069000400189",
+      "depositIban": "IR960549000000000000040018",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-19",
+      "firstName": "امیرعلی",
+      "lastName": "بهرامی",
+      "fullName": "امیرعلی بهرامی",
+      "bank_key": "shahr",
+      "bank_name": "بانک شهر",
+      "bank_identity": "SIM_BANK_SHAHR",
+      "cardNumber": "5028069000400194",
+      "depositIban": "IR570619000000000000040019",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-20",
+      "firstName": "نیلوفر",
+      "lastName": "طاهری",
+      "fullName": "نیلوفر طاهری",
+      "bank_key": "eghtesad-novin",
+      "bank_name": "بانک اقتصاد نوین",
+      "bank_identity": "SIM_BANK_EGHTESAD_NOVIN",
+      "cardNumber": "6274129000400203",
+      "depositIban": "IR680559000000000000040020",
+      "simulationOnly": true
+    },
+    {
+      "id": "sim-contact-21",
+      "firstName": "علی",
+      "lastName": "احمدی",
+      "fullName": "علی احمدی",
+      "bank_key": "melli",
+      "bank_name": "بانک ملی ایران",
+      "bank_identity": "SIM_BANK_MELLI",
+      "cardNumber": "6037999000400215",
+      "depositIban": "IR230179000000000000040021",
+      "simulationOnly": true
+    }
+  ],
+  "sepahDemoAliases": {
+    "0000000001": [
+      {
+        "account": [
+          "D1001",
+          "900000001001",
+          "0900000001001"
+        ],
+        "iban": [
+          "IR000000000000000000001001",
+          "IR910159000000000000001001",
+          "IR360150000000900000001001"
+        ],
+        "card": [
+          "0000000000001001",
+          "5892109000010016"
+        ]
+      },
+      {
+        "account": [
+          "D1002",
+          "900000001002",
+          "0900000001002"
+        ],
+        "iban": [
+          "IR000000000000000000001002",
+          "IR640159000000000000001002",
+          "IR090150000000900000001002"
+        ],
+        "card": [
+          "0000000000001002",
+          "5892109000010024"
+        ]
+      }
+    ],
+    "0000000002": [
+      {
+        "account": [
+          "D2001",
+          "900000002001",
+          "0900000002001"
+        ],
+        "iban": [
+          "IR000000000000000000002001",
+          "IR570159000000000000002001",
+          "IR020150000000900000002001"
+        ],
+        "card": [
+          "0000000000002001",
+          "5892109000020015"
+        ]
+      },
+      {
+        "account": [
+          "D2002",
+          "900000002002",
+          "0900000002002"
+        ],
+        "iban": [
+          "IR000000000000000000002002",
+          "IR300159000000000000002002",
+          "IR720150000000900000002002"
+        ],
+        "card": [
+          "0000000000002002",
+          "5892109000020023"
+        ]
+      }
+    ]
+  },
+  "fixtureVersion": 4,
+  "demoStatementHistory": 1,
+  "richDemoSeed": 1
+}

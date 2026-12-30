@@ -1,8 +1,8 @@
 """Recorded M16 failure shapes and generic terminal workflows (controlled provider)."""
 import asyncio
 import pytest
-from app.v3.intelligence.provider import ProviderError
-from app.v3.computation.tools import workflow_analysis_native_schema
+from app.v3.infrastructure.llm.provider import ProviderError
+from app.v3.application.computation.tools import workflow_analysis_native_schema
 from test_m16_workflow_first import run, call
 from test_m08_hybrid_context import Scenario, names
 

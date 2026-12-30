@@ -7,17 +7,19 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
-from app.v3.workflows.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
-from app.v3.workflows import domain
-from app.v3.workflows.service import FinancialWorkflowService, binding, parse_proposal
-from app.v3.security.context import AccessDenied, Session
-from app.v3.storage.ports import NotFound, VersionConflict
-from app.v3.runtime.agent_runtime import AgentRuntime
-from app.v3.observability.evaluation import summarize, project_timeline, redact, compare
-from app.v3.contracts import RunStatus
-from app.v3.banking.fixtures import make_snapshot
-from app.v3.banking.postgres import PostgresBankingReader
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.domain.financial.contracts import BatchPlan, BatchMember, BalanceCondition, CatalogCondition, Funding, Prepare, Revision, Confirm, parse_plan
+from app.v3.domain.financial import rules as domain
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.proposals import parse_proposal
+from app.v3.application.workflows.service import binding
+from app.v3.domain.security.context import AccessDenied, Session
+from app.v3.application.ports.storage import NotFound, VersionConflict
+from app.v3.composition.agent_runtime import AgentRuntime
+from app.v3.application.observability.evaluation import summarize, project_timeline, redact, compare
+from app.v3.application.contracts import RunStatus
+from app.v3.application.banking.fixtures import make_snapshot
+from app.v3.persistence.banking import PostgresBankingReader
+from app.v3.composition.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
 from test_m11_financial_workflows import fixture, transfer, DAY, NOW
 from test_m03_agent import AgentRepository, make_run, SETTINGS, agent_app, agent_repo, client, establish, create
@@ -108,12 +110,13 @@ def test_digest_changes_when_order_condition_or_revision_changes():
 @pytest.mark.parametrize('fail_at,expected,states',[(0,'FAILED_BATCH',['FAILED','NOT_EXECUTED','NOT_EXECUTED']),(1,'PARTIAL',['SUCCEEDED','FAILED','NOT_EXECUTED'])])
 def test_stop_on_business_failure_and_no_automatic_rollback(monkeypatch,fail_at,expected,states):
     _,ctx,s=fixture();p=batch(s,*[BatchMember(plan=transfer(s)) for _ in range(3)]);q,_=domain.quote(p,s,{},ctx.customer_id)
-    original=domain.apply
+    from app.v3.domain.financial import single
+    original=single.apply
     def injected(plan,approved,snapshot,metadata,owner,operation_id,today):
         if operation_id==f'execute-{fail_at}':raise domain.Rejected('INSUFFICIENT_FUNDS')
         return original(plan,approved,snapshot,metadata,owner,operation_id,today)
-    monkeypatch.setattr(domain,'apply',injected)
-    data,_,r=original(p,q,s,{},ctx.customer_id,'execute',DAY)
+    monkeypatch.setattr(single,'apply',injected)
+    data,_,r=domain.apply(p,q,s,{},ctx.customer_id,'execute',DAY)
     assert r['status']==expected and [x['status'] for x in r['items']]==states
     assert data['accounts']['items'][0]['balance_rial']==s['accounts']['items'][0]['balance_rial']-1000*fail_at
 
@@ -181,9 +184,9 @@ def test_real_batch_ledger_duplicate_reset_and_migration(settings):
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'financial_workflows_enabled':True,'intelligence_provider':'mock'})
         await migrate(cfg);await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo);owner=owner.model_copy(update={'permissions':owner.permissions|domain.CONFIRM_PERMISSION|{'mock_banking.reset'}})
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner)
-        bank=PostgresBankingReader(repo);s=await bank.snapshot(ctx);p=batch(s);service=FinancialWorkflowService(repo)
+        bank=PostgresBankingReader(repo);s=await bank.snapshot(ctx);p=batch(s);service=local_workflow(repo)
         op=await service.prepare(ctx,Prepare(client_event_id='prepare',expected_version=0,plan=p));assert op['confirmable'] and await bank.snapshot(ctx)==s
-        from app.v3.workflows.contracts import OtpRequest
+        from app.v3.domain.financial.contracts import OtpRequest
         issued=await service.issue_otp(ctx,op['operation_id'],OtpRequest(**{k:op[k] for k in ('expected_version','revision','digest','challenge')}))
         conf=Confirm(otp=issued['demo_code'],client_event_id='confirm',expected_version=op['expected_version'],revision=op['revision'],digest=op['digest'],challenge=op['challenge'],action='CONFIRM_MOCK')
         result,duplicate=await asyncio.gather(service.change(ctx,op['operation_id'],conf,'CONFIRM'),service.change(ctx,op['operation_id'],conf,'CONFIRM'))

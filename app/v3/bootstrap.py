@@ -5,9 +5,9 @@ from typing import Mapping
 from fastapi import FastAPI
 
 from .api.routes import install_routes
-from .config.settings import V3Settings
-from .observability.foundation import FoundationTelemetry
-from .runtime.foundation import FoundationRuntime
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.infrastructure.telemetry import FoundationTelemetry
+from app.v3.composition.foundation import FoundationRuntime
 
 
 def build_foundation(environment: Mapping[str, str | None], *,

@@ -4,10 +4,10 @@ import json
 from copy import deepcopy
 import httpx
 import pytest
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.intelligence.provider import Reply, OllamaProvider, ProviderError
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.infrastructure.llm.provider import Reply, OllamaProvider, ProviderError
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 from test_m05_semantic_queries import bind_table, last_observation
 

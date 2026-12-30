@@ -12,13 +12,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader, PERMISSION
-from app.v3.intelligence.provider import OllamaProvider, ProviderError, Reply
-from app.v3.responses.finalization import diagnostics, response_schema
-from app.v3.responses.operands import monetary_operand
-from app.v3.security.synthetic_text import safe_stored_assistant
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader, PERMISSION
+from app.v3.infrastructure.llm.provider import OllamaProvider, ProviderError, Reply
+from app.v3.application.responses.finalization import diagnostics, response_schema
+from app.v3.application.responses.operands import monetary_operand
+from app.v3.domain.security.synthetic_text import safe_stored_assistant
 from test_m04_response_binding import bound, ref, text, evidence, render
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native, project
 

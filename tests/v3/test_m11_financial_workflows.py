@@ -7,22 +7,25 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
-from app.v3.config.settings import V3Settings
-from app.v3.banking.fixtures import make_snapshot
-from app.v3.banking.postgres import PostgresBankingReader
-from app.v3.contracts import ConversationState, FinancialBlock, Response, ResponseOrigin, RunStatus
-from app.v3.data_access.fixture_view import semantic_view
-from app.v3.security.context import AccessDenied
-from app.v3.storage.ports import NotFound, VersionConflict
-from app.v3.storage.postgres import PostgresRepository
+from app.v3.infrastructure.settings import V3Settings
+from app.v3.application.banking.fixtures import make_snapshot
+from app.v3.persistence.banking import PostgresBankingReader
+from app.v3.application.contracts import ConversationState, FinancialBlock, Response, ResponseOrigin, RunStatus
+from app.v3.domain.queries.fixture_view import semantic_view
+from app.v3.domain.security.context import AccessDenied
+from app.v3.application.ports.storage import NotFound, VersionConflict
+from app.v3.composition.postgres import PostgresRepository
 from app.v3.storage.migrate import migrate
-from app.v3.workflows.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
-from app.v3.workflows.domain import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
-from app.v3.workflows.service import FinancialWorkflowService, binding, public, parse_proposal, historical_summary, terminal_summary
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.intelligence.provider import Reply, ProviderError
-from app.v3.runtime.agent_runtime import AgentRuntime
+from app.v3.domain.financial.contracts import Plan, Prepare, Revision, Confirm, Cancel, OtpRequest
+from app.v3.domain.financial.rules import PERMISSION, CONFIRM_PERMISSION, authorize, quote, apply, Rejected
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.presentation import public, historical_summary, terminal_summary
+from app.v3.application.workflows.proposals import parse_proposal
+from app.v3.application.workflows.service import binding
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.infrastructure.llm.provider import Reply, ProviderError
+from app.v3.composition.agent_runtime import AgentRuntime
 from test_m03_agent import make_run, Scripted
 from test_m02_postgres_integration import settings, principal, make_chat, run as run_real
 
@@ -164,7 +167,7 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         owner=owner.model_copy(update={'permissions':owner.permissions|CONFIRM_PERMISSION|{'mock_banking.reset'}})
         foreign=foreign.model_copy(update={'permissions':foreign.permissions|CONFIRM_PERMISSION})
         _,ctx=await make_chat(repo,owner);_,other=await make_chat(repo,owner);_,outsider=await make_chat(repo,foreign)
-        service=FinancialWorkflowService(repo);bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx)
+        service=local_workflow(repo);bank=PostgresBankingReader(repo);seed=await bank.snapshot(ctx)
         plan=transfer(seed)
         body=Prepare(client_event_id='prepare',expected_version=0,plan=plan)
         op=await service.prepare(ctx,body);assert op['confirmable'] and (await bank.snapshot(ctx))==seed
@@ -195,7 +198,7 @@ def test_real_financial_workflows_atomic_replay_cross_chat_and_reset(settings):
         changed=await bank.snapshot(other);assert changed['accounts']['items'][0]['balance_rial']==seed['accounts']['items'][0]['balance_rial']-2000
         assert [(r['direction'],r['amount_rial']) for r in changed['transactions']['items'][:2]]==[('DEBIT',2000),('CREDIT',2000)]
         assert 'otp_digest' not in one and 'demo_code' not in one
-        reopened=FinancialWorkflowService(PostgresRepository(cfg));assert (await reopened.get(ctx,op['operation_id']))['receipt']==one['receipt']
+        reopened=local_workflow(PostgresRepository(cfg));assert (await reopened.get(ctx,op['operation_id']))['receipt']==one['receipt']
         msgs=await repo.messages(ctx,100);assert len(msgs)==2 and msgs[0].response.blocks[0].type=='receipt'
         assert len([e for e in await repo.events(ctx) if e.type=='FINANCIAL_CONFIRM'])==1
         # Reset affects all same-owner pending operations but not historical receipts.
@@ -234,8 +237,8 @@ def test_real_agent_preparation_confirmation_is_zero_inference_and_failure_rolls
 
 @pytest.mark.parametrize('variant',['valid','expired','missing_expiry','other_run','wrong_tool','other_scope','wrong_revision'])
 def test_agent_revision_requires_fresh_directory_evidence(variant):
-    from app.v3.contracts import Observation
-    from app.v3.workflows.contracts import DraftRevision
+    from app.v3.application.contracts import Observation
+    from app.v3.domain.financial.contracts import DraftRevision
     run,ctx,_=fixture();stamp=NOW()
     data={'source':'financial-draft-directory-v1','items':[{'operation_id':'op','revision':1,'kind':'TRANSFER','status':'WAITING_INPUT'}]}
     raw=json.dumps({'kind':'financial_revision','operation_id':'op','revision':1,'changes':{'amount':500}})

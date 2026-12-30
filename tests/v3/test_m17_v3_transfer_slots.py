@@ -5,20 +5,22 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
-from app.v3.contracts import ConversationState
-from app.v3.security.context import AccessDenied
-from app.v3.workflows.contracts import Plan, TransferRequest, Revision
-from app.v3.workflows.domain import quote, apply, directory, Rejected
-from app.v3.workflows.routing import SequenceRequest, SequenceMember
-from app.v3.workflows.service import FinancialWorkflowService, resolve_transfer, resolve_queued_step, complete_card_slots
-from app.v3.workflows.stateful import next_step, transfer_changes
-from app.v3.workflows.transfer_slots import ground_transfer, matching_aliases
-from app.v3.workflows.routing import TransferContinuation
+from app.v3.application.contracts import ConversationState
+from app.v3.domain.security.context import AccessDenied
+from app.v3.domain.financial.contracts import Plan, TransferRequest, Revision
+from app.v3.domain.financial.rules import quote, apply, directory, Rejected
+from app.v3.application.workflows.routing import SequenceRequest, SequenceMember
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.service import resolve_queued_step
+from app.v3.application.workflows.transfers import resolve_transfer, complete_card_slots
+from app.v3.application.workflows.stateful import next_step, transfer_changes
+from app.v3.domain.financial.transfer_slots import ground_transfer, matching_aliases
+from app.v3.application.workflows.routing import TransferContinuation
 from test_m11_financial_workflows import fixture, DAY, transfer
 from test_m16_financial_routing import run, CONFIG
 from test_m16_workflow_first import call
 from test_m08_hybrid_context import Scenario, names
-from app.v3.data_access.fixture_view import semantic_view
+from app.v3.domain.queries.fixture_view import semantic_view
 
 QUESTION='از حساب اصلیم دو میلیون به حساب پس اندازم منتقل کن و قسط ازدواجم رو هم بده'
 BAD_ARGS={'steps':[{'kind':'TRANSFER','source_alias':'حساب اصلیم','target_alias':'حساب پس‌اندازم','amount':2_000_000,'unit':'IRR'}, {'kind':'PAY_INSTALLMENT','loan_alias':'وام ازدواجم'}]}
@@ -38,8 +40,8 @@ def test_actual_router_and_preparation_boundary_rejects_guessed_unit(monkeypatch
     r,ctx,seed=fixture();r=r.model_copy(update={'original_request':QUESTION})
     state=ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id)
     bank={'data':seed,'workflow_data':{},'generation':1,'bank_revision':0}
-    monkeypatch.setattr('app.v3.banking.postgres.load_bank',AsyncMock(return_value=bank))
-    service=FinancialWorkflowService(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
+    monkeypatch.setattr('app.v3.persistence.banking.load_bank',AsyncMock(return_value=bank))
+    service=local_workflow(SimpleNamespace(settings=SimpleNamespace(financial_workflows_enabled=True)))
     # Keep real domain/prepare_for_run; only replace the database insert seam.
     service._create=AsyncMock(return_value={})
     asyncio.run(service.prepare_for_run(None,ctx,state,r,rendered.financial_plan))

@@ -10,9 +10,10 @@ env/
 # Environment variables and secrets
 .env
 .env.*
+compose.override.yaml
 !.env.example
 *.pem
-!app/v3/banking/omidbank/simulator-public.pem
+!app/v3/infrastructure/omidbank/simulator-public.pem
 *.key
 
 # Testing and coverage

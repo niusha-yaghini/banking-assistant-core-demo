@@ -4,12 +4,13 @@ from datetime import datetime, timezone
 from copy import deepcopy
 import pytest
 from pydantic import ValidationError
-from app.v3.contracts import MemorySnapshot, HistoricalEntity, PresentedCollection, ConversationState, RunStatus
-from app.v3.workflows.routing import SequenceRequest, InstallmentRequest, InstallmentContinuation, resolve_installment
-from app.v3.workflows.stateful import next_step, installment_changes
-from app.v3.workflows.contracts import Plan, Revision, Confirm, OtpRequest
-from app.v3.workflows.domain import quote, apply, directory, CONFIRM_PERMISSION
-from app.v3.workflows.service import FinancialWorkflowService, resolve_transfer
+from app.v3.application.contracts import MemorySnapshot, HistoricalEntity, PresentedCollection, ConversationState, RunStatus
+from app.v3.application.workflows.routing import SequenceRequest, InstallmentRequest, InstallmentContinuation, resolve_installment
+from app.v3.application.workflows.stateful import next_step, installment_changes
+from app.v3.domain.financial.contracts import Plan, Revision, Confirm, OtpRequest
+from app.v3.domain.financial.rules import quote, apply, directory, CONFIRM_PERMISSION
+from app.v3.composition.banking import local_workflow
+from app.v3.application.workflows.transfers import resolve_transfer
 from test_m11_financial_workflows import fixture, DAY
 from test_m16_financial_routing import run, CONFIG
 from test_m16_workflow_first import call
@@ -81,11 +82,11 @@ def test_sequence_full_postgres_ledger_and_independent_otp(settings, monkeypatch
     # Exercise the original sequence with its fixed balances and 30M installment.
     async def original_fixture(conn):
         return 1
-    monkeypatch.setattr("app.v3.banking.postgres.current_fixture_version", original_fixture)
-    from app.v3.storage.postgres import PostgresRepository
+    monkeypatch.setattr("app.v3.persistence.banking.current_fixture_version", original_fixture)
+    from app.v3.composition.postgres import PostgresRepository
     from app.v3.storage.migrate import migrate
-    from app.v3.runtime.agent_runtime import AgentRuntime
-    from app.v3.banking.postgres import PostgresBankingReader
+    from app.v3.composition.agent_runtime import AgentRuntime
+    from app.v3.persistence.banking import PostgresBankingReader
     async def scenario():
         cfg=settings.model_copy(update={'agent_enabled':True,'mock_banking_enabled':True,'financial_workflows_enabled':True,'workflow_first_enabled':True,'intelligence_provider':'mock','tool_catalog_mode':'hybrid','num_ctx':16384,'max_output_tokens':2048})
         await migrate(cfg);repo=PostgresRepository(cfg);_,owner=await principal(repo)
@@ -164,16 +165,16 @@ def test_browser_numbered_rows_rial_and_plain_text():
 
 @pytest.mark.parametrize('continuation',[False,True])
 def test_row_routing_with_history_at_real_context_budget(continuation):
-    from app.v3.agent.loop import execute
-    from app.v3.agent.registry import banking_registry, CapabilityRegistry
-    from app.v3.banking.fixtures import MockBankingReader
-    from app.v3.state.memory import MemorySession
+    from app.v3.application.agent.loop import execute
+    from app.v3.application.agent.registry import banking_registry, CapabilityRegistry
+    from app.v3.application.banking.fixtures import MockBankingReader
+    from app.v3.application.state.memory import MemorySession
     r,ctx,seed=fixture();r=r.model_copy(update={'original_request':'از حساب حقوقم' if continuation else 'سومی رو پرداخت کن'})
     ctx=ctx.model_copy(update={'permissions':ctx.permissions-{'mock_banking.confirm','mock_banking.reset'}})
     rows=directory(seed,{},ctx.customer_id)['installments'];ids=[i['installment_id'] for i in sorted((r for r in rows if r['status']=='UNPAID'),key=lambda r:(r['due_date'],-r['amount_rial']))]
     mem=MemorySession(ctx,r,ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id,memory=presentation(r,ctx,ids)))
     registry=banking_registry(MockBankingReader(DAY),settings=CONFIG)
-    registry=CapabilityRegistry([*registry.values(),FinancialWorkflowService(None).directory_capability()])
+    registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
     active={'operation_id':'active','revision':1,'summary':{'kind':'PAY_INSTALLMENT','source_alias':None,'loan_alias':'وام ازدواج','due_date':'2027-01-07','missing':['source_account_id']}} if continuation else None
     def choose(messages,tools):
         assert 'Latest installment list: 3 numbered rows' in messages[0]['content']

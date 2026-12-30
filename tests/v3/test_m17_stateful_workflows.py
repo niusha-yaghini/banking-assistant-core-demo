@@ -4,19 +4,19 @@ from datetime import date
 from copy import deepcopy
 import pytest
 from pydantic import ValidationError
-from app.v3.calendar import resolve_period, jalali_to_date
-from app.v3.data_access.contracts import SemanticPeriod
-from app.v3.workflows.contracts import Plan
-from app.v3.workflows.stateful import next_step, transfer_changes
-from app.v3.workflows.routing import TransferContinuation
-from app.v3.workflows.domain import quote, apply
-from app.v3.workflows.read_plan import ReadPlan
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry, CapabilityRegistry
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.workflows.service import FinancialWorkflowService
-from app.v3.contracts import ConversationState
-from app.v3.state.memory import MemorySession
+from app.v3.domain.calendar import resolve_period, jalali_to_date
+from app.v3.domain.queries.contracts import SemanticPeriod
+from app.v3.domain.financial.contracts import Plan
+from app.v3.application.workflows.stateful import next_step, transfer_changes
+from app.v3.application.workflows.routing import TransferContinuation
+from app.v3.domain.financial.rules import quote, apply
+from app.v3.application.workflows.read_plan import ReadPlan
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry, CapabilityRegistry
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.composition.banking import local_workflow
+from app.v3.application.contracts import ConversationState
+from app.v3.application.state.memory import MemorySession
 from test_m16_workflow_first import run, call
 from test_m16_financial_routing import CONFIG
 from test_m08_hybrid_context import Scenario, names
@@ -68,7 +68,7 @@ def test_natural_language_continuation_keeps_existing_amount():
     r,ctx,seed=fixture();r=r.model_copy(update={'original_request':'از حساب حقوقم'})
     ctx=ctx.model_copy(update={'permissions':ctx.permissions-{'mock_banking.confirm','mock_banking.reset'}})
     registry=banking_registry(MockBankingReader(DAY),settings=CONFIG)
-    registry=CapabilityRegistry([*registry.values(),FinancialWorkflowService(None).directory_capability()])
+    registry=CapabilityRegistry([*registry.values(),local_workflow(None).directory_capability()])
     mem=MemorySession(ctx,r,ConversationState(**r.scope.model_dump(),active_run_ref=r.run_id))
     active={'operation_id':'a'*32,'revision':1,'summary':{'kind':'TRANSFER','amount':500,'unit':'TOMAN','missing':['source_account_id','destination']}}
     def choose(messages,tools):

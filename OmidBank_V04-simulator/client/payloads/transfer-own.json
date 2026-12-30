@@ -1,0 +1,8 @@
+{
+  "sourceAccount": "0900000001001",
+  "sourceComment": "انتقال آزمایشی",
+  "destinationAccount": "0900000001002",
+  "destinationComment": "پس‌انداز",
+  "reasonCode": "1",
+  "amount": 100000
+}

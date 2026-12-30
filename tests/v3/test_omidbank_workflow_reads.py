@@ -1,9 +1,9 @@
 import asyncio
 from copy import deepcopy
-from app.v3.agent.loop import execute
-from app.v3.agent.registry import banking_registry
-from app.v3.banking.fixtures import MockBankingReader
-from app.v3.intelligence.provider import Reply
+from app.v3.application.agent.loop import execute
+from app.v3.application.agent.registry import banking_registry
+from app.v3.application.banking.fixtures import MockBankingReader
+from app.v3.infrastructure.llm.provider import Reply
 from test_m04_tools_graph import SETTINGS, DAY, banking_context, native
 from test_m08_hybrid_context import Scenario
 
@@ -37,8 +37,8 @@ def test_remote_terminal_account_and_aggregate():
 
 def test_financial_contracts_are_not_read_client_operations():
     import pytest
-    from app.v3.banking.omidbank.financial_contracts import validate_payload
-    from app.v3.banking.omidbank.client import OPS
+    from app.v3.infrastructure.omidbank.financial_contracts import validate_payload
+    from app.v3.infrastructure.omidbank.client import OPS
     assert 'transfer_to_own' not in OPS and 'pay_installment' not in OPS
     with pytest.raises(ValueError,match='INVALID_FINANCIAL_PAYLOAD'):
         validate_payload('transfer_to_own',{'amount':1000})
@@ -46,9 +46,9 @@ def test_financial_contracts_are_not_read_client_operations():
 
 def test_completed_payment_dates_require_remote_evidence():
     import pytest
-    from app.v3.data_access.contracts import QueryArguments
-    from app.v3.data_access.service import SemanticBankingService
-    from app.v3.storage.ports import StorageUnavailable
+    from app.v3.domain.queries.contracts import QueryArguments
+    from app.v3.application.data_access.service import SemanticBankingService
+    from app.v3.application.ports.storage import StorageUnavailable
 
     class Completed(RemoteReader):
         recorded=False
